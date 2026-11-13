@@ -163,6 +163,14 @@ asserts the same path on the Deployment's `volumeMounts`.
 
 ## Step 3: Attach a second backend
 
+::: warning Set storage on the ControlPlane, never on the projected children
+The `controlplane-cinder` Cinder CR, the `CinderBackend` `nfs1` and the
+`CinderBackupBackend` `nfsbk` are **projected** by the c5c3-operator. A child you
+edit, or delete, by hand is reverted (or recreated) on the next reconcile.
+Change `services.cinder` on the `ControlPlane` CR and let the operator project
+it down; that block is the single source of truth for the projected storage.
+:::
+
 A second backend needs a second export. Create the directory on the server with
 the ownership and mode the driver needs:
 
