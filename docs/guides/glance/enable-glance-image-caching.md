@@ -164,7 +164,7 @@ cache is written on the download path, so the upload alone leaves the directory
 empty:
 
 ```bash
-dd if=/dev/urandom of=/tmp/cache-demo.img bs=1M count=64
+dd if=/dev/urandom of=/tmp/cache-demo.img bs=1048576 count=64
 openstack --insecure image create --disk-format raw --container-format bare \
   --file /tmp/cache-demo.img cache-demo
 openstack --insecure image save --file /tmp/cache-demo.out cache-demo
@@ -184,6 +184,13 @@ for pod in $PODS; do
   kubectl exec -n openstack "$pod" -c glance-api -- \
     ls -1 /var/lib/glance/image-cache
 done
+if [ -z "$CACHED_ON" ]; then
+  echo "ERROR: image ${IMAGE_ID} did not appear in any replica's cache." >&2
+  exit 1
+fi
+echo "Cached on pod ${CACHED_ON}:"
+kubectl exec -n openstack "$CACHED_ON" -c glance-api -- \
+  ls -1 /var/lib/glance/image-cache
 ```
 
 Repeat the listing if the entry has not appeared yet. One pod lists a file named
