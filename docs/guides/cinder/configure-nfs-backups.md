@@ -145,6 +145,7 @@ chunks are written, so wait for the backup to reach `available`:
 
 ```bash
 openstack --insecure volume backup create --name demo-bk demo-vol
+timeout 600 bash -c 'until [ "$(openstack --insecure volume backup show demo-bk -c status -f value)" = available ]; do sleep 5; done'
 openstack --insecure volume backup show demo-bk -c status -f value
 ```
 
@@ -153,12 +154,19 @@ the same volume:
 
 ```bash
 openstack --insecure volume backup restore --force demo-bk demo-vol
+timeout 600 bash -c 'until [ "$(openstack --insecure volume show demo-vol -c status -f value)" = available ]; do sleep 5; done'
 openstack --insecure volume show demo-vol -c status -f value
 ```
 
+<<<<<<< HEAD
 The restore also returns before the volume is ready. Repeat the `show` command
 until the status is `available`. If it does not become available, inspect the
 volume status and the `controlplane-cinder-backup` pod logs.
+=======
+The restore also returns before the volume is ready. These polls wait up to ten
+minutes; if one times out, inspect the backup or volume status and the
+`controlplane-cinder-backup` pod logs before retrying.
+>>>>>>> 0cfb98a9a (docs: audit Cinder NFS backups)
 
 `--force` is what openstackclient requires to restore into a volume that already
 exists. Without it the command refuses before any API call, with
@@ -182,6 +190,14 @@ Delete the test backup and wait until Cinder no longer lists it:
 
 ```bash
 openstack --insecure volume backup delete demo-bk
+timeout 600 bash -c '
+  while :; do
+    backups=$(openstack --insecure volume backup list -f value -c Name) || exit 1
+    if ! grep -Fxq demo-bk <<<"$backups"; then
+      exit 0
+    fi
+    sleep 5
+  done'
 openstack --insecure volume backup list
 ```
 
