@@ -153,6 +153,22 @@ For direct Helm installations, set the same value in the values supplied to
 Enable the policy after adding the metrics peer, if needed:
 
 ```bash
+set -euo pipefail
+kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
+  -p '{"spec":{"values":{"networkPolicy":{"allowMetricsFrom":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]}}}}'
+
+kubectl wait helmrelease/ovn-operator -n ovn-system \
+  --for=condition=Ready --timeout=5m
+```
+
+For direct Helm installations, set the same value in the values supplied to
+`helm upgrade`. Each entry is rendered verbatim as a `NetworkPolicyPeer`, so a
+`podSelector` narrows it further to the Prometheus pods.
+
+Enable the policy after adding the metrics peer, if needed:
+
+```bash
+set -euo pipefail
 kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"enabled":true,"kubeApiServer":{"cidrs":["172.18.0.2/32"],"ports":[6443]}}}}}'
 ```
@@ -418,8 +434,12 @@ empty, which is wrong in that topology.
 `networkPolicy.webhookClients.cidrs` explicitly. For an active Flux release:
 
 ```bash
+set -euo pipefail
 kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"webhookClients":{"cidrs":["10.1.0.0/24"]}}}}}'
+
+kubectl wait helmrelease/ovn-operator -n ovn-system \
+  --for=condition=Ready --timeout=5m
 ```
 
 Replace the example CIDR with the caller address. Once the patch succeeds,
