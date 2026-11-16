@@ -151,6 +151,7 @@ the port if needed. Keep the port-forward running in one terminal. In another,
 query the targets:
 
 ```bash
+set -euo pipefail
 curl --fail --silent --show-error \
   'http://localhost:9090/api/v1/targets?state=active' \
   | jq '[.data.activeTargets[] |
