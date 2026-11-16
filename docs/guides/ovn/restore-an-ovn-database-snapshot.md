@@ -131,6 +131,7 @@ Nothing mounts the volume between runs, so list it from a short-lived pod that
 borrows the OVN image from the running Northbound StatefulSet:
 
 ```bash
+set -euo pipefail
 IMG="$(kubectl get sts controlplane-ovn-nb -n openstack \
   -o jsonpath='{.spec.template.spec.containers[0].image}')"
 echo "$IMG"
@@ -192,6 +193,7 @@ different file means editing that one line:
 First, get the image and Northbound address:
 
 ```bash
+set -euo pipefail
 IMG="$(kubectl get sts controlplane-ovn-nb -n openstack \
   -o jsonpath='{.spec.template.spec.containers[0].image}')"
 NB="$(kubectl get ovncentral controlplane-ovn -n openstack \
