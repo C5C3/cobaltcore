@@ -56,6 +56,7 @@ The label guide's manifest carries no `spec.bridgeMappings`, so a merge patch
 writes the whole list:
 
 ```bash
+set -euo pipefail
 kubectl patch ovnchassis controlplane-chassis -n openstack --type merge \
   -p '{"spec":{"bridgeMappings":[{"physicalNetwork":"physnet1","bridge":"br-ex"}]}}'
 ```
@@ -86,6 +87,7 @@ below verify OVN port binding only.
 ### 2. Create the network and its subnet
 
 ```bash
+set -euo pipefail
 openstack --insecure network create \
   --provider-network-type flat --provider-physical-network physnet1 provider
 openstack --insecure subnet create --network provider \
@@ -111,7 +113,12 @@ Confirm the command prints a node name, then create the port:
 
 ```bash
 openstack --insecure port create --network provider --host "$NODE" smoke0
-openstack --insecure port show smoke0 -c binding_vif_type -f value
+VIF_TYPE="$(openstack --insecure port show smoke0 -c binding_vif_type -f value)"
+if [ "$VIF_TYPE" != ovs ]; then
+  echo "Expected binding_vif_type=ovs, got ${VIF_TYPE:-empty}." >&2
+  exit 1
+fi
+printf '%s\n' "$VIF_TYPE"
 ```
 
 Expect `ovs`. `--host` sets `binding:host_id`, and the ML2/OVN mechanism driver
@@ -125,6 +132,7 @@ put an internal interface on `br-int` and tag it with the port's id, which is
 the part of the plug that OVN reacts to:
 
 ```bash
+set -euo pipefail
 PORT_ID=$(openstack --insecure port show smoke0 -f value -c id)
 echo "$PORT_ID"
 kubectl exec "$DS" -n openstack -c ovsdb-server -- \
@@ -159,6 +167,7 @@ Remove the interface before the port, so `ovn-controller` never holds a claim on
 a logical port that is gone:
 
 ```bash
+set -euo pipefail
 kubectl exec ds/controlplane-chassis-ovs -n openstack -c ovsdb-server -- \
   ovs-vsctl --if-exists del-port br-int smoke0
 openstack --insecure port delete smoke0
