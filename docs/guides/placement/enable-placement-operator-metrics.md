@@ -86,6 +86,7 @@ If the result is `true`, resume the release through its deployment owner before
 continuing. Then enable the ServiceMonitor:
 
 ```bash
+set -euo pipefail
 kubectl patch helmrelease placement-operator -n placement-system --type=merge \
   -p '{"spec":{"values":{"monitoring":{"serviceMonitor":{"enabled":true}}}}}'
 ```
