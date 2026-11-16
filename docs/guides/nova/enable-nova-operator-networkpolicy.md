@@ -99,6 +99,7 @@ Substitute the CIDRs and ports from above; the single-CIDR list below stands in
 for the kind case of one control-plane node:
 
 ```bash
+set -euo pipefail
 kubectl patch helmrelease nova-operator -n nova-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"enabled":true,"kubeApiServer":{"cidrs":["172.18.0.2/32"],"ports":[6443]}}}}}'
 
@@ -287,6 +288,7 @@ waits up to three minutes for the check to end, then prints the state of the
 check container and its log:
 
 ```bash
+set -euo pipefail
 CHECK='
 import socket, sys
 for ep in sys.argv[1:]:
