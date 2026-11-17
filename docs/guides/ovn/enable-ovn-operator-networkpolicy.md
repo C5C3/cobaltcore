@@ -168,7 +168,6 @@ For direct Helm installations, set the same value in the values supplied to
 Enable the policy after adding the metrics peer, if needed:
 
 ```bash
-set -euo pipefail
 kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"enabled":true,"kubeApiServer":{"cidrs":["172.18.0.2/32"],"ports":[6443]}}}}}'
 ```
@@ -434,7 +433,6 @@ empty, which is wrong in that topology.
 `networkPolicy.webhookClients.cidrs` explicitly. For an active Flux release:
 
 ```bash
-set -euo pipefail
 kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"webhookClients":{"cidrs":["10.1.0.0/24"]}}}}}'
 
