@@ -294,7 +294,6 @@ openstack   keystone-db           (database credentials from OpenBao)
 ```
 :::
 
-::: tip Enabling Chaos Mesh
 Chaos Mesh is **not installed by default** in the kind Quick Start. The default
 `make deploy-infra` flow leaves the `chaos-mesh` namespace absent so first-run
 deployments are faster and do not require the `chaos-daemon` privileged
@@ -313,7 +312,6 @@ HelmRelease to become Ready alongside the other operators. It is required
 before running the chaos E2E suites;
 [Chaos E2E Tests](./reference/testing/chaos-e2e-tests.md) has the full prerequisite
 list and `make e2e-chaos` workflow.
-:::
 
 `make deploy-infra` is idempotent: it converges without changing a stack when
 rerun with the same parameters, and it installs components added by newly
@@ -566,6 +564,12 @@ Confirm the temporary directory was created, then export the certificate files.
 OpenSSL prompts for a passphrase to protect the bundle:
 
 ```bash
+set -euo pipefail
+umask 077
+OPENBAO_CERT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/openbao-client.XXXXXX")
+# Generate a one-use passphrase for the temporary bundle.
+P12_PASSWORD=$(openssl rand -hex 24)
+
 kubectl get secret openbao-client-tls -n shared-services \
   -o jsonpath='{.data.tls\.crt}' | base64 -d > "$OPENBAO_CERT_DIR/openbao-client.crt"
 kubectl get secret openbao-client-tls -n shared-services \
