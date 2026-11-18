@@ -98,7 +98,6 @@ Substitute the CIDRs and ports from above; the single-CIDR list below stands in
 for the kind case of one control-plane node:
 
 ```bash
-set -euo pipefail
 kubectl patch helmrelease neutron-operator -n neutron-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"enabled":true,"kubeApiServer":{"cidrs":["172.18.0.2/32"],"ports":[6443]}}}}}'
 
