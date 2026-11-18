@@ -460,7 +460,7 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 			Reason: "OK",
 		})
 	}
-	setReadyCondition(glance)
+	glanceSkeleton.SetReady(glance)
 	ready := conditions.GetCondition(glance.Status.Conditions, "Ready")
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
@@ -471,7 +471,7 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 		Status: metav1.ConditionFalse,
 		Reason: "Degraded",
 	})
-	setReadyCondition(glance)
+	glanceSkeleton.SetReady(glance)
 	ready = conditions.GetCondition(glance.Status.Conditions, "Ready")
 	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 }
