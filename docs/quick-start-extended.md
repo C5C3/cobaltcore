@@ -564,7 +564,6 @@ Confirm the temporary directory was created, then export the certificate files.
 OpenSSL prompts for a passphrase to protect the bundle:
 
 ```bash
-set -euo pipefail
 umask 077
 OPENBAO_CERT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/openbao-client.XXXXXX")
 # Generate a one-use passphrase for the temporary bundle.
