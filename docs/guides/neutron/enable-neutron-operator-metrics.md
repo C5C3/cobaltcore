@@ -83,7 +83,6 @@ Flux's helm-controller reverts any out-of-band
 Helm revision on its next reconcile:
 
 ```bash
-set -euo pipefail
 kubectl patch helmrelease neutron-operator -n neutron-system --type=merge \
   -p '{"spec":{"values":{"monitoring":{"serviceMonitor":{"enabled":true}}}}}'
 
