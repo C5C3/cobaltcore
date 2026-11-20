@@ -374,7 +374,7 @@ var GlanceRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:864 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:721 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Glance API externally.
@@ -541,11 +541,11 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 }
 
 // reconcileDelete drives the finalizer cleanup when the Glance CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues
-// Delete on the MariaDB Database/User/Grant CRs (idempotent, NotFound-tolerant)
-// and, while at least one of them was still live (not yet issued a Delete),
-// holds the finalizer for one more pass so the schema teardown is triggered
-// before the owner-ref chain disappears. Once no live resource remains it drops
+// deleted. It is a no-op when the finalizer is absent. In managed mode
+// (spec.database.clusterRef is set) it requests deletion of the MariaDB
+// Database, User, and Grant this Glance owns, and holds the finalizer for one
+// more pass whenever it requested one, so the schema teardown starts before the
+// owner-ref chain disappears. A brownfield CR skips that step. It then drops
 // the per-CR metrics, evicts the health-probe cache, and releases the finalizer.
 //
 // A nil children client means the target cluster this CR named is no longer
