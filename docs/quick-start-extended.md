@@ -566,9 +566,13 @@ OpenSSL prompts for a passphrase to protect the bundle:
 ```bash
 umask 077
 OPENBAO_CERT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/openbao-client.XXXXXX")
-# Generate a one-use passphrase for the temporary bundle.
-P12_PASSWORD=$(openssl rand -hex 24)
+echo "$OPENBAO_CERT_DIR"
+```
 
+Confirm the temporary directory was created, then export the certificate files.
+OpenSSL prompts for a passphrase to protect the bundle:
+
+```bash
 kubectl get secret openbao-client-tls -n shared-services \
   -o jsonpath='{.data.tls\.crt}' | base64 -d > "$OPENBAO_CERT_DIR/openbao-client.crt"
 kubectl get secret openbao-client-tls -n shared-services \
