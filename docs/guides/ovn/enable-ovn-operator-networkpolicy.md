@@ -161,6 +161,16 @@ kubectl wait helmrelease/ovn-operator -n ovn-system \
   --for=condition=Ready --timeout=5m
 ```
 
+Once the patch succeeds, check the release:
+
+```bash
+kubectl get helmrelease ovn-operator -n ovn-system -o yaml
+```
+
+Check that `status.observedGeneration` matches `metadata.generation` and the
+`Ready` condition is `True` before enabling the policy. Repeat the command if
+Flux has not reconciled the patch yet.
+
 For direct Helm installations, set the same value in the values supplied to
 `helm upgrade`. Each entry is rendered verbatim as a `NetworkPolicyPeer`, so a
 `podSelector` narrows it further to the Prometheus pods.
@@ -435,9 +445,6 @@ empty, which is wrong in that topology.
 ```bash
 kubectl patch helmrelease ovn-operator -n ovn-system --type=merge \
   -p '{"spec":{"values":{"networkPolicy":{"webhookClients":{"cidrs":["10.1.0.0/24"]}}}}}'
-
-kubectl wait helmrelease/ovn-operator -n ovn-system \
-  --for=condition=Ready --timeout=5m
 ```
 
 Replace the example CIDR with the caller address. Once the patch succeeds,
