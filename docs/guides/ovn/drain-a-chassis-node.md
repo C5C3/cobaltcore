@@ -70,22 +70,6 @@ else
   HASH="$(printf '%s' "$NODE" | shasum -a 256 | cut -c1-8)"
 fi
 echo "$NODE -> $HASH"
-
-wait_for_chassis_job() {
-  local job="$1"
-  local found=
-  for _ in $(seq 1 24); do
-    found="$(kubectl get -n openstack --ignore-not-found -o name "job/$job")"
-    if [ -n "$found" ]; then
-      kubectl wait --for=condition=complete -n openstack \
-        "job/$job" --timeout=5m
-      return
-    fi
-    sleep 5
-  done
-  echo "Job $job was not created within 2 minutes" >&2
-  return 1
-}
 ```
 
 Keep this shell open for the steps below; they reuse `NODE` and `HASH`.
@@ -101,8 +85,10 @@ running its command below. If `kubectl wait` reports that a Job was not found,
 run that command again after the next reconcile.
 
 ```bash
-wait_for_chassis_job "controlplane-chassis-apply-${HASH}"
-wait_for_chassis_job "controlplane-chassis-evacuate-${HASH}"
+kubectl wait --for=condition=complete -n openstack \
+  "job/controlplane-chassis-apply-${HASH}" --timeout=5m
+kubectl wait --for=condition=complete -n openstack \
+  "job/controlplane-chassis-evacuate-${HASH}" --timeout=5m
 ```
 
 The `apply` Job re-applies the node's values, which now carry `GATEWAY=false`,
