@@ -8,9 +8,10 @@ quadrant: operator
 The Cinder controller runs the shared table-driven pipeline
 (`internal/common/reconcile`) with thirteen sequential sub-reconcilers and a
 parallel group of four. Every step is instrumented under the `cinder_operator`
-metrics prefix, and the first step to return a non-zero result or an error
-short-circuits the chain. Conditions and the requeue are persisted on every exit
-path through the shared status skeleton.
+metrics prefix. A sequential step that returns a non-zero result or an error
+stops the pipeline; all members of the parallel group run before its combined
+result returns. Conditions and the requeue are persisted on every exit path
+through the shared status skeleton.
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers. It
@@ -41,14 +42,14 @@ writer of its own CR's status and creates nothing.
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into the derived `{name}-transport-url` Secret, digests it, and resolves the broker port the NetworkPolicy step opens; reports through `SecretsReady` | `SecretsReady` |
-| Backends | Renders every attached, credential-ready `CinderBackend` into its own content-hashed Secret and sweeps the base names nothing projects anymore. Waiting states never short-circuit the pipeline: a Cinder without backends still converges, and a backend's status flip re-enqueues through the watch | `BackendsReady` |
+| Backends | Renders every attached, credential-ready `CinderBackend` into its own content-hashed Secret and sweeps the base names nothing projects anymore. Waiting states never short-circuit the pipeline: with no backends, this step returns zero so later steps run; the `VolumeServices` step reports `VolumeServicesReady=False` with reason `NoBackends`. A backend's status flip re-enqueues through the watch | `BackendsReady` |
 | BackupBackend | Renders the single attached, credential-ready `CinderBackupBackend`, under the same never-short-circuit contract | `BackupBackendReady` |
 | NetworkPolicy | Creates and deletes the NetworkPolicy (auto-derived egress, including the broker port, one rule for the NFS exports and one rule for the networks the RBD backends name); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Config | Renders `cinder.conf` and `scheduler.conf` (plus `logging.ini` and `policy.yaml` when applicable) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. It deletes no earlier revision; see [Artefact history](#artefact-history). A failed read of the policy ConfigMap or the managed cache's server list writes no ConfigMap and ends the pass. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError` | `SecretsReady` |
@@ -63,11 +64,10 @@ describes that pattern in full. The table lists what each step does.
 | HPA | Creates and deletes the HorizontalPodAutoscaler of the API Deployment | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API, scheduler, volume and backup Deployments through the shared VPA flow; a detached backend or a removed backup target loses its VPA with its Deployment | `VPAReady` |
 
-`DBConnectionSecret`, `TransportURLSecret` and `Config` reuse `SecretsReady`
-rather than a dedicated `ConfigReady` condition: all three produce artefacts
-that gate the same downstream graph, so a distinct `sub_reconciler` label on the
-error counter disambiguates them during triage while the status contract stays
-minimal.
+`DBConnectionSecret`, `TransportURLSecret` and `Config` share `SecretsReady`
+because all three produce artefacts that gate the same downstream graph. The
+error counter's distinct `sub_reconciler` label identifies which step failed,
+while the status contract stays minimal.
 
 NetworkPolicy runs as soon as the Secret and backend steps have resolved the
 inputs of its egress rules, ahead of the Database Jobs and the workload
@@ -87,7 +87,7 @@ sub-conditions are True for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
 all fourteen conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation). `ExtraConfigHealthy`
-is deliberately outside the aggregate: it reports on an overlay the user owns
+is outside the aggregate: it reports on an overlay the user owns
 and must not depool a Cinder whose API serves fine.
 
 | Type | True reasons | False reasons |
@@ -108,18 +108,22 @@ and must not depool a Cinder whose API serves fine.
 | `DBPurgeReady` | `DBPurgeScheduled`, `DBPurgeSuspended` | `DBPurgeJobFailed` |
 | `ExtraConfigHealthy` | `NoOwnedKeysOverridden` | `OwnedKeysOverridden` |
 
-Three of those True reasons describe an absence rather than a success.
-`NoBackends` and `NoBackupBackend` say that no storage is attached, which is a
-posture and not a fault: the API and the scheduler run either way.
-`BackupNotConfigured` is the workload side of the second one. `DBPurgeSuspended`
-is the fourth of its kind: a paused purge is an operator's decision, so the
-condition stays True while the metric simply stops incrementing.
+Three True reasons describe an absent configuration. `NoBackends` means no
+volume backend is attached, and the API and scheduler still run.
+`NoBackupBackend` means there is no backup target; `BackupNotConfigured` is the
+backup-workload counterpart. `DBPurgeSuspended` is a separate operator-selected
+state: a paused purge keeps its condition True while the metric stops
+incrementing.
 
-`TargetClusterUnavailable` is set ahead of every sub-reconciler, when
-`spec.targetClusterRef` names a target cluster that is not registered or no
-longer resolves. The CR requeues after 15 seconds and acquires no finalizer, and
-nothing is created on any cluster. An attached satellite reports the same reason
-on its own `CredentialsReady`. See [Target Clusters](../target-clusters.md).
+`TargetClusterUnavailable` is set when `spec.targetClusterRef` cannot be
+resolved. On an active CR, this gate runs before the sub-reconcilers and
+requeues after 15 seconds. If the target cannot be resolved before a finalizer
+is added, the controller creates no children and adds no finalizer. If it
+becomes unavailable after a finalizer exists, an active CR retains that
+finalizer. During deletion, the controller waits for the target or follows the
+remote-child abandonment path below. An attached satellite reports the same
+reason on its own `CredentialsReady`. See
+[Target Clusters](../target-clusters.md).
 
 The two satellite controllers set `CredentialsReady`, `ConfigProjected` and
 their own aggregate `Ready`. Their vocabulary lives with the kinds:
@@ -165,7 +169,7 @@ volume the API server rejects (`DatabaseReady=False`, reason
 `WaitingForConfig`).
 
 Before either path advances release tracking, the step compares a tag-pinned
-`spec.image` against `spec.openStackRelease`. The two fields are deliberately
+`spec.image` against `spec.openStackRelease`. The two fields are
 separate, so that a digest-pinned image still resolves a schema, and nothing
 else enforces that they agree: an image whose tag names a different release
 would run the wrong `cinder-manage` binary against a schema already at its own
@@ -242,13 +246,13 @@ four phases.
 | `RollingUpdate` | No Job. The scheduler, the volume services, the backup service and the API roll onto the new image, in that order, because that is the order the pipeline ensures them in. Each step requeues until its Deployments have fully converged, so a later phase never runs against a process still on the old image | |
 | `Contracting` | `cinder-manage db online_data_migrations`, the backfill the new schema needs, which the completed rollout makes safe | `{name}-db-contract` |
 
-The upgrade check's exit code is a severity rather than a success flag: 0 is
-clean, 1 carries warnings, and 2 means a check failed, which for a Cinder is
-typically a volume whose `service_uuid` is still NULL and which the service
-backfills on its own. None of the three may wedge an upgrade, so the phase Job
-normalises 0, 1 and 2 to a zero exit and lets anything else fail. The real code
-travels in the pod's termination message, which the operator turns into an
-`UpgradeCheckCompleted` or `UpgradeCheckWarnings` event.
+The upgrade check's exit code reports severity: 0 means no findings, 1 carries
+warnings, and 2 means a check failed, typically because a volume's
+`service_uuid` is NULL and Cinder will backfill it. None of these codes may
+wedge an upgrade, so the phase Job normalises 0, 1 and 2 to a zero exit and lets
+anything else fail. The real code travels in the pod's termination message,
+which the operator turns into an `UpgradeCheckCompleted` or
+`UpgradeCheckWarnings` event.
 
 The message is read off the migrate Job's pod that succeeded, because the Job
 runs each retry as a pod of its own and a failed attempt with exit 3 or more
@@ -258,9 +262,12 @@ migrate Job of the same name left behind is never read. The pods are listed
 through the uncached API reader of the cluster that holds them. The operator
 reads one pod's message once per Job and never watches pods, and a read through
 the cached client would start an informer over every pod of the cluster that
-the operator's `get`/`list` RBAC does not allow to watch. A pod the operator
-cannot read, or a target cluster that does not resolve, leaves the event saying
-the exit code is unavailable.
+the operator's `get`/`list` RBAC does not allow to watch. If the operator cannot
+read the selected pod's termination message, or the uncached reader cannot
+resolve the target cluster, it emits `UpgradeCheckCompleted` with the exit code
+unavailable. If target-cluster client resolution fails before the pipeline
+starts, the migrate step does not run and this event is not emitted on that
+pass.
 
 `installedRelease` is promoted only after the contract phase completes. That
 promotion changes the `cinder.c5c3.io/installed-release` pod annotation, which
@@ -275,20 +282,18 @@ the abort recipe, is [Cinder Upgrade Flow](./cinder-upgrade-flow.md).
 
 ## Volume services and the detach sequence
 
-The VolumeServices step projects one Deployment per backend rather than one
-Deployment serving all of them. A `cinder-volume` owns its backend through a
-host identity, so a process serving two backends could not be restarted for one
-of them alone, and a backend whose export is unreachable would take its siblings
-down with it.
+The VolumeServices step projects one Deployment per backend. Each
+`cinder-volume` owns its backend through a host identity. Separate Deployments
+let the operator restart one backend without restarting its siblings; a backend
+whose export is unreachable likewise stays isolated from the others.
 
 A deleted `CinderBackend` is held by the
 `cinder.openstack.c5c3.io/service-remove` finalizer, and this step releases it,
 one backend per pass, in name order:
 
-1. The volume Deployment is deleted. The pass returns here rather than
-   continuing, because a running `cinder-volume` reports itself back into the
-   service registry every few seconds and an entry removed underneath it would
-   come back.
+1. The volume Deployment is deleted and the pass stops. A running
+   `cinder-volume` reports itself in the service registry every few seconds;
+   removing its entry while the process still runs would cause it to reappear.
 2. Once a later pass finds the Deployment gone, the
    `{name}-{backend}-service-remove` Job runs `cinder-manage service remove
    cinder-volume {name}@{backend}` against the same database and with the same
@@ -342,14 +347,14 @@ a backlog down instead of leaving it to a retention window a single run cannot
 reach the end of. Suspend the CronJob, raise `spec.dbPurge.retentionDays` past
 the age of the oldest soft-deleted row so the first run finds nothing to delete,
 unsuspend, and lower it a step at a time, letting one run succeed at each step
-before taking the next. `spec.dbPurge.suspend` exists for exactly this pass.
+before taking the next. `spec.dbPurge.suspend` exists for this pass.
 
 The purge is also what finally removes the registry rows a detach leaves behind.
 `cinder-manage service remove` flips the backend's `services` row to
 `deleted=1`, and no other code path deletes it.
 
-See [DBPurgeSpec](./cinder-crd.md#dbpurgespec) for the settings and the defaults
-they resolve to: 30 days of retention, daily at `1 0 * * *`, not suspended.
+See [DBPurgeSpec](./cinder-crd.md#dbpurgespec) for the settings. The defaults
+are 30 days of retention, a daily run at `1 0 * * *`, and an active CronJob.
 
 ## Artefact history
 
@@ -399,8 +404,7 @@ fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. A CR that
 names a target cluster has the kind probed against that
 cluster's RESTMapper on every pass, and the same children are watched once more
-on the clusters a CR can project onto, by ownership label rather than by owner
-reference.
+on the clusters a CR can project onto, using ownership labels.
 
 Beyond the owned set it watches:
 
@@ -417,13 +421,14 @@ Beyond the owned set it watches:
   enqueues the backend's parent, so a rotated key re-renders the backend's
   Secret and rolls its volume service and the backup service; a Secret an RBD
   backup target references re-renders the target's Secret and rolls the backup
-  service. A Secret several legs match yields one request.
+  service. A Secret that matches several watch mappings yields one reconcile
+  request.
 - MariaDB clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for a periodic
   requeue.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`
   a Cinder can select, so a store-backend outage reflects in `SecretsReady`.
-  The `ClusterSecretStore` leg is not registered when the operator runs with
+  The `ClusterSecretStore` watch is not registered when the operator runs with
   `--namespace`.
 - ConfigMaps named by `spec.policyOverrides.configMapRef`, mapped to the Cinder
   CRs that name them through the `spec.policyOverrides.configMapRef.name` field
@@ -436,8 +441,8 @@ Beyond the owned set it watches:
 - `CinderBackend` and `CinderBackupBackend`, mapped to their parent through the
   two `spec.cinderRef.name` field indexes, with no generation predicate: the
   status flip to `CredentialsReady=True` and the deletion timestamp are the
-  signals. Both legs stay local, because a satellite is a management-plane CR
-  and lives nowhere else.
+  signals. Both satellite watches stay local, because these CRs live on the
+  management plane.
 
 The Cinder reconciler registers all six field indexes at setup, so it has to
 be set up before the two satellite controllers. Each satellite controller in
