@@ -239,35 +239,37 @@ upgrade is active. The operator then:
    `<cinder>-db-contract` Jobs (background propagation removes their Pods too).
 2. Clears `status.upgradePhase` and `status.targetRelease`.
 3. Emits a Normal `UpgradeAborted` event.
-4. Requeues, so the next reconcile takes the steady-state `db sync` path and
-   restores `DatabaseReady` against the installed release.
+4. Requeues. The next reconcile returns to steady state; restore the image
+   reference as described below so the operator does not block on a tag mismatch
+   or keep running the target image.
 
+If `spec.image.repository` changed too, restore it in the same patch.
 ```bash
-# Abort an in-flight upgrade by reverting both fields to the installed release.
-# Digest-pinned image: revert "digest" in the same patch. A tag alone is
-# admitted beside the digest and leaves the new build running.
-kubectl patch cinder <name> --type=merge \
+# Tag-only image: restore the release and tag together.
+kubectl patch cinder '<name>' --type=merge \
   -p '{"spec":{"openStackRelease":"<installed-release>","image":{"tag":"<installed-release>"}}}'
 
+# Digest-only image: restore the release and digest together.
+kubectl patch cinder '<name>' --type=merge \
+  -p '{"spec":{"openStackRelease":"<installed-release>","image":{"digest":"<installed-digest>"}}}'
+
 # Image with tag and digest: revert all three in one patch.
-kubectl patch cinder <name> --type=merge \
+kubectl patch cinder '<name>' --type=merge \
   -p '{"spec":{"openStackRelease":"<installed-release>","image":{"tag":"<installed-release>","digest":"<installed-digest>"}}}'
 ```
 
-Revert `spec.image` in the same patch. The abort trigger itself needs only the
-release field — the lockstep guard is skipped while an upgrade is active and
-`spec.openStackRelease` has been reverted, which is what keeps a wedged upgrade
-unstuckable. But the abort clears `status.upgradePhase`, and with the phase gone
-the next reconcile is an ordinary one: the guard runs unconditionally there, and
-a `spec.image.tag` still naming the target release parks the CR at
-`DatabaseReady=False` under `ImageReleaseMismatch` instead of letting the
-steady-state `db sync` run. Reverting the release alone therefore triggers the
-abort and then stalls on it.
+Reverting `spec.openStackRelease` alone triggers the abort because the lockstep
+guard is skipped while an upgrade is active and the release has been reverted.
+The abort clears `status.upgradePhase`; the next reconcile runs the steady-state
+guard again. Restore the image reference in the same patch. If
+`spec.image.tag` still names the target release, the guard sets
+`DatabaseReady=False` with `ImageReleaseMismatch` and blocks the steady-state
+`db sync`.
 
 An image without a tag, or a tag that does not parse as a release, carries no
 release string for the guard to compare, so the guard does not stall the abort
-for those. The Deployments still keep running the target image until the patch
-rolls `spec.image.digest` back too.
+for those. The Deployments keep running their current image reference until the
+patch restores the relevant `spec.image.tag` and/or `spec.image.digest`.
 
 ::: warning Abort is only safe before the contract phase
 Expand and migrate are additive: they add schema elements and read the database
