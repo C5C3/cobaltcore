@@ -9,11 +9,14 @@ Reference documentation for the KeystoneProject Custom Resource Definition. A
 KeystoneProject orders one Keystone project from a namespace that a
 [ControlPlane](./controlplane-crd.md) assigns to a service owner through
 [`spec.namespaceAssignments`](./controlplane-crd.md#namespaceassignmentspec).
-The c5c3-operator creates the project through K-ORC in the ControlPlane's admin
-domain, where every ordered [KeystoneUser](./keystoneuser-crd.md) lives as
-well, and reports its id in status. No Secret is delivered: a
+The c5c3-operator creates the project through [K-ORC (OpenStack Resource
+Controller)](https://k-orc.cloud/) in the ControlPlane's admin domain,
+where every ordered [KeystoneUser](./keystoneuser-crd.md) lives as well, and
+reports its id in status. The project order delivers no Secret. A
 [KeystoneRoleAssignment](./keystoneroleassignment-crd.md) gives an ordered user
-a role on the project, and the user's own Secret scopes a token to it.
+a role on the project; clients scope a token from the
+[user's delivered Secret](./keystoneuser-crd.md#delivered-secret-contract) by
+setting `OS_PROJECT_NAME` and `OS_PROJECT_DOMAIN_NAME`.
 
 The order lives in the assigned namespace, on the cluster that namespace is
 assigned on: the management cluster or a registered
@@ -70,7 +73,7 @@ spec:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose identity plane the project is created in. Both halves are immutable, as on a [KeystoneUser](./keystoneuser-crd.md#controlplanerefspec). |
+| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose identity plane the project is created in. An empty namespace means the order's namespace. Both halves are immutable, as on a [KeystoneUser](./keystoneuser-crd.md#controlplanerefspec). |
 | `projectName` | `string` | No | `metadata.name` | The Keystone project name (`MinLength=1`, `MaxLength=255`, no comma, mirroring K-ORC's `KeystoneName`). **Immutable**: a rule on the whole object compares the effective name. The admin project and the built-in service projects are [reserved](#conditions). |
 
 The reconciler resolves the `projectName` default itself. The kind has no
@@ -192,9 +195,13 @@ assignment, so a frozen order tears down the same way.
 ## Chainsaw E2E Tests
 
 `tests/e2e/c5c3/keystone-user/` runs on the `e2e-controlplane` job. It orders
-`workflow-project` beside the user, reads its id, assigns a role on it, scopes
-a token to it from a Job in the owner's namespace, freezes it with the
-assignment withdrawn, and deletes it down to its K-ORC Project.
+`workflow-project` beside the user, reads its id, assigns a role on it, and
+uses a Job in the owner's namespace to scope a token to the project. It clears
+the ControlPlane namespace assignment's `allowedRoles` to freeze the
+RoleAssignment while the project remains, then restores that consent. During
+teardown, the test deletes the RoleAssignment while the application credential
+still holds it, removes the credential, waits for the assignment to disappear,
+and then deletes the project and checks that its K-ORC Project is gone.
 `tests/e2e/c5c3/invalid-keystoneproject-cr/` is the admission rejection corpus,
 run on the `e2e-operator (c5c3)` job. The target-cluster path is proven in the
 two-API-server envtest `TestIntegration_Multicluster_ControlPlanePlacement`.
