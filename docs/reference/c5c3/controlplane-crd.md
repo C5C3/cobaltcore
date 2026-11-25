@@ -2210,9 +2210,8 @@ bus grows in place, and a bus shrink still needs the
   `consoleProxy` block no longer exist. A stored ControlPlane
   that set one loses it on the next read (schema pruning) and falls back to
   Standard's count; re-apply it with the value under `spec.sizing`.
-- Stored database `replicas` and `storageSize` values stay as they are, whether
-  set explicitly or materialized by the old CRD default. A later profile switch
-  never changes them.
+- Stored database `replicas` and `storageSize` values stay unchanged when the
+  profile changes, whether they were set explicitly or by the old CRD default.
 - `cache.replicas` (of `spec.infrastructure.cache` and of every
   `dedicatedBackingServices.cache` block) and `messaging.replicas` materialized
   as `3` by the old CRD default stay stored too, and an explicit count wins over
@@ -2391,8 +2390,8 @@ terms and is documented under
 `clusterRef.name` defaults are `{controlplane}-barbican-db` and
 `{controlplane}-barbican-cache`.
 
-Declaring the block with **no class set** is rejected — it would request nothing.
-Omit it entirely to share.
+Admission rejects a block with **no class set** because it requests nothing, so
+omit the block to share.
 
 ### Lifecycle
 
@@ -2495,9 +2494,8 @@ create-only leaves of a declared instance (`clusterRef.name`, `database`,
 `replicas`, `storageSize`, and the managed-vs-brownfield mode) are frozen the same
 way the shared block's are; a cache's `replicas` stays mutable.
 
-The freeze is **webhook-only** — deliberately carrying no CEL transition rule —
-so a later transition feature (with or without data migration) can relax it to a
-gated migration. An immutable CEL marker never could.
+A webhook-only freeze leaves room for a later gated migration, with or without
+data migration.
 
 ### Adding a backing-service class
 
@@ -2826,9 +2824,8 @@ guide limits the roles of a registration on the ControlPlane devstack.
 Declares the admin OpenStack credential and the application-credential rotation
 policy for the control plane.
 
-The figure shows where these fields act.
-[K-ORC admin credential chain](./controlplane-reconciler.md#k-orc-admin-credential-chain)
-lists its steps.
+See the [K-ORC admin credential chain](./controlplane-reconciler.md#k-orc-admin-credential-chain)
+for the end-to-end flow.
 
 ![The admin credential path in nine numbered steps across five lanes: OpenBao, ESO, c5c3-operator, K-ORC and Keystone. The admin password leaves OpenBao through an ExternalSecret. The c5c3-operator writes a password-based clouds.yaml and a Secret with a generated application-credential secret, a PushSecret stores that Secret in OpenBao, and an ExternalSecret returns it as k-orc-clouds-yaml. K-ORC imports the admin domain and user and creates the restricted application credential in Keystone. The operator then rewrites clouds.yaml with the application credential, the push and the read run a second time, and K-ORC registers the catalog with the application credential. A re-mint starts again at the generated secret when the admin password changes, a CredentialRotation resource asks for it, or the restriction settings change.](../../diagrams/secrets-admin-credential-loop.svg)
 
@@ -2982,17 +2979,18 @@ the kind/name and applies it.
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled, so a stale status is distinguishable from a current one. |
 | `updatePhase` | [`UpdatePhase`](#updatephase) | Current phase of a control-plane release update. Written on every status update; fixed at `Idle` in the current implementation because the release-update state machine is reserved (the other `UpdatePhase` values are not yet set). |
 | `services` | `[]ServiceStatus` | Per-service readiness of the projected service CRs. A `listType=map` list keyed by `name`, so per-service entries merge under server-side apply and can grow per-service conditions cleanly. Written on every status update with one entry per managed service in a stable order — `keystone`, `horizon`, `glance`, `placement`, `barbican`, `neutron`, `cinder`, then `nova` — each present only when its `spec.services.<svc>` is set. Each entry's `ready` mirrors the matching `KeystoneReady` / `HorizonReady` / `GlanceReady` / `PlacementReady` / `BarbicanReady` / `NeutronReady` / `CinderReady` / `NovaReady` condition. Its `release` is the release the child reports installed: the child's `status.installedRelease` for the seven database services, and for Horizon the image tag of the generation the child last reported `Ready` for. It stays empty until the child reports one and for a Keystone in External mode, and a failed child read keeps the value written before. An unmanaged service is omitted rather than reported. See [ServiceStatus](#servicestatus). |
+| `adminApplicationCredential` | [`*AdminApplicationCredentialStatus`](#adminapplicationcredentialstatus) | Observed state of the K-ORC admin application credential. |
 | `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the External-mode catalog imports. Nil in Managed mode, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
 > intentionally distinct: `ControlPlane.status.updatePhase` is the control-plane
-> release-update machine (`Idle` / `Updating` / …/ `RollingBack`), while
+> release-update machine (`Idle` / `Updating` / `UpdatingServices` / `Verifying` /
+> `RollingBack`), while
 > `Keystone.status.upgradePhase` is the live per-service database expand-migrate-
 > contract machine (`Expanding` / `Migrating` / `RollingUpdate` / `Contracting`).
 > They carry different enum vocabularies for different concerns and are not the
 > same field under two names.
-| `adminApplicationCredential` | [`*AdminApplicationCredentialStatus`](#adminapplicationcredentialstatus) | Observed state of the K-ORC admin application credential. |
 
 ### ServiceStatus
 
@@ -4687,10 +4685,9 @@ the service children first and waits for them (their own operators run a
 sequenced ESO cleanup through the tenant store in the same namespace), then takes
 the namespace down per its lifecycle.
 
-The figure shows the ControlPlane namespace, a service namespace and a target
-cluster with the ownership model of each.
-[ControlPlane placement](../target-clusters.md#controlplane-placement) covers
-the third.
+The figure shows the ownership model for the ControlPlane namespace, a service
+namespace, and a target cluster; [ControlPlane placement](../target-clusters.md#controlplane-placement)
+explains the target-cluster case.
 
 ![The three places a child of a ControlPlane lives. In the ControlPlane namespace on the management cluster, the service CR, its database and cache, its secret store, its Secrets, its ConfigMaps and its workloads carry an owner reference, and the garbage collector reaps them. In a dedicated service namespace on the management cluster the children of the ControlPlane carry the labels c5c3.io/controlplane-name and c5c3.io/controlplane-namespace instead, and the finalizer c5c3.io/orc-teardown deletes them. For a service placed on a target cluster, the service CR stays in its namespace on the management cluster, while database, cache, secret store, Secrets, ConfigMaps and workloads land in a namespace of the same name on the target, marked with those two labels plus openstack.c5c3.io/owner-kind, owner-name and owner-namespace, and the finalizer openstack.c5c3.io/remote-children sweeps them. A namespace the operator creates carries the annotation c5c3.io/controlplane-uid. The K-ORC resources stay in the ControlPlane namespace for every service.](../../diagrams/controlplane-children-placement.svg)
 

@@ -73,6 +73,7 @@ its engagement.
 | `Secret` | `Owns()` | the same | The delivered Secret beside the order. An edit or a deletion brings the order back with the event's cluster |
 | K-ORC `User`, `Secret`, `PushSecret` | `Watches()` | management | Mapped back to the order by the three ownership labels (`orderChildRequests`). The cluster label becomes the request's cluster |
 | `KeystoneRoleAssignment` | `Watches()` | management, and every engaged target cluster that serves the kind | The user an assignment names as `userRef`, on the assignment's cluster (`keystoneUserReferenceRequests`), so an assignment leaving wakes a held teardown. Filtered by `watch.CRUpdatePredicate()` |
+| `KeystoneApplicationCredential` | `Watches()` | management, and every engaged target cluster that serves the kind | The user named by `userRef`, on the credential's cluster. A credential's deletion wakes a held rotation or teardown. Filtered by `watch.CRUpdatePredicate()` |
 | `ControlPlane` | `Watches()` | management | Index-backed fan-out (`controlPlaneToKeystoneUsersMapper`) to the orders on the management cluster that reference it. Filtered by `orderControlPlanePredicate()`: an update passes on a spec change, a deletion, or a flip of `AdminCredentialReady`, the one status condition the gates read |
 
 The order watch on a target cluster carries the `ClusterServesKind` filter. A
@@ -89,20 +90,24 @@ publication or an admin-domain edit reaches it.
 On the management cluster the ClusterRole gains the order verbs:
 
 ```go
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneusers,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneusers/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneusers,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneusers/status,verbs=get;update
 // +kubebuilder:rbac:groups=c5c3.io,resources=keystoneusers/finalizers,verbs=update
 // +kubebuilder:rbac:groups=c5c3.io,resources=keystoneroleassignments,verbs=get;list;watch
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneapplicationcredentials,verbs=get;list;watch
 ```
 
-The last marker is for the teardown hold. It never creates or deletes an order. The kinds it writes in the ControlPlane's
-namespace (K-ORC Users, Secrets, PushSecrets) and the ControlPlane reads are
-granted by the ControlPlane's marker block.
+The last two markers are for teardown holds. They never create or delete an
+order. The kinds it writes in the ControlPlane's namespace (K-ORC Users,
+Secrets, PushSecrets) and the ControlPlane reads are granted by the
+ControlPlane's marker block.
 
-On a target cluster the `target-cluster-access` chart grants the same order
-verbs and Secret write in each assigned namespace, and read on the order kind
-in each placed namespace, because the order watch lists every namespace of the
-registration. See [Assigned namespaces](../target-clusters.md#assigned-namespaces).
+On a target cluster the `target-cluster-access` chart's assigned-namespace
+Role grants the order verbs above and adds `patch` on orders and their status;
+it also grants Secret write. Its Role for each namespace listed in the
+registration Secret's `namespaces` key grants read access to the order kinds,
+because their watches list every namespace of the registration. See
+[Assigned namespaces](../target-clusters.md#assigned-namespaces).
 
 ## Reconciliation Flow
 
@@ -187,9 +192,11 @@ ControlPlane a wait is replaced by the classified K-ORC failure.
 
 `deliverCredentials` writes `DeliveryReady`:
 
-1. The auth URL is resolved for the order's cluster. Off Keystone's cluster
-   that is the published endpoint; without one the step reports
-   `KeystoneNotPublished` and writes nothing.
+1. The auth URL is resolved for the order's cluster. Managed mode uses the
+   in-cluster endpoint on Keystone's cluster and the published endpoint
+   elsewhere; External mode uses
+   `spec.services.keystone.external.authURL` on any cluster. Without a
+   resolvable URL the step reports `KeystoneNotPublished` and writes nothing.
 2. The password of the current generation is read from `<prefix>password-v<N>`.
 3. The source Secret `<prefix>source` gets the `clouds.yaml` without project
    keys, the password and the individual auth fields.

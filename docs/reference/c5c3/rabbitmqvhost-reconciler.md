@@ -156,13 +156,20 @@ an event, and every other order comes back after 10 minutes at the latest.
    grants `.*` three times on the vhost once the User is Ready: the broker
    refuses permissions for a user it does not hold yet. While either is not
    Ready the first generation reads `WaitingForUser`; a later one keeps
-   `VhostReady` at `VhostProvisioned`, because the delivered user stays valid.
-   A broker refusal reads `VhostFailed`. Once both are Ready status switches:
-   `passwordGeneration`, `username` and `lastRotation`, and for a rotation
-   `previousPasswordGeneration` and `previousPasswordDeleteAt`.
+   `VhostReady` at `VhostProvisioned` because the current broker user remains
+   provisioned. `DeliveryReady` separately reports whether backup and Secret
+   delivery have converged.
+   A broker refusal reads `VhostFailed`. Once both are Ready, status selects
+   generation N as current: `passwordGeneration`, `username` and
+   `lastRotation` advance, and a rotation sets
+   `previousPasswordGeneration` and `previousPasswordDeleteAt`. This starts
+   the grace timer before delivery confirms the backup is current, so
+   `DeliveryReady` can remain False while the delivered Secret still names the
+   previous generation.
 5. Once `previousPasswordDeleteAt` has passed, the superseded Permission and
-   User are deleted. On the pass that no longer lists the User, its password
-   Secret goes and the two `previous*` fields are cleared.
+   User are deleted even if delivery is still pending. On the pass that no
+   longer lists the User, its password Secret goes and the two `previous*`
+   fields are cleared.
 6. `status.nextRotation` is `lastRotation` plus the interval, or absent with
    the schedule off, and the step asks to come back at the earlier of it and
    the end of the grace period.

@@ -65,8 +65,8 @@ the other controllers'.
 | Function | Purpose |
 | --- | --- |
 | `orderRef.childPrefix` | `<name>-<first 8 hex of sha256(<cluster>/<namespace>/<name>)>-<segment>-`, the prefix of every child |
-| `orderRef.childLabels`, `claimOrderChild` | the three ownership labels, set on every child; never an owner reference |
-| `isOrderChild`, `ownsOrderChild` | a child carries all three labels (or a controller reference to the order) and the prefix |
+| `orderRef.childLabels`, `claimOrderChild` | build and set the three ownership labels on children in the ControlPlane's namespace; these children have no owner reference |
+| `isOrderChild`, `ownsOrderChild` | the first checks all three labels or a controller reference; the second also requires the child-name prefix |
 | `ensureOrderChild`, `orderEnsure` | Server-Side Apply of a child, refusing a live object of that name the order did not create |
 | `orderAdmission` | the cluster-name check, the ControlPlane read and the consent lookup, returning the plane and the order's `spec.namespaceAssignments` entry |
 | `orderAdminCredentialGate` | `WaitingForAdminCredential` while `AdminCredentialReady` is not True |
@@ -81,9 +81,9 @@ the other controllers'.
 `orderAdmission` writes `ClusterNameTooLong`, `ControlPlaneNotFound` (or, on a
 target cluster, `NamespaceNotAssigned` with the message a plane without the
 entry writes) and `NamespaceNotAssigned` through the kind's own failure setter.
-The consent lookup is the freeze: a refused pass returns before anything in the
-ControlPlane's namespace is read or written. Every kind installs its finalizer
-only past it.
+The consent lookup is the freeze: a refused pass returns before it reads or
+writes child resources in the ControlPlane's namespace. Every kind installs its
+finalizer only past it.
 
 ## Watches
 
@@ -111,12 +111,12 @@ which every order kind refreshes on).
 ## RBAC
 
 ```go
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneprojects,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneprojects/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneprojects/finalizers,verbs=update
-// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneroleassignments,verbs=get;list;watch;update;patch
-// ... the same for keystoneroleassignments, keystonecatalogentries and
-// keystoneapplicationcredentials
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneprojects,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneprojects/status,verbs=get;update
+// ... the same for keystoneroleassignments and keystonecatalogentries
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneapplicationcredentials,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneapplicationcredentials/status,verbs=get;update
+// +kubebuilder:rbac:groups=c5c3.io,resources=keystoneapplicationcredentials/finalizers,verbs=update
 // +kubebuilder:rbac:groups=c5c3.io,resources=keystoneapplicationcredentials,verbs=get;list;watch
 ```
 
@@ -126,6 +126,8 @@ reads both of them, which their own markers grant. The user, the project and
 the assignment read `keystoneapplicationcredentials` for their holds, the last
 marker above. The K-ORC kinds they write
 and the ControlPlane reads are granted by the ControlPlane's marker block.
+The ApplicationCredential finalizer marker also permits the owner-reference
+update needed by its delivered Secret.
 
 On a target cluster the `target-cluster-access` chart grants the order verbs
 on the five order kinds in each assigned namespace, and read on them in each
@@ -153,7 +155,7 @@ placed namespace. See [Assigned namespaces](../target-clusters.md#assigned-names
 `reconcileNormal` of the KeystoneRoleAssignment runs, past the shared gates:
 
 1. The role allowlist: a role outside the entry's `allowedRoles` reads
-   `RoleNotAllowed` with the list named. It freezes the order.
+   `RoleNotAllowed` with the list named and leaves the order frozen.
 2. The references, read in the order's namespace on its cluster: a missing
    KeystoneUser or KeystoneProject reads `UserNotFound` or `ProjectNotFound`, a
    reference to another ControlPlane `ControlPlaneMismatch`, a referenced order
@@ -218,7 +220,8 @@ credential, and pauses the schedule.
    declared one before the first credential, the highest one in flight (one
    K-ORC failed terminally only until a higher generation is declared), or the
    next one when the declared generation is higher, the schedule is due, the
-   credential expired, or its secret is lost. No rotation starts while
+   credential expired, or the live generation's Secret is missing or has an
+   empty `value`. No rotation starts while
    `status.previousCredentialDeleteAt` is set.
 4. `pruneStrayGenerations` deletes every generation other than the live one,
    the superseded one during its grace period, and the one the pass works
@@ -255,14 +258,13 @@ cluster (`KeystoneNotPublished`), reads the generation's secret
 (`WaitingForCredential` before the first credential), and renders the document
 with `buildAppCredCloudsYAML`. The source Secret `<prefix>source`
 and the PushSecret `<prefix>backup` push it to
-`openstack/keystone/<controlplane namespace>/<prefix>/service-accounts/application-credential`.
+`openstack/keystone/<controlplane namespace>/<prefix without its trailing hyphen>/service-accounts/application-credential`.
 `stampOrderPush` sets the document hash under
 `c5c3.io/keystoneapplicationcredential-push-hash`, and nothing is delivered
 before `orderPushFresh` reports a push of it (`BackupNotSynced`). The
-PushSecret is read back through the cache, and one the cache does not hold
-yet, right after the pass applied it, reads `BackupNotSynced` too: the pass
-requeues without an error, and the PushSecret watch wakes the order once the
-cache has it. The Secret
+PushSecret is read back through the cache. If it is not present there yet after
+the apply, the order reports `BackupNotSynced` and requeues without an error;
+the PushSecret watch wakes it once the cache has the object. The Secret
 `<name>-credentials` is then applied beside the order with a controller owner
 reference, after a live read that refuses a Secret the order does not control
 (`DeliveryRefused`). A switch in the provision step therefore reaches the
@@ -288,11 +290,11 @@ either would take the assignment with it.
 
 The second hold lists the KeystoneApplicationCredentials the same way
 (`referencingApplicationCredentials`) and reads
-`ReferencedByApplicationCredentials`, on the user, the project, and every
-assignment of the credential order's user and project. Deleting the user
-deletes its credentials in Keystone before K-ORC could, the credentials are
-scoped to the project, and K-ORC creates and deletes them with a token scoped
-to the project, which needs the role. The user checks the assignments first.
+`ReferencedByApplicationCredentials` on the user, the project, and every
+assignment of the credential order's user and project. The user teardown
+checks assignments first: deleting the user destroys its Keystone credentials
+before K-ORC could delete them, and K-ORC needs the project's role to delete
+project-scoped credentials.
 
 The credential order's two phases keep `<prefix>mint-cloud` while K-ORC still
 holds a credential, because K-ORC authenticates the Keystone delete with it and
@@ -336,11 +338,11 @@ from each kind's sub-condition list.
 | Layer | Location |
 | --- | --- |
 | The shared scaffold | `operators/c5c3/internal/controller/keystoneorder_test.go` |
-| Project provisioning, hold, teardown | `operators/c5c3/internal/controller/keystoneproject_controller_test.go` |
+| Project provisioning, hold, deletion | `operators/c5c3/internal/controller/keystoneproject_controller_test.go` |
 | Role assignment, references, duplicates, watches | `operators/c5c3/internal/controller/keystoneroleassignment_controller_test.go` |
 | Catalog registration, consent, sweep | `operators/c5c3/internal/controller/keystonecatalogentry_controller_test.go` |
-| Credential gates, watches, teardown | `operators/c5c3/internal/controller/keystoneapplicationcredential_controller_test.go` |
-| Mint document, generations, schedule, grace sweep | `operators/c5c3/internal/controller/keystoneapplicationcredential_provision_test.go` |
+| Credential gates, watches, deletion | `operators/c5c3/internal/controller/keystoneapplicationcredential_controller_test.go` |
+| Credential document fields, generations, schedule, grace sweep | `operators/c5c3/internal/controller/keystoneapplicationcredential_provision_test.go` |
 | Credential backup and delivery | `operators/c5c3/internal/controller/keystoneapplicationcredential_delivery_test.go` |
 | The user's holds | `TestKeystoneUser_DeleteHoldsWhileRoleAssignmentsReferenceIt`, `TestKeystoneUser_DeleteHoldsWhileApplicationCredentialsReferenceIt` in `keystoneuser_controller_test.go` |
 | CRD schemas | `TestIntegration_CRD_CELOnly_KeystoneProject`, `TestIntegration_CRD_CELOnly_KeystoneRoleAssignment`, `TestIntegration_CRD_CELOnly_KeystoneCatalogEntry`, `TestIntegration_CRD_CELOnly_KeystoneApplicationCredential` in `operators/c5c3/api/v1alpha1/integration_test.go` |

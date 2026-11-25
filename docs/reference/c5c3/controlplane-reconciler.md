@@ -253,8 +253,14 @@ namespace-scoped List, mirroring the keystone operator's
 ```go
 type ControlPlaneReconciler struct {
     client.Client
-    Scheme   *runtime.Scheme
-    Recorder record.EventRecorder
+    Scheme                         *runtime.Scheme
+    Recorder                       record.EventRecorder
+    APIReader                      client.Reader
+    Resolver                       commonmulticluster.ClusterResolver
+    MaxConcurrentReconciles        int
+    BarbicanOperatorNamespace      string
+    BarbicanOperatorServiceAccount string
+    OpenBaoOperatorNamespace      string
 }
 ```
 
@@ -263,9 +269,15 @@ type ControlPlaneReconciler struct {
 | `Client` | `client.Client` | Kubernetes API client for CRUD operations (embedded) |
 | `Scheme` | `*runtime.Scheme` | Runtime scheme for owner-reference resolution |
 | `Recorder` | `record.EventRecorder` | Records Kubernetes events for state transitions |
+| `APIReader` | `client.Reader` | Uncached API reader for reads that must bypass the informer cache; falls back to `Client` when nil |
+| `Resolver` | `commonmulticluster.ClusterResolver` | Resolves a service namespace to its cluster client; nil keeps all children on the management cluster |
+| `MaxConcurrentReconciles` | `int` | Reconcile concurrency limit; non-positive values use the bootstrap default |
+| `BarbicanOperatorNamespace`, `BarbicanOperatorServiceAccount` | `string` | Barbican pod identity used by the dedicated OpenBao instance |
+| `OpenBaoOperatorNamespace` | `string` | Namespace where the OpenBao operator runs; defaults to `openbao-operator-system` when unset |
 
-The `CredentialRotationReconciler` has the identical three-field shape
-(`client.Client` embedded, `Scheme`, `Recorder`).
+The `CredentialRotationReconciler` uses only the embedded client, `Scheme`, and
+`Recorder`; it has no `APIReader`, cluster resolver, or operator-specific
+settings.
 
 ---
 
@@ -917,8 +929,8 @@ that could not be resolved, and each keeps what it was last projected with.
 
 Every consumer resolves the sizing for itself through `effectiveSizing`
 (`c5c3v1alpha1.ResolveSizing` over the read profile) rather than reading a value
-this step stored, because the members of a parallel group keep only the
-conditions and metadata they write. `sizing_projection.go` holds the rules they
+this step stored; `reconcileSizing` records readiness but does not persist a
+resolved sizing value for later steps. `sizing_projection.go` holds the rules they
 share: the replica fallback, the placement fallback to the top-level
 `spec.sizing` values, the spread completion with the child's pod selector, and
 the uWSGI, Job and Glance `apiServer` helpers. See
@@ -1558,8 +1570,8 @@ match. `SetupWithManager` therefore registers a
 to a hand-rolled Keystone beside a ControlPlane therefore never wakes it.
 
 `listIdentityBackends` resolves a ControlPlane's backends with a cache-backed
-`List` in `childNamespace(cp)` and the same `keystoneRef.name` filter applied in
-memory — the set holds one backend per identity provider plus one per LDAP
+`List` in `cp.KeystoneNamespace()` and the same `keystoneRef.name` filter applied
+in memory — the set holds one backend per identity provider plus one per LDAP
 domain. Backends carrying a `deletionTimestamp` are dropped: a backend's own
 `reconcileDelete` never demotes `Ready` while it waits for de-projection, so a
 Terminating backend would otherwise keep offering an SSO choice whose
@@ -1580,7 +1592,7 @@ websso choices immediately, without waiting for a periodic resync. The Keystone
 | File | `reconcile_keystone.go` |
 | Condition | `KeystoneReady` |
 | Gate | `InfrastructureReady == True` |
-| Projects / Owns | one `Keystone` child named `{controlplane.Name}-keystone` (`keystoneNameSuffix`) in `childNamespace(cp)` |
+| Projects / Owns | one `Keystone` child named `{controlplane.Name}-keystone` (`keystoneNameSuffix`) in `cp.KeystoneNamespace()` |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcileKeystone` projects `spec.services.keystone` into an owned `Keystone`
@@ -1669,7 +1681,7 @@ path, because the child's credential/fernet keys are irreplaceable.
 | File | `reconcile_horizon.go` |
 | Condition | `HorizonReady` |
 | Gate | `KeystoneReady == True` |
-| Projects / Owns | one `Horizon` child named `{controlplane.Name}-horizon` (`horizonNameSuffix`) in `childNamespace(cp)` — only when `spec.services.horizon` is set |
+| Projects / Owns | one `Horizon` child named `{controlplane.Name}-horizon` (`horizonNameSuffix`) in `cp.HorizonNamespace()` — only when `spec.services.horizon` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcileHorizon` is optional: `spec.services.horizon` unset means this
@@ -2995,9 +3007,8 @@ receives, and the addresses its components dial.
 
 ![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from one key of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
-The plane records nothing in its status about what it mirrored, because
-`reconcileNova` runs in the parallel group, which keeps only conditions and
-metadata. A mirror left behind by the last pool of a cluster is reaped by that
+The plane records no per-cluster mirror state in its status. A mirror left
+behind by the last pool of a cluster is reaped by that
 pool's own teardown, which deletes the Secret only while it carries the mirror
 label. A `NovaCompute` watch wakes the plane whose Nova a pool names, narrowed to
 pools being created, deleted or starting to be deleted, so a pool's status polls
@@ -3950,11 +3961,12 @@ The path passes OpenBao twice. The numbers in the figure are the steps below.
    ExternalSecret in managed mode, owner-referenced to the ControlPlane. The
    Keystone namespace is the ControlPlane namespace unless
    `spec.services.keystone.namespace` is set.
-2. `reconcileKORC` reads the password, writes the Secret
-   `{cp}-admin-password-cloud` with a password-based `clouds.yaml` on every
-   pass, and keeps the SHA-256 of the password for the
-   `cobaltcore.c5c3.io/admin-password-hash` annotation. Until the password
-   exists: `KORCReady=False`, reason `WaitingForAdminPassword`.
+2. `reconcileKORC` reads the password and ensures the Secret
+   `{cp}-admin-password-cloud` contains a password-based `clouds.yaml` rendered
+   from the current value, updating it only when its content changes. It computes
+   the password's SHA-256 for the
+   `cobaltcore.c5c3.io/admin-password-hash` annotation. Until the password exists:
+   `KORCReady=False`, reason `WaitingForAdminPassword`.
 3. `reconcileKORC` writes the Secret `{cp}-admin-app-credential`. Its key
    `value` is the secret of the future application credential, 32 random bytes
    that the operator generates. Its key `clouds.yaml` is seeded with the

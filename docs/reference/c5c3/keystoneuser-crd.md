@@ -128,9 +128,9 @@ password stops authenticating the moment Keystone applies the new one. A
 consumer reads the Secret again, or reconnects when it changes. Anything that
 runs unattended orders a
 [KeystoneApplicationCredential](./keystoneapplicationcredential-crd.md)
-instead, which rotates with an overlap. The password carries no Keystone
-expiry, so a rotation the operator fails to make leaves the old password
-working.
+instead, which rotates with an overlap. This order does not configure a
+Keystone password-expiration policy. If Keystone has no such policy, a
+rotation the operator fails to make leaves the old password working.
 
 `status.nextPasswordRotation` is `status.lastPasswordRotation` plus the
 interval, the time the schedule rotates next. `interval: 0s` turns the schedule
@@ -182,11 +182,12 @@ the only consent a KeystoneUser reads:
 | the management cluster | `namespace: <ns>` without `targetClusterRef` |
 | target cluster `edge-1` | `namespace: <ns>` with `targetClusterRef: {name: edge-1}` |
 
-`spec.korc.serviceRegistrations.allowedNamespaces`, the ControlPlane's own
-namespace and its dedicated service namespaces admit KeystoneService
-registrations and admit no order. An entry on one cluster does not cover the
-same namespace name on another. The order requests no role, so the entry's
-`allowedRoles` is not consulted.
+`spec.korc.serviceRegistrations.allowedNamespaces` admits KeystoneService
+registrations only. The ControlPlane's own namespace and its dedicated service
+namespaces are implicit allowances for those registrations. Orders need an
+explicit assignment in every namespace, including those. An entry on one
+cluster does not cover the same namespace name on another. The order requests
+no role, so the entry's `allowedRoles` is not consulted.
 
 Without an entry both conditions read `False/NamespaceNotAssigned`, and the
 message names `spec.namespaceAssignments` and the cluster. The order is frozen:
@@ -217,10 +218,10 @@ which ships the CRD and grants the operator's account the order and Secret
 verbs in each `assignedNamespaces` entry. See
 [Assigned namespaces](../target-clusters.md#assigned-namespaces).
 
-The cluster's name is a label value on every child of the order, which
-Kubernetes caps at 63 characters. An order on a cluster registered under a
-longer name reports `ClusterNameTooLong` on both conditions, and nothing is
-created for it.
+The cluster's name is a label value on every projected child in the
+ControlPlane's namespace, which Kubernetes caps at 63 characters. An order on a
+cluster registered under a longer name reports `ClusterNameTooLong` on both
+conditions, and nothing is created for it.
 
 ## Delivered Secret contract
 
@@ -279,10 +280,10 @@ namespace, so its protection at rest is the cluster's encryption configuration.
 | `observedGeneration` | `int64` | The `metadata.generation` the controller last reconciled. |
 | `userID` | `string` | The Keystone user id. Empty until the User exists in Keystone. |
 | `passwordGeneration` | `int64` | The password generation Keystone holds. |
-| `lastPasswordRotation` | `*metav1.Time` | When the current password became the live one: set when the operator points the User at a new password, again when K-ORC reports it applied, and on the first provision. |
+| `lastPasswordRotation` | `*metav1.Time` | Recorded when the operator points the User at a new generation, then updated when K-ORC reports that generation applied. Also set on first provision. |
 | `nextPasswordRotation` | `*metav1.Time` | When the schedule rotates next, `lastPasswordRotation` plus the interval. Absent with the schedule off and before the first password is applied. |
-| `secretName` | `string` | The [delivered Secret](#delivered-secret-contract), once it carries the current password. |
-| `secretKeys` | `[]string` | `clouds.yaml` and `password`, once the Secret carries the current password. |
+| `secretName` | `string` | Name of the [delivered Secret](#delivered-secret-contract), populated after the first successful delivery. |
+| `secretKeys` | `[]string` | Keys written to the delivered Secret, populated after delivery succeeds. |
 
 ### Conditions
 
@@ -380,9 +381,10 @@ K-ORC User), `user-probe` (the collision probe), `password-v<N>` (one Secret
 per password generation), `source` (the document the backup pushes) and
 `backup` (the PushSecret).
 
-None of them can carry an owner reference to the order, so each carries three
-labels instead: `c5c3.io/keystoneuser-name`, `c5c3.io/keystoneuser-namespace`
-and `c5c3.io/keystoneuser-cluster` (empty for the management cluster). The
+The controller tracks these children with three labels rather than an owner
+reference: `c5c3.io/keystoneuser-name`,
+`c5c3.io/keystoneuser-namespace` and `c5c3.io/keystoneuser-cluster` (empty for
+the management cluster). The
 [delivered Secret](#delivered-secret-contract) is the one child without the
 prefix and with an owner reference, because it shares the order's namespace
 and cluster.
