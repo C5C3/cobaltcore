@@ -10,11 +10,13 @@ Definition. A KeystoneApplicationCredential orders one Keystone application
 credential for a [KeystoneUser](./keystoneuser-crd.md) on a
 [KeystoneProject](./keystoneproject-crd.md), both ordered from the same
 namespace a [ControlPlane](./controlplane-crd.md) assigns to a service owner.
-The c5c3-operator creates the credential through K-ORC, authenticated as the
+The c5c3-operator creates the credential through [K-ORC (the upstream
+OpenStack Resource Controller)](https://k-orc.cloud/), authenticated as the
 ordered user itself, backs it up to OpenBao, and writes its id and secret into
-the Secret `<metadata.name>-credentials` beside the order. On a schedule it
-creates a successor, switches the Secret to it, and deletes the superseded
-credential after a grace period.
+the Secret `<metadata.name>-credentials` beside the order. On a scheduled
+rotation, the order advances its credential status and starts the previous
+credential's deletion timer when K-ORC reports the successor Available. The
+delivered Secret switches only after the new backup is confirmed.
 
 The order lives in the assigned namespace, on the cluster that namespace is
 assigned on: the management cluster or a registered
@@ -57,7 +59,8 @@ guide walks the flow on the ControlPlane devstack.
 A credential for the ordered user `workflow` on the ordered project
 `workflow-project` in the assigned namespace `tenant-a`. The rotation
 schedule takes its defaults: a new credential every 720 hours, and the
-superseded one deleted 24 hours after the switch.
+previous credential's delete timer starts when its successor becomes Available
+with a 24-hour delay.
 
 ```yaml
 apiVersion: c5c3.io/v1alpha1
@@ -90,13 +93,13 @@ created.
 | `projectRef.name` | `string` | Yes | — | The KeystoneProject in the order's namespace the credential is scoped to (`MinLength=1`, `MaxLength=63`). **Immutable**. |
 | `credentialGeneration` | `int64` | No | `1` | The lowest credential generation the order must hold (`Minimum=1`). Raising it above `status.credentialGeneration` rotates at once. It may only increase. |
 | `rotation.interval` | `Duration` | No | `720h` | The time between two scheduled rotations. `0s` turns the schedule off; any other value is at least `1m`. At most `87600h`. |
-| `rotation.gracePeriod` | `Duration` | No | `24h` | How long the superseded credential stays in Keystone after the delivered Secret switched. Not negative, and shorter than a non-zero interval. |
+| `rotation.gracePeriod` | `Duration` | No | `24h` | How long after the successor becomes Available before the order requests deletion of the superseded credential. The timer starts before backup delivery; delayed credential creation or backup can consume the old credential's remaining validity before the Secret switches. Not negative, and shorter than a non-zero interval. |
 
 Both references name orders of the same ControlPlane, in the order's own
 namespace on the order's own cluster. A KeystoneService account or a project
 another namespace ordered cannot be referenced. The credential is always
 restricted (`unrestricted: false`), so a token from it cannot create or delete
-application credentials, and it carries the roles the user holds on the
+other application credentials, and it carries the roles the user holds on the
 project.
 
 The API server stores the defaults it applies as written (`720h`, `24h`), and a
@@ -110,13 +113,17 @@ Each rotation creates a new credential generation N+1 beside the delivered
 generation N:
 
 1. The operator creates the successor in Keystone. The delivered Secret keeps
-   generation N, which stays valid, and `CredentialReady` stays `True`.
-2. Once K-ORC reports the successor Available, the order switches to it:
-   `status.credentialGeneration` reads N+1, `status.previousCredentialID` names
-   generation N, and the delivered Secret is rewritten as soon as the backup
-   holds the new document.
-3. When `status.previousCredentialDeleteAt` has passed, generation N is
-   deleted in Keystone.
+   generation N while it is being created, and `CredentialReady` stays `True`.
+2. Once K-ORC reports the successor Available, the order advances
+   `status.credentialGeneration` to N+1, records generation N in
+   `status.previousCredentialID`, and starts the previous credential's grace
+   timer. The delivered Secret switches after OpenBao confirms the new backup;
+   until then, `DeliveryReady` can report `False/BackupNotSynced` while the
+   Secret still carries generation N.
+3. When `status.previousCredentialDeleteAt` has passed, the order deletes
+   generation N's K-ORC ApplicationCredential, which K-ORC uses to delete the
+   Keystone credential. Keystone may expire that credential sooner: its expiry
+   was fixed when generation N was created.
 
 A rotation starts when one of these holds:
 
@@ -124,22 +131,35 @@ A rotation starts when one of these holds:
 - `spec.credentialGeneration` is above `status.credentialGeneration`, which
   creates that generation directly;
 - the live credential has expired in Keystone;
-- the Secret holding the live credential's secret is gone from the cluster.
-  Keystone cannot hand a secret back, so a lost one is replaced by a new
-  credential.
+- the Secret holding the live credential's secret is missing from the cluster
+  or its `value` key is empty. Keystone cannot hand a secret back, so a lost one
+  is replaced by a new credential.
 
-No rotation starts while a grace period runs, whatever the trigger, so the
-order never holds more than two credentials. A rotation already under way is
-continued, never restarted. A successor K-ORC reports a terminal error on
-(`CredentialFailed`) is continued as well until `spec.credentialGeneration` is
-raised above it; the order then deletes it and creates the raised generation.
+No new rotation starts while `status.previousCredentialDeleteAt` is set,
+including while K-ORC finishes deleting the previous resource, so the order
+never holds more than two credentials. An in-flight rotation continues rather
+than restarting. If K-ORC reports a terminal error on the successor
+(`CredentialFailed`), the order keeps that generation until
+`spec.credentialGeneration` is raised above it; it then deletes the failed
+resource and creates the raised generation.
 
 While the schedule is on, every credential carries a Keystone expiry of its
 creation time plus the interval plus the grace period, so a credential the
 operator fails to delete stops working on its own. `status.nextRotation` is the
 earlier of `status.lastRotation` plus the interval and
-`status.credentialExpiresAt` minus the grace period: a lengthened interval never
-lets the delivered credential run into its expiry.
+`status.credentialExpiresAt` minus the grace period, so even a lengthened
+interval schedules a rotation before the current credential's expiry. A slow
+credential creation can still consume the remaining grace before a successor
+becomes Available.
+
+The previous credential's expiry is fixed at its own creation. A delay in
+creating the successor can let it expire before the next credential is
+Available. After the
+successor becomes Available, a slow OpenBao backup can use up the remaining
+validity before the delivered Secret switches. In that case the Secret can
+still carry an expired or deleted credential. `DeliveryReady=False/BackupNotSynced`
+reports that the new document has not been backed up yet; it does not extend
+the old credential's Keystone expiry.
 
 A credential created with `interval: 0s` carries no expiry. Turning the
 schedule off leaves the live credential's expiry in force, and the order
@@ -154,11 +174,12 @@ the only consent a KeystoneApplicationCredential reads, as for a
 consulted: the credential carries the roles a KeystoneRoleAssignment already
 gave the user.
 
-Without an entry both conditions read `False/NamespaceNotAssigned` and the
-order is frozen: nothing is created, rotated, delivered, repaired or swept, and
-the schedule pauses. The credentials and the delivered Secret it already has
-stay. When the entry returns, the next pass rotates at once if
-`status.nextRotation` has passed.
+Without an entry both conditions read `False/NamespaceNotAssigned` and a normal
+pass is frozen: it creates, rotates, delivers, repairs or sweeps nothing, and
+the schedule pauses. Existing credential resources and the delivered Secret
+remain in place, but Keystone's configured expiry still applies. Deleting the
+order still runs teardown. When the entry returns, the next pass rotates at
+once if `status.nextRotation` has passed.
 
 The order references three other orders in its namespace, and each gate runs on
 every pass:
@@ -199,17 +220,19 @@ contract gives, and its auth URL is resolved for the order's cluster the same
 way. An order on another cluster than a Managed Keystone that publishes no
 endpoint reports `DeliveryReady=False/KeystoneNotPublished`.
 
-The Secret always carries the generation `status.credentialGeneration` names.
-It switches to a successor only once Keystone holds it, and the superseded
-credential stays valid for the grace period after the switch, so the
-delivered credential is never invalid. A consumer reads the Secret again
-within the grace period to pick the successor up.
+The delivered Secret is written once ESO confirms the current document reached
+OpenBao. Credential ID and generation status advance when K-ORC reports a
+successor Available, so the Secret can still carry the previous generation
+while backup is pending. A reference gate also leaves the last delivered Secret
+in place. Compare its `application_credential_id` with `status.credentialID`
+when you need to verify that it carries the latest generation.
 
-The backup comes first, as for a KeystoneUser: the delivered Secret is written
-once ESO reports a push of the current document to the backing path. The
-operator applies the Secret with Server-Side Apply and owns its three keys. An
-edited key is rewritten and a deleted Secret is written again; a key somebody
-else adds stays. A [frozen](#consent) order repairs nothing.
+The backup comes first, as for a KeystoneUser: a `PushSecret` managed by the
+[External Secrets Operator (ESO)](../infrastructure/infrastructure-manifests.md#external-secrets-operator)
+pushes the current document to the backing path before the delivered Secret is
+written. The operator applies the Secret with Server-Side Apply and owns its
+three keys. An edited key is rewritten and a deleted Secret is written again; a
+key somebody else adds stays. A [frozen](#consent) order repairs nothing.
 
 A Secret of the same name that the order does not own is never taken over: the
 order reports `DeliveryRefused`. A KeystoneUser of the same name in the same
@@ -222,22 +245,22 @@ name.
 | --- | --- | --- |
 | `conditions` | `[]metav1.Condition` | `CredentialReady`, `DeliveryReady` and the aggregate `Ready`. See [Conditions](#conditions). |
 | `observedGeneration` | `int64` | The `metadata.generation` the controller last reconciled. |
-| `credentialID` | `string` | The Keystone id of the credential the delivered Secret carries. |
-| `credentialGeneration` | `int64` | The generation of that credential. |
-| `credentialExpiresAt` | `*metav1.Time` | When that credential expires in Keystone. Absent for one created with the schedule off. |
-| `lastRotation` | `*metav1.Time` | When that credential became the delivered one. |
+| `credentialID` | `string` | The id of the latest credential K-ORC reported Available. It can advance before the delivered Secret switches. |
+| `credentialGeneration` | `int64` | The generation K-ORC most recently reported Available. The delivered Secret can still carry the previous generation until `DeliveryReady=True`. |
+| `credentialExpiresAt` | `*metav1.Time` | When the latest credential expires in Keystone. Absent for one created with the schedule off. |
+| `lastRotation` | `*metav1.Time` | When the controller observed the latest credential as Available; this can precede the Secret switch. |
 | `nextRotation` | `*metav1.Time` | When the schedule rotates next. Absent with the schedule off. |
-| `previousCredentialID` | `string` | The Keystone id of the superseded credential, during its grace period only. |
-| `previousCredentialGeneration` | `int64` | Its generation, during its grace period only. |
-| `previousCredentialDeleteAt` | `*metav1.Time` | When it is deleted, during its grace period only. |
-| `secretName` | `string` | The [delivered Secret](#delivered-secret-contract), once it carries the current credential. |
-| `secretKeys` | `[]string` | `clouds.yaml`, `application_credential_id` and `application_credential_secret`, once the Secret carries the current credential. |
+| `previousCredentialID` | `string` | The Keystone id of the superseded credential while its K-ORC resource is being removed, including after the delete time while K-ORC processes it. |
+| `previousCredentialGeneration` | `int64` | The superseded generation while its K-ORC resource is being removed. |
+| `previousCredentialDeleteAt` | `*metav1.Time` | The time after which the order deletes the superseded K-ORC resource. It is set when the successor becomes Available and remains until K-ORC removes that resource. |
+| `secretName` | `string` | The name of the [delivered Secret](#delivered-secret-contract), set after its first successful delivery. |
+| `secretKeys` | `[]string` | The keys the operator writes to the delivered Secret after its first successful delivery. |
 
 ### Conditions
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
-| `CredentialReady` | True | `CredentialMinted` | The delivered credential exists in Keystone. While a successor is created the message names both generations. |
+| `CredentialReady` | True | `CredentialMinted` | K-ORC reported the latest credential generation Available. While a successor is created, the message names both generations. |
 | `CredentialReady` | False | `UserNotFound` | `spec.userRef` names no KeystoneUser in the order's namespace. |
 | `CredentialReady` | False | `ProjectNotFound` | `spec.projectRef` names no KeystoneProject in the order's namespace. |
 | `CredentialReady` | False | `ControlPlaneMismatch` | A referenced order belongs to another ControlPlane. |
@@ -249,7 +272,7 @@ name.
 | `CredentialReady` | False | `CredentialFailed` | K-ORC reported a terminal error on a credential generation, with its message. |
 | `CredentialReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from a credential failed. |
 | `CredentialReady` | False | `CredentialError` | A Kubernetes-level failure writing or reading the credential's children. |
-| `DeliveryReady` | True | `Delivered` | The Secret beside the order carries the current credential. |
+| `DeliveryReady` | True | `Delivered` | The delivery controller last wrote the credential to the Secret beside the order. |
 | `DeliveryReady` | False | `WaitingForCredential` | No credential exists yet, or the Secret does not carry the current one yet. |
 | `DeliveryReady` | False | `KeystoneNotPublished` | The order lives on a cluster that cannot reach the in-cluster Keystone Service and the ControlPlane publishes no public endpoint. |
 | `DeliveryReady` | False | `BackupNotSynced` | ESO has not pushed the current document to OpenBao yet. |
@@ -262,6 +285,12 @@ name.
 | `Ready` | True | `AllReady` | Both sub-conditions are True. |
 | `Ready` | False | `NotAllReady` | At least one sub-condition is not True. |
 
+Credential ID and generation status advance when K-ORC reports a successor
+Available, before delivery confirms the backup and updates the Secret.
+A reference gate can also return before delivery runs, leaving the last
+`DeliveryReady` value unchanged. Compare `application_credential_id` in the
+Secret with `status.credentialID` to verify which credential it carries.
+
 Against an External-mode ControlPlane a wait on the first credential is
 replaced by the classified cause when K-ORC's failure can be classified.
 
@@ -272,8 +301,9 @@ cluster is reconciled again every 10 minutes at the latest.
 
 ## Defaulting and Validation Summary
 
-The kind has **no webhook**, because a target cluster runs none. Every rule is
-a CRD rule:
+The kind has **no webhook**, because a target cluster runs none. Every admission
+rule is enforced by the CRD schema. Cross-field rules use the Common Expression
+Language (CEL):
 
 - `userRef.name`, `projectRef.name`: required, `MinLength=1`, `MaxLength=63`,
   and transition rules ("userRef is immutable", "projectRef is immutable").
@@ -285,8 +315,8 @@ a CRD rule:
   `duration(self) == duration('0s') || duration(self) >= duration('1m')`
   ("rotation.interval is 0s or at least 1m"), and the rule
   `duration(self) <= duration('87600h')` ("rotation.interval is at most
-  87600h"), which keeps the mint time plus the interval plus the grace period
-  inside the range of a Go duration.
+  87600h"), which keeps the interval plus grace period within the range of a
+  Go duration.
 - `rotation.gracePeriod`: schema default `24h` and the rule
   `duration(self) >= duration('0s')` ("rotation.gracePeriod is not negative").
 - On the `rotation` block: the grace period is shorter than a non-zero interval
