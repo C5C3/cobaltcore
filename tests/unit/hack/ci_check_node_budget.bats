@@ -31,6 +31,9 @@ BUDGET_SH="$PROJECT_ROOT/hack/ci-check-node-budget.sh"
 SUITE="$PROJECT_ROOT/tests/e2e/c5c3/full-controlplane-keystone/chainsaw-test.yaml"
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 
+# shellcheck source=tests/lib/ci_yaml.sh
+source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
+
 # The script does its arithmetic in jq. The stub PATH below is tightened to
 # the stub dir plus /usr/bin and /bin, so a jq installed elsewhere (Homebrew,
 # ~/.local) is linked into the stub dir.
@@ -420,5 +423,5 @@ setup() {
 
   require_tool yq
   assert_eq "the full-chain step of e2e-controlplane sets E2E_NODE_BUDGET=true" "true" \
-    "$(yq '.jobs["e2e-controlplane"].steps[] | select(.name == "Run full ControlPlane chain E2E test") | .env.E2E_NODE_BUDGET' "$CI_YAML")"
+    "$(yq '.jobs["e2e-controlplane"].steps[] | select(.name == "Run full ControlPlane chain E2E test") | .env.E2E_NODE_BUDGET' "$(job_workflow e2e-controlplane)")"
 }

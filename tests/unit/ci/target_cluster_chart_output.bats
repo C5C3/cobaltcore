@@ -28,6 +28,8 @@ ALL_OPERATORS_FIXTURE="keystone c5c3"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
+# shellcheck source=tests/lib/ci_yaml.sh
+source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -71,13 +73,8 @@ run_resolve() {
 }
 
 @test "a chart change also re-runs helm-validate" {
-  # The helm filter block ends at the next filter key at the same indent.
   local helm_block
-  helm_block=$(awk '
-    /^            helm:$/ { in_block = 1; next }
-    in_block && /^            [a-z_]+:$/ { exit }
-    in_block { print }
-  ' "$CI_YAML")
+  helm_block=$(filter_block helm)
 
   assert_contains "the helm filter lists the target-cluster path" \
     "$helm_block" "deploy/bases/target-cluster-access/**"

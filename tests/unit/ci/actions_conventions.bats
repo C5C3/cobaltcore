@@ -24,8 +24,12 @@ load '../../lib/bats/common'
 shopt -s nullglob
 # GitHub loads action.yml as well as action.yaml, and runs workflows under
 # either extension, so a file with the other one must not skip the checks.
+# The actions the E2E workflows share for their steps sit one level deeper,
+# under .github/actions/tests/.
 ACTION_FILES=("$PROJECT_ROOT"/.github/actions/*/action.yaml
-  "$PROJECT_ROOT"/.github/actions/*/action.yml)
+  "$PROJECT_ROOT"/.github/actions/*/action.yml
+  "$PROJECT_ROOT"/.github/actions/*/*/action.yaml
+  "$PROJECT_ROOT"/.github/actions/*/*/action.yml)
 WORKFLOW_FILES=("$PROJECT_ROOT"/.github/workflows/*.yaml
   "$PROJECT_ROOT"/.github/workflows/*.yml)
 shopt -u nullglob
@@ -46,7 +50,7 @@ rel() {
 @test "the composite actions and the workflows are found" {
   # An empty set would let every test below pass on nothing.
   if [ "${#ACTION_FILES[@]}" -eq 0 ]; then
-    fail "no .github/actions/*/action.y[a]ml found"
+    fail "no .github/actions/**/action.y[a]ml found"
   else
     check_passed "${#ACTION_FILES[@]} composite actions found"
   fi

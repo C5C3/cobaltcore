@@ -36,6 +36,7 @@
 load '../../lib/bats/common'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -86,9 +87,9 @@ CHART="$PROJECT_ROOT/operators/horizon/helm/horizon-operator"
 }
 
 @test "the horizon paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *horizon:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_horizon: \${{ steps.filter.outputs.horizon }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^horizon:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block horizon)

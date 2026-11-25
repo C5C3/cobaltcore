@@ -33,6 +33,7 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -51,9 +52,9 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 }
 
 @test "the ovn paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *ovn:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_ovn: \${{ steps.filter.outputs.ovn }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^ovn:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block ovn)
@@ -62,9 +63,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   # The images live in a filter of their own: rebuilding the OVS/OVN daemons or
   # the backup shifter runs the ovn e2e leg without pulling the operator's Go
   # gates in with them.
-  assert_file_matches "the image filter exists" "$CI_YAML" "^ *image_ovn:$"
-  assert_file_matches "the image filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_image_ovn: \${{ steps.filter.outputs.image_ovn }}"
+  assert_file_matches "the image filter exists" "$CI_FILTERS" "^image_ovn:$"
   block=$(filter_block image_ovn)
   assert_contains "the OVN image is covered" "$block" "images/ovn/**"
   assert_contains "the backup-shifter image is covered" "$block" "images/backup-shifter/**"
@@ -178,9 +177,12 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   assert_not_contains "no Docker build step builds the daemon image" "$job" \
     "name: Build OVN image"
   assert_not_contains "no Docker build script builds the daemon image" "$job" "build-ovn-image.sh"
-  assert_contains "the resolver learns whether the ovn inputs changed" \
+  assert_contains "the job passes whether the ovn inputs changed" \
+    "$(job_block build-e2e-images)" \
+    '      changed-ovn: ${{ needs.changes.outputs.changed-ovn }}'
+  assert_contains "and the resolver learns it" \
     "$(job_step build-e2e-images "Resolve images")" \
-    'CHANGED_OVN: ${{ needs.changes.outputs.changed-ovn }}'
+    'CHANGED_OVN: ${{ inputs.changed-ovn }}'
   local nix_step
   nix_step=$(job_step build-e2e-images "Build Nix images")
   assert_contains "the Nix step learns whether to build the ovn image" "$nix_step" \
@@ -247,9 +249,9 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   local dir pin refs
   dir=$(mktemp -d "$BATS_TEST_TMPDIR/probe.XXXXXX")
   yq -r '.jobs.e2e-operator.steps[] | select(.name == "Resolve E2E images") | .run' \
-    "$CI_YAML" >"$dir/resolve.sh"
+    "$(job_workflow e2e-operator)" >"$dir/resolve.sh"
   yq -r '.jobs.e2e-operator.steps[] | select(.name == "Load images into kind") | .run' \
-    "$CI_YAML" >"$dir/load.sh"
+    "$(job_workflow e2e-operator)" >"$dir/load.sh"
   pin=$("$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")
 
   # The script shells out to hack/ by relative path.
