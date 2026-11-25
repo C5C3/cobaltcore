@@ -5,24 +5,18 @@ quadrant: backend
 
 # Rotation Scripts
 
-<!-- DECISION: Task 4.2 specified this as a standalone reference document. The rotation
-script documentation was integrated into keystone-reconciler.md instead, because the
-scripts are sub-reconciler implementation details — their ConfigMap mounting, content-hash
-naming, go:embed pattern, and error handling are documented in the context of the
-sub-reconcilers that own them. A standalone doc would duplicate or fragment that context.
-This file serves as a pointer to the canonical location. Reviewer: please verify. -->
+This page documents the behavior and environment contract of the Fernet and
+credential rotation scripts (`fernet_rotate.sh`, `credential_rotate.sh`). The
+operator embeds both scripts with `go:embed` and mounts them in CronJob pods
+through immutable, content-hash-named ConfigMaps.
 
-The Fernet and credential rotation scripts (`fernet_rotate.sh`, `credential_rotate.sh`)
-are embedded in the operator binary via `go:embed` and mounted into CronJob pods as
-immutable, content-hash-named ConfigMaps.
-
-For full reference documentation — including the go:embed pattern, ConfigMap mounting,
-content-hash naming, CronJob volume layout, error handling, and idempotency guarantees —
-see the sub-reconciler sections in
+For the operator's delivery and application flow, including CronJob setup and
+how it applies keys from the staging Secret to the production Secret, see the
+sub-reconciler sections in
 [Keystone Reconciler Architecture](../keystone/keystone-reconciler.md):
 
-- **`reconcileFernetKeys`** — Fernet key rotation script lifecycle
-- **`reconcileCredentialKeys`** — Credential key rotation script lifecycle
+- **`reconcileFernetKeys`**: Fernet key rotation script lifecycle
+- **`reconcileCredentialKeys`**: Credential key rotation script lifecycle
 
 ## Script Locations
 

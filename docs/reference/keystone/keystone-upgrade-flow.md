@@ -53,8 +53,19 @@ The operator parses version strings using `ParseRelease()` in
 - Minor version must be exactly 1 or 2.
 - An optional suffix after `-` is treated as a patch identifier and stripped for
   upgrade comparison.
-- Invalid formats (e.g., `latest`, `abc`, `2025`, `2025.3`, empty string) are
-  rejected with a `VersionParseError` condition.
+- The Keystone CRD accepts OCI-formatted tags, including tags the release parser
+  does not recognize. The webhook checks the release floor only when a tag
+  parses as a release.
+- `VersionParseError` occurs when an active release transition compares two
+  non-empty, different tags and either tag cannot be parsed. An empty tag
+  disables release tracking; a digest-only image does not enter the upgrade
+  flow.
+
+A non-release tag such as `latest` can therefore pass admission. On a fresh
+Keystone, the simple `db_sync` path records any non-empty tag as
+`status.installedRelease`; a later tag change then fails with
+`VersionParseError`. Use a `YYYY.N` tag, optionally with a suffix, to keep
+release tracking usable.
 
 ### Valid Upgrade Paths
 
@@ -68,15 +79,16 @@ release step forward:
 | `2026.1` | `2027.1` | **No** | Skip-level (skips 2026.2) |
 | `2026.2` | `2026.1` | **No** | Downgrade |
 
-The Keystone validating webhook admits every tag in this table: on
-`spec.image.tag` it checks only the release floor. The operator refuses the
-invalid paths in its Database step, before it touches the Deployment. A
+The Keystone validating webhook admits every tag in this table when it meets
+the release floor. The operator refuses invalid paths in its Database step,
+before it touches the Deployment. A
 downgrade sets `DatabaseReady=False` with reason `DowngradeNotSupported` and
 emits a `DowngradeNotSupported` Warning event on the Keystone CR.
 `status.installedRelease` and the image the Deployment runs stay as they were.
 Like the webhooks of the other service operators, the Keystone webhook has no
-downgrade rule of its own. A patch to an older tag is therefore admitted, and
-the refusal shows only in the status and the event. A Keystone that a
+downgrade rule of its own. A change to an older tag at or above the release
+floor is therefore admitted, and the refusal shows only in the status and the
+event. A Keystone that a
 ControlPlane manages is stopped earlier when its release moves: the ControlPlane
 webhook rejects a lower `spec.openStackRelease` at admission (see
 [Update-only immutability rules](../c5c3/controlplane-crd.md#update-only-immutability-rules)).
@@ -85,9 +97,11 @@ override tag meets the operator's refusal instead.
 
 ### Patch Revisions
 
-Tag changes that differ only in patch suffix (e.g., `2026.1` to `2026.1-p1`) are
-**not** treated as upgrades. They use the simple `db_sync` path because patch
-revisions do not change the database schema.
+Tag changes that differ only in patch suffix (e.g., `2026.1` to `2026.1-p1`)
+are not treated as phased upgrades. They use the simple `db_sync` path. The
+operator does not verify that a patch image is schema-compatible with that
+path, so use patch builds whose migrations are safe to run without the
+expand-migrate-contract sequence.
 
 ---
 
@@ -162,9 +176,9 @@ failure leaves, and the two ways out of an upgrade in flight.
 
 - **Job name:** `{name}-db-expand`
 - **Image:** NEW release, `repository:<spec.image.tag>`, or `repository@<spec.image.digest>`
-  when a digest is pinned — expand migrations are owned by
-  the target release's alembic tree; running them with the old binary would
-  leave the contract step ahead of expand (`_validate_upgrade_order` fails).
+  when a digest is pinned. Expand migrations are owned by the target release's
+  alembic tree; running them with the old binary would leave the contract step
+  ahead of expand (`_validate_upgrade_order` fails).
 - **Command:** `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --expand`
 - **On completion:** Phase transitions to `Migrating`, requeues after `RequeueNextPass` (1s).
 - **On failure:** `DatabaseReady=False` with reason `ExpandFailed`.
@@ -234,15 +248,16 @@ The `DatabaseReady` condition reflects upgrade state with specific reasons:
 
 | Reason | Phase | Description |
 | --- | --- | --- |
-| `VersionParseError` | Pre-upgrade | `installedRelease` or `spec.image.tag` is not a valid `YYYY.N` format |
+| `VersionParseError` | Pre-upgrade | A non-empty installed or target tag cannot be parsed as `YYYY.N` with an optional suffix |
 | `DowngradeNotSupported` | Pre-upgrade | The target release is older than `installedRelease` |
 | `UpgradePathInvalid` | Pre-upgrade | Upgrade is not sequential (e.g., skip-level) |
 | `ImageReleaseMismatch` | Pre-upgrade | `spec.image.tag` moves one release ahead of `installedRelease` while `spec.image` still names the build of `installedImage`, the image that migrated the installed schema (see [Pinning the Image by Digest](#pinning-the-image-by-digest)) |
 | `ImageReleaseMismatch` | Any active phase | `spec.image.tag` was reverted to `installedRelease` to abort, but a pinned `spec.image.digest` still names another build than `installedImage` (see [Aborting an Upgrade](#aborting-an-upgrade)) |
 | `UpgradeTargetChanged` | Any active phase | `spec.image.tag` was changed during an active upgrade to a value that is neither `targetRelease` nor `installedRelease` |
 
-All condition messages include the source and target release version strings for
-operator visibility (e.g., `"Expand phase running: 2026.1 -> 2026.2"`).
+Upgrade progress messages include the source and target release strings, for
+example `"Expand phase running: 2026.1 -> 2026.2"`. A `VersionParseError`
+message identifies the release string that failed to parse.
 
 ---
 
@@ -303,7 +318,7 @@ because all state is persisted in the Keystone CR status:
 
 - `status.upgradePhase` persists across reconcile cycles and operator pod restarts.
 - On restart, the reconciler reads the current phase and resumes from that point.
-- Completed Jobs are detected via their existing status — the operator does not
+- Completed Jobs are detected via their existing status. The operator does not
   re-run a phase whose Job has already completed.
 - `RunJob` idempotency prevents duplicate Jobs from being created if the operator
   restarts while a Job is still running.
@@ -322,10 +337,9 @@ because all state is persisted in the Keystone CR status:
 ## Aborting an Upgrade
 
 A sequential upgrade can be aborted before it completes by reverting
-`spec.image.tag` to the value in `status.installedRelease`. This is the
-supported escape hatch when an upgrade is wedged — for example, an expand or
-migrate Job that fails permanently (exceeds its backoff limit) or whose Pod
-cannot pull the target image.
+`spec.image.tag` to the value in `status.installedRelease`. Use this when an
+upgrade is blocked, for example when an expand or migrate Job fails
+permanently (exceeds its backoff limit) or its Pod cannot pull the target image.
 
 When the operator observes `spec.image.tag == status.installedRelease` while an
 upgrade is active (`status.upgradePhase` is set), it:
@@ -473,41 +487,41 @@ kubectl patch keystone <name> --subresource=status --type=merge \
 ## Default-on Trust Flush at Upgrade Time
 
 Starting with the release that ships default-on trust flush, the defaulting
-webhook materializes `spec.trustFlush` whenever the field is omitted, so every Keystone
+webhook adds `spec.trustFlush` whenever the field is omitted, so every Keystone
 CR ends up running `keystone-manage trust_flush` hourly by default. This
 applies to both fresh deployments and brownfield CRs whose original manifests
 never set the field. For the CRD-level shape and `suspend: true` opt-out, see
 [`TrustFlushSpec`](./keystone-crd.md#trustflushspec).
 
-### Materialization on the Next Admission Round-trip
+### Defaulting on the Next Admission Round-trip
 
-The webhook does not mutate stored objects in etcd at the moment the operator
-upgrade completes — Kubernetes admission webhooks only run on `CREATE` and
-`UPDATE` requests. As a result, an existing brownfield CR that lacks
+The webhook does not update stored objects in etcd when the operator upgrade
+completes. Kubernetes admission webhooks only run on `CREATE` and `UPDATE`
+requests. An existing brownfield CR that lacks
 `spec.trustFlush` retains that shape in etcd until something writes the
-object. The trust-flush CronJob is created on the next admission round-trip,
-which can happen via any of:
+object. The trust-flush CronJob is created after the next admission round-trip, which
+can happen via either of:
 
 - A fresh `kubectl apply -f` (or GitOps reconciliation) of the CR manifest.
 - A `kubectl edit` or `kubectl patch` on the same object.
 
 > **Note:** Status subresource writes (which the controller does on its own)
-> bypass the defaulting webhook, so the operator's reconciliation alone will
-> not trigger materialization. Use one of the spec writes above, or see
-> "Forcing Materialization" below.
+> bypass the defaulting webhook, so reconciliation alone will not add the
+> field. Use one of the spec writes above, or see "Triggering Admission
+> Defaulting" below.
 
 ### CronJob Creation Timeline
 
 | Time | Cluster State |
 | --- | --- |
 | `t0` | New operator (with the default-on trust-flush webhook) is installed and Ready. Existing brownfield CR with no `spec.trustFlush` is unchanged in etcd. No `{name}-trust-flush` CronJob exists. |
-| `t1` | A spec write occurs (apply / edit / patch). The webhook materializes `spec.trustFlush = {schedule: "0 * * * *", suspend: false}`; the persisted CR now carries the field. |
+| `t1` | A spec write occurs (apply / edit / patch). The webhook adds `spec.trustFlush = {schedule: "0 * * * *", suspend: false}`; the persisted CR now carries the field. |
 | `t1+ε` | The reconciler observes the updated CR and calls `job.EnsureCronJob` on the trust-flush spec. The `{name}-trust-flush` CronJob appears and `TrustFlushReady=True/TrustFlushReady` is set. |
 | First `:00` minute after `t1+ε` | The Kubernetes CronJob controller creates the first Job pod, which runs `keystone-manage trust_flush` against the database. |
 
-### Forcing Materialization
+### Triggering Admission Defaulting
 
-If you want to materialize the field immediately after an operator upgrade
+If you want to add the field immediately after an operator upgrade
 without waiting for the next GitOps sync, trigger an empty patch through the
 defaulting webhook:
 
@@ -515,7 +529,7 @@ defaulting webhook:
 kubectl patch keystone <name> --type=merge -p '{}'
 ```
 
-The webhook still runs on this admission round-trip and materializes
+The webhook still runs on this admission round-trip and adds
 `spec.trustFlush`. The reconciler then ensures the CronJob.
 
 ### Pre-upgrade Recommendation for Large Trust Tables
@@ -533,18 +547,18 @@ To smooth the transition, either:
    in a controlled maintenance window:
 
    ```bash
-   # Replace 2026-04-19T00:00:00Z with a date 7 days before today (UTC, ISO 8601).
+   # Replace 2026-11-21T00:00:00Z with a date 7 days before today (UTC, ISO 8601).
    # The literal date is used here instead of $(date -u -d '7 days ago' +%FT%TZ)
    # because GNU `date -d` is not available on macOS/BSD shells.
    kubectl exec -n openstack deploy/<name> -- \
-     keystone-manage trust_flush --date 2026-04-19T00:00:00Z
+     keystone-manage trust_flush --date 2026-11-21T00:00:00Z
    ```
 
 2. **Stagger the rollout.** Roll the operator upgrade out one Keystone CR at a
    time on multi-CR clusters, and pause between CRs to confirm the first
    `{name}-trust-flush` Job pod completes within the SLO before continuing.
-   Each CR's first run happens independently — staggering caps the
-   concurrent database load.
+   Each CR's first run happens independently. Staggering caps the concurrent
+   database load.
 
 After the first successful run, subsequent hourly runs only delete rows whose
 `expires_at` fell within the previous hour, and lock pressure returns to
@@ -552,12 +566,12 @@ steady-state levels.
 
 ### Opting Out per CR
 
-To keep an individual CR off the hourly cadence after upgrade — for example,
-because that environment never issues trusts — set
-`spec.trustFlush.suspend: true` rather than removing the field. The CronJob
+To keep an individual CR off the hourly cadence after upgrade, for example
+because that environment never issues trusts, set `spec.trustFlush.suspend:
+true`. The CronJob
 resource is preserved with `spec.suspend: true` and can be unsuspended later
 without a delete/recreate. Removing the field is not effective on a
-webhook-enabled cluster: the next admission round-trip re-materializes the
+webhook-enabled cluster: the next admission round-trip adds the
 hourly schedule.
 
 ---
@@ -692,8 +706,9 @@ one of:
 
 **Symptom:** `DatabaseReady=False`, reason `VersionParseError`.
 
-**Cause:** Either `status.installedRelease` or `spec.image.tag` is not a valid
-`YYYY.N` format (e.g., `latest`, `abc`, `2025`).
+**Cause:** During a release transition, either the non-empty
+`status.installedRelease` or `spec.image.tag` cannot be parsed as `YYYY.N` with
+an optional suffix (e.g., `latest`, `abc`, or `2025`).
 
 **Resolution:** Use a valid OpenStack release tag in `spec.image.tag`. If
 `installedRelease` is corrupted, manual status patching may be required (see
@@ -747,11 +762,9 @@ kubectl patch keystone <name> --type=merge --subresource=status \
   -p '{"status":{"upgradePhase":"","targetRelease":"","installedRelease":"2026.1"}}'
 ```
 
-::: warning
 Manual status patching bypasses operator validation and can leave the database in
 an inconsistent state. Only use this as a last resort when the operator cannot
 recover automatically.
-:::
 
 ---
 
@@ -777,43 +790,40 @@ The following sub-resources are renamed from `<cr-name>-api` to `<cr-name>`: <!-
 
 The cluster-internal Service DNS therefore changes from
 `http://<cr-name>-api.<namespace>.svc.cluster.local:5000/v3` to <!-- keystone-api-legacy: pre-rename DNS documented by the upgrade runbook. -->
-`http://<cr-name>.<namespace>.svc.cluster.local:5000/v3`. This is reflected
-in `status.endpoint` once the controller re-reconciles. See the
+`http://<cr-name>.<namespace>.svc.cluster.local:5000/v3`. A CR without a
+Gateway reports this URL in `status.endpoint` after reconciliation. When a
+Gateway is configured, `status.endpoint` reports the configured public endpoint
+or Gateway hostname instead. See the
 [Keystone CRD Sub-Resource Naming Convention section](./keystone-crd.md#sub-resource-naming-convention).
 
-### Catalog Self-Heal via `keystone-manage bootstrap`
+### Refreshing Catalog Endpoints
 
-The bootstrap Job re-runs `keystone-manage bootstrap` whenever the CR
-Generation changes, with `--bootstrap-{admin,internal}-url` arguments derived
-from the new bare-name Service DNS. `keystone-manage bootstrap` is idempotent:
-it overwrites the existing `identity` service endpoints in the catalog with
-the supplied URLs. After a Generation bump on an upgraded cluster, the
-internal/admin endpoints in the OpenStack catalog therefore self-heal to the
-new `http://<cr-name>.<namespace>.svc.cluster.local:5000/v3` form on the
-next bootstrap reconcile.
+The bootstrap Job does not rerun when the CR generation changes. Its rerun key
+is the admin-password digest, so changing the image, configuration, or another
+spec field does not refresh the catalog URLs. After the Service rename, the
+existing `identity` service catalog can therefore retain the old internal and
+admin URLs. The catalog self-heal path is to run `keystone-manage bootstrap`
+after a Generation bump when the catalog must be rebuilt. Otherwise update
+those endpoints directly with the OpenStack CLI.
 
 ### Operator Workflows
 
-Two paths are supported for the post-upgrade catalog refresh:
+The two supported operator workflows are a Generation bump, which lets the
+bootstrap Job rebuild the catalog, and a manual `openstack endpoint set` when
+only the renamed internal or admin URL needs correction.
 
-1. **Generation bump (recommended).** Apply any change to the Keystone CR
-   `spec` (e.g., bump the image tag, tweak `spec.deployment.replicas`, or use a no-op
-   annotation update on the CR `metadata`). The increased `metadata.generation`
-   makes `reconcileBootstrap` re-run the bootstrap Job, which calls
-   `keystone-manage bootstrap` with the new bare-name URLs. Catalog endpoints
-   are overwritten in place.
+List the `identity` service endpoints, then update the admin and internal
+entries to the new Service DNS:
 
-2. **Manual `openstack endpoint set`.** If you cannot bump the Generation,
-   patch the catalog directly:
+```bash
+openstack endpoint list --service identity
+openstack endpoint set <endpoint-id> \
+  --url http://<cr-name>.<namespace>.svc.cluster.local:5000/v3
+```
 
-   ```bash
-   openstack endpoint list --service identity
-   openstack endpoint set <endpoint-id> \
-     --url http://<cr-name>.<namespace>.svc.cluster.local:5000/v3
-   ```
-
-   Repeat for the `admin` and `internal` interfaces. The `public` interface
-   typically resolves through the Gateway and is unaffected by the rename.
+Run the command once for each admin and internal endpoint ID. The public
+endpoint is configured separately through the Gateway and bootstrap settings;
+the Service rename changes only the internal Service DNS.
 
 ### Manual Cleanup of Legacy Sub-Resources
 
@@ -826,8 +836,8 @@ result, on an upgraded cluster the legacy objects persist alongside the new
 bare-name objects until an operator removes them.
 
 ::: danger Cleanup is operator-driven, not automatic
-There is currently no controller-side garbage collection of pre
-sub-resources. Because the legacy objects retain valid
+There is currently no controller-side garbage collection of legacy
+sub-resources. Because those objects retain valid
 `ownerReferences` to the still-existing Keystone CR, the Kubernetes garbage
 collector will not delete them on its own. Operators upgrading across the
 rename boundary must remove them by hand. Skipping this step leaves stale
@@ -869,15 +879,14 @@ kubectl -n <namespace> get deployment,service,pdb,hpa,networkpolicy,httproute.ga
   --selector=app.kubernetes.io/name=keystone,app.kubernetes.io/instance=<cr-name>
 ```
 
-A clean upgrade shows exactly one row per kind, all named `<cr-name>`
+A successful upgrade shows exactly one row per kind, all named `<cr-name>`
 (without the `-api` suffix). Any row still ending in `-api` indicates a
 missed delete — re-run the corresponding `kubectl delete` above.
 
-::: warning Until a cleanup sub-reconciler exists
-A future change may add an automated cleanup step to the operator. Until then,
-the manual runbook above is the only supported path for removing legacy
-leftovers; observed legacy objects on a live cluster will **not** disappear on
-subsequent reconciles.
+::: warning Legacy resources are not cleaned up automatically
+A cleanup reconciler handles remote children, but it does not remove legacy
+`<cr-name>-api` resources. The operator will not delete these leftovers on
+later reconciles; use the manual cleanup commands above.
 :::
 
 ---
@@ -888,9 +897,9 @@ subsequent reconciles.
    Each intermediate release must be applied in order.
 
 2. **No automatic rollback.** If an upgrade fails, manual intervention is required.
-   The operator does not automatically revert to the previous release, but an
-   in-flight upgrade can be aborted before the contract phase by reverting
-   `spec.image.tag` to `status.installedRelease` (see
+   The operator never reverts automatically. You can abort an in-flight upgrade
+   before the contract phase by reverting `spec.image.tag` to
+   `status.installedRelease` (see
    [Aborting an Upgrade](#aborting-an-upgrade)).
 
 3. **Single-service scope.** This feature covers only the Keystone operator's

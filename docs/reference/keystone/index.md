@@ -6,11 +6,10 @@ quadrant: operator
 # Keystone Operator
 
 The Keystone operator deploys and manages the OpenStack Identity Service as a
-Kubernetes-native workload. It is the reference implementation for all CobaltCore OpenStack
-service operators — the patterns established here (CRD layout, sub-reconciler
-chain, webhooks, finalizers, instrumentation) are replicated by the Horizon,
-Glance, Placement, Barbican, Neutron, Cinder and Nova operators and by the
-OVN layer underneath Neutron.
+Kubernetes-native workload. It is the reference implementation for CobaltCore
+OpenStack service operators. Horizon, Glance, Placement, Barbican, Neutron,
+Cinder, Nova, and the OVN layer under Neutron reuse its CRD layout,
+sub-reconciler chain, webhooks, finalizers, and instrumentation patterns.
 
 This page is a feature catalogue and entry point. Each item links to the
 in-depth reference doc for that area.
@@ -40,9 +39,8 @@ entry with its condition and its requeue interval.
   `openstack.c5c3.io/remote-children`, which sweeps the children that carry
   ownership labels in place of an owner reference.
 - **Watch-driven reactivity.** Field-indexed `Secret` watches and a
-  `PushSecret` name-match mapper with predicate filter wake the workqueue
-  only on transitions the state machine branches on, not on every ESO sync
-  tick.
+  `PushSecret` name-match mapper with a predicate wake the workqueue when
+  relevant fields change, filtering out ESO status-only sync updates.
 
 ## CRD Surface
 
@@ -55,36 +53,39 @@ entry with its condition and its requeue interval.
   affinity), and a `jobs` block that sizes, prioritizes and places every Job
   and CronJob.
 - **Status with sub-conditions.** Sixteen typed sub-conditions plus
-  `installedRelease`, `targetRelease`, `upgradePhase`, and `endpoint` —
-  surfaced via `kubectl get keystones` printer columns.
+  `installedRelease`, `targetRelease`, `upgradePhase`, and `endpoint`.
+  `Ready`, `Endpoint`, and `Release` appear as `kubectl get keystones`
+  printer columns.
 - **Validating + Defaulting webhooks.** CEL validation rules enforced by the
   API server (database/cache exclusivity, autoscaling targets, replica/key
   minimums, graceful-termination invariants) plus defaults injected by the
   webhook for replicas. Container resources and the graceful-termination
   fallbacks resolve when the reconciler renders the pod (see
   [Resource defaults](./keystone-crd.md#resource-defaults)).
-- **Stable sub-resource naming.** All emitted resources are named after the
-  CR with no `-api` suffix; cluster-internal DNS aligns with the public
-  Gateway hostname.
+- **Stable API resource naming.** The API Deployment and Service use the CR
+  name with no `-api` suffix. With `spec.gateway` configured,
+  `status.endpoint` uses `spec.bootstrap.publicEndpoint` when set and
+  otherwise uses the Gateway hostname. Without a Gateway, it reports the
+  cluster-local Service DNS name.
 
 See [CRD API Reference](./keystone-crd.md) and
 [Controller Events](./keystone-events.md).
 
-## Identity Backends (LDAP/AD Domains)
+## Identity Backends (LDAP/AD, OIDC, and SAML)
 
-- **Attachable domain CRD.** One `KeystoneIdentityBackend` CR per LDAP/AD
-  domain — connection, bind credentials, tree/attribute mapping, read-only
-  mode, TLS, `extraOptions` — attached via `spec.keystoneRef`.
+- **Attachable identity-backend CRD.** One `KeystoneIdentityBackend` CR
+  describes an LDAP/AD domain or an OIDC or SAML federation backend. Attach
+  it to Keystone with `spec.keystoneRef`.
 - **Dedicated controller + keystone-side projection.** The backend
-  controller owns finalizer, domain provisioning (Manage/Adopt), and the
-  per-backend `DomainReady`/`ConfigProjected`/`Ready` conditions; the
-  keystone-side sub-reconciler aggregates all `DomainReady` backends into a
-  content-hashed domains Secret mounted at `/etc/keystone/domains/` in the
-  Deployment and every keystone-manage Job/CronJob.
+  controller owns finalization, domain provisioning (Manage/Adopt), and the
+  per-backend conditions. The Keystone sub-reconciler projects LDAP
+  configuration into a content-hashed domains Secret mounted by the
+  Deployment and keystone-manage Jobs/CronJobs. It projects OIDC/SAML
+  configuration into the federation Secret and sidecar.
 - **Safety rails.** The `Default` domain is never external, domain names
-  are unique per Keystone, read-only mode forces the write options off, and
-  `deletionPolicy: Retain|Delete` (Retain default; adopted domains always
-  retained) governs teardown.
+  are unique per Keystone, and `deletionPolicy: Retain|Delete` (Retain
+  default) governs managed-domain teardown. Adopted domains are always
+  retained. For LDAP backends, `readOnly` forces write options off.
 
 See [KeystoneIdentityBackend CRD](./identity-backend-crd.md) and the
 [LDAP Domain Backend guide](../../guides/keystone/ldap-domain-backend.md).
@@ -103,8 +104,9 @@ See [KeystoneIdentityBackend CRD](./identity-backend-crd.md) and the
 - **OpenBao backup via ESO PushSecret.** Keys are mirrored to OpenBao for
   disaster recovery; staging Secrets are owner-referenced for cache eviction
   on rotation.
-- **Watch-driven backup finalizer.** PushSecret watch with predicate filter
-  eliminates per-sync workqueue churn and trims delete latency to sub-15s.
+- **Watch-driven backup finalizer.** A PushSecret watch filters status-only
+  updates and reduces the ESO-adoption polling delay from up to 15 seconds
+  to watch-event latency.
 
 See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
 
@@ -123,9 +125,8 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
   revisions skip migration entirely. See
   [Upgrade Flow](./keystone-upgrade-flow.md).
 - **oslo.config env-var overrides.** Database credentials and other runtime
-  knobs are injected via `OS_<GROUP>__<OPTION>` env vars rather than baked
-  into the rendered config, so credential rotation does not require a
-  ConfigMap re-render.
+  values are injected via `OS_<GROUP>__<OPTION>` env vars. Credential rotation
+  therefore does not require a ConfigMap re-render.
 - **Optional database TLS.** `spec.database.tls` enables encrypted MariaDB
   connections up to `verify-full`, with a cert-manager-issued client
   certificate in managed mode and a dedicated `DatabaseTLSReady`
@@ -140,8 +141,9 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
   `spec.gateway`; presence of `gateway.networking.k8s.io/v1` is detected at
   startup via the manager's `RESTMapper` and the watch is registered only
   when the CRD is installed. `status.endpoint` reflects the Gateway hostname.
-- **Per-CR NetworkPolicy.** Auto-derived egress to database, cache, ESO and
-  OpenBao; configurable ingress.
+- **Per-CR NetworkPolicy.** Auto-derived egress allows DNS, the Kubernetes
+  API, database, and cache traffic, plus federation IdP ports when configured.
+  Configure ingress sources and additional egress rules in the CR.
 - **Operator NetworkPolicy.** Chart-level, default-off, opt-in hardening of
   the operator pod itself with fail-closed render guards. See
   [Operator NetworkPolicy](./keystone-operator-networkpolicy.md) and the
@@ -149,11 +151,12 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
 
 ## Observability
 
-- **Active HTTP health check** against the Keystone API endpoint drives the
-  `KeystoneAPIReady` condition. Injectable HTTP client for tests.
-- **Kubernetes Events** for every state transition — bootstrap, db_sync,
-  upgrade phases, key generation, deployment rollout. Catalogued in
-  [Controller Events](./keystone-events.md).
+- **Active HTTP health check.** An injectable HTTP client probes the
+  cluster-local Keystone `/v3` Service URL and drives the `KeystoneAPIReady`
+  condition.
+- **Kubernetes Events.** The [Controller Events](./keystone-events.md)
+  reference catalogues key lifecycle transitions such as bootstrap,
+  `db_sync`, upgrade phases, key generation, and Deployment rollout.
 - **Prometheus metrics + ServiceMonitor.** Reconcile duration, per-condition
   error counts, key rotation age, db_sync outcomes and duration.
   Contract-tested against this catalogue. See
@@ -179,8 +182,9 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
   webhook-enforced invariants.
 - **HPA lifecycle.** HPA is created when `spec.autoscaling` is set, removed
   when cleared, with CPU and/or memory targets.
-- **Topology spread + PriorityClass.** Sensible defaults across zone and
-  hostname; webhook validates that referenced PriorityClasses exist.
+- **Topology spread + PriorityClass.** Defaults include a zone-spread
+  constraint and preferred hostname anti-affinity. The webhook checks that
+  a referenced PriorityClass exists.
 - **ConfigMap rotation pruning.** Stale `<name>-config-<hash>` ConfigMaps
   are pruned once every API replica runs the current revision, keeping the
   current revision and the three newest before it for fast rollback, plus any

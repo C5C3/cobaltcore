@@ -37,9 +37,8 @@ with the manager's scheme.
 
 ## Sub-Resource Naming Convention
 
-All operator-managed sub-resources for a Keystone CR are named after the CR itself
-with **no `-api` suffix**. For a Keystone CR named `keystone` in namespace `openstack`,
-the operator creates:
+The operator names these Keystone API resources after the CR, with no `-api` suffix.
+For a Keystone CR named `keystone` in namespace `openstack`, the operator creates:
 
 | Sub-resource | Name | Cluster-internal DNS |
 | --- | --- | --- |
@@ -52,11 +51,9 @@ the operator creates:
 | `HTTPRoute` | `keystone` | — |
 | Container & named port | `keystone` | port 5000 |
 
-This convention replaces the historical form that appended an `-api` suffix to each
-sub-resource (so the same CR would have produced `-api`-suffixed sub-resources).
-The change aligns the internal Service DNS with the public Gateway hostname posture
-and removes the redundant suffix that no longer reflected a meaningful split — the
-Keystone CR has only ever owned the API role.
+This replaces the historical `-api` suffix on these API resources. The Service DNS
+name follows the CR name; the public hostname is configured separately through
+`spec.gateway.hostname`.
 
 For migration semantics (catalog refresh, ownerReference cascade GC of legacy
 sub-resources, and operator workflows for upgrading a pre-rename cluster), see the
@@ -169,8 +166,8 @@ status:
 | `targetClusterRef` | `*TargetClusterRefSpec` | No | — | Names the registered target cluster that receives this Keystone's children: the Deployment, the ConfigMaps, the Secrets, and the database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted, the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md). |
 | `autoscaling` | [`*AutoscalingSpec`](#autoscalingspec) | No | `nil` | Horizontal pod autoscaling configuration. When set, an HPA is created targeting the `{name}` Deployment. When removed, the HPA is deleted. |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](#poddisruptionbudgetspec) | No | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound. |
-| `networkPolicy` | [`*NetworkPolicySpec`](#networkpolicyspec) | No | `nil` | Network isolation for Keystone API pods. When set, a NetworkPolicy restricting ingress to TCP 5000 and auto-deriving egress rules for DNS, MariaDB, and Memcached is created. When `nil`, no NetworkPolicy is managed and traffic is unrestricted. |
-| `gateway` | [`*GatewaySpec`](#gatewayspec) | No | `nil` | Gateway API HTTPRoute configuration. When set, an HTTPRoute is created targeting the `{name}` Service on port 5000 and attached to the referenced pre-existing Gateway; `status.endpoint` is updated to `https://{hostname}/v3`. When removed, the HTTPRoute is deleted and `status.endpoint` reverts to the cluster-local Service URL. |
+| `networkPolicy` | [`*NetworkPolicySpec`](#networkpolicyspec) | No | `nil` | Network isolation for Keystone API pods. When set, a NetworkPolicy restricts ingress to the API pod port (TCP 5000, or 5050 when the federation proxy is active) and derives egress for DNS, the kube-apiserver, the database, the cache, and projected federation backends. When `nil`, no NetworkPolicy is managed and traffic is unrestricted. |
+| `gateway` | [`*GatewaySpec`](#gatewayspec) | No | `nil` | Gateway API HTTPRoute configuration. When set, an HTTPRoute is created targeting the `{name}` Service on port 5000 and attached to the referenced pre-existing Gateway; `status.endpoint` uses `spec.bootstrap.publicEndpoint` when set, or `https://{hostname}/v3` otherwise. When removed, the HTTPRoute is deleted and `status.endpoint` reverts to the cluster-local Service URL. |
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=1, httpKeepAlive=true) are used in the reconciler. |
 | `logging` | [`*LoggingSpec`](#loggingspec) | No | See below | oslo.log configuration for the Keystone API container. When `nil`, the defaulting webhook materializes a baseline (`format=text`, `level=INFO`, `debug=false`, no per-logger overrides) so downstream reconciler code never sees a nil pointer. When set, zero-valued sub-fields are partially filled with the same baseline. |
 | `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for additional configuration. The render-time merge follows `plugins < operator defaults < extraConfig` (each stage merged key-wise), so `extraConfig` wins over both. Overrides of operator-owned keys are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event. Option names are validated at admission against a per-release option catalog embedded in the operator (release derived from `spec.image.tag`; an image without a tag or a release with no embedded catalog skips the check with an admission warning). Sections declared by `spec.plugins` and operator-owned keys are exempt; an unknown section or option is rejected with the section and key named, and a deprecated-but-accepted option is admitted with a warning naming its replacement. Values are never checked, and the rule is webhook-only with no CEL backstop. |
@@ -1111,41 +1108,44 @@ spec:
 Configures network isolation for the Keystone API pods. This is a
 pointer field (`*NetworkPolicySpec`) on `KeystoneSpec` — when `nil`, no
 NetworkPolicy is managed and the `NetworkPolicyReady` condition is set to
-`True` with reason `NetworkPolicyNotRequired`. When set, the operator creates
-a NetworkPolicy that restricts ingress on TCP 5000 to the declared sources —
-plus the operator's own namespace (so the operator health check can reach the
-API) and, when `spec.gateway` is set, the gateway namespace — and auto-derives
-egress rules for DNS, the kube-apiserver, the database, and the cache. Removing
-the field deletes the NetworkPolicy on the next reconcile.
+`True` with reason `NetworkPolicyNotRequired`. When set, the operator restricts
+ingress to the declared sources and adds the operator's namespace and, when
+`spec.gateway` is set, the Gateway namespace. The policy targets the pod port
+behind the API Service: TCP 5000 normally, or TCP 5050 while the federation
+proxy is active. It derives egress rules for DNS, the kube-apiserver, the
+database, the cache, and the identity-provider ports used by projected
+federation backends. Removing the field deletes the NetworkPolicy on the next
+reconcile.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `ingress` | `[]NetworkPolicyIngressSource` | Yes | — | Sources allowed to reach Keystone API on TCP 5000. At least one entry required (enforced by CEL and webhook). |
-| `additionalEgress` | `[]networkingv1.NetworkPolicyEgressRule` | No | `nil` | Extra egress rules appended after the auto-derived rules. The auto-derived rules already cover the database and cache in both managed and brownfield modes, so reserve this for external integrations beyond those backends. |
+| `ingress` | `[]NetworkPolicyIngressSource` | Yes | — | Sources allowed to reach the Keystone API. The policy targets TCP 5000 normally and TCP 5050 while the federation proxy is active. At least one entry is required (enforced by CEL and webhook). |
+| `additionalEgress` | `[]networkingv1.NetworkPolicyEgressRule` | No | `nil` | Extra egress rules appended after the automatically derived DNS, kube-apiserver, database, cache, and federation identity-provider rules. Use this for other external integrations. |
 
 ### NetworkPolicyIngressSource
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `namespaceSelector` | `metav1.LabelSelector` | Yes | Label selector for source namespaces, supporting both `matchLabels` and set-based `matchExpressions`. All pods in matching namespaces may reach Keystone on TCP 5000 unless `podSelector` narrows the set. |
+| `namespaceSelector` | `metav1.LabelSelector` | Yes | Label selector for source namespaces, supporting both `matchLabels` and set-based `matchExpressions`. All pods in matching namespaces may reach the Keystone API unless `podSelector` narrows the set. The policy targets TCP 5000 normally and TCP 5050 while the federation proxy is active. |
 | `podSelector` | `metav1.LabelSelector` | No | Optional label selector restricting allowed pods within the selected namespaces (AND logic within a single peer). Supports `matchLabels` and `matchExpressions`. |
 
 ### Auto-added Ingress peers
 
-Beyond the declared `ingress` sources, the operator appends these ingress peers
-on the TCP 5000 rule:
+Beyond the declared `ingress` sources, the operator appends these peers to the
+ingress rule. The Service port remains TCP 5000; the policy targets pod port
+5050 while the federation proxy is active and 5000 otherwise.
 
 | Peer | Trigger | Notes |
 | --- | --- | --- |
 | Operator namespace | Operator namespace resolvable | Selected by `kubernetes.io/metadata.name`. The operator's health check GETs the Keystone Service on TCP 5000; without this peer `KeystoneAPIReady` would flip `False` permanently for a healthy deployment. Omitted only when the operator namespace cannot be determined. |
-| Gateway namespace | `spec.gateway` set | Selected by `kubernetes.io/metadata.name` of `parentRef.namespace` (the CR namespace when empty), so the Gateway data plane can reach the API. |
+| Gateway namespace | `spec.gateway` set | Selected by `kubernetes.io/metadata.name` of `parentRef.namespace` (the CR namespace when empty), so the Gateway data plane can reach the API Service on port 5000. |
 
 ### Auto-derived Egress
 
-The operator appends the following egress rules before `additionalEgress`.
-All rules are port-only — the destination is unrestricted (tightening to
-backend pod labels is deferred). Rule order is deterministic: DNS, apiserver,
-database, cache.
+The operator appends these egress rules before `additionalEgress`. All rules
+are port-only, so the destination is unrestricted. Rule order is DNS,
+apiserver, database, cache, then federation when projected backends require
+identity-provider access.
 
 | Rule | Trigger | Notes |
 | --- | --- | --- |
@@ -1153,6 +1153,7 @@ database, cache.
 | kube-apiserver TCP 443+6443 | Always | The fernet/credential/admin-password rotation CronJob pods share this policy's pod selector and PATCH the rotated keys back to a Secret via `kubernetes.default.svc`; without apiserver egress every scheduled rotation stops at its first run. `443` is the ClusterIP Service port; `6443` covers the post-DNAT kube-apiserver pod port on enforcing CNIs. |
 | Database TCP `dbPort` | Always | Port from `spec.database.port` (default `3306`), emitted in both managed (`database.clusterRef`) and brownfield (`database.host`) modes — the readiness probe TCP-connects to exactly this port, so an enforcing CNI would otherwise depool every pod. |
 | Cache TCP (derived) | `cache.clusterRef` or `cache.servers` set | Managed mode → `11211`; brownfield mode → the distinct ports parsed from the `cache.servers` `host:port` strings (default `11211` when a server omits the port). |
+| Federation identity-provider TCP ports | Projected federation backends have egress ports | Ports derived from the projected identity-provider endpoints, allowing the federation proxy to reach its token, JWKS, user-info, or introspection endpoints. |
 
 A defensive guard in the reconciler refuses to create a NetworkPolicy with an
 empty `ingress` list, even if CEL validation was bypassed (stored objects,
@@ -1245,7 +1246,7 @@ is warned about and skipped, since it cannot be compared.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `parentRef` | [`GatewayParentRefSpec`](#gatewayparentrefspec) | Yes | — | Gateway the HTTPRoute attaches to. |
-| `hostname` | `string` | Yes | — | Externally reachable hostname (SNI / `Host` header) matched by the HTTPRoute. Used for both route hostname matching and deriving `status.endpoint` (`https://{hostname}/v3`). Minimum length: 1. |
+| `hostname` | `string` | Yes | — | Externally reachable hostname (SNI / `Host` header) matched by the HTTPRoute. When `spec.bootstrap.publicEndpoint` is empty, it also derives `status.endpoint` as `https://{hostname}/v3`. Minimum length: 1. |
 | `path` | `string` | No | `"/"` | URL path prefix matched by the HTTPRoute. The reconciler applies the default when the field is empty. Uses `PathPrefix` match type. |
 | `annotations` | `map[string]string` | No | `nil` | Annotations passed through verbatim to the HTTPRoute `metadata.annotations`, allowing implementation-specific configuration (rate limits, CORS). The route timeout is operator-managed and not annotation-driven — see [`spec.rules[0].timeouts.request`](#httproute-resource-mapping) below. Operator-managed labels are preserved: user annotations do not shadow them. |
 
@@ -1307,26 +1308,28 @@ version named in the prerequisite above.
 
 ### status.endpoint Derivation
 
-`status.endpoint` reflects the externally reachable Keystone API URL and is
-recomputed on every reconcile:
+The operator recomputes `status.endpoint` on every reconcile:
 
-| `spec.gateway` | `status.endpoint` Value |
-| --- | --- |
-| `nil` | `http://{name}.{namespace}.svc.cluster.local:5000/v3` (cluster-local fallback) |
-| Set | `https://{hostname}/v3` — HTTPS is fixed because Gateways are the public-ingress hop and terminate TLS |
+| `spec.gateway` | `spec.bootstrap.publicEndpoint` | `status.endpoint` Value |
+| --- | --- | --- |
+| `nil` | Any value | `http://{name}.{namespace}.svc.cluster.local:5000/v3` (cluster-local URL) |
+| Set | Non-empty | The configured URL, used verbatim |
+| Set | Empty | `https://{hostname}/v3` — HTTPS is fixed because the Gateway terminates TLS |
 
-`status.endpoint` does **not** include `spec.gateway.path`. The `/v3` suffix is
-appended unconditionally because Keystone API v3 is served at that fixed path; the
-`PathPrefix` match on the HTTPRoute routes any prefix under `spec.gateway.path` to
-the backend. `spec.publicEndpoint` (if set) still takes precedence over the
-gateway-derived URL for the `--bootstrap-public-url` argument passed to
-`keystone-manage bootstrap`; the precedence is unchanged from earlier behavior.
+When `spec.gateway` is set, `spec.bootstrap.publicEndpoint` takes precedence for
+`status.endpoint`; the webhook requires its host to match `spec.gateway.hostname`.
+Without a Gateway, `publicEndpoint` is still used for Keystone bootstrap, but
+`status.endpoint` remains the cluster-local Service URL. The derived Gateway URL
+does **not** include `spec.gateway.path`: it appends `/v3`, while the HTTPRoute's
+`PathPrefix` match uses `spec.gateway.path`.
 
 ### Interaction with NetworkPolicy
 
 When both `spec.gateway` and `spec.networkPolicy` are configured, the operator
 automatically appends an extra ingress peer to the managed NetworkPolicy so that
-the Gateway's data-plane pods can reach Keystone on TCP 5000:
+the Gateway's data-plane pods can reach the Keystone Service on TCP 5000. The
+NetworkPolicy targets pod port 5050 when the federation proxy is active, and
+port 5000 otherwise:
 
 - **Peer selector:** `namespaceSelector` matching
   `kubernetes.io/metadata.name={gatewayNamespace}`. The gateway data plane's pod
@@ -1581,7 +1584,7 @@ does not collide on a shared object.
 | `enabled` | `bool` | No | `false` | Turns on scheduled admin-password rotation. Disabling it tears down every rotation resource. |
 | `schedule` | `string` | No | `"0 0 1 * *"` | Cron expression controlling when a new admin password is generated (monthly at midnight on the 1st). |
 | `suspend` | `bool` | No | `false` | Pauses the CronJob without deleting it or any sibling resource, matching `TrustFlushSpec.suspend` semantics. |
-| `passwordLength` | `int32` | No | `32` | Length of the generated password. Minimum 24 (`+kubebuilder:validation:Minimum=24`). |
+| `passwordLength` | `int32` | No | `32` | Number of entropy bytes requested from Python's `secrets.token_urlsafe(nbytes)`. The default 32 bytes produce a 43-character URL-safe password. Minimum 24 (`+kubebuilder:validation:Minimum=24`). |
 
 ---
 
@@ -1792,15 +1795,15 @@ Referenced as an optional pointer from
 [`DatabaseSpec`](#databasespec); a `nil` value preserves the previous plaintext
 behavior.
 
-The single `mode` enum is the on/off discriminator. A present `tls` block means
-"on" (the defaulting webhook materializes an empty `mode` to `"require"`), and
-TLS is **enabled** exactly when `mode` is neither empty nor `"disabled"`. The
-`"disabled"` value lets an operator keep the certificate references while turning
-verification off, without deleting the block.
+The single `mode` enum is the on/off discriminator. TLS is **enabled** only
+when `mode` is neither empty nor `"disabled"`. In the normal admission path, the
+defaulting webhook sets an empty `mode` in a present `tls` block to
+`"require"`. The `"disabled"` value turns TLS off while keeping the certificate
+references in the spec.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `mode` | `string` | No | `"require"` (materialized by the defaulting webhook when `tls` is non-nil and `mode` is empty) | Verification strength applied to the connection. Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full`. `disabled` turns TLS off (certificate references are ignored); `prefer`/`require` encrypt the connection only (no peer verification); `verify-ca` additionally verifies the server certificate chain against the trusted CA bundle; `verify-full` additionally verifies that the server hostname matches the certificate identity. When TLS is enabled the operator provisions the client certificate (`<name>-db-client`), appends the `ssl_*` DSN parameters, and mounts the certificate material into every workload that opens a connection. |
+| `mode` | `string` | No | `"require"` (defaulted by the webhook when `tls` is non-nil and `mode` is empty) | Verification strength applied to the connection. Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full`. `disabled` turns TLS off (certificate references are ignored); `prefer`/`require` encrypt the connection only (no peer verification); `verify-ca` additionally verifies the server certificate chain against the trusted CA bundle; `verify-full` additionally verifies that the server hostname matches the certificate identity. When TLS is enabled the operator provisions the client certificate (`<name>-db-client`), appends the `ssl_*` DSN parameters, and mounts the certificate material into every workload that opens a connection. |
 | `caBundleSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes (when enabled) | — | Secret holding the server CA bundle the client trusts when verifying the database endpoint. Required by both the CRD CEL rule and the validating webhook when TLS is enabled (`mode` is neither empty nor `"disabled"`). |
 | `clientCertSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes (when enabled) | — | Secret holding the client keypair presented to the database for mutual TLS. In managed mode (`database.clusterRef` set) the operator provisions a cert-manager `Certificate` into a Secret named `<name>-db-client`; in brownfield mode (`database.host` set) the keypair must be supplied out-of-band. Required by both the CRD CEL rule and the validating webhook when TLS is enabled. |
 
@@ -1832,12 +1835,13 @@ condition using these typed reasons:
 
 | Reason | When |
 | --- | --- |
-| `NotRequired` | `spec.database.tls` is `nil` or `enabled=false` — plaintext connection. |
-| `ExternallyManaged` | `enabled=true` but the database is brownfield (`spec.database.host` set, no `clusterRef`) — the operator does not own the trust domain and expects the client keypair to be supplied out-of-band via `clientCertSecretRef`. |
+| `NotRequired` | `spec.database.tls` is `nil`, or `mode` is empty or `"disabled"` — plaintext connection. |
+| `ExternallyManaged` | TLS is enabled and the database is brownfield (`spec.database.host` set, no `clusterRef`) — the operator does not issue a client certificate and expects the keypair out-of-band via `clientCertSecretRef`. |
+| `MissingCertificateRefs` | TLS is enabled but `caBundleSecretRef.name` or `clientCertSecretRef.name` is empty, such as a stored object that bypassed current admission validation. The condition is `False` and the pass stops before building a workload with an invalid projected volume. |
 | `CertificatePending` | Managed mode; the operator has created the cert-manager `Certificate` but cert-manager has not yet issued it. The condition is `False` until issuance completes. |
-| `CertificateIssued` | Managed mode; the client `Certificate` is issued into Secret `<name>-db-client` and ready for mount. |
-| `CertificateError` | Managed mode; applying the `Certificate` to the cluster the children are written to failed — a target cluster without cert-manager answers `no matches for kind Certificate`. The condition is `False` and the pass returns the error. |
-| `CapabilityProbeFailed` | The cluster the children are written to could not be asked whether it serves the `cert-manager.io/v1 Certificate` kind (target API server unreachable, or throttling the discovery request). The condition is `False` and the pass returns the error, so a `DatabaseTLSReady` left at its previous verdict cannot report the CR converged at a spec that was never applied. |
+| `CertificateIssued` | Managed mode; cert-manager reports `Ready=True` for the client `Certificate`. The reconciler sets this condition to `True` and stops polling. |
+| `CertificateError` | Managed mode; reconciling the `Certificate` fails (for example, the target cluster does not serve the cert-manager `Certificate` kind). The condition is `False` and the pass returns the error. |
+| `CapabilityProbeFailed` | While deleting a previously managed `Certificate` because TLS is disabled or the database changes to brownfield, the operator cannot determine whether the child cluster serves the `cert-manager.io/v1 Certificate` kind. The condition is `False` and the pass returns the probe error. |
 
 ### CacheSpec
 

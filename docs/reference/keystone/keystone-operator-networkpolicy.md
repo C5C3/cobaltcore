@@ -79,7 +79,7 @@ All rules below are emitted on a single `NetworkPolicy` object named after
 
 > **One rule, N×M tuples.** The kube-apiserver rule emits a **single**
 > `egress` entry with all CIDRs under `to:` and all ports under `ports:`. By
-> NetworkPolicy semantics this permits every (cidr, port) combination — one
+> NetworkPolicy semantics this permits every (cidr, port) combination; one
 > rule with three CIDRs and two ports covers six tuples. Do not expand the
 > list into one rule per tuple.
 
@@ -108,8 +108,8 @@ The operator exposes liveness and readiness probes on TCP 8081. These probes
 are called by the **kubelet** from the node's host network namespace, which
 is not subject to `NetworkPolicy` in the standard CNIs
 ([Calico](https://docs.tigera.io/calico/latest/network-policy/policy-rules/kubernetes),
-[Cilium](https://docs.cilium.io/en/stable/network/kubernetes/policy/), Antrea)
-— see the upstream
+[Cilium](https://docs.cilium.io/en/stable/network/kubernetes/policy/), Antrea).
+The upstream
 [Kubernetes NetworkPolicy "what you can't do" list](https://kubernetes.io/docs/concepts/services-networking/network-policies/#what-you-can-t-do-with-network-policies-at-least-not-yet).
 Therefore the template renders **no ingress rule for 8081**, and adding one
 is unnecessary. Probes continue to work with the default-deny
@@ -124,11 +124,19 @@ the control-plane node on the kind bridge, and not the `10.96.0.1` VIP of the
 so a rule naming the VIP never matches. Read the address and the port with:
 
 ```bash
-kubectl get endpointslice kubernetes -n default \
-  -o jsonpath='{.endpoints[*].addresses[*]} {.ports[0].port}{"\n"}'
+kubectl get endpointslices -n default \
+  -l kubernetes.io/service-name=kubernetes -o json \
+  | jq -r '
+      .items[] as $slice
+      | $slice.endpoints[]?.addresses[]? as $ip
+      | $slice.ports[]?.port as $p
+      | select($p != null)
+      | "\($ip)\(if ($ip | contains(":")) then "/128" else "/32" end) port=\($p)"
+    '
 ```
 
-A single-node kind cluster prints one address, for example `172.18.0.2 6443`:
+A single-node kind cluster prints one address, for example
+`172.18.0.2/32 port=6443`:
 
 ```yaml
 networkPolicy:
@@ -148,22 +156,39 @@ changes whenever the kind cluster is re-created.
 
 ### Production example
 
-Production clusters typically have the API server behind a VIP or NLB
-outside the cluster CIDR. Discover the endpoint with:
+For an HA or dual-stack control plane, query every EndpointSlice for the
+in-cluster `kubernetes` Service. The command prints each endpoint address with
+its port and adds the host CIDR prefix required by `ipBlock`:
 
 ```bash
-kubectl get endpoints kubernetes -o json \
-  | jq -r '.subsets[] | .addresses[].ip as $ip | .ports[].port as $p | "\($ip) \($p)"'
+kubectl get endpointslices -n default \
+  -l kubernetes.io/service-name=kubernetes -o json \
+  | jq -r '
+      .items[] as $slice
+      | $slice.endpoints[]?.addresses[]? as $ip
+      | $slice.ports[]?.port as $p
+      | select($p != null)
+      | "\($ip)\(if ($ip | contains(":")) then "/128" else "/32" end) port=\($p)"
+    '
 ```
 
-and set `cidrs`/`ports` accordingly. Metrics scraping peers are added
-explicitly:
+Use `/32` for a single IPv4 address and `/128` for a single IPv6 address.
+Include every address and port the operator must reach. The address matched by
+an `ipBlock` depends on how the CNI evaluates policy relative to Service DNAT;
+verify the path for your cluster before applying these values. The enablement
+[guide](../../guides/keystone/enable-keystone-operator-networkpolicy.md)
+covers a Cilium-specific node-address caveat. Metrics scraping peers are
+added explicitly:
 
 ```yaml
 networkPolicy:
   enabled: true
   kubeApiServer:
-    cidrs: ["10.0.0.10/32", "10.0.0.11/32", "10.0.0.12/32"]
+    cidrs:
+      - 10.0.0.10/32
+      - 10.0.0.11/32
+      - 10.0.0.12/32
+      - fd00::10/128
     ports: [6443]
   allowMetricsFrom:
     - namespaceSelector:
