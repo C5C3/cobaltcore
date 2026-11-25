@@ -187,8 +187,8 @@ webhook, the renderer drops every key the denylist of the target's type names.
 Two gates enforce it. At admission the webhook lists the namespace siblings with
 an uncached read, filters to the same `spec.cinderRef.name`, skips itself and
 Terminating siblings, and rejects the CR with `already has CinderBackupBackend`.
-The rule runs on update as well, because it is a rule about the namespace rather
-than about this object.
+The rule also runs on update because the attachment limit applies across all
+objects in the namespace.
 
 Should a second CR slip past admission, the cinder-side step refuses to guess:
 with more than one credential-ready candidate it renders nothing and sets
@@ -215,9 +215,9 @@ backup_use_same_host = false
 host = cinder-backup
 ```
 
-`host` is derived from the Cinder rather than from this CR, so replacing the
-backup backend with one pointing at the same export keeps the existing backups
-restorable. `backup_use_same_host` is `false` because the backup service owns
+`host` comes from the Cinder name, so replacing the backup backend with one
+pointing at the same export keeps the existing backups restorable.
+`backup_use_same_host` is `false` because the backup service owns
 its target through that identity and a backup is never handed to another host.
 It decides which backup service may serve a restore, and nothing more: the
 transition rules above freeze `cinderRef` and `type` alone, so a `spec.nfs`
@@ -227,13 +227,12 @@ already written, with both conditions staying `True`.
 The backup pod of an NFS target mounts two kinds of export: its own target under
 `/var/lib/cinder/backup_mount/<md5 of "server:path">`, and every NFS volume
 backend's export under `/var/lib/cinder/mnt/<md5>`. An RBD target mounts no
-export, and the volume backends' exports stay. A backup reads the volume
-itself through os-brick rather than a copy the volume service hands over, so it
-needs the source at the same path cinder resolved the volume's provider location
-to.
+export, and the volume backends' exports stay. The backup service reads the
+source volume directly through os-brick. It needs the source at the same path
+cinder resolved the volume's provider location to.
 
-A restore writes into an existing volume: it is a request against a volume that
-is already there, not a way to recreate one that is gone (decision D6 of issue
+A restore writes into an existing volume; it cannot recreate one that has been
+deleted (decision D6 of issue
 [#979](https://github.com/C5C3/cobaltcore/issues/979)). Plan a recovery
 accordingly, by creating the target volume first.
 
@@ -250,8 +249,8 @@ memory at a time, so its footprint follows `spec.fileSize`. The rendered default
 bytes, and the reconciler renders `2Gi` as the backup Deployment's memory
 request and limit to match (see
 [CinderBackupSpec](./cinder-crd.md#cinderbackupspec)), with `MALLOC_ARENA_MAX=2`
-on the container so the buffers the thread pool frees are returned rather than
-kept in per-thread arenas.
+on the container to cap glibc's arena count at two and limit memory retained
+after the thread pool frees buffers.
 
 For `rbd-backups` on the same Cinder, the section names the Ceph driver, the
 pool, the user and the configuration file the driver connects with:
@@ -300,25 +299,27 @@ file `ceph-common` ships, which nothing in the pod reads.
 
 The files come from several Secrets, and two of them can name one file: two
 volume backends on the same cluster and user, or a volume backend that shares
-the target's user. The API server refuses a projected volume with two items on
-one path, so the first writer keeps the path: the target first, then the volume
-backends in name order. A later source with the same key is dropped without a
-word. One with a different key is dropped as well, and the Cinder emits a
-`CephKeyringConflict` Warning event naming both sides: os-brick then reads that
-backend's volumes with the first writer's key, and a backup of them fails once
-Ceph refuses it.
+the target's user. Kubernetes would let a later source in the projected volume
+overwrite an earlier item at the same path. The controller adds the target
+first, then volume backends in name order, and omits later entries for paths
+already claimed, keeping the first writer's keyring. A later source with the
+same key is dropped silently. One with a different key is dropped as well, and
+the Cinder emits a `CephKeyringConflict` Warning event naming both sides:
+os-brick then reads that backend's volumes with the first writer's key, and a
+backup of them fails once Ceph refuses it.
 
 Three caveats come with the Ceph backup driver:
 
-- The driver connects to the cluster once, when the backup service starts. When
-  the monitors do not answer, the service logs
+- The backup service tries to initialize its driver at startup. When the
+  monitors do not answer, the service logs
   `Fixed interval looping call 'cinder.backup.manager.BackupManager._setup_backup_driver' failed`
   with librados' `error connecting to the cluster`, still connects to the
   broker and passes its readiness probe, and reports `backend_state` false. A
   backup request then fails with
-  `Create backup aborted due to backup service is down.` The service does not
-  repeat the setup on its own: delete its pod once the monitors, the networks
-  and the key are right.
+  `Create backup aborted due to backup service is down.` The service retries
+  driver initialization at `backup_driver_init_check_interval`, which defaults
+  to 60 seconds. After the monitors, networks and key are available, wait for
+  the next attempt; a pod restart is not required.
 - A backup of an RBD volume is an `rbd export-diff` from a snapshot the driver
   keeps on the source image, so an incremental backup carries the blocks that
   changed since the last one. A backup of an NFS volume is a full copy, written
@@ -392,7 +393,7 @@ lists the five steps and what differs per kind.
 | `CredentialsReady` | CinderBackupBackend | True | `CredentialsAvailable` | An RBD target whose key Secret carries a cephx key under `userKey`: `RBD key Secret "<name>" carries the userKey data key`. |
 | `CredentialsReady` | CinderBackupBackend | False | `WaitingForCredentials` | An RBD target whose key is not usable yet. The message names the cause: `RBD key ExternalSecret <ns>/<name> not found yet` (neither the Secret nor an ExternalSecret of that name exists), `waiting for the RBD key Secret to carry the userKey data key` (an ExternalSecret has not synced yet), `RBD key Secret exists but is missing expected keys` (the Secret has no `userKey`), `Secret "<name>" carries an empty userKey`, or `Secret "<name>" carries a userKey that is not a cephx key (base64 expected)`. A CR written past admission without `spec.rbd` reads `spec.rbd is not set; no RBD key to resolve`. The target requeues after 15 seconds, and `ConfigProjected` is not observed again until the gate is `True`. |
 | `CredentialsReady` | CinderBackupBackend | False | `WaitingForParent` | No Cinder of the name in `spec.cinderRef` exists, so which cluster the backup service runs on is unknown. The CR requeues after 15 seconds. |
-| `CredentialsReady` | CinderBackupBackend | False | `TargetClusterUnavailable` | The parent Cinder's `spec.targetClusterRef` names a target cluster that is not registered or no longer resolves. See [Target Clusters](../target-clusters.md). |
+| `CredentialsReady` | CinderBackupBackend | False | `TargetClusterUnavailable` | The parent Cinder's `spec.targetClusterRef` names a target cluster that is not registered or no longer resolves. The message carries the resolver's error, and the CR requeues after 15 seconds. See [Target Clusters](../target-clusters.md). |
 | `ConfigProjected` | CinderBackupBackend | True | `ConfigProjected` | The `backup` volume of the `cinder-backup` Deployment references the Secret rendered for this backend. The controller compares the name of that Secret and does not read it. |
 | `ConfigProjected` | CinderBackupBackend | False | `WaitingForProjection` | The projection has not landed in the Deployment yet, or the parent Cinder no longer exists and the standing claim is stale. |
 | `Ready` | CinderBackupBackend | True | `AllReady` | Both sub-conditions are True for the backup backend's current generation and the pass succeeded. |

@@ -132,7 +132,7 @@ enforces exactly one backend block matching `spec.type`.
 | Field | Type | Required | Default | Rendered option | Description |
 | --- | --- | --- | --- | --- | --- |
 | `server` | `string` | Yes | | `nfs_shares_config` (first half) | The NFS server, a hostname or an IP address. It reaches the mount command verbatim, so the pattern `^[A-Za-z0-9.-]+$` admits only what a hostname or an IPv4 address carries; `MinLength=1` |
-| `path` | `string` | Yes | | `nfs_shares_config` (second half) | The absolute export path on the server; pattern `^/[!-~]*$`, printable ASCII only. The exclusion is what keeps the shares file one export long and that export intact: the operator writes `server:path` into it verbatim, and the driver strips the line it reads back and cuts it at the first space. It is an allowlist because a schema pattern compiles with RE2, whose `\s` is the five ASCII characters, while the driver strips the full Unicode whitespace set — so a pasted U+00A0 would resolve to a different export there than the one mounted here |
+| `path` | `string` | Yes | | `nfs_shares_config` (second half) | The absolute export path on the server; pattern `^/[!-~]*$`, printable ASCII only. The exclusion keeps the shares file to one intact export: the operator writes `server:path` into it verbatim, and the driver strips the line it reads back and cuts it at the first space. An allowlist is necessary because RE2's `\s` matches only five ASCII whitespace characters, while the driver strips the full Unicode whitespace set. A pasted U+00A0 could therefore make the driver resolve a different export from the one mounted |
 | `mountOptions` | `string` | No | `nfsvers=4.1,soft,timeo=30,retrans=2` | `nfs_mount_options` | The comma-separated option string the export is mounted with; pattern `^[^\n\r]*$` for the same reason. Keep the mount soft: a hard mount blocks the `cinder-volume` process on an unreachable server instead of failing the request |
 
 ### RBDBackendSpec
@@ -187,9 +187,8 @@ place. Never delete and recreate the Secret to rotate it. While the Secret is
 gone, `CredentialsReady` turns `False` within the 15-second poll of the backend
 controller, the Cinder stops the backend's volume service, and its projection
 Secrets are swept. The volume service and its projection come back once the
-Secret is there again. A patch that leaves `userKey` empty or not a cephx key
-has the same effect: the Cinder skips the backend rather than project a keyring
-Ceph would refuse.
+Secret is there again. A patch that leaves `userKey` empty or invalid also
+makes Cinder skip the backend and omit its keyring.
 
 ### ImageVolumeCacheSpec
 
@@ -199,20 +198,19 @@ backend instead of pulling the image through Glance again.
 
 | Field | Type | Required | Default | Rendered option | Description |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | `bool` | Yes | `false` | `image_volume_cache_enabled` | Turns the cache on. It is a field rather than the presence of the block, so the bounds can be configured in a CR that keeps the cache off |
+| `enabled` | `bool` | Yes | `false` | `image_volume_cache_enabled` | Turns the cache on. Bounds can be configured while the cache remains off |
 | `maxSizeGB` | `*int32` (Minimum=1) | No | | `image_volume_cache_max_size_gb` | Caps the total size of the cached image volumes; unset means no size bound |
 | `maxCount` | `*int32` (Minimum=1) | No | | `image_volume_cache_max_count` | Caps the number of cached image volumes; unset means no count bound |
 
 Whichever bound is reached first evicts the least recently used entry. Leaving
 both unset caches without a bound, which fits a backend with capacity to spare.
 
-The cached volumes belong to the deployment rather than to the tenant whose
-request populated the cache, so cinder creates them as the project and user
-`spec.internalTenant` names on the parent Cinder. Enabling the cache on a
-backend whose Cinder sets no `internalTenant` is admitted with an admission
-warning rather than rejected: the two CRs are applied independently, so GitOps
-ordering may present the backend first. Until the block is added, the cache
-stays inactive.
+The deployment owns cached volumes across tenant requests. Cinder creates them
+under the project and user named by `spec.internalTenant` on the parent Cinder.
+Enabling the cache when the referenced Cinder exists but has no
+`internalTenant` is admitted with a warning. If the Cinder does not exist yet,
+the webhook lookup is silent so GitOps can apply the backend first. In either
+case, the cache stays inactive until the block is added.
 
 ## extraOptions Denylist
 
@@ -262,17 +260,17 @@ cinder or the operator already uses:
 `metadata.name` plus `spec.cinderRef.name` may not exceed 47 characters
 together. Detaching the backend runs a `<cinder>-<name>-service-remove` Job
 whose name is copied into a label value, and Kubernetes caps a label value at 63
-characters. The budget is shared rather than per-name because either name may be
-the long one. It is enforced on create only: both names are immutable, so an
-update rule could only reject a CR an earlier operator version already admitted,
+characters. The combined budget covers both names because either one may be
+long. It is enforced on create only: both names are immutable, so an update
+rule could only reject a CR an earlier operator version already admitted,
 including the finalizer-removal update that completes its deletion.
 
 `metadata.name` may not exceed 35 characters on its own either. The same detach
 records the Job's terminal state under the annotation key
 `cobaltcore.c5c3.io/last-service-remove-<name>-job-uid` on the Cinder, and
-Kubernetes caps an annotation key's name part at 63 characters. The two bounds
-measure different things — a short Cinder name buys room under the shared budget
-but none here — and this one is enforced on create only for the same reason.
+Kubernetes caps an annotation key's name part at 63 characters. This second
+bound applies to `metadata.name` regardless of the length of `cinderRef.name`.
+It is enforced on create only for the same reason.
 
 ## Rendered backend section
 
@@ -295,8 +293,8 @@ volume_backend_name = nfs-a
 volume_driver = cinder.volume.drivers.nfs.NfsDriver
 ```
 
-`backend_host` is the Cinder's name, not the backend's: cinder appends
-`@<backend>` itself, so the rendered value is the half the operator owns. The
+The operator sets `backend_host` to the Cinder's name. Cinder appends
+`@<backend>` itself, so the operator supplies only the Cinder-name half. The
 three `image_volume_cache_*` keys follow when the cache is enabled.
 
 Five caveats come with the NFS driver:
@@ -305,12 +303,12 @@ Five caveats come with the NFS driver:
   backend, so a volume on an NFS backend cannot be snapshotted, and neither can
   the operations built on snapshots.
 - The export's permissions do not separate projects. Both `nas_secure_*` keys
-  are `true`, which is what lets the driver run its file operations as the
-  service user rather than through a root helper the image has no sudoers entry
-  for (decision D3 of issue [#979](https://github.com/C5C3/cobaltcore/issues/979)).
-  Every volume file on the export is then owned by that one identity, so a
-  cloned volume is as readable as its source within the export's permission
-  model. Project isolation is the API's, not the filesystem's.
+  are `true`, which lets the driver run file operations as the service user.
+  The image has no sudoers entry for the root helper (decision D3 of issue
+  [#979](https://github.com/C5C3/cobaltcore/issues/979)). Every volume file on
+  the export is owned by that identity, so a cloned volume is as readable as
+  its source under the export's permission model. Project isolation belongs to
+  the API, not the filesystem.
 - Active/active is refused. A `cinder-volume` owns its backend through its host
   identity, and the NFS drivers refuse two processes holding the same volume
   state, so `spec.volume.deployment` is pinned at one replica on the `Recreate`
@@ -446,7 +444,7 @@ lists the five steps and what differs per kind.
 | `Ready` | CinderBackend | False | `ReconcileError` | Both sub-conditions are current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass. |
 | `Ready` | CinderBackend | False | `Detaching` | The CR is being deleted and waits for the parent to run the service-remove Job. |
 | `BackendsReady` | Cinder | True | `AllBackendsProjected` | Every attached backend is credential-ready and projected. |
-| `BackendsReady` | Cinder | True | `NoBackends` | No CinderBackend is attached. It is True rather than False: a Cinder without volume backends serves its API and its scheduler, and attaching storage is a separate act. |
+| `BackendsReady` | Cinder | True | `NoBackends` | No CinderBackend is attached. The condition stays True because a Cinder without volume backends still serves its API and scheduler; attaching storage is a separate act. |
 | `BackendsReady` | Cinder | False | `WaitingForBackends` | At least one attached backend is pending, either not yet credential-ready or skipped for a per-backend fault. The ready subset is still projected, and the message names what is missing. |
 
 `status.observedGeneration` carries the `metadata.generation` of the last spec
@@ -466,9 +464,8 @@ rest of its contract is carried by the conditions above.
 One backend's projection lives in a content-hashed
 `<cinder>-backend-<name>-<hash>` Secret owned by the parent Cinder. Up to 3
 historical copies are retained for fast rollback, and all of them are collected
-with the Cinder CR. Each backend gets its own base name rather than sharing one
-Secret with its siblings, so a change to one backend does not roll the pods of
-the others.
+with the Cinder CR. Each backend gets its own base name and Secret. A change to
+one backend does not roll the pods of its siblings.
 
 | Data key | Content | Mounted at |
 | --- | --- | --- |
@@ -485,9 +482,9 @@ The `shares` key is mounted under the backend's own name, which is the path
 one backend. The two Ceph files are mounted read-only at `/etc/ceph` under the
 names librados and the Ceph tools look for.
 
-A backend that detached, was renamed or was skipped keeps no Deployment, so its
-base name is swept whole rather than retained: nothing mounts those Secrets
-anymore, and each of them names an export the Cinder no longer serves.
+A backend that detached, was renamed or was skipped keeps no Deployment. The
+controller removes all historical Secrets under its base name because nothing
+mounts them anymore and they name an export the Cinder no longer serves.
 
 ## Immutability and Validation Summary
 
