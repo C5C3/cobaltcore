@@ -859,12 +859,16 @@ extraction, and repeats the paths of the `config:recommended` preset, which a
 repository value replaces. The exception is `**/tests/**`, because custom managers
 read pins under `tests/`.
 
-A Renovate pull request that moves a pin the locks are derived from (under
-`releases/`, `overrides/`, `patches/` or `nix/base-requirements.txt`,
-the noVNC pin in `images/nova/novnc.json`, or one of the four
-`images/<name>/source.json` pins) fails `nix-lock-check` until someone runs
-`make nix-lock` on its branch and pushes the result. A `gomod` bump fails
-`verify-codegen` the same way. The OVN manager moves
+A Renovate pull request that moves an input used by the generated locks
+(release refs and dependencies, effective constraints, patches, or a
+`nix/base-requirements.txt` pin not overridden by a merged release
+constraint), or moves an image pin, fails `nix-lock-check` until someone
+runs `make nix-lock` on its branch and pushes the result. A base package
+also pinned by a merged release constraint appears by name only in the
+generated project, so changing its base version alone may leave the locks
+unchanged. Image pins include `images/nova/novnc.json` and the four
+`images/<name>/source.json` files. A `gomod` bump fails `verify-codegen`
+the same way. The OVN manager moves
 `version` and `rev` together; a rule disables its digest updates, so a tag
 moved upstream does not arrive as an ungrouped digest pull request. The
 mod_auth_openidc manager of the federation proxy does the same, and its

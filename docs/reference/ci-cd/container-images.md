@@ -402,7 +402,7 @@ returned with the limit it used, so a cut list carries `truncated: true` and a
 `links.next` with `marker` and `limit`. A client that follows `links.next`, as
 gophercloud's pagers do, reads the whole collection in pages of `max_db_limit`
 rows, one bounded query per page. A client that sends one GET and does not
-follow `links.next` still gets one page. A list of exactly `max_db_limit` rows is
+follow `links.next` still gets one page. A list of `max_db_limit` rows is
 reported as cut and its next page is empty, because the drivers compare with
 `>=`, as they already do for a requested `limit`. A walk over `links.next` sends
 the id of the previous page's last entry as `marker`, and the patches keep
@@ -736,7 +736,7 @@ redirects config discovery to the two mounted `--config-dir` roots instead.
 
 The venv holds glance with the two `pip_packages` of
 `releases/<release>/extra-packages.yaml`: `glance_store[s3]` (the S3 store
-driver's extra lives on `glance_store`, not `glance`, and pulls `boto3`,
+driver's extra is defined by `glance_store`; it pulls `boto3`,
 `botocore` and `s3transfer`, all pinned in `upper-constraints.txt`) and
 `lhafile` (optional LHA-archive support for the `image_decompression`
 image-import plugin, pinned in `overrides/<release>/constraints.txt`). Its
@@ -1584,11 +1584,11 @@ ahead of their soft-deleted secret in batches of their own, except store
 metadata, which go with the secret, names each `key_id` among them, and names a
 secret that another table blocks, and keeps its rows and the `key_id` of a
 secret in an earlier batch,
-non-root execution, and the absence of build tools. Both plugin halves are loaded through their entry-point metadata
-rather than imported by module path, because that is how barbican and
-castellan resolve them at runtime — an import would go green off the `.py`
-file on disk while the runtime lookup raises stevedore `NoMatches`. The WSGI
-check inspects the module instead of importing it: importing
+non-root execution, and the absence of build tools. Both plugin halves are
+loaded through their entry-point metadata, which is how Barbican and
+Castellan resolve them at runtime. Importing by module path would pass against
+the `.py` file on disk while runtime lookup raises stevedore `NoMatches`.
+The WSGI check inspects the module instead of importing it: importing
 `barbican.wsgi.api` executes `get_api_wsgi_script()`, which reads paste config
 from `/etc/barbican/barbican-api-paste.ini`, absent from the bare image. So it
 pairs `importlib.util.find_spec` for the module path with an `ast.parse` of the
@@ -1792,8 +1792,8 @@ together with `/var/lib/cinder` itself, and installs `cinder-amqp-ready` at
 `sudo` comes from `nix/lib/service-image.nix`.
 
 The image stays config-free. The package data files `api-paste.ini`,
-`resource_filters.json`, `rootwrap.conf` and `rootwrap.d/volume.filters` land
-under `/var/lib/openstack/etc/cinder/` at both tags, declared under
+`resource_filters.json`, `rootwrap.conf` and `rootwrap.d/volume.filters` are
+installed under `/var/lib/openstack/etc/cinder/` at both tags, declared under
 `[tool.setuptools.data-files]` in `pyproject.toml` at 28.0.0 and 29.0.0.
 Nothing in `images/cinder/image.nix` copies `etc/cinder/` by hand, and the contract script asserts the four files. The
 cinder-operator points `api_paste_config` and `resource_query_filters_file` at
@@ -2112,8 +2112,8 @@ that names port 5672 in a bare container, that it honours
 `CINDER_AMQP_PORT=1`, that a `CINDER_AMQP_PORT` carrying a URL is refused
 without a traceback, the exit 0 against a connection the container itself
 holds, and the exit 1 against the same connection seen from a second
-container joined to its network namespace. The two patch tests assert
-resolved values rather than the source text. The first reads the value
+container joined to its network namespace. The two patch tests inspect
+resolved values. The first reads the value
 `_qemu_img_info_base` resolves: `run_as_root` has to come out `False` once
 `_execute_as_root` is `False`, and `True` on the constructor default, which
 is the configuration dependency the operator has to satisfy. The second
@@ -2169,7 +2169,7 @@ the noVNC tree at `/usr/share/novnc`, the two state directories under
 `/var/lib/openstack/bin/nova-amqp-ready` with mode 0555.
 
 The image stays config-free. The package data files `api-paste.ini`,
-`rootwrap.conf` and `rootwrap.d/compute.filters` land under
+`rootwrap.conf` and `rootwrap.d/compute.filters` are installed under
 `/var/lib/openstack/etc/nova/` at both tags, declared under
 `[tool.setuptools.data-files]` in `pyproject.toml` at 33.0.0 and 34.0.0.
 `api-paste.ini` and `rootwrap.conf` are byte-identical at both tags.
@@ -2190,7 +2190,7 @@ needs no libvirt: `nova.virt.fake` imports without it.
 **noVNC pin:** `images/nova/novnc.json` holds `version`, the upstream tag
 `v1.7.0`, `rev`, the commit that tag resolves to, and `hash`, the NAR hash of
 that commit's tree, which `make nix-lock` writes. `v1.7.0` is an annotated
-tag, so the pin names the peeled commit, not the tag object. The build fetches
+tag; `rev` points to the commit it names. The build fetches
 by commit and hash with `fetchFromGitHub` and compares the version of the
 fetched `package.json` with the pin. A tree that disagrees fails the build
 with `novnc.json: version <tag> does not match package.json`, so a bump that
@@ -2453,7 +2453,7 @@ a listener that never accepts, so the container owns the client end alone and
 a probe that read a row's local port would fail the ready checks.
 `uwsgi --version`, uwsgi importing `nova`, the absence of `qemu-img`,
 `sudo --version` and a refused
-`sudo -n true` prove the runtime wiring. The remaining tests check non-root
+`sudo -n true` prove the runtime setup. The remaining tests check non-root
 execution, the absence of build tools, the two state directories, empty
 and owned by 42424 along with their parent, and an x509 keypair: the test
 calls `generate_winrm_x509_cert` from `nova/crypto.py`, which runs
@@ -2641,7 +2641,8 @@ spec that meets it):
   which leaves everything below the three directories alone. Never
   `chown -R`: the instance disks below `instances` belong to libvirt and QEMU
 - `[DEFAULT] state_path = /var/lib/nova` in the compute configuration, so
-  `compute_id` lands on that mount rather than in nova's default `$pybasedir`
+  Nova writes `compute_id` to the mounted path, overriding the default
+  `$pybasedir` location
 
 **Final image properties:**
 
@@ -3031,9 +3032,9 @@ makes the calls of the lab's `ceph-secret.sh`
 ([Lab hypervisors](../infrastructure/infrastructure-manifests.md#lab-hypervisors))
 against `libvirtd`: it defines a private, ephemeral `ceph` secret, sets its
 value with `virsh secret-set-value --file` from a base64 key with a trailing
-newline, and checks that `secret-get-value` refuses it, that a second secret,
-not private, reads the key back unchanged, and that `/etc/libvirt/secrets`
-stays empty.
+newline, and checks that `secret-get-value` refuses it, that a second secret
+with its private flag disabled reads the key back unchanged, and that
+`/etc/libvirt/secrets` stays empty.
 
 Its build, verification and tag scheme are described in
 [build-libvirt / merge-libvirt-image](./build-images-workflow.md#build-libvirt-merge-libvirt-image).
@@ -3380,11 +3381,14 @@ Its build, verification and tag scheme are described in
 
 ## Release Configuration
 
-All release-specific configuration lives under `releases/<release>/` (e.g.,
-`releases/2026.1/`). These files are the single source of truth for what gets built.
-Adding a new service or updating a version requires editing only these files
-and running `make nix-lock`, which writes the locks under `nix/locks/` from
-them.
+Release source refs, upper constraints and extra packages live under
+`releases/<release>/` (e.g. `releases/2026.1/`). Constraint overrides live
+under `overrides/<release>/`; Tempest service configuration lives under
+`tests/tempest/`. `make nix-lock` resolves release and test refs and
+dependency inputs into the locks under `nix/locks/`. Updating a source ref or
+dependency pin requires changing its input and regenerating the locks. For
+container-image builds, adding a service also requires its image definition,
+verification and CI changes; these release files alone are not sufficient.
 
 ### source-refs.yaml
 
@@ -3406,7 +3410,8 @@ keystone: "28.0.0"
 Each key is a service name matching the image directory under `images/`. Values
 are quoted strings representing git refs — typically release tags (e.g., `"28.0.0"`).
 
-To add a new service, add a single line: `<service>: "<git-ref>"`.
+To add a service's upstream source reference, add a line:
+`<service>: "<git-ref>"`.
 
 ### upper-constraints.txt
 
