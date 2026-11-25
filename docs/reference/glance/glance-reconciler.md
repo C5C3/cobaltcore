@@ -7,9 +7,9 @@ quadrant: operator
 
 The Glance controller runs the shared table-driven pipeline
 (`internal/common/reconcile`) with twelve sub-reconcilers. Every step is
-instrumented under the `glance_operator` metrics prefix, and the first step to
-return a non-zero result or an error short-circuits the chain — conditions and
-the requeue are persisted on every exit path through the shared status skeleton.
+instrumented under the `glance_operator` metrics prefix. The first step to
+return a non-zero result or an error short-circuits the chain. The shared status
+skeleton persists conditions and the requeue on every exit path.
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver Glance piloted. It handles
@@ -31,10 +31,10 @@ collectors cover the recurring purge (`glance_operator_db_purge_total`,
 
 ![The sub-reconciler pipeline of the Glance operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, Backends, Config, Database, NetworkPolicy, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and DBPurge. NetworkPolicy opens the new S3 ports before the rollout. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password, DBConnectionSecret the digest of the DSN, Backends the backend projection, which Config reads, and Config the name of the ConfigMap, which Database reads. Deployment reads the two digests and sets status.endpoint. Backends never ends the pass. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-glance-pipeline.svg)
 
-The figure draws the pattern the Keystone operator set: a lane of steps that
-ends the pass at the first requeue or error, and a group whose members all run.
-[Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+The figure uses the same pipeline pattern as the Keystone operator: sequential
+steps stop at the first requeue or error, then the parallel group runs all its
+members. See [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
+for the shared behavior.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -51,19 +51,15 @@ describes that pattern in full. The table lists what each step does.
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 | DBPurge | Projects the `{name}-db-purge` CronJob and reports the newest terminal run it spawned | `DBPurgeReady` |
 
-`DBConnectionSecret` and `Config` deliberately reuse `SecretsReady` rather than
-a dedicated `ConfigReady` condition: both produce Secret/ConfigMap artefacts
-that gate the same downstream graph, so a distinct `sub_reconciler` label on the
-error counter disambiguates them during triage while the status contract stays
-minimal.
+`DBConnectionSecret` and `Config` both report `SecretsReady`. Their Secret and
+ConfigMap outputs gate the same downstream graph. The error counter's
+`sub_reconciler` label distinguishes them during triage while keeping the
+condition set small.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) exactly when all
-ten sub-conditions are `True` for the current generation and the pass succeeds.
-A missing, stale or unready condition gives `NotAllReady`. A failed pass with
-all ten conditions current and true gives `ReconcileError`. During rollout,
-`DeploymentReady` waits for all desired replicas to be updated, ready and available.
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all ten
+sub-conditions are `True`; otherwise it is `False` (`NotAllReady`).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
@@ -78,7 +74,7 @@ all ten conditions current and true gives `ReconcileError`. During rollout,
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
 | `DBPurgeReady` | `DBPurgeScheduled`, `DBPurgeSuspended` | `DBPurgeJobFailed` |
 
-`TargetClusterUnavailable` is set ahead of every sub-reconciler, when
+`TargetClusterUnavailable` is set before any sub-reconciler when
 `spec.targetClusterRef` names a target cluster that is not registered or no
 longer resolves. The message carries the resolver's error, the CR requeues after
 15 seconds and acquires no finalizer, and nothing is created on any cluster. An
@@ -149,9 +145,9 @@ The Backends step lists the attached `GlanceBackend`s (via the
 `spec.glanceRef.name` field index), sorts them by name for deterministic output,
 and renders one `[<name>]` store section per **credential-ready** backend into a
 content-hashed backends Secret (rolled on any content change, 3 historical
-retained). Each backend must report `CredentialsReady==True` for its current
-generation. Waiting for its aggregate `Ready` would deadlock because
-`ConfigProjected` only turns true after this step projects the backend.
+retained). It gates each backend on `CredentialsReady==True`. The aggregate
+`Ready` also requires `ConfigProjected`, which only turns `True` after this step
+projects the backend.
 
 - **Exactly-one-Ready-default rule.** Zero or more than one credential-ready
   default is an invalid projection (`BackendsReady=False / NoDefaultBackend`):
@@ -176,10 +172,10 @@ backend Secrets still mounted by running or draining API pods.
 The Database step runs the shared provisioning + sync flow: a MariaDB cluster
 gate and `Database`/`User`/`Grant` in managed mode (a no-op in brownfield),
 then a single `{name}-db-sync` Job running `glance-manage db sync` followed by
-`db load_metadefs`. Because Glance's migrations apply in one idempotent pass,
-there is **no schema-check Job**, so, unlike Keystone, `SchemaDriftDetected`
-never fires for Glance. On fresh installs and patch bumps `installedRelease` is
-promoted to `spec.openStackRelease` on Job success.
+`db load_metadefs`. Glance's migrations apply in one idempotent pass. It has
+**no schema-check Job**, so `SchemaDriftDetected` does not apply to Glance. On
+fresh installs and patch bumps `installedRelease` is promoted to
+`spec.openStackRelease` on Job success.
 
 A release transition (a `spec.openStackRelease` bump with the image in lockstep)
 instead dispatches to the shared expand-migrate-contract flow
@@ -250,43 +246,39 @@ process running more than five threads. An `extraConfig` override of
 
 ## DBPurge
 
-The DBPurge step runs in the parallel group, after Database and Deployment, so
-the purge CronJob can mount the same rendered config ConfigMap the Deployment
-already consumes. It projects the `{name}-db-purge` CronJob on every pass with
-the settings `effectiveDBPurge` resolves, and it derives run visibility rather
-than watching the CronJob: it lists the Jobs carrying the Glance's common
-labels, keeps the ones the CronJob controls, and reports on the newest that
-reached a terminal state.
+The DBPurge step runs in the parallel group after Database and Deployment, so
+the purge CronJob can mount the ConfigMap used by the Deployment. It projects
+the `{name}-db-purge` CronJob on every pass with settings from
+`effectiveDBPurge`. To track runs, it lists Jobs carrying the Glance's common
+labels, keeps those controlled by the CronJob, and reports the newest Job in a
+terminal state.
 
 A failed run flips `DBPurgeReady` to `False` (reason `DBPurgeJobFailed`) and
 raises a matching Warning event; a later successful run flips it back to
 `True`, so an old failure a bounded history has not yet pruned cannot wedge
-the condition once a newer run succeeds. A run that wedges rather than fails —
-an unschedulable pod, a `glance-manage` blocked on a database lock — reaches a
-terminal `Failed` state through the Job's `activeDeadlineSeconds`, so it
-surfaces on the same path instead of leaving `DBPurgeReady` reporting a purge
-that never happens. Every terminal run also feeds the
+the condition once a newer run succeeds. A run can also stall on an
+unschedulable pod or a `glance-manage` database lock.
+The Job's `activeDeadlineSeconds` eventually makes that run terminally `Failed`,
+so it reaches the same status path. Every terminal run also feeds the
 `glance_operator_db_purge_total` / `glance_operator_db_purge_duration_seconds`
 pair exactly once per Job UID. Because that once-per-UID annotation is a write
 to the CR from inside the parallel group, the group adopts the member's
 post-patch metadata onto the primary object before the status write.
 
-A CronJob suspended via `spec.dbPurge.suspend` keeps `DBPurgeReady` `True` — a
-pause is a posture, not a failure — but reports it under its own reason
-`DBPurgeSuspended`, because nothing else does: the CronJob never fires again, so
-no run fails, no Warning event follows, and `glance_operator_db_purge_total`
-merely stops incrementing while the soft-deleted backlog keeps growing.
+A CronJob suspended via `spec.dbPurge.suspend` keeps `DBPurgeReady` `True` and
+reports reason `DBPurgeSuspended`. The CronJob no longer fires, so no run fails
+and no Warning event follows. `glance_operator_db_purge_total` stops
+incrementing while the soft-deleted backlog grows.
 
 See [DBPurgeSpec](./glance-crd.md#dbpurgespec) for the CronJob shape and the
 `glance-manage` commands it runs.
 
-The CronJob fires on the Kubernetes scheduler's clock, not on the pipeline's,
-so it keeps running during a release upgrade — while the Database step is
-driving expand/migrate/contract, the chain short-circuits before DBPurge and
-the CronJob keeps its pre-upgrade image. A run landing inside that window fails
-loudly (`DBPurgeJobFailed`) rather than corrupting anything, since the purge
-only issues bounded deletes. Suspend the CronJob via `spec.dbPurge.suspend`
-across a planned upgrade to avoid the noise.
+The CronJob follows the Kubernetes scheduler independently of the pipeline and
+continues during a release upgrade. While the Database step drives
+expand/migrate/contract, the pipeline stops before DBPurge, leaving the CronJob
+on its pre-upgrade image. A run during that window can fail with
+`DBPurgeJobFailed`. Suspend the CronJob via `spec.dbPurge.suspend` across a
+planned upgrade to avoid a run during the transition.
 
 ## Requeue semantics
 
@@ -303,9 +295,10 @@ across a planned upgrade to avoid the noise.
   password (consumed via `OS_KEYSTONE_AUTHTOKEN__PASSWORD`) and the assembled
   DSN (consumed via `OS_DATABASE__CONNECTION`) are both env-var-delivered, so a
   restart is required for a rotation to take effect. The Secrets and
-  DBConnectionSecret steps digest each value into a pod-template annotation —
-  `glance.c5c3.io/authtoken-hash` and `glance.c5c3.io/db-connection-hash` — so a
-  changed digest rolls the Deployment. The API container also carries
+  DBConnectionSecret steps digest each value into a pod-template annotation:
+  `glance.c5c3.io/authtoken-hash` for the password and
+  `glance.c5c3.io/db-connection-hash` for the DSN. A changed digest rolls the
+  Deployment. The API container also carries
   `OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`, which
   bounds every database socket read and write. It is a plain value with no
   digest annotation, and the operator omits it while
@@ -331,19 +324,19 @@ across a planned upgrade to avoid the noise.
   pass with its error backoff.
   The `GlanceBackend` controller has no finalizer: the
   operator provisions no S3 resources, so there is nothing to clean up remotely.
-  Deletion still **de-registers the store** — the bucket and its objects are
-  external state, and image location rows referencing that store id are left
-  dangling, so those images become undownloadable until a backend with the same
+  Deletion still **de-registers the store**. The bucket and its objects are
+  external state, and image location rows referencing that store ID remain
+  dangling. Those images become undownloadable until a backend with the same
   name is re-attached.
 
 ## Watches
 
 The Glance controller `Owns` its Deployment, Service, ConfigMap, Secret,
-PodDisruptionBudget, HorizontalPodAutoscaler, NetworkPolicy, and — for the
-db-sync migration — Job, plus the db-purge CronJob: its `status.active` list
-changes as each spawned run starts and finishes, which is what wakes the
-reconcile that refreshes `DBPurgeReady`. The HTTPRoute is added to the `Owns`
-set only when the Gateway API CRD is installed on the management cluster
+PodDisruptionBudget, HorizontalPodAutoscaler, NetworkPolicy, the db-sync Job,
+and the db-purge CronJob. The CronJob's `status.active` list changes as each
+spawned run starts and finishes, waking the reconcile that refreshes
+`DBPurgeReady`. The HTTPRoute is added to the `Owns` set only when the Gateway
+API CRD is installed on the management cluster
 (otherwise `spec.gateway` surfaces
 `HTTPRouteReady=False / GatewayAPINotInstalled` instead of crashing the
 controller). A probe the API server does not answer (anything but a no-match)
@@ -360,15 +353,15 @@ watches:
   secret-name index).
 - **Policy ConfigMaps** referenced by `spec.policyOverrides.configMapRef`.
   An event wakes only Glances whose pods run on the cluster that sent it.
-- **GlanceBackends**, mapped to their parent Glance with no generation predicate
-  — a backend's `CredentialsReady` flip is exactly what wakes the aggregation.
+- **GlanceBackends**, mapped to their parent Glance without a generation
+  predicate. A backend's `CredentialsReady` change wakes the aggregation.
 - **MariaDB** clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for a periodic
   requeue.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`
   a Glance can select, so a store-backend outage reflects in `SecretsReady`.
-  The `ClusterSecretStore` leg is not registered when the operator runs with
-  `--namespace`.
+  The operator does not register the cluster-scoped `ClusterSecretStore` watch
+  when it runs with `--namespace`.
 
 The Glance reconciler registers **both** controllers' field indexes at setup
 (`spec.glanceRef.name` and the secret-name indexes), so it must be set up before

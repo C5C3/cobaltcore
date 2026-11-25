@@ -10,14 +10,14 @@ The controller emits events on key lifecycle transitions to provide
 observability via `kubectl describe glance` and `kubectl get events` without
 requiring access to controller logs.
 
-Events complement status conditions: conditions reflect current state for
-programmatic consumers, while events provide a timestamped audit trail of
-transitions for human operators and alerting systems.
+Events complement status conditions. Conditions report current state for
+programmatic consumers; events provide a timestamped transition record for
+operators and alerting systems.
 
 For the reconciler architecture and sub-reconciler contracts, see
-[Glance Reconciler Architecture](./glance-reconciler.md). For the per-store CRD
-whose contract is carried by conditions rather than events, see
-[GlanceBackend CRD](./glance-backend-crd.md).
+[Glance Reconciler Architecture](./glance-reconciler.md). The
+[GlanceBackend CRD](./glance-backend-crd.md) documents each backend's condition
+contract.
 
 ---
 
@@ -25,8 +25,8 @@ whose contract is carried by conditions rather than events, see
 
 All events follow these conventions:
 
-- **Reason strings** are stable PascalCase identifiers. They are part of the
-  controller's public API and will not change without a deprecation notice.
+- **Reason strings** are PascalCase identifiers used by alerting rules and
+  other tools.
 - **Normal** type indicates successful completion of a lifecycle transition.
 - **Warning** type indicates a failure, validation error, or unexpected
   condition that requires operator attention.
@@ -34,12 +34,11 @@ All events follow these conventions:
   db-sync Job is still running). This prevents event noise from repeated requeue
   cycles.
 - Every Glance event is emitted on the **Glance** CR (`involvedObject.kind:
-  Glance`). The `GlanceBackend` controller emits **no events at all** — its
-  `CredentialsReady` / `ConfigProjected` / `Ready` conditions carry the entire
-  per-backend contract.
-- The Kubernetes API server deduplicates events by (involvedObject, reason,
-  message, source). Repeated identical events increment a counter rather than
-  creating new event objects.
+  Glance`). The `GlanceBackend` controller emits no events. Its per-backend
+  contract is expressed through the `CredentialsReady` / `ConfigProjected` /
+  `Ready` conditions.
+- The event recorder deduplicates repeated events by involved object, type,
+  reason, message, and source, updating the existing event's count.
 
 ---
 
@@ -62,7 +61,7 @@ All events follow these conventions:
 **Source:** `reconcileConfig` in `reconcile_config.go`
 
 > **Note:** The event is gated on the `ExtraConfigHealthy=False` condition's
-> message — it fires once on the transition into `False` and once more when the
+> message. It fires once on the transition into `False` and again when the
 > overridden-key set changes, never on the steady reconcile poll. Removing the
 > overrides transitions the condition back to `ExtraConfigHealthy=True,
 > Reason=NoOwnedKeysOverridden` without a further event. The condition is
@@ -90,7 +89,7 @@ All events follow these conventions:
 | Reason | Type | Trigger Condition | Example Message |
 | --- | --- | --- | --- |
 | `DatabaseSynced` | Normal | The `db-sync` Job completes successfully | `Database schema is up to date` |
-| `DBSyncFailed` | Warning | The `db-sync` Job fails | `db_sync job failed: <error>` |
+| `DBSyncFailed` | Warning | Running the `db-sync` Job returns an error, including a terminal failure | `db_sync job failed: <error>` |
 | `DBSyncMetricEmissionDeferred` | Warning | Patching the last-observed Job UID annotation fails, deferring `db_sync` metric emission to the next reconcile | `Patching last-observed db-sync Job UID failed; metric emission deferred to the next reconcile: <error>` |
 
 **Source:** the shared `ReconcileSyncJobs` in `internal/common/database/flow.go`
@@ -98,8 +97,7 @@ All events follow these conventions:
 `db_job_metrics.go` (`DBSyncMetricEmissionDeferred`)
 
 > **Note:** Glance runs a single `glance-manage db sync` with no separate
-> schema-check Job, so — unlike Keystone — **`SchemaDriftDetected` never fires
-> for Glance**.
+> schema-check Job. **`SchemaDriftDetected` does not apply to Glance.**
 
 ### DB Purge
 
@@ -112,12 +110,12 @@ All events follow these conventions:
 the shared `RecordJobTerminalState` in `internal/common/job/terminal.go`
 (`DBPurgeMetricEmissionDeferred`)
 
-> **Note:** There is no `Normal` event for a successful purge run — a
-> succeeding run only flips `DBPurgeReady` back to `True`. The CronJob is
+> **Note:** A successful purge run emits no `Normal` event. It only flips
+> `DBPurgeReady` back to `True`. The CronJob is
 > projected on every Glance regardless of `spec.dbPurge`; `spec.dbPurge.suspend`
-> pauses it without deleting it, and a suspended purge keeps `DBPurgeReady`
-> `True`, so it raises no event either — it is visible only through the
-> condition's `DBPurgeSuspended` reason.
+> pauses it without deleting it. A suspended purge keeps `DBPurgeReady`
+> `True` and raises no event. Its `DBPurgeSuspended` reason appears only in the
+> condition.
 
 ### Upgrade
 
@@ -134,13 +132,13 @@ Glance CR. For the phase machine see the
 | `DeploymentRolloutComplete` | Normal | The Deployment rolled out; the phase flips to Contracting | `Deployment rollout complete during upgrade 2026.1 → 2026.2` |
 | `UpgradeComplete` | Normal | The contract phase Job succeeded; the upgrade finished | `Upgrade complete: 2026.1 → 2026.2` |
 | `UpgradeAborted` | Normal | `spec.openStackRelease` reverted to the installed release, cancelling the upgrade | `Upgrade 2026.1 → 2026.2 aborted: spec release reverted to installed release 2026.1` |
-| `VersionParseError` | Warning | The installed or target release is not a valid `YYYY.N` string | `Failed to parse target release "latest": ...` |
+| `VersionParseError` | Warning | The installed or target release cannot be parsed by `release.ParseRelease` | `Failed to parse target release "latest": ...` |
 | `DowngradeNotSupported` | Warning | The target release is older than the installed release | `Downgrade from 2026.2 to 2026.1 is not supported` |
 | `UpgradePathInvalid` | Warning | The requested jump is not a single sequential step | `Upgrade from 2024.2 to 2026.1 is not sequential` |
 | `UpgradeTargetChanged` | Warning | `spec.openStackRelease` changed to a third value during an active upgrade | `Spec release changed to 2027.1 during active upgrade 2026.1 → 2026.2` |
-| `ExpandFailed` | Warning | The expand phase Job failed permanently | `Expand job glance-db-expand failed: ...` |
-| `MigrateFailed` | Warning | The migrate phase Job failed permanently | `Migrate job glance-db-migrate failed: ...` |
-| `ContractFailed` | Warning | The contract phase Job failed permanently | `Contract job glance-db-contract failed: ...` |
+| `ExpandFailed` | Warning | Running the expand phase Job returns an error | `Expand job glance-db-expand failed: ...` |
+| `MigrateFailed` | Warning | Running the migrate phase Job returns an error | `Migrate job glance-db-migrate failed: ...` |
+| `ContractFailed` | Warning | Running the contract phase Job returns an error | `Contract job glance-db-contract failed: ...` |
 
 **Source:** the shared expand-migrate-contract flow in
 `internal/common/database/upgrade.go`
@@ -253,5 +251,6 @@ groups:
 
 ![The event flow of the Glance operator: the sub-reconcilers that emit events, and for each the condition and the event it emits. GlanceReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when Delete issued on an owned MariaDB CR; Normal DatabaseFinalized when owned MariaDB CRs terminating or gone; reconcileBackends() emits Warning GlanceBackendSkipped when per-backend fault (missing Secret / control char); reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys (gated on transition into ExtraConfigHealthy=False, Reason=OwnedKeysOverridden); reconcileDatabase() emits Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; Normal UpgradeInitiated or ExpandComplete or MigrateComplete or UpgradeComplete or UpgradeAborted and Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or UpgradeTargetChanged or ExpandFailed or MigrateFailed or ContractFailed when release upgrade; reconcileDeployment() emits Normal DeploymentRolloutComplete when rollout ready mid-upgrade; reconcileDBPurge() emits Warning DBPurgeJobFailed when newest run failed; Warning DBPurgeMetricEmissionDeferred when Job-UID patch fails;](../../diagrams/service-glance-events.svg)
 
-The figure draws which sub-reconciler emits which event, and on what. The
-[Event Reasons Reference](#event-reasons-reference) describes every reason.
+The figure maps each event to its sub-reconciler and trigger. The
+[Event Reasons Reference](#event-reasons-reference) lists the triggers and
+example messages.
