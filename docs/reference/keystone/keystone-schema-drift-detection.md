@@ -6,11 +6,10 @@ quadrant: operator
 # Keystone Schema Drift Detection
 
 Reference documentation for the Keystone schema drift detection feature.
-After the `db_sync` Job completes successfully, the operator runs a read-only
-schema-check Job that verifies the database schema matches the expected Alembic
-migration head. This detects drift caused by manual DDL changes, partial migration
-failures, or database restores from stale backups before Keystone pods serve traffic
-with an incompatible schema.
+After the `db_sync` Job completes successfully, the operator runs
+`keystone-manage db_sync --check`. This read-only check reports whether the
+database still needs expand, migrate, or contract migrations before Keystone
+pods serve traffic.
 
 For the reconciler architecture and sub-reconciler contracts, see
 [Keystone Reconciler Architecture](./keystone-reconciler.md). For the upgrade flow
@@ -44,7 +43,7 @@ upgrade flow (expand-migrate-contract) has its own validation via Alembic's
 
 ## Data Flow
 
-![The database step of the Keystone operator with the schema check. reconcileDatabase first waits for the MariaDB resources in managed mode and hands an upgrade path to reconcileUpgrade. The existing db_sync Job sets DatabaseReady=False/DBSyncFailed and returns the error when it failed, DatabaseReady=False/DBSyncInProgress with a 30s requeue while it runs, and proceeds to the schema check when it is done. The schema-check Job sets DatabaseReady=False/SchemaDriftDetected and returns the error when it failed, DatabaseReady=False/SchemaCheckInProgress with a 30s requeue while it runs, and proceeds when it is done. Then status.installedRelease is set to spec.image.tag and DatabaseReady=True/DatabaseSynced is set, with a message that includes revision verified.](../../diagrams/service-keystone-schema-check-flow.svg)
+![The database step of the Keystone operator with the schema check. reconcileDatabase first waits for the MariaDB resources in managed mode and hands an upgrade path to reconcileUpgrade. The existing db_sync Job sets DatabaseReady=False/DBSyncFailed and returns the error when it failed, DatabaseReady=False/DBSyncInProgress with a 30s requeue while it runs, and proceeds to the schema check when it is done. The schema-check Job runs keystone-manage db_sync --check, sets DatabaseReady=False/SchemaDriftDetected and returns the error when it failed, DatabaseReady=False/SchemaCheckInProgress with a 30s requeue while it runs, and proceeds when it is done. Then, if spec.image.tag is non-empty, status.installedRelease is set to that tag; DatabaseReady=True/DatabaseSynced is set with a message that includes revision verified.](../../diagrams/service-keystone-schema-check-flow.svg)
 
 ---
 
@@ -55,8 +54,8 @@ upgrade flow (expand-migrate-contract) has its own validation via Alembic's
 | Field | Value |
 | --- | --- |
 | Name | `{name}-schema-check` |
-| Image | `{spec.image.repository}:{spec.image.tag}` |
-| Command | `/bin/sh -eu -c {schema-check-script}` |
+| Image | `spec.image.Reference()` (tag- or digest-pinned) |
+| Command | `/bin/sh -eu -c`: `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --check` |
 | BackoffLimit | 2 |
 | TTLSecondsAfterFinished | not set |
 | RestartPolicy | `Never` |
@@ -82,57 +81,39 @@ runs with the current image.
 
 ---
 
-## Schema Check Script
+## Schema Check Command
 
-The schema-check Job runs an embedded Python script that performs a read-only
-comparison between the actual database schema version and the expected version.
+`keystoneJobSetParams` configures the schema-check Job to run
+`keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --check`.
+It uses the same image, configuration mount, and database connection Secret as
+the `db_sync` Job. The controller code documents exit code 0 as up to date and
+exit codes 1–4 as requiring expand, migrate, or contract migrations.
 
-### Script Execution Steps
+### Check and failure handling
 
-1. **Read configuration** -- Parse Keystone configuration files from
-   `/etc/keystone/keystone.conf.d/*.conf` using Python's `configparser` to extract
-   the `[database] connection` URL.
-
-2. **Connect to database** -- Parse the connection URL and connect via PyMySQL using
-   the same credentials as `db_sync`. If the connection fails, the script prints an
-   error to stderr and exits with code 1.
-
-3. **Query actual version** -- Execute `SELECT version_num FROM alembic_version`.
-   If the table does not exist (query raises an exception) or returns no rows, the
-   script prints `alembic_version table not found` to stderr and exits with code 1.
-   Multiple rows (as used by Keystone's branched migration model) are sorted and
-   joined with commas.
-
-4. **Query expected version** -- Run
-   `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_version` as a
-   subprocess. The first whitespace-delimited token of stdout is extracted as the
-   expected Alembic revision hash.
-
-5. **Compare versions** -- If actual matches expected, print the revision to stdout
-   and exit with code 0. If they differ, print
-   `Schema drift detected: expected {expected}, got {actual}` to stderr and exit
-   with code 1.
+The shared `ReconcileSyncJobs` flow runs this Job only after `db_sync`
+completes. A running Job sets `DatabaseReady=False/SchemaCheckInProgress` and
+requeues after 30 seconds. A failed Job sets `DatabaseReady=False/SchemaDriftDetected`
+and returns an error, which controller-runtime retries with backoff. The
+repository configures no separate script that queries `alembic_version` or
+compares revision strings.
 
 ### Safety Properties
 
-- **Read-only** -- The script uses only `SELECT` statements. No DDL or DML is
-  executed. Running the schema check repeatedly or concurrently cannot corrupt the
-  database or interfere with migrations.
+- **Read-only** -- The Keystone job parameters identify `db_sync --check` as a
+  read-only schema verification command. It runs after `db_sync` completes.
 - **Idempotent** -- Running the schema check multiple times produces the same result,
   assuming no concurrent schema changes.
-- **Same connection** -- The script reads the database connection string from the same
-  ConfigMap used by `db_sync`, ensuring it connects to the same database instance.
+- **Same connection** -- The `db_sync` and schema-check Jobs use the same
+  derived database connection Secret and configuration mount.
 
 ### Error Scenarios
 
-| Scenario | Exit Code | Stderr Output |
-| --- | --- | --- |
-| Database connection failure | 1 | `Failed to connect to database: {error}` |
-| `alembic_version` table missing | 1 | `alembic_version table not found` |
-| `alembic_version` table empty | 1 | `alembic_version table not found` |
-| `keystone-manage db_version` failure | 1 | `keystone-manage db_version failed: {stderr}` |
-| Version mismatch | 1 | `Schema drift detected: expected {expected}, got {actual}` |
-| Version match | 0 | `{revision}` (printed to stdout) |
+| Scenario | Outcome |
+| --- | --- |
+| `db_sync --check` returns 0 | The Job completes; after all configured sync checks finish, the flow sets `DatabaseReady=True/DatabaseSynced`. |
+| `db_sync --check` returns 1–4 | Keystone reports pending migration phases; the failed Job sets `DatabaseReady=False/SchemaDriftDetected` and returns an error. |
+| Command or database error | The Job fails; inspect its logs for the command output. The flow sets `DatabaseReady=False/SchemaDriftDetected` and returns an error. |
 
 ---
 
@@ -156,7 +137,7 @@ The `DatabaseReady` condition reflects schema-check state with specific reasons:
 
 | Reason | Description |
 | --- | --- |
-| `SchemaDriftDetected` | The schema-check Job failed. This can indicate a version mismatch, missing `alembic_version` table, or persistent database connectivity issues after 2 retries. The operator returns an error (not just a requeue) so the failure is visible in controller logs. |
+| `SchemaDriftDetected` | The schema-check Job failed, including when `db_sync --check` reports pending migration phases or encounters a command or database error. The operator returns an error (not just a requeue), so the failure is visible in controller logs. |
 
 All conditions include `ObservedGeneration` set to `keystone.Generation`.
 
@@ -235,14 +216,8 @@ kubectl describe job/<name>-schema-check
 
 **Possible causes:**
 
-1. **Manual DDL changes** -- Someone modified the database schema outside of
-   `keystone-manage db_sync`.
-2. **Partial migration failure** -- A previous `db_sync` run partially applied
-   migrations before failing.
-3. **Database restore from stale backup** -- The database was restored from a backup
-   that predates the latest migration.
-4. **Missing alembic_version table** -- The database has never been migrated (the
-   `alembic_version` table does not exist).
+1. `db_sync --check` reports that expand, migrate, or contract migrations remain.
+2. The check command failed, for example because the database is unreachable.
 
 **Resolution:**
 
@@ -250,10 +225,10 @@ kubectl describe job/<name>-schema-check
    ```bash
    kubectl logs job/<name>-schema-check
    ```
-2. For version mismatch: compare expected vs actual versions in the error message.
-   Determine whether the database needs a manual `db_sync` or if a restore is needed.
-3. For missing `alembic_version` table: the database has not been initialized. Verify
-   the database connection and credentials.
+2. Confirm that the `db_sync` Job completed against the intended database with the
+   expected Keystone image and connection settings.
+3. If the check command reports pending migration phases, investigate why `db_sync`
+   did not bring the schema up to date before repairing the database.
 4. After resolving the root cause, delete the failed Job to allow the operator to
    retry:
    ```bash
@@ -280,10 +255,10 @@ period.
 
 ## Limitations
 
-1. **Cannot extract actual revision from controller.** The controller cannot access
-   pod logs to extract the actual Alembic version string. The `DatabaseSynced`
-   condition message uses a static `"revision verified"` marker rather than the actual
-   revision hash. To see the actual revision, inspect the schema-check Job logs:
+1. **The controller does not expose a revision hash.** The `DatabaseSynced`
+   condition message uses the static `"revision verified"` marker. The controller
+   does not parse a revision hash from the completed Job. Inspect the Job logs for
+   the `db_sync --check` command output:
    ```bash
    kubectl logs job/<name>-schema-check
    ```
