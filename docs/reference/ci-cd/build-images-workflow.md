@@ -17,8 +17,9 @@ Repeated inline step sequences are extracted into reusable composite GitHub Acti
 (`.github/actions/setup-docker-registry/`, `.github/actions/supply-chain-attest/`,
 `.github/actions/checkout-service-source/`, `.github/actions/export-digest/`) and
 standalone CI scripts (`hack/ci-merge-manifest.sh`, `hack/nix-lock.sh`), reducing
-duplication across jobs. All jobs produce identical outputs and maintain the same
-security pipeline. See [Reusable Components](#reusable-components) for details.
+duplication across jobs. Each job keeps outputs and permissions specific to its role,
+and pull-request and publish runs use different supply-chain steps. See
+[Reusable Components](#reusable-components) for details.
 
 ## File Locations
 
@@ -30,6 +31,10 @@ security pipeline. See [Reusable Components](#reusable-components) for details.
 | Supply Chain Attest action | `.github/actions/supply-chain-attest/action.yaml` |
 | Checkout Service Source action | `.github/actions/checkout-service-source/action.yaml` |
 | Export Digest action | `.github/actions/export-digest/action.yaml` |
+| Derive Service Tags action | `.github/actions/derive-service-tags/action.yaml` |
+| Merge Manifest and Attest action | `.github/actions/merge-manifest-and-attest/action.yaml` |
+| Platform Pair action | `.github/actions/platform-pair/action.yaml` |
+| Registry Login action | `.github/actions/registry-login/action.yaml` |
 | Build Nix Image action | `.github/actions/build-nix-image/action.yaml` |
 | Setup Nix action | `.github/actions/setup-nix/action.yaml` |
 | Merge Manifest script | `hack/ci-merge-manifest.sh` |
@@ -40,6 +45,8 @@ security pipeline. See [Reusable Components](#reusable-components) for details.
 | Resolve hvo commit script | `hack/ci-resolve-hvo-commit.sh` |
 | Resolve kna commit script | `hack/ci-resolve-kna-commit.sh` |
 | Libvirt keeper tag script | `hack/ci-tag-libvirt-keeper.sh` |
+| Generate option catalog script | `hack/gen-option-catalog.sh` |
+| Resolve test ref script | `hack/resolve-test-ref.sh` |
 
 Both workflow files use the `.yaml` extension and quote the trigger key as `"on"` to
 prevent YAML boolean interpretation. They start with the standard SPDX license
@@ -59,7 +66,7 @@ The workflow triggers on three events:
 Push events produce multi-arch images pushed to GHCR. Pull request events produce
 single-arch images loaded locally for testing (see [PR vs Push Behavior](#pr-vs-push-behavior)).
 
-The two path lists differ. The push list is the broad one it has always been:
+The two path lists differ. The push list is broad:
 `hack/ci-*` and `.github/actions/**` as catch-alls, so any CI script or composite
 action republishes the images. The pull-request list names the inputs this workflow
 actually reads: the images and their build contexts, `releases/**`, `patches/**`,
@@ -71,7 +78,8 @@ inputs of the Nix-built images and their locks, and `hack/nix-lock.sh`, which
 `nix-lock-check` runs, so a Renovate pull request that moves only the base pins still
 runs that check; the pull-request list also names
 `.github/actions/build-nix-image/**`, which the push list's `.github/actions/**`
-covers. Four
+covers. Both lists also name `go.work`, whose Go directive `nix-flake-check`
+compares with the Go version in `nixpkgs-images`. Four
 negative patterns exclude `tests/container-images/verify_build_images_workflow.sh`,
 `verify_deviation_comments.sh`, `verify_release_config.sh` and
 `verify_spdx_headers.sh`: those four belong to
@@ -172,11 +180,10 @@ ensuring every merge commit produces a complete set of images.
 
 ## Reusable Components
 
-Repeated inline step sequences are extracted into eleven composite GitHub Actions and
-eleven `hack/` scripts. These components encapsulate patterns that were previously
-duplicated across multiple jobs, ensuring consistency. This section documents six of
-the actions and four of the scripts. All components follow the repository's CI script
-and composite action conventions.
+The workflow uses ten composite GitHub Actions and ten `hack/` scripts. These
+components encapsulate patterns that were previously duplicated across multiple jobs.
+This section documents six of the actions and four of the scripts. All components
+follow the repository's CI script and composite action conventions.
 
 ### setup-docker-registry
 
@@ -222,8 +229,7 @@ inline sequence that was previously duplicated for each image type.
 **Scan modes:**
 
 - **`sbom` mode** (push events): Generates SBOM, scans via SBOM, uploads SARIF, creates
-  SBOM attestation, creates build provenance attestation, and signs with cosign. This is
-  the full supply chain pipeline.
+  SBOM attestation, creates build provenance attestation, and signs with cosign.
 - **`image` mode** (PR events): Scans the image directly with Grype. No SARIF upload, no
   SBOM generation, no attestation, no signing. The scan keeps the tooling exercised on
   PRs and is where `fail-build` turns into a severity gate once one is wanted.
@@ -411,8 +417,8 @@ matrices to a subset:
 | the empty string | `{"include":[]}` | 0 |
 | a name no `source-refs.yaml` carries | not written | 1, with an `::error::` naming it |
 
-`tempest-matrix` and `tempest-release-matrix` are never filtered: the Tempest image is
-per release, not per service. The empty case reaches only jobs that gate on
+`tempest-matrix` and `tempest-release-matrix` are never filtered: the Tempest image
+matrix has one entry per release. The empty case reaches only jobs that gate on
 `has-services`, so an empty `include` never reaches a job that runs.
 
 `nova-compute-releases` and `nova-compute-build-matrix` follow the nova pairs
@@ -1122,9 +1128,8 @@ manifests under `deploy/overlays/metal-stack/` pin the current tag by digest (se
 
 ## Retention
 
-The nightly `cleanup-images.yaml` workflow decides retention from each package
-version's whole tag set, not from a "keep the newest N" counter. A version
-survives while it carries a **keeper** tag:
+The nightly `cleanup-images.yaml` workflow decides whether to retain a package version
+by evaluating its entire tag set. A version is retained while it carries a **keeper** tag:
 
 | Kept | Example | Why |
 | --- | --- | --- |
@@ -1155,7 +1160,7 @@ that release tag keeps the whole thing. Only once a later build moves `29.0.0`
 and `2026.1` onto a new manifest does the old one (now holding nothing but its
 composite and SHA tags) become deletable.
 
-Two things survive without a tag of their own. A multi-arch image is an OCI
+Two artifact types are retained without their own tags. A multi-arch image is an OCI
 index whose per-platform and buildx attestation manifests are separate untagged
 package versions; those are kept for as long as an index that references them is
 kept. Cosign and SBOM artifacts attach as a `sha256-<digest>` tag naming their
@@ -1527,8 +1532,8 @@ Grype scan results are uploaded to the GitHub Security tab via
 
 - Each image has a unique SARIF `category` value (e.g., `grype-libvirt`,
   `grype-<service>`) for per-image categorization in the Security dashboard
-- Upload steps use `if: always()` with a guard for non-empty SARIF output, ensuring
-  clean skip when a scan step crashes without producing output
+- Upload steps use `if: always()` with a guard for non-empty SARIF output, so the
+  upload step skips when a scan fails without producing a SARIF file
 - Uploads run on push events only (`github.event_name != 'pull_request'`); the SARIF
   upload step description above explains why pull requests upload nothing
 - Results appear in the repository's **Security > Code scanning alerts** tab
@@ -1605,9 +1610,9 @@ commit. See
 
 The upstream version of a service image comes from its lock: `nix/lib/service-image.nix`
 sets `org.opencontainers.image.version` to the `ref` of the lock's `sources.json`, the
-value `releases/<release>/source-refs.yaml` pins. The OCI version annotation therefore
-reflects the software version, not a Git-derived one, and no `type=raw` metadata
-strategy is involved. nova-compute gets nova's ref the same way, from the nova lock.
+value `releases/<release>/source-refs.yaml` pins. The OCI version annotation records
+the upstream software version. It does not use a Git-derived version or a `type=raw`
+metadata strategy. nova-compute gets nova's ref the same way, from the nova lock.
 The federation proxy carries no version label, like the backup shifter: it bundles
 several upstream components, and no single version names the image.
 
@@ -1619,7 +1624,7 @@ its labels in its Nix expression. `verify_hvo.sh` and `verify_kna.sh` check that
 
 ## Adding a New Service
 
-To add a new service (e.g., `nova`) to the build matrix:
+To add a service to the build matrix:
 
 ### 1. Create the image expression
 
@@ -1632,11 +1637,11 @@ uses and end the argument set with `...`, because deadnix fails on an unused one
 
 ### 2. Add the source ref
 
-Add the service to `releases/<release>/source-refs.yaml`:
+Add the service name and its upstream version to
+`releases/<release>/source-refs.yaml`:
 
 ```yaml
-keystone: "28.0.0"
-nova: "31.0.0"        # ← new entry
+<service>: "<upstream-version>"
 ```
 
 ### 3. Add extra-packages entry and write the locks
@@ -1649,9 +1654,9 @@ commit the result: the flake outputs follow the lock directories, and `nix-lock-
 fails until the locks exist.
 
 ```yaml
-nova:
+<service>:
   pip_extras:
-    - oslo_vmware
+    - <extra>
   pip_packages: []
 ```
 
@@ -1719,7 +1724,7 @@ compiles mod_auth_openidc from a pinned upstream commit beside nixpkgs' Apache
 and mod_auth_mellon, and `ovn` compiles a family of C daemons from pinned
 upstream commits. Images on
 this path have no entry in `source-refs.yaml` or `extra-packages.yaml`, and
-`generate-matrix` never sees them. What they need in place of that wiring:
+`generate-matrix` never sees them. Add the following components for each image:
 
 - The upstream version pinned beside the image. A Nix-built image keeps it in
   `images/<image>/source.json` with the commit and its hash, for example the
@@ -1774,20 +1779,20 @@ as `verify_nova.sh` reads `images/nova/novnc.json`.
 
 ## Adding a New Release
 
-To add a new release series (e.g., `2026.1`):
+To add a new release series:
 
 ### 1. Create release configuration
 
 Create the release directory with required files:
 
 ```text
-releases/2026.1/
+releases/<release>/
 ├── extra-packages.yaml       # Extra pip packages per service
 ├── source-refs.yaml          # Service versions for this release
 ├── test-refs.yaml            # PyPI version pins for test tooling
 ├── test-excludes/            # (Optional) Per-service stestr exclude-lists
 │   └── <service>.txt
-└── upper-constraints.txt     # From openstack/requirements stable/2026.1
+└── upper-constraints.txt     # From openstack/requirements stable/<release>
 ```
 
 `extra-packages.yaml` is required — `hack/nix-lock.sh` reads the extras and pip
@@ -1820,14 +1825,15 @@ If any services have upstream tests that fail in the new release's CI environmen
 patterns from the previous release's exclusion file as a starting point and adjust as
 needed.
 
-### 5. (Optional) Add Tempest test configuration
+### 5. Add Tempest test configuration
 
-If multi-release Tempest testing is needed, create a release-specific Tempest configuration
-directory under `tests/tempest/` (e.g., `tests/tempest/keystone-<release>/`) containing
-`tempest.conf`, `include-tests.txt`, `exclude-tests.txt`, and `00-keystone-cr.yaml`. The
-`tempest` job needs no matrix entry for it: `hack/ci-generate-tempest-matrix.sh` builds the
-legs from the `releases/` directories and these configuration directories (see
-[CI Workflow — tempest](ci-workflow.md#tempest)).
+The Tempest matrix generator requires a configuration directory for every supported
+Tempest service in each release. Create the directories for the new release under
+`tests/tempest/` (for example, `tests/tempest/keystone-<release>/`) with the required
+suite configuration, including `tempest.conf`, `include-tests.txt`, `exclude-tests.txt`,
+and `00-keystone-cr.yaml`. The generator discovers the release and builds the matrix;
+no manual entry in the `tempest` job in `ci.yaml` is needed. See
+[CI Workflow — tempest](ci-workflow.md#tempest).
 
 ## Verify Container Images Workflow
 
@@ -1883,6 +1889,8 @@ non-zero, the job fails.
 | `verify_release_config.sh` | `source-refs.yaml`, `extra-packages.yaml` structure and content validity, test-excludes file format and directory structure |
 | `verify_spdx_headers.sh` | SPDX Apache-2.0 license headers present on all infrastructure files |
 | `test_apply_constraint_overrides.sh` | `scripts/apply-constraint-overrides.sh` correctly applies constraint overrides |
+| `tests/tempest/test_retry_helpers.py` | Tempest retry helper behavior |
+| `tests/tempest/test_keystone_inventory.py` | Keystone inventory parsing against a fake Keystone |
 
 yq is installed before the test scripts because `verify_build_images_workflow.sh` and
 `verify_release_config.sh` use `yq` to parse YAML files. The installation uses a direct
@@ -1909,6 +1917,8 @@ The following table summarizes which test scripts run where:
 | `verify_release_config.sh` | verify-static-tests | — | No |
 | `verify_spdx_headers.sh` | verify-static-tests | — | No |
 | `test_apply_constraint_overrides.sh` | verify-static-tests | — | No |
+| `tests/tempest/test_retry_helpers.py` | verify-static-tests | — | No |
+| `tests/tempest/test_keystone_inventory.py` | verify-static-tests | — | No |
 | `verify_<service>.sh` | — | build-service-images (PR) / verify-service-images (push) | Yes |
 | `verify_ovn.sh` | — | build-ovn (PR) / verify-ovn-image (push) | Yes |
 | `verify_nova_compute.sh` | — | build-nova-compute-image (PR) / verify-nova-compute-image (push) | Yes |
@@ -1919,7 +1929,7 @@ The following table summarizes which test scripts run where:
 
 ## SPDX Header
 
-The file starts with the standard SPDX license header:
+The `build-images.yaml` workflow file starts with the standard SPDX license header:
 
 ```text
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
@@ -1941,8 +1951,8 @@ The build-images workflow depends on the following artifacts:
 | `nix/base-requirements.txt` | `nix-lock-check` | The base pins of every lock |
 | `flake.nix`, `flake.lock` | every Nix job | The flake inputs and outputs |
 | `images/<name>/source.json` | `build-ovn`, `build-hvo`, `build-kna`, `nix-lock-check` | The pin of an image built from an upstream commit |
-| `releases/2026.1/source-refs.yaml` | `nix-lock-check`, `build-service-images` | Upstream version resolution |
-| `releases/2026.1/upper-constraints.txt` | `nix-lock-check` | Python dependency pins |
+| `releases/<release>/source-refs.yaml` | `nix-lock-check`, `build-service-images` | Upstream version resolution |
+| `releases/<release>/upper-constraints.txt` | `nix-lock-check` | Python dependency pins |
 | `scripts/apply-constraint-overrides.sh` | `nix-lock-check`, `build-service-images` | Constraint override application |
 
 :::
