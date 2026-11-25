@@ -86,8 +86,8 @@ spec:
 
 This registers a `workflow` catalog entry with two endpoint rows, creates the
 project `service-workflow` and the user `workflow` in the control plane's admin
-domain, binds the `service` role to that user on that project, and materializes
-the account's credentials into the Secret `workflow-credentials` in namespace
+domain, binds the `service` role to that user on that project, and writes the
+account's credentials to the Secret `workflow-credentials` in namespace
 `openstack`.
 
 ## Spec
@@ -109,12 +109,12 @@ The rule lives in the schema, so it binds even when the webhook is unavailable.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `name` | `string` | Yes | — | Name of the ControlPlane CR (`MinLength=1`). **Immutable** (CEL transition rule). Every child this CR projects authenticates through the referenced plane's admin credential, so re-pointing a live registration would strand the Keystone user, project, and catalog row it already created on the old plane, owned by nothing. Delete and re-create the CR instead. |
-| `namespace` | `string` | No | the CR's own namespace | Namespace of the ControlPlane CR (RFC-1123 label, ≤ 63). **Immutable**, enforced by the validating webhook rather than CEL: an empty value means the CR's own namespace, and a CEL rule on a spec field cannot read `metadata.namespace` to resolve it. Setting an explicit value naming the namespace the CR already resolved to is admitted, since it changes nothing. |
+| `namespace` | `string` | No | the CR's own namespace | Namespace of the ControlPlane CR (RFC-1123 label, ≤ 63). **Immutable**, enforced by the validating webhook because CEL cannot read `metadata.namespace`. An empty value resolves to the CR's own namespace. Setting that same namespace explicitly is admitted because it leaves the reference unchanged. |
 
 The referenced ControlPlane does **not** have to exist at admission time.
-GitOps may apply the registration before the plane; a dangling reference
-surfaces as `ControlPlaneNotFound` on every declared block, with
-`Ready=False/NotAllReady`, not as an admission error.
+GitOps may apply the registration before the plane. Until the reference
+resolves, the controller reports `ControlPlaneNotFound` on every declared
+block and `Ready=False/NotAllReady`.
 
 ### KeystoneServiceCatalogSpec
 
@@ -130,7 +130,7 @@ surfaces as `ControlPlaneNotFound` on every declared block, with
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `interface` | `public` \| `internal` \| `admin` | Yes | The catalog interface this endpoint is published under. Keys the `listType=map` list. |
-| `url` | `string` | Yes | The URL registered in the catalog. Pattern `^https?://[^\s/]+`, ≤ 1024 bytes, mirroring K-ORC's own `EndpointResourceSpec.URL` cap so a URL admitted here can never be rejected downstream. |
+| `url` | `string` | Yes | The URL registered in the catalog. Pattern `^https?://[^\s/]+`; the CRD's `maxLength` is 1024 characters, matching K-ORC's schema cap. The validating webhook also enforces a 1024-byte limit, which is stricter for non-ASCII URLs. |
 
 Registering an endpoint row never connects to it, so the URL may point at a
 service that is not running yet.
@@ -153,12 +153,12 @@ own namespace is the delivery namespace.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `userName` | `string` | No | `metadata.name` | The OpenStack user managed in Keystone (pattern `^[^,]+$`, ≤ 255, mirroring K-ORC's `OpenStackName`). The defaulting webhook materializes the fallback onto the stored object. **Immutable**, compared by effective value. |
+| `userName` | `string` | No | `metadata.name` | The OpenStack user managed in Keystone (pattern `^[^,]+$`, ≤ 255, mirroring K-ORC's `OpenStackName`). The defaulting webhook writes the fallback value to the stored object. **Immutable**, compared by effective value. |
 | `domainName` | `string` | No | the ControlPlane's admin domain | The domain the user and project live in (pattern `^[^,]+$`, ≤ 255). The fallback resolves to `spec.korc.adminCredential.domainName` on the referenced plane. **Immutable**, compared as declared: resolving the fallback needs the referenced ControlPlane, which admission cannot read, so setting an explicit value is rejected even where it names that same domain. |
 | `adopt` | `bool` | No | `false` | Consent to take over a pre-existing Keystone user of this name, including a password takeover: the operator applies its generated password in Keystone before the account reports Ready. See [Collision and adoption](#collision-and-adoption). Mutable. |
 | `project` | [`ServiceAccountProjectSpec`](#serviceaccountprojectspec) | Yes | — | The project the service user is associated with, referenced or created. |
 | `roles` | `[]string` | No | — | Role names bound to the user on the project (≤ 32 entries, each `^[^,]+$` and ≤ 255). Each becomes one **unmanaged** K-ORC Role import (Keystone roles are global, so a role is referenced by name and never created or deleted) plus one **managed** RoleAssignment. A role that does not exist in Keystone never resolves, and the account holds at `AccountReady=False/WaitingForServiceAccounts` naming it. |
-| `rotation` | [`ServiceAccountRotationSpec`](#serviceaccountrotationspec) | No | `{mode: Manual}` | How the account's password is rotated. |
+| `rotation` | [`ServiceAccountRotationSpec`](#serviceaccountrotationspec) | No | `nil` (effective mode `Manual`) | How the account's password is rotated. The schema does not create this block when it is omitted. |
 
 ### ServiceAccountProjectSpec
 
@@ -168,7 +168,7 @@ its own.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `name` | `string` | Yes | — | The OpenStack project name (pattern `^[^,]+$`, ≤ 255, mirroring K-ORC's `KeystoneName`). **Immutable**: re-pointing it would leave the role assignments the registration minted behind on the old project. |
+| `name` | `string` | Yes | — | The OpenStack project name (pattern `^[^,]+$`, ≤ 255, mirroring K-ORC's `KeystoneName`). **Immutable**: re-pointing it would leave the registration's role assignments on the old project. |
 | `create` | `bool` | No | `false` | `false` **references** a pre-existing project through an unmanaged K-ORC import the operator never creates or deletes. `true` **creates** and owns a managed K-ORC Project, gated by the same fail-loudly collision probe as the user. **Immutable**: a managed/referenced flip would either orphan a project the registration owns or adopt one it does not. |
 
 Project takeover is expressed as `create: false`, not as `adopt`. A project
@@ -203,7 +203,7 @@ the CEL rule alone can be:
   registration that relied on the `metadata.name` fallback would slip past
   CEL, and that is a catalog rename.
 - The **user name**. The effective comparison is what admits the one benign
-  transition: materializing the `metadata.name` fallback onto a CR stored
+  transition: writing the `metadata.name` fallback onto a CR stored
   before the defaulting webhook existed.
 
 The catalog freeze also protects the collision probe. That probe decides
@@ -220,8 +220,9 @@ rotation policy, none of which re-point an existing identity.
 
 Neither block ever silently takes over Keystone state it did not create.
 Before creating a managed child, the reconciler probes for a pre-existing
-resource with a short-lived unmanaged import, and a match without consent
-parks the block on a collision condition having changed nothing.
+resource with a short-lived unmanaged import. A match without consent sets a
+collision condition and does not adopt that resource. The account flow can
+already have created its project before it checks for a user collision.
 
 | Block | Probe matches on | Condition when it collides | Consent |
 | --- | --- | --- | --- |
@@ -298,12 +299,12 @@ owns nothing yet, delete and re-create it under a name of its own.
 `userName` and `domainName` are immutable, so editing them is rejected. When
 the registration already owns that user (the plane's admin identity was edited
 onto it), the ControlPlane is the side that has to move back: deleting the CR
-now would take the admin user out of Keystone with it. The condition message
-names whichever applies.
+now would take the admin user out of Keystone with it; the condition message
+names which side must move.
 
 ## Namespace consent
 
-A KeystoneService can mint a Keystone user with arbitrary roles, so admitting
+A KeystoneService can create a Keystone user with arbitrary roles, so admitting
 one from any namespace would turn namespace access into cloud admin. Three
 layers grant consent, in widening order:
 
@@ -318,16 +319,15 @@ provisions a tenant store in each, which is the path a consumer Secret takes.
 A CR from an unlisted namespace reports `NamespaceNotAllowed` on every declared
 block, so `Ready` reads `False/NotAllReady`, and it projects nothing.
 
-The figure shows the consent as step 1 of a registration and where each object
-lands after it.
-[Child Naming and Placement](./keystoneservice-reconciler.md#child-naming-and-placement)
-lists the steps.
+The figure shows consent as step 1 and where each object goes; for the full
+object-by-object sequence, see
+[Child Naming and Placement](./keystoneservice-reconciler.md#child-naming-and-placement).
 
 ![A KeystoneService registration from a namespace the ControlPlane does not own, in seven numbered steps. 1: the ControlPlane lists the registration namespace in spec.korc.serviceRegistrations.allowedNamespaces, and without that consent the registration reports NamespaceNotAllowed and nothing is projected. 2: the c5c3-operator writes the children into the ControlPlane namespace, beside the admin credential K-ORC reads there: a generated password Secret, the K-ORC User, Project, Role and RoleAssignment, and the catalog Service, Region and Endpoint, all marked with the labels c5c3.io/keystoneservice-name and c5c3.io/keystoneservice-namespace. 3: K-ORC creates the user in Keystone with that password. 4: the operator copies the password into a source Secret in the registration namespace. 5: a PushSecret stores it in OpenBao through the tenant secret store of that namespace. 6: an ExternalSecret reads it back into the consumer Secret {reg}-credentials. 7: the service mounts that Secret.](../../diagrams/controlplane-keystoneservice-registration.svg)
 
 The allowlist is an **admission gate, not a revocation tool**. Removing a
 namespace freezes reconciliation of the registrations in it while every
-Keystone user, catalog row, and delivered Secret already minted stays in place
+Keystone user, catalog row, and delivered Secret already created stays in place
 and keeps authenticating. Teardown happens only through deletion of the
 KeystoneService itself, so an allowlist edit can never destroy credentials a
 running service depends on.
@@ -382,7 +382,7 @@ directly; ESO recreates it.
 On rotation the operator re-pushes the assembled document and forces an ESO
 re-sync, so the consumer Secret carries the new password without waiting for
 the refresh interval. A consumer must re-read the Secret to pick it up; the
-account is not reported ready again until the materialized password matches
+account is not reported ready again until the password in the consumer Secret matches
 the generation Keystone applied.
 
 ## Status
@@ -400,7 +400,7 @@ the generation Keystone applied.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `serviceID` | `string` | The OpenStack service id K-ORC resolved or created. Empty until the Service child is Available. |
+| `serviceID` | `string` | The OpenStack service id K-ORC resolved or created. Empty until K-ORC reports an ID; it may be set before the Service child is Available. |
 | `endpoints` | [`[]KeystoneServiceEndpointStatus`](#keystoneserviceendpointstatus) | One entry per declared interface (`listType=map` keyed on `interface`). |
 
 ### KeystoneServiceEndpointStatus
@@ -408,7 +408,7 @@ the generation Keystone applied.
 | Field | Type | Description |
 | --- | --- | --- |
 | `interface` | `public` \| `internal` \| `admin` | The interface the endpoint is published under. Keys the list. |
-| `id` | `string` | The OpenStack endpoint id K-ORC resolved or created. Empty until the Endpoint child is Available. |
+| `id` | `string` | The OpenStack endpoint id K-ORC resolved or created. Empty until K-ORC reports an ID; it may be set before the Endpoint child is Available. |
 
 ### KeystoneServiceAccountStatus
 
@@ -417,18 +417,18 @@ always the CR's own namespace, so it reports no Secret namespace.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `secretName` | `string` | Name of the materialized [consumer Secret](#consumer-secret-contract). |
-| `userID` | `string` | The OpenStack user id. Empty until the User is Available. |
-| `projectID` | `string` | The OpenStack project id. Empty until the Project is Available. |
-| `passwordGeneration` | `int64` | Generation of the password currently applied to the user. Increments on every rotation. An account created under `account.adopt: true` reads 1 while the password takeover waits and becomes Ready at 2 (see [Collision and adoption](#collision-and-adoption)). |
-| `lastPasswordRotation` | `*metav1.Time` | Timestamp of the last successful rotation. The password takeover under `account.adopt` sets it as well. Read on every pass from the managed User's `cobaltcore.c5c3.io/password-rotated-at` annotation, which the update that moves the password writes, so a pass that loses its status write does not lose it. Preserved across steady-state passes. |
+| `secretName` | `string` | Name of the [consumer Secret](#consumer-secret-contract). |
+| `userID` | `string` | The OpenStack user id K-ORC resolved or created. Empty until K-ORC reports an ID; it may be set before the User is Available. |
+| `projectID` | `string` | The OpenStack project id K-ORC resolved or created. Empty until K-ORC reports an ID; it may be set before the Project is Available. |
+| `passwordGeneration` | `int64` | Generation selected on the managed User's password reference. It increments on each rotation and can advance before K-ORC confirms the password is applied. An account created under `account.adopt: true` starts at 1, advances to 2 after K-ORC records generation 1, and becomes Ready only after generation 2 is applied (see [Collision and adoption](#collision-and-adoption)). |
+| `lastPasswordRotation` | `*metav1.Time` | Timestamp recorded when the controller advances the User's password reference to a new generation, including the generation-2 takeover under `account.adopt`. It can precede K-ORC applying that generation. Preserved across steady-state passes. |
 
 ### Conditions
 
 Both sub-condition types are **always present**, whether or not their block is
-declared: an undeclared block reports True with a `NotDeclared` reason rather
-than being omitted, so the aggregate `Ready` is derived from a fixed set and a
-missing type is never what a reader has to diagnose.
+declared. An undeclared block reports True with a `NotDeclared` reason, so the
+aggregate `Ready` uses a fixed set of condition types and a missing type does
+not obscure the cause.
 
 Several reasons are shared verbatim with the ControlPlane's own vocabulary. The
 two objects are different, and a reader comparing a registration to the plane
@@ -438,19 +438,19 @@ idea.
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
 | `CatalogReady` | True | `CatalogNotDeclared` | No catalog block is declared. |
-| `CatalogReady` | True | `CatalogRegistered` | The service row and every declared endpoint row are registered in the ControlPlane's region and Available. |
-| `CatalogReady` | False | `ServiceCollision` | A catalog entry of this type and name already exists and `catalog.adopt` is not set. Nothing was touched. |
+| `CatalogReady` | True | `CatalogRegistered` | The Service child, Region import, and every declared Endpoint child are Available; each endpoint row is registered in the ControlPlane's region. |
+| `CatalogReady` | False | `ServiceCollision` | A catalog entry of this type and name already exists and `catalog.adopt` is not set. The existing row is left unchanged, and no managed Service child is applied. |
 | `CatalogReady` | False | `ProbingForCollision` | The collision probe has not resolved yet. |
 | `CatalogReady` | False | `WaitingForCatalog` | The Service, the Region import or an Endpoint child is registered but not yet Available, or the region-less Endpoint an earlier version registered is being removed now that its regioned replacement is Available. |
 | `CatalogReady` | False | `CatalogFailed` | K-ORC reported a terminal error on the Service, the Region import or an Endpoint; it has stopped retrying. A latched transport error is cleared first, so K-ORC retries. |
 | `CatalogReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Service, the Region import or an Endpoint child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
 | `CatalogReady` | False | `CatalogError` | A Kubernetes-level failure applying a catalog child (not a K-ORC or OpenStack failure). |
 | `AccountReady` | True | `AccountNotDeclared` | No account block is declared. |
-| `AccountReady` | True | `AccountProvisioned` | The account exists in Keystone with its roles bound, and its credentials are materialized in the consumer Secret. |
+| `AccountReady` | True | `AccountProvisioned` | The account exists in Keystone with its roles bound, and its credentials are stored in the consumer Secret. |
 | `AccountReady` | False | `ServiceAccountCollision` | The user, or a `create: true` project, already exists without consent — or the registration resolves to the plane's [admin identity](#the-admin-identity-is-never-registrable), or `account.adopt` names a user the plane already manages for another owner. |
 | `AccountReady` | False | `ProbingForCollision` | The user or project collision probe has not resolved yet. |
 | `AccountReady` | False | `SecretStoreNotReady` | The ControlPlane's secret store is not ready in this CR's namespace; the upstream secret backend is unreachable. |
-| `AccountReady` | False | `WaitingForServiceAccounts` | A project, user, Role import, or RoleAssignment is registered but not yet Available; K-ORC has not applied the current password yet, or a password takeover is in progress; or the OpenBao round-trip has not materialized the Secret yet. The message names the blocking dependency. |
+| `AccountReady` | False | `WaitingForServiceAccounts` | A project, user, Role import, or RoleAssignment is registered but not yet Available; K-ORC has not applied the current password yet, a password takeover is in progress, or the OpenBao round-trip has not created the consumer Secret yet. The message names the blocking dependency. |
 | `AccountReady` | False | `ServiceAccountsFailed` | K-ORC reported a terminal error on the account or one of its roles. A latched transport error is cleared first, so K-ORC retries. |
 | `AccountReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Project, the User or a role child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
 | `AccountReady` | False | `ServiceAccountError` | A Kubernetes-level failure projecting or delivering the account. |
@@ -483,7 +483,7 @@ is handed back at most once every 30s. Every other terminal error gives `Catalog
 
 ## Defaulting and Validation Summary
 
-**Defaulting webhook.** One field: `account.userName` is materialized from
+**Defaulting webhook.** One field: `account.userName` is filled from
 `metadata.name` when empty. Nothing else is defaulted. `rotation.mode` carries
 a schema default, and the account's domain and the catalog's service name
 resolve against values admission cannot see, so both stay reconciler-side.
@@ -494,7 +494,7 @@ serviceType rejection; the immutability transition rules on
 `controlPlaneRef.name`, `serviceType`, `serviceName`, `userName`, `domainName`,
 `project.name`, and `project.create`; the name patterns and length caps
 mirroring K-ORC's `OpenStackName` and `KeystoneName` filters; the endpoint URL
-scheme pattern and its 1024-byte cap; the `listType=map` key on `endpoints`;
+scheme pattern and its 1024-character `maxLength`; the `listType=map` key on `endpoints`;
 and the 32-entry cap on `roles`.
 
 **Validating webhook** (`KeystoneServiceWebhook`), which holds no client and
@@ -511,7 +511,9 @@ reads nothing:
   accounted for is the largest child name the CR will project, which is bigger
   when the account declares roles.
 - A **defense-in-depth mirror** of the value rules above, for callers that
-  bypass CRD schema admission.
+  bypass CRD schema admission. For endpoint URLs, the webhook also requires an
+  absolute HTTP(S) URL and enforces a 1024-byte limit. That is stricter than the
+  CRD's 1024-character `maxLength` for non-ASCII values.
 
 Cross-object rules are absent by design. Whether the referenced ControlPlane
 exists, whether it admits this namespace, and whether the Keystone resources
@@ -526,8 +528,8 @@ generated from its `_generate.py` and guarded by
 ## Projected child names
 
 The K-ORC resources a registration projects live in the **ControlPlane's**
-namespace, not the CR's, because that is where the admin credential K-ORC
-authenticates them with is materialized. They are named from a per-CR prefix:
+namespace, beside the admin credential K-ORC uses to authenticate them. They
+are named from a per-CR prefix:
 
 ```
 <metadata.name>-<8 hex>-registration-<discriminator>
@@ -586,11 +588,13 @@ until the removal completes.
 
 Three suites cover the CRD. `tests/e2e/c5c3/keystone-service/` drives the
 own-namespace round-trip: both blocks registered, the account authenticating
-through its materialized `clouds.yaml`, a `CredentialRotation` rotating the
-password, a colliding registration held at `ServiceCollision` /
-`ServiceAccountCollision` until adopt takes the rows over, and a deletion that
-leaves no residue. `tests/e2e/c5c3/keystone-service-foreign-namespace/` covers
-the cross-namespace path: an allowlisted namespace registering and reading its
+through its delivered `clouds.yaml`, and a `CredentialRotation` rotating the
+password. Its collision scenario adopts the catalog row first while the user
+remains blocked, then reapplies the registration to adopt the user at password
+generation 2; deletion removes the adopted resources. The suite also checks
+that deleting the round-trip registration leaves no residue.
+`tests/e2e/c5c3/keystone-service-foreign-namespace/` covers the
+cross-namespace path: an allowlisted namespace registering and reading its
 consumer Secret, an unlisted one holding at `NamespaceNotAllowed`, and
 de-listing freezing instead of tearing down.
 `tests/e2e/c5c3/invalid-keystoneservice-cr/` is the admission rejection corpus.
