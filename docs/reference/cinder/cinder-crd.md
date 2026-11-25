@@ -28,9 +28,9 @@ Suspended (`.spec.suspend`) and Age.
 | --- | --- | --- | --- |
 | `openStackRelease` | `string` | yes | The OpenStack release the operator deploys and drives; pattern `^\d{4}\.[12]$` (the `YYYY.N` cadence, `N` in {1,2}). It governs install and upgrade tracking: `status.installedRelease` is promoted to it after a successful migration. Kept separate from the image tag so a digest-pinned image still resolves a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
 | `image` | `ImageSpec` | yes | The container image every process runs: API, scheduler, volume, backup, and the migration, purge and service-remove Jobs. At least one of `tag` or `digest` (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
-| `database` | `DatabaseSpec` | yes | MariaDB connection. Exactly one of `clusterRef` (managed) or `host` (brownfield); `credentialsMode` (`Static` \| `Dynamic`, where `Dynamic` requires `clusterRef`), `secretRef`, and optional `tls`. The rules are inherited from `commonv1.DatabaseSpec` |
-| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). It backs `[keystone_authtoken] memcached_servers`. The `[coordination]` lock backend is the tooz file driver below `/var/lib/cinder`, not Memcached |
-| `messaging` | `MessagingSpec` | yes | The RabbitMQ connection. Required rather than optional: every volume request travels the bus, so a Cinder without a broker accepts requests nothing acts on. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls` |
+| `database` | `DatabaseSpec` | yes | MariaDB connection. Exactly one of `clusterRef` (managed) or `host` (brownfield); `database` names the schema, `secretRef` supplies credentials, `port` defaults to `3306`, `credentialsMode` is `Static` or `Dynamic` (`Dynamic` requires `clusterRef`), and `tls` is optional. Service operators ignore the shared `replicas` and `storageSize` fields; only the ControlPlane's fresh-create managed MariaDB projection uses them. The rules are inherited from `commonv1.DatabaseSpec` |
+| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). Cinder uses the server list for `[keystone_authtoken] memcached_servers` and the tooz file driver under `/var/lib/cinder` for `[coordination]` locks. The shared `backend` field defaults to `dogpile.cache.pymemcache`, but Cinder does not render it; `replicas` is ignored by service operators and used only by the ControlPlane's managed Memcached projection |
+| `messaging` | `MessagingSpec` | yes | RabbitMQ connection. This block is required because volume requests travel through the bus and need a broker to be processed. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. Service operators ignore the shared `replicas` field; the ControlPlane uses it for its managed RabbitMQ projection |
 | `api` | [`CinderAPISpec`](#cinderapispec) | no | The API Deployment's pod-level block and its uWSGI parameters |
 | `scheduler` | [`CinderSchedulerSpec`](#cinderschedulerspec) | no | The scheduler Deployment's pod-level block |
 | `volume` | [`CinderVolumeSpec`](#cindervolumespec) | no | The pod-level block every `cinder-volume` Deployment runs with |
@@ -38,17 +38,17 @@ Suspended (`.spec.suspend`) and Age.
 | `jobs` | [`*JobSpec`](../keystone/keystone-crd.md#jobspec) | no | Sizes, prioritizes and places the pods of the db-sync Job, the db-expand, db-migrate and db-contract upgrade phases, the db-purge CronJob, and the volume-service removal Jobs. A field left unset falls back to `spec.api.deployment`; unset resources default to a `70m` CPU request and `368Mi` memory as request and limit |
 | `keystoneEndpoint` | `string` | no | The Keystone auth URL rendered as `[keystone_authtoken] auth_url`; pattern `^https?://`, and the webhook also requires a parseable URL with a host. Cinder validates a token on every request server-side, so it must be reachable from inside the cluster. Required together with `serviceUser` (CEL rule); omitting both deploys the service without the Keystone integration, which renders `auth_strategy = noauth` |
 | `keystonePublicEndpoint` | `string` | no | The browser-facing Keystone base URL rendered as `www_authenticate_uri`, the address a 401 points unauthenticated clients at. When empty the operator falls back to `keystoneEndpoint` at render time (`EffectiveKeystonePublicEndpoint`), correct only when the internal and public URLs coincide |
-| `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | no | The Keystone service account and the Secret holding its password. Required exactly when `keystoneEndpoint` is set |
+| `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | no | The Keystone service account and the Secret holding its password. Required only when `keystoneEndpoint` is set |
 | `region` | `string` | no | The Keystone region (`region_name` in both identity sections); omitted when empty, and Cinder then uses the catalog's default region |
-| `glanceEndpoint` | `string` | no | The image service `create volume from image` reads through (`[DEFAULT] glance_api_servers`); pattern `^https?://`. Omitted when empty, and Cinder resolves Glance from the Keystone catalog, which a Keystone-free deployment cannot do. The operator renders `glance_api_servers` and no `[glance]` service-to-service credentials, so cinder logs `WARNING cinder.image.glance … a dedicated [glance] section is required` on every image fetch at both 27.0.0 and 28.0.0; the warning is expected and harmless, and the credentials are a follow-up |
+| `glanceEndpoint` | `string` | no | The Glance endpoint used by `create volume from image` and `upload volume to image` (`[DEFAULT] glance_api_servers`); pattern `^https?://`. When empty, Cinder resolves Glance from the Keystone catalog, which requires the Keystone integration. Cinder 27.0.0 and 28.0.0 try `get_image_locations` and then `get` to read image locations. An HTTP 403 logs the dedicated `[glance]` section warning; the fallback can still succeed, but if both methods fail the image lookup raises `ImageNotFound`. The CRD has no dedicated fields for a Glance service user |
 | `keyManager` | [`KeyManagerSpec`](#keymanagerspec) | no | The castellan key manager volume-encryption keys live in. Setting it requires `keystoneEndpoint` (CEL rule), because castellan authenticates with the same credentials |
-| `internalTenant` | [`InternalTenantSpec`](#internaltenantspec) | no | The Keystone project and user Cinder owns its internal volumes as. The image-volume cache needs it: a cached volume belongs to the deployment rather than to the tenant whose request populated it |
-| `dbPurge` | [`DBPurgeSpec`](#dbpurgespec) | no | The recurring purge of the rows Cinder only soft-deletes. A nil block resolves exactly like an empty one: 30 days of retention, daily at `1 0 * * *`, not suspended |
+| `internalTenant` | [`InternalTenantSpec`](#internaltenantspec) | no | The Keystone project and user Cinder owns its internal volumes as. The image-volume cache needs this tenant so cached volumes belong to the deployment independently of the requesting tenant |
+| `dbPurge` | [`DBPurgeSpec`](#dbpurgespec) | no | The recurring purge of the rows Cinder only soft-deletes. Defaults for a nil block are 30 days of retention, a daily schedule at `1 0 * * *`, and `suspend: false` |
 | `gateway` | `GatewaySpec` | no | External exposure through a Gateway API HTTPRoute on port 8776; requires `hostname` and `parentRef.name`. Setting it requires `keystoneEndpoint` (CEL rule): without it the API renders `auth_strategy = noauth`, so a Gateway would publish every volume operation unauthenticated |
 | `networkPolicy` | `NetworkPolicySpec` | no | Ingress restricted to TCP 8776 from the listed sources; egress auto-derived (DNS, database, cache, Keystone, Glance, Barbican, the broker port, the NFS exports, and the Ceph monitor and OSD ports towards the networks the RBD backends name). At least one ingress source is required (fail-closed) |
 | `autoscaling` | `AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior. It reaches the API Deployment alone |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
-| `logging` | `LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false` |
+| `logging` | `LoggingSpec` | no | oslo.log settings: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. The defaulting webhook sets `text`, `INFO`, and `debug: false` |
 | `policyOverrides` | `PolicySpec` | no | Custom oslo.policy rules. A CEL rule requires at least one of `rules` or `configMapRef`; when set, the operator renders `policy.yaml` and wires `[oslo_policy] policy_file` |
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
@@ -63,7 +63,7 @@ The API is the only Deployment that scales horizontally.
 | --- | --- | --- | --- | --- |
 | `deployment` | `DeploymentSpec` | no | `replicas: 3` | Pod-level knobs: `replicas`, `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from `spec.api.uwsgi`, 720Mi as request and limit at its defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds` (30), `preStopSleepSeconds` (5), `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the Cinder API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
-| `uwsgi` | `UWSGISpec` | no | materialized | uWSGI parameters: `processes` (2), `threads` (1), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook materializes the block, so the API always runs with the documented values |
+| `uwsgi` | `UWSGISpec` | no | added by the webhook | uWSGI parameters: `processes` (2), `threads` (1), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook adds the block, so the API always runs with the documented values |
 
 ### CinderSchedulerSpec
 
@@ -72,10 +72,10 @@ The API is the only Deployment that scales horizontally.
 | `deployment` | `DeploymentSpec` | no | `replicas: 1` | The same pod-level knobs, node placement included. `cinder-scheduler` runs one single-threaded process, so a block that names no memory renders 368Mi as memory request and limit. Schedulers are peers that hold no state between requests, so the count may be raised; every pod registers under the one `{name}-scheduler` identity |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the scheduler Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 
-The one-replica default is applied by the defaulting webhook and reaches the
-absent block only. `commonv1.DeploymentSpec.Replicas` carries
-`+kubebuilder:default=3`, which the API server materializes as soon as the CR
-carries a `deployment` object at all, before any mutating webhook runs.
+The one-replica default is applied by the defaulting webhook only when the
+deployment block is absent. `commonv1.DeploymentSpec.Replicas` carries
+`+kubebuilder:default=3`, which the API server applies to a present
+`deployment` object before any mutating webhook runs.
 
 ### CinderVolumeSpec
 
@@ -86,9 +86,9 @@ carries a `deployment` object at all, before any mutating webhook runs.
 
 Two CEL rules on `CinderSpec` pin this block: `replicas` must be `1` and
 `strategy.type` must be `Recreate`. A `cinder-volume` owns its backend through a
-host identity rather than through a lock, so a second process under that
-identity, or the surge pod of a rolling update overlapping the outgoing one, has
-the same volume state open twice, which the NFS drivers refuse. Because the
+host identity. A second process under that identity, or a surge pod overlapping
+the outgoing pod during a rolling update, opens the same volume state twice,
+which the NFS drivers refuse. Because the
 schema default of 3 lands on any present block before the webhook runs, a CR
 that spells out `spec.volume.deployment` at all has to spell out `replicas: 1`
 beside whatever else it sets, or admission rejects it.
@@ -111,7 +111,7 @@ as written.
 
 The backup container also runs with `MALLOC_ARENA_MAX=2`. The chunked driver
 hands every chunk through eventlet's native thread pool (the read, the SHA pass,
-the object write and the MD5 each land on whichever pool thread is free), and
+the object write and the MD5 each run on whichever pool thread is free), and
 glibc gives each allocating thread its own malloc arena, where the freed chunk
 buffers stay. With the default arena count the process grows by about the
 chunk size per operation: measured on the 2025.2 image against a 1 GiB volume
@@ -144,9 +144,8 @@ A union rule enforces exactly one key-manager block matching `type`.
 
 ### InternalTenantSpec
 
-Both fields are IDs, not names. Cinder passes them to the volume API without
-resolving them through Keystone, so a name reaches the backend as a project that
-does not exist.
+Both fields must contain Keystone IDs. Cinder passes them directly to the volume
+API, so a name reaches the backend as a project that does not exist.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -162,12 +161,13 @@ Cinder, whether or not the block is set.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `retentionDays` | `*int32` (Minimum=1) | no | `30` | How long a soft-deleted row survives. Lowering it applies retroactively at the next firing, so the validating webhook warns on a reduction |
+| `retentionDays` | `*int32` (Minimum=1) | no | `30` | How long a soft-deleted row remains before purge. Lowering it applies retroactively at the next firing, so the validating webhook warns on a reduction |
 | `schedule` | `string` | no | `1 0 * * *` | The cron expression the CronJob runs on. Checked by the webhook against the cron grammar, the one rule with no CRD-schema counterpart: a regex that accepts a descriptor like `@daily` alongside 5-field expressions would also accept invalid ones |
 | `suspend` | `bool` | no | `false` | Pauses the CronJob without deleting it. `DBPurgeReady` stays True under the reason `DBPurgeSuspended` |
 
-The settings are resolved at reconcile time rather than written back into the
-CR, so a field left unset keeps tracking the operator default across upgrades.
+The operator resolves settings during reconciliation and does not write them
+back into the CR, so an unset field keeps tracking the operator default across
+upgrades.
 
 ### extraConfig
 
@@ -203,10 +203,10 @@ since oslo.privsep registers a context's section at run time.
 ## Defaulting and validation
 
 The defaulting webhook resolves the three non-API replica counts to one before
-the shared `DeploymentSpec` defaults run, materializes `spec.api.uwsgi` and
+the shared `DeploymentSpec` defaults run, adds `spec.api.uwsgi` and
 `spec.logging`, sets the `Recreate` strategy on the volume and backup blocks
-when they carry none, fills the cache backend, and materializes the
-`ServiceUserSpec` identity defaults. It leaves `spec.dbPurge` and every
+when they carry none, fills the cache backend, and sets the `ServiceUserSpec`
+identity defaults. It leaves `spec.dbPurge` and every
 `resources` block untouched, because those fields are resolved at reconcile
 time.
 
@@ -231,18 +231,16 @@ its node placement), and the `extraConfig` guards.
 Each block's topology-spread selector is measured against the pod selector of the
 Deployment that block configures: `app.kubernetes.io/component` narrows the API,
 scheduler and backup selectors, so a constraint on those blocks has to carry the
-component too. `spec.volume.deployment` takes no constraint at all — one
-Deployment is projected per attached backend, each pinned to a single replica and
-selected by its own `volume-<backend>` component, so every selector matching all
-of them matches the API, scheduler and backup pods too, and a constraint here
-would spread each volume pod against pods it does not control. An empty list is
-still accepted there, because it selects nothing and only switches the operator's
-injected zone and hostname defaults off.
+component too. Cinder rejects non-empty `topologySpreadConstraints` on
+`spec.volume.deployment`: it projects one single-replica Deployment per backend,
+each with a different `volume-<backend>` component label. A shared selector that
+excludes API, scheduler and backup pods cannot match every backend Deployment.
+An empty list selects nothing and switches off the operator's injected zone and
+hostname defaults.
 
-Two rules produce warnings rather than rejections: a reduced
-`spec.dbPurge.retentionDays`, because the rows the next run removes do not come
-back, and an `imageVolumeCache` enabled on a backend whose Cinder sets no
-`spec.internalTenant`.
+The webhook warns when `spec.dbPurge.retentionDays` is reduced, because the next
+purge removes aged rows permanently. It also warns when a backend enables
+`imageVolumeCache` while Cinder has no `spec.internalTenant`.
 
 `metadata.name` is bounded at 43 characters on create. The `{name}-db-purge`
 CronJob is the child with the tightest budget: Kubernetes caps a CronJob name at
@@ -356,13 +354,13 @@ username = cinder
 ```
 
 The two `capabilities` keys are rendered with an empty value, which oslo reads
-as the empty set. Rendering them rather than omitting them is what makes them
-the operator's to own, and a golden test pins both lines byte for byte. A Cinder
+as the empty set. Their presence makes them operator-owned, and a golden test
+pins both lines byte for byte. A Cinder
 without `spec.keystoneEndpoint` renders the same document minus
 `[keystone_authtoken]`, `[service_user]` and `[nova]`, with `auth_strategy = noauth`. That
 pipeline takes the project from the request URL and validates no token, which is
-why a CEL rule refuses to pair it with `spec.gateway`: it is a shape for
-in-cluster suites, not one to publish. The privsep sections stay: the volume and
+why a CEL rule refuses to pair it with `spec.gateway`: it suits in-cluster
+suites, so do not expose it through a Gateway. The privsep sections stay: the volume and
 backup services need their helper whether or not an identity service exists.
 
 Neither password is in the file. `[keystone_authtoken] password` and
@@ -406,7 +404,7 @@ the rendered ConfigMap once, so every Cinder pod rolls once; a value a
 deployment already sets through `spec.extraConfig` stays in force and is
 reported from then on.
 
-`[DEFAULT] enabled_backends` is deliberately absent from `cinder.conf`. Each
+`[DEFAULT] enabled_backends` is absent from `cinder.conf`. Each
 `cinder-volume` gets a per-backend overlay naming the single backend it serves,
 so the key never belongs in the document the API and the scheduler read.
 
@@ -558,8 +556,8 @@ name:
 | Backup Deployment | `{name}-backup` | Only while a backup backend is projected |
 | Service-remove Job | `{name}-{backend}-service-remove` | Runs once while a backend detaches |
 
-Two of those names are contracts with cinder rather than with Kubernetes. The
-volume service of a backend registers as `{name}@{backend}`, which is the
+Two names identify Cinder-side service identities. The volume service of a
+backend registers as `{name}@{backend}`, which is the
 identity every volume it creates is keyed by, and the operator reports it in
 `status.volumeServices`. Every scheduler pod registers as `{name}-scheduler`,
 one registry row for the whole Deployment.
