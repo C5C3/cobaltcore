@@ -54,6 +54,7 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -313,9 +314,9 @@ conf_value() {
 }
 
 @test "the nova paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *nova:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_nova: \${{ steps.filter.outputs.nova }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^nova:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block nova)
@@ -629,7 +630,7 @@ conf_value() {
   script=$(mktemp "$BATS_TEST_TMPDIR/script.XXXXXX")
   output=$(mktemp "$BATS_TEST_TMPDIR/output.XXXXXX")
   yq -r '.jobs.e2e-operator.steps[]
-    | select(.name == "Resolve E2E images") | .run' "$CI_YAML" >"$script"
+    | select(.name == "Resolve E2E images") | .run' "$(job_workflow e2e-operator)" >"$script"
 
   # The script shells out to hack/ by relative path.
   (cd "$PROJECT_ROOT" &&
@@ -765,8 +766,10 @@ conf_value() {
   assert_contains "the changes job exports the sharded matrix" \
     "$(job_block changes)" \
     'e2e-operator-legs: ${{ steps.e2e-operator-legs.outputs.legs }}'
-  assert_contains "the e2e-operator job runs it" "$(job_block e2e-operator)" \
-    'matrix: ${{ fromJson(needs.changes.outputs.e2e-operator-legs) }}'
+  assert_contains "the e2e-operator job passes it to its workflow" "$(job_block e2e-operator)" \
+    '      matrix: ${{ needs.changes.outputs.e2e-operator-legs }}'
+  assert_contains "which runs one leg per entry" "$(job_block e2e-operator)" \
+    'matrix: ${{ fromJson(inputs.matrix) }}'
   local publish
   for publish in build-and-push merge-operator-images helm-push; do
     soft assert_not_contains "$publish keeps the unsharded matrix" \
@@ -787,7 +790,7 @@ STUB
   work=$(mktemp -d "$BATS_TEST_TMPDIR/work.XXXXXX")
   ln -s "$PROJECT_ROOT/tests" "$work/tests"
   yq -r '.jobs.e2e-operator.steps[]
-    | select(.name == "Run E2E tests") | .run' "$CI_YAML" >"$script"
+    | select(.name == "Run E2E tests") | .run' "$(job_workflow e2e-operator)" >"$script"
 
   one=$(cd "$work" && PATH="$stubs:$BASE_PATH" OPERATOR=nova SHARD=1 \
     bash -e -o pipefail "$script" | grep '/$')
@@ -896,7 +899,7 @@ STUB
   script=$(mktemp "$BATS_TEST_TMPDIR/script.XXXXXX")
   output=$(mktemp "$BATS_TEST_TMPDIR/output.XXXXXX")
   yq -r '.jobs.e2e-operator.steps[]
-    | select(.name == "Resolve E2E images") | .run' "$CI_YAML" >"$script"
+    | select(.name == "Resolve E2E images") | .run' "$(job_workflow e2e-operator)" >"$script"
 
   (cd "$PROJECT_ROOT" &&
     OPERATOR=nova IMAGE_PREFIX=ghcr.io/c5c3 GITHUB_OUTPUT="$output" \
@@ -1143,9 +1146,9 @@ STUB
   # narrowing the two nova legs would only ever run as part of the full
   # six-service matrix, and an edit to their config would spend a runner on
   # keystone, glance, barbican, neutron and cinder as well.
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *tempest_nova:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_tempest_nova: \${{ steps.filter.outputs.tempest_nova }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^tempest_nova:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block tempest_nova)

@@ -27,6 +27,7 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 BASE_PATH="$PATH"
 
 # shellcheck source=tests/lib/ci_resolve.sh
@@ -46,9 +47,9 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 }
 
 @test "the neutron paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *neutron:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_neutron: \${{ steps.filter.outputs.neutron }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^neutron:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block neutron)
@@ -56,9 +57,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
   # The service image lives in a filter of their own, so rebuilding it runs the
   # neutron e2e leg without the operator's Go gates.
-  assert_file_matches "the image filter exists" "$CI_YAML" "^ *image_neutron:$"
-  assert_file_matches "the image filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_image_neutron: \${{ steps.filter.outputs.image_neutron }}"
+  assert_file_matches "the image filter exists" "$CI_FILTERS" "^image_neutron:$"
   assert_contains "the Neutron image is covered" \
     "$(filter_block image_neutron)" "images/neutron/**"
 }

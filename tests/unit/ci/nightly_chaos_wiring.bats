@@ -46,6 +46,11 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 setup() {
   TMP_DIR="$BATS_TEST_TMPDIR"
+  # The scratch copies below call the workflows the real file calls, so
+  # job_block finds those beside them.
+  while IFS= read -r called; do
+    cp "$called" "$TMP_DIR/"
+  done < <(CI_YAML="$WORKFLOW" ci_workflows | tail -n +2)
 }
 
 REPORT_JOB="report-nightly-chaos"

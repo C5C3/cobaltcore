@@ -55,6 +55,7 @@
 load '../../lib/bats/common'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -129,9 +130,9 @@ conf_value() {
 }
 
 @test "the cinder paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *cinder:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_cinder: \${{ steps.filter.outputs.cinder }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^cinder:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block cinder)
@@ -411,10 +412,10 @@ conf_value() {
   # narrowing the two cinder legs would only ever run as part of the full
   # five-service matrix, and an edit to their config would spend a runner on
   # keystone, glance, barbican and neutron as well.
-  assert_file_matches "the paths filter exists" "$CI_YAML" \
-    "^ *tempest_cinder:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_tempest_cinder: \${{ steps.filter.outputs.tempest_cinder }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" \
+    "^tempest_cinder:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
   # tempest-services is consumed inside the changes job rather than exported:
   # it is what the matrix generator step narrows its output by.
   assert_file_matches "the resolver's selection reaches the generator" \

@@ -229,7 +229,7 @@ ci_all_operators_from_ci_yaml() {
   assert_contains "it keeps its own gate" "$job" \
     "needs.changes.outputs.e2e-operator-upgrade == 'true'"
   assert_contains "it runs on pull requests only" "$job" "github.event_name == 'pull_request'"
-  assert_not_contains "it carries no steps of its own" "$job" "    steps:"
+  assert_not_contains "it carries no steps of its own" "$(job_caller e2e-operator-upgrade)" "    steps:"
   assert_contains "the changes job exports the matrix" "$(job_block changes)" \
     'e2e-operator-upgrade-operators: ${{ steps.result.outputs.e2e-operator-upgrade-operators }}'
   # The run-scoped e2e images are pruned only after every job that pulls them
@@ -281,10 +281,10 @@ ci_all_operators_from_ci_yaml() {
   done
 
   local ci_grants wf_grants
-  ci_grants="$(sed -n 's/^ *BARBICAN_SECRET_STORE_GRANTS: //p' "$CI_YAML" | sort -u)"
+  ci_grants="$(sed -n 's/^ *BARBICAN_SECRET_STORE_GRANTS: //p' "$(job_workflow e2e-operator)" | sort -u)"
   wf_grants="$(sed -n 's/^ *BARBICAN_SECRET_STORE_GRANTS: //p' "$UPGRADE_YAML")"
   assert_not_empty "the workflow sets the barbican grants" "$wf_grants"
-  assert_eq "the workflow's barbican grants equal ci.yaml's" "$ci_grants" "$wf_grants"
+  assert_eq "the workflow's barbican grants equal the e2e-operator job's" "$ci_grants" "$wf_grants"
 }
 
 @test "a job whose leg sets pod-kill-suite reinstalls the baseline and runs the pod-kill suite" {

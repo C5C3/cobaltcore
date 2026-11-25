@@ -50,6 +50,7 @@
 load '../../lib/bats/common'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -99,9 +100,9 @@ CHART="$PROJECT_ROOT/operators/barbican/helm/barbican-operator"
 }
 
 @test "the barbican paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *barbican:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_barbican: \${{ steps.filter.outputs.barbican }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^barbican:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block barbican)

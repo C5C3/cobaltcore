@@ -42,6 +42,7 @@
 load '../../lib/bats/common'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
+CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
 
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
@@ -92,9 +93,9 @@ CHART="$PROJECT_ROOT/operators/glance/helm/glance-operator"
 }
 
 @test "the glance paths filter reaches the resolve step" {
-  assert_file_matches "the paths filter exists" "$CI_YAML" "^ *glance:$"
-  assert_file_matches "the filter is passed to the resolve step" "$CI_YAML" \
-    "FILTER_glance: \${{ steps.filter.outputs.glance }}"
+  assert_file_matches "the paths filter exists" "$CI_FILTERS" "^glance:$"
+  assert_file_matches "the matched filters reach the resolve step" "$CI_YAML" \
+    'MATCHED_FILTERS: ${{ steps.filter.outputs.changes }}'
 
   local block
   block=$(filter_block glance)
