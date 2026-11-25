@@ -440,27 +440,32 @@ The token table names the project.
 The schedule rotates the credential every 720 hours, in three steps the figure
 numbers:
 
-![Rotation of an ordered credential as a time strip with two generations. Generation N is delivered from its mint. At the mint plus the interval the operator creates generation N+1 beside it, step 1, and the Secret still holds N. Once the backend holds N+1 the order switches to it, step 2: the status names N+1, the Secret is rewritten after the backup holds the new document, and the status names N as the previous credential. Both generations are valid until the grace period ends, step 3, when N is deleted. A credential created with the schedule on also expires in Keystone at its mint plus the interval plus the grace period, so one the operator fails to delete stops on its own. The schedule, a raised generation in the spec, an expired credential or a lost secret start a rotation; none starts while a grace period runs. The defaults are an interval of 720 hours and a grace period of 24 hours for the KeystoneApplicationCredential, where N+1 is a new credential of the same user, and for the RabbitMQVhost, where N+1 is a new broker user. Two kinds rotate differently: the KeystoneUser password rotates on the same default interval, replaces the password of the same user and has no grace period, so the old password stops when Keystone applies the new one, and the MariaDBDatabase credential follows the OpenBao lease on a cadence the order does not expose.](../diagrams/secrets-rotation-orders.svg)
+![Rotation of an ordered credential through three steps. Step 1: the operator creates generation N+1 while the Secret holds N. Step 2: when the backend reports N+1 Ready, status selects it as current and starts the grace period; the Secret updates only after backup sync and may lag. Step 3: when the grace deadline passes, N is deleted even if the Secret has not switched. A Keystone ApplicationCredential also expires at its mint time plus the interval plus grace period, which bounds credentials the operator fails to delete. Rotations start on schedule, a higher requested generation, an expired credential or a lost Secret, and do not start during a grace period. KeystoneApplicationCredential and RabbitMQVhost default to a 720-hour interval and 24-hour grace period; N+1 is a new credential for the same Keystone user or a new RabbitMQ user. KeystoneUser replaces the password of the same user without a grace period. MariaDBDatabase follows the OpenBao lease cadence.](../diagrams/secrets-rotation-orders.svg)
 
 1. The operator creates generation N+1 in Keystone. The delivered Secret keeps
    generation N, which stays valid.
-2. Once Keystone holds N+1, the order switches: `status.credentialGeneration`
-   reads N+1, `status.previousCredentialID` names N, and the Secret is
-   rewritten as soon as the backup holds the new document.
+2. Once Keystone reports N+1 Available, the order selects it as current:
+   `status.credentialGeneration` reads N+1, `status.previousCredentialID`
+   names N, and the grace timer starts. The Secret is rewritten after the
+   backup syncs, so delivery can lag behind status.
 3. When `status.previousCredentialDeleteAt` has passed, generation N is
-   deleted.
+   deleted, even if the Secret has not switched yet.
 
-The grace period between steps 2 and 3 is 24 hours, so the Secret never names
-an invalid credential. During it the status names the superseded credential:
+The grace period between steps 2 and 3 is 24 hours. It starts when Keystone
+reports N+1 Available, before backup and Secret delivery necessarily finish.
+The order deletes N at the deadline even if the Secret still carries it, so
+set the grace period long enough for backup recovery and consumer reload.
+During it the status names the superseded credential:
 
 ```bash
 kubectl get keystoneapplicationcredential workflow-appcred -n workflow \
   -o jsonpath='{.status.previousCredentialID}{" "}{.status.previousCredentialDeleteAt}{"\n"}'
 ```
 
-A service reads the Secret again within that grace period. Every credential
-expires in Keystone at its creation time plus the interval plus the grace
-period, so one the operator fails to delete stops working on its own.
+A service must read the updated Secret and reload before the grace deadline.
+Every credential expires in Keystone at its creation time plus the interval
+and grace period, so a credential the operator fails to delete stops working
+on its own.
 `spec.rotation.interval` and `spec.rotation.gracePeriod` change the schedule;
 the grace period stays shorter than the interval.
 
@@ -541,12 +546,15 @@ kubectl exec -n openstack openstack-rabbitmq-server-0 -c rabbitmq -- \
 The first command reports `Success`, and the second lists `$vhost` with `.*`
 for configure, write and read.
 
-The user rotates on the schedule the application credential follows: every 720
-hours the operator creates the successor user `<vhost>-v2`, switches the Secret
-once the broker holds it, and deletes the superseded user 24 hours later. The
-three steps are the ones of [the figure above](#order-an-application-credential),
-with a broker user in place of a credential. The superseded user keeps working
-through those 24 hours, so a service reads the Secret again within them.
+The user rotates on the schedule the application credential follows. When the
+topology operator reports the successor User and Permission Ready, the order
+selects the new user `<vhost>-v2` and starts the 24-hour grace period. The
+Secret updates after the backup syncs and can lag behind status. The order
+deletes the superseded user at the grace deadline even if the Secret still
+carries it, so set the grace period long enough for backup recovery and
+consumer refresh. The three steps are the ones of
+[the figure above](#order-an-application-credential), with a broker user in
+place of a credential.
 `spec.rotation.interval` and `spec.rotation.gracePeriod` change the schedule,
 `interval: 0s` turns it off, and raising `spec.passwordGeneration` above
 `status.passwordGeneration` rotates at once.
