@@ -5,8 +5,8 @@ quadrant: operator
 
 # KeystoneService Reconciler Architecture
 
-Reference documentation for the `KeystoneServiceReconciler`, the second
-reconciler the c5c3 operator registers. It owns the
+Reference documentation for the `KeystoneServiceReconciler`, one of the
+reconcilers the c5c3 operator registers. It owns the
 [KeystoneService](./keystoneservice-crd.md) CR lifecycle and is the **single
 writer** of its status: the teardown finalizer, the per-block projection of
 K-ORC children, the OpenBao round-trip behind the account's consumer Secret,
@@ -23,15 +23,15 @@ Two properties shape everything below.
 **K-ORC is the single writer of OpenStack state.** The reconciler adds no
 identity-API client of its own; it projects K-ORC CRs (Service, Endpoint,
 Region, User, Project, Domain, Role, RoleAssignment) and reads their conditions
-back. That is
-why a registration works identically against a Managed and an External
-Keystone, and why every wait condition ultimately reports what K-ORC reported.
+back. This lets Managed and External registrations use the same projection
+flow. During External-mode waits, the reconciler can classify K-ORC failure
+messages instead of reporting only a generic wait reason.
 
 **Delivery is management-cluster only.** The reconciler carries no cluster
 Resolver, unlike the ControlPlane's sub-reconcilers. A registration delivers
 its credentials into its own namespace, beside the workload that consumes them;
-only the ControlPlane-projected built-in registrations keep the placed-service
-delivery legs.
+only the ControlPlane-projected built-in registrations use the placed-service
+delivery workflow.
 
 The ControlPlane projects a `KeystoneService` child per built-in service
 (Glance, Placement, Barbican, Neutron, Cinder, Nova) and two account-only ones,
@@ -51,39 +51,39 @@ if err := (&controller.KeystoneServiceReconciler{
 ```
 
 `SetupWithManager` delegates to `setupWithOptions`, which takes the controller
-options as a parameter so the integration suite registers this exact watch
-chain with `SkipNameValidation`, not a hand-built copy that drifts.
+options as a parameter. The integration suite uses this same watch chain with
+`SkipNameValidation`, avoiding a separate test setup that can drift.
 
-Before any watch leg is wired, it registers the field indexer the ControlPlane
-watch depends on:
+Before it registers watches, it adds the field index the ControlPlane watch
+uses:
 
 | Index | Key | Extractor |
 | --- | --- | --- |
 | `KeystoneServiceControlPlaneRefIndexKey` (`spec.controlPlaneRef`) | the **resolved** `<namespace>/<name>` of the reference | `keystoneServiceControlPlaneRefExtractor` |
 
-The key is namespace-qualified for two reasons: a ControlPlane event must not
-wake registrations pointing at a same-named plane in another namespace, and the
-qualification is what lets the mapper's List stay cluster-wide now that the
-allowlist admits foreign namespaces. A CR with an empty reference name (one
-that bypassed admission) indexes nothing, not a dangling key.
+The key includes the namespace so a ControlPlane event does not wake
+registrations that point to a same-named plane elsewhere. It also lets the
+mapper list registrations across namespaces admitted by the allowlist. A CR
+with an empty reference name, which bypassed admission, is omitted from the
+index.
 
 ### Watches
 
 | Resource | Watch Type | Effect |
 | --- | --- | --- |
 | `KeystoneService` | `For()` | Filtered by `watch.CRUpdatePredicate()` so the controller's own status writes do not re-wake it |
-| K-ORC `Service`, `Endpoint`, `Region`, `User`, `Domain`, `Project`, `Role`, `RoleAssignment` | `Watches()` | Mapped back to the owning CR by the ownership labels every child carries (`keystoneServiceChildToRequest`). These children live in the ControlPlane's namespace, so a registration from any other namespace can hold no owner reference to them and `Owns()` would miss it; one label mapper per kind covers both placements |
+| K-ORC `Service`, `Endpoint`, `Region`, `User`, `Domain`, `Project`, `Role`, `RoleAssignment` | `Watches()` | Mapped back to the owning CR by the ownership labels every child carries (`keystoneServiceChildToRequest`). These children live in the ControlPlane's namespace, so a registration from any other namespace can hold no owner reference to them and `Owns()` would miss it; one mapper per kind covers both placements |
 | `Secret` | `Watches()` | Same label mapper: it reaches the generation-scoped password Secret beside the User and the assembled source Secret beside the consumer |
 | `ExternalSecret`, `PushSecret` | `Owns()` | The delivery objects stay in the CR's own namespace, where a controller reference is legal and the garbage collector reaps them |
-| `ControlPlane` | `Watches()` | Index-backed fan-out (`controlPlaneToKeystoneServicesMapper`) with **no** generation predicate: the `AdminCredentialReady` flip the shared gate waits on and the allowlist edits that admit or de-list a namespace both arrive as ControlPlane updates, and both must re-enqueue at watch latency rather than at the next poll |
-| `Secret` (consumer) | `Watches()` | `credentialsSecretToKeystoneServiceMapper` maps a Secret back through the `<cr-name>-credentials` name contract. The consumer Secret is ESO-owned (`CreationPolicy: Owner`), so no owner reference points at the CR and the `Owns()` legs never fire for it |
+| `ControlPlane` | `Watches()` | Index-backed fan-out (`controlPlaneToKeystoneServicesMapper`) with **no** generation predicate: `AdminCredentialReady` changes and edits to the namespace allowlist both arrive as ControlPlane updates and re-enqueue registrations on the next watch event; polling remains the fallback |
+| `Secret` (consumer) | `Watches()` | `credentialsSecretToKeystoneServiceMapper` maps a Secret back through the `<cr-name>-credentials` name contract. The consumer Secret is ESO-owned (`CreationPolicy: Owner`), so no owner reference points at the CR and its `Owns()` watches do not enqueue the registration |
 
-The label mapper reaches both placements at once: a co-located child is stamped
-with the same labels on top of its owner reference, so one leg per kind covers
-every registration. An object carrying neither label belongs to something else
-(the ControlPlane's own children share these namespaces) and maps to nothing.
+The label mapper reaches both placements: a co-located child carries the same
+labels alongside its owner reference, so one mapper per kind covers every
+registration. An object carrying neither label belongs to something else (the
+ControlPlane's own children share these namespaces) and maps to nothing.
 
-Watch delivery is the fast path, not the only one. Waiting states requeue on
+Watch events accelerate reconciliation. Waiting states also requeue on
 `korcRequeueAfter` (10s), so a K-ORC child that converges without an event
 still resolves.
 
@@ -106,16 +106,17 @@ the deduplicated union.
 
 ## Reconciliation Flow
 
-![The reconciliation flow of the KeystoneService controller. A pass hands a deleting order to reconcileDelete, installs the finalizer c5c3.io/keystoneservice-teardown before any projection, and runs reconcileNormal: it stamps NotDeclared on the absent blocks, exits with ControlPlaneNotFound when the ControlPlane does not resolve, with NamespaceNotAllowed when the namespace is not consented, with WaitingForAdminCredential while the admin credential is not ready, and with RoleNotAllowed after the sweep when an account's role is not on the allowlist; then ensureCatalog (instrumented as KeystoneServiceCatalog), ensureAccount (instrumented as KeystoneServiceAccount, skipped when a role is refused) and sweepChildren, which prunes what the spec stopped declaring.](../../diagrams/controlplane-keystoneservice-flow.svg)
+![The reconciliation flow of the KeystoneService controller. A pass hands a deleting order to reconcileDelete, installs the finalizer c5c3.io/keystoneservice-teardown before any projection, and runs reconcileNormal: it sets NotDeclared on the absent blocks, exits with ControlPlaneNotFound when the ControlPlane does not resolve, with NamespaceNotAllowed when the namespace is not consented, with WaitingForAdminCredential while the admin credential is not ready, and with RoleNotAllowed after the sweep when an account's role is not on the allowlist; then ensureCatalog (instrumented as KeystoneServiceCatalog), ensureAccount (instrumented as KeystoneServiceAccount, skipped when a role is refused) and sweepChildren, which prunes what the spec stopped declaring.](../../diagrams/controlplane-keystoneservice-flow.svg)
 
 The finalizer is installed **before** any projection, so a deletion issued
 between that write and the next pass funnels through `reconcileDelete` and
 finds every child.
 
-The undeclared blocks are stamped **first**, so both sub-condition types exist
-however the gates below resolve. Without it, a gate failure on a single-block
-CR would leave the other type absent and the aggregate `Ready` permanently
-False with nothing on the object explaining which sub-condition was missing.
+The reconciler sets each undeclared block's condition to `NotDeclared` **first**,
+so both sub-condition types exist regardless of how the gates resolve. Without
+it, a gate failure on a single-block CR would leave the other type absent and
+the aggregate `Ready` permanently False with nothing on the object explaining
+which sub-condition was missing.
 
 ### The shared gates
 
@@ -125,13 +126,13 @@ reaches for that block is not a failure of it.
 
 | Gate | Reason | Behaviour |
 | --- | --- | --- |
-| `spec.controlPlaneRef` resolves | `ControlPlaneNotFound` | A status condition, not an admission error, because GitOps may apply the registration before the plane. Any read failure other than NotFound propagates instead, so the workqueue backs off instead of reporting a dangling reference it did not observe |
+| `spec.controlPlaneRef` resolves | `ControlPlaneNotFound` | GitOps may apply the registration before the plane, so the reconciler reports a missing reference in status. Any other read failure propagates and lets the workqueue back off |
 | Namespace consent | `NamespaceNotAllowed` | `keystoneServiceNamespaceAllowed` admits the plane's own namespace, its dedicated service namespaces, then `spec.korc.serviceRegistrations.allowedNamespaces`. A nil block and an empty list are identical: both admit nothing beyond the implicit two. Nothing is projected |
-| `AdminCredentialReady` on the plane | `WaitingForAdminCredential` | K-ORC cannot talk to Keystone before the admin credential is minted |
+| `AdminCredentialReady` on the plane | `WaitingForAdminCredential` | K-ORC cannot talk to Keystone before the admin credential is ready |
 | Role allowlist | `RoleNotAllowed` | Account block only. `keystoneServiceRoleRefusal` looks up the management-cluster `spec.namespaceAssignments` entry for the CR's namespace and refuses every account role outside its `allowedRoles`. The plane's own namespace and its dedicated service namespaces are never bound, and a namespace without an entry stays unlimited. `ensureAccount` is skipped and the catalog block runs. The condition is written after the sweep, so the sweep's `WaitingForServiceAccounts` cannot mask it, and the gate adds no requeue: the ControlPlane watch brings the edit that lifts it |
 
-The role allowlist freezes the account the same way: the sweep keeps every
-child the spec still declares, so a role assignment granted earlier stays.
+The role allowlist also stops account projection. The sweep keeps every child
+the spec still declares, so a role assignment granted earlier stays.
 
 De-listing a namespace **freezes** its registrations here instead of tearing
 them down. The gate stops the projection; it never deletes what earlier passes
@@ -158,7 +159,7 @@ asked for it. Only a Kubernetes-level error short-circuits the pass, and the
 condition explaining it is already written by the time it propagates.
 
 Each block runs through the shared instrumenter, so its duration and errors
-land on the `c5c3_operator` metric vectors under its own `sub_reconciler`
+are recorded on the `c5c3_operator` metric vectors under its own `sub_reconciler`
 label. See [Metrics Instrumentation](#metrics-instrumentation).
 
 ### Pruning
@@ -170,20 +171,17 @@ split is by kind, which is exact here: Service, Endpoint and Region are only
 ever catalog children, and User / Project / Domain / Role / RoleAssignment and
 the delivery objects only ever account children.
 
-A swept name is reported on the pass that issued its Delete, not once the
-object is gone: a K-ORC child stays Terminating behind its finalizer while the
-Keystone row is removed. The owning block's condition is therefore held
-(`WaitingForCatalog` or `WaitingForServiceAccounts`) until a later pass no
-longer lists it.
+A sweep reports a child's name as soon as it issues Delete. If a K-ORC
+finalizer remains while Keystone removes the row, the owning block stays in a
+waiting condition until a later pass no longer lists the child.
 
 Two safeguards keep the sweep from reaching too far. Both the ownership test
 and the name test must pass, so a foreign object sharing the namespace can
-never be swept, which matters because the K-ORC children sit beside the
-plane's own children and those of every other registration. And the
-generation-scoped password Secrets are guarded by prefix, not by the
-declared-name set: their lifecycle belongs to the user projection, and a sweep
-must not race it into deleting the generation the managed User currently
-references.
+never be swept. This matters because the K-ORC children sit beside the plane's
+own children and those of every other registration. Generation-scoped password
+Secrets are recognized by prefix; their lifecycle belongs to the user
+projection, which prevents a sweep from deleting the generation the managed
+User currently references.
 
 ## Catalog Projection
 
@@ -210,22 +208,25 @@ a Managed and an External Keystone alike.
    names), and every Endpoint names it as its `regionRef`. A client that sets
    `region_name`, as every nova client section and the neutron notifier do,
    finds only a row registered in that region: keystoneauth skips a region-less
-   one and answers `EndpointNotFound`. The region is imported per registration
-   rather than referenced from the plane's own adopted `Region`, because K-ORC
-   holds a Region CR while an Endpoint names it, which would tie the plane's
-   teardown to every registration, and an External plane adopts no Region.
+   one and answers `EndpointNotFound`. Each registration imports its own
+   `Region` instead of referencing the ControlPlane's Region child. Managed
+   mode adopts the bootstrap Region as a managed child, while External mode
+   imports it as an unmanaged child. Separate imports keep each registration's
+   Endpoint references within that registration's lifecycle.
 3. **Terminal errors.** The Service's and the Region import's terminal errors
    are reported before the Endpoints', so the root stuck dependency surfaces
    instead of an Endpoint merely blocked behind it. Either gives `CatalogFailed`: K-ORC has stopped
    retrying, so a bounded wait would never resolve. A latched transport failure
-   is cleared ahead of this check, so K-ORC retries and the block reports
-   `WaitingForCatalog`; a clear that fails gives `TransportErrorRetryFailed`.
+   is cleared before this check, so K-ORC retries. Managed mode reports
+   `WaitingForCatalog`; External mode reports a classified failure when the
+   child's condition matches one. A clear that fails gives
+   `TransportErrorRetryFailed`.
    See [Latched transport errors](#latched-transport-errors).
 4. **Availability.** Registering the CRs only instructs K-ORC to create the
    rows. The block reports ready only once every child is Available for its
    current generation, or a failing registration would read Ready while the
-   catalog stayed empty. An unresolved Region import reports
-   `WaitingForCatalog` naming the region.
+   catalog stayed empty. If no classifiable failure is present, an unresolved
+   Region import reports `WaitingForCatalog` naming the region.
 5. **Retiring region-less rows.** Earlier versions registered each interface
    without a region, under the discriminator `endpoint-<interface>`. K-ORC
    neither updates an endpoint's region nor accepts a changed `regionRef`, so
@@ -234,32 +235,30 @@ a Managed and an External Keystone alike.
    `retireLegacyCatalogEndpoints` delete it, so the catalog never goes without
    the interface. The block holds `WaitingForCatalog` until K-ORC has removed
    the old row. The sweep keeps a declared interface's region-less CR for
-   exactly that hand-over and removes an undeclared one's at once.
+   that hand-over and removes an undeclared one's at once.
 
 ## Account Projection
 
 `ensureAccount` projects the Keystone identity and delivers its credentials. A
-CR carries one account, so the precedence between outcomes is a chain of early
-returns, not a pass over a list.
+CR carries one account, so the reconciler handles the first outcome that applies.
 
 **(0) Admin-identity refusal.** A registration whose effective user name and
 domain resolve to the plane's own admin identity is refused with
-`ServiceAccountCollision`, changing nothing. It sits ahead of everything else,
-including the collision probe, because `account.adopt: true` short-circuits
-that probe and adopt is the documented remedy for every *other* collision, so a
-probe-side rule would be opt-out by design. Admission cannot carry it either:
+`ServiceAccountCollision`; account projection stops. This check runs before the
+user collision probe because `account.adopt: true` short-circuits that probe.
+Admission cannot carry it either:
 it resolves against the referenced ControlPlane, which the CRD contract allows
 to be absent at admission time.
 
 The comparison goes through `keystoneNameKey`, which folds case **and** accents
 because Keystone's identity tables use a `*_general_ci` collation. A narrower
 comparison would wave a variant spelling past the refusal while Keystone still
-resolved it onto the admin user. The remedy in the message is chosen by reading
-the **live** managed User, not `status.account.userID`: the child is
-created a full pass before status records its ID, and a lookup failure counts
-as owned, so the destructive advice is never what an error falls back to.
+resolved it onto the admin user. The remedy in the message reads ownership from
+the **live** managed User. The child can be created a full pass before status
+records its ID, and a lookup failure counts as owned, so an error never
+triggers destructive advice.
 
-**(1) Store gate.** The delivery leg is gated on the ControlPlane's secret
+**(1) Store gate.** Credential delivery waits for the ControlPlane's secret
 store being ready **in the CR's own namespace**, so an ESO or OpenBao outage
 surfaces as `SecretStoreNotReady` promptly instead of at the next hourly
 refresh. The gate is scoped to the account block: a catalog-only registration
@@ -274,16 +273,18 @@ unmanaged import.
 unmanaged import the operator never creates or deletes. `create: true` creates
 a managed Project behind the same fail-loudly probe as the user, because
 K-ORC's managed create would otherwise silently adopt a same-named project. The
-collision message points at `create: false`, not at adopt: project takeover is
-expressed as referencing.
+collision message points to `create: false`, which references the existing
+project. `account.adopt` controls takeover of an existing user; project
+references use `create: false`.
 
 **(4) User.** A probe decides exists/absent before any managed User is created;
 `account.adopt` is the consent that skips it. Under that consent the gate first
-lists the managed Users in the ControlPlane's namespace, and refuses with
-`ServiceAccountCollision` a user that one owned by anything else already holds:
-a built-in service's registration, another registration, or a `KeystoneUser`
-order. The password takeover would otherwise overwrite that account's password
-and deliver it into this CR's namespace. User names compare through
+lists the managed Users in the ControlPlane's namespace. It refuses with
+`ServiceAccountCollision` if another owner already manages a User with the same
+Keystone name and domain. That includes a built-in service registration,
+another registration, or a `KeystoneUser` order. Adopting that User would
+overwrite its password and deliver the new credential into this CR's namespace.
+User names compare through
 `keystoneNameKey`, and domains by the name their Domain import filters on,
 because two registrations outside the admin domain each import it under a CR
 name of their own. The managed User then carries a
@@ -342,21 +343,22 @@ Role readiness is folded into the block's readiness, so an account is never
 reported provisioned before the roles it needs are bound.
 
 **(6) Publish.** Once K-ORC confirms the current password is applied to the
-user, the reconciler assembles the source Secret, mirrors it to the per-CR
-OpenBao path through a PushSecret, and materializes the consumer Secret through
-an ExternalSecret. A content-hash annotation
+user, the reconciler assembles the source Secret and pushes it to the per-CR
+OpenBao path through a PushSecret. An ExternalSecret creates the consumer
+Secret. A content-hash annotation
 (`c5c3.io/keystoneservice-push-hash`) forces an immediate re-push and re-sync on
 rotation instead of waiting for the refresh interval. The block reports ready
-only once the **materialized** password matches the current generation, so a
-rotated-away password never reads ready.
+only once the password in the consumer Secret matches the current generation,
+so a rotated-away password never reads ready.
 
 A terminal K-ORC error on the Project, the User, a Role import or a
 RoleAssignment gives `ServiceAccountsFailed`, because K-ORC has stopped
-retrying. A latched transport failure is cleared first, and the block reports
-`WaitingForServiceAccounts` while K-ORC retries. A clear that fails gives
+retrying. A successful clear lets K-ORC retry the child. Managed mode reports
+`WaitingForServiceAccounts`; External mode reports a classified failure when
+the child's condition matches one. A clear that fails gives
 `TransportErrorRetryFailed`, on a role child as much as on the Project or the
-User: `applyAccountRole` owns no condition, so `ensureAccount` recognises the
-error it relays rather than reporting it under a second reason. See
+User: `applyAccountRole` owns no condition, so `ensureAccount` preserves the
+same reason when it relays this error. See
 [Latched transport errors](#latched-transport-errors).
 
 The bounded waits in steps 3 through 6 all report
@@ -397,22 +399,19 @@ stays. A message that also names `x509`, `401` or `Unauthorized` classifies as
 TLS or authentication first. No retry repairs either one, so that latch keeps
 reporting what a human has to fix.
 
-The retries are paced by the operator's own clock, not by K-ORC's. Each clear
-stamps `c5c3.io/korc-transport-unlatched-at` on the child, and a child cleared
+The operator paces retries using its own timestamp. Each clear writes
+`c5c3.io/korc-transport-unlatched-at` on the child, and a child cleared
 less than `korcTransportUnlatchBackoff` (30s, plus that child's own offset of up
 to another 30s) ago is left alone. The first latch the operator sees is
 therefore handed back at once — K-ORC has already given up on it — and every
-retry after that is spaced. The condition's own `lastTransitionTime` is
-deliberately not read: it is written by whoever wrote the condition, so pacing
-on it would compare this pod's wall clock against K-ORC's. A stamp that does not
-parse counts as due, and so does one dated in the future — a clock this operator
-cannot have written from — so no reading of the annotation can hold a latch
-indefinitely. The stamp is written after the clear and records only a clear that
-happened, so a clear the apiserver denies keeps being reported on every pass
-instead of being paced away by its own failure. The stamp is retried inline and
-never reported: the repair it paces has already succeeded, so a stamp that still
-cannot be written is logged rather than raised as `TransportErrorRetryFailed`,
-and the children behind that one are cleared in the same pass. The clear itself
+retry after that is spaced. The operator ignores `lastTransitionTime` because
+the component that wrote the condition owns that timestamp, and the two clocks
+may differ. An annotation value that does not parse or is dated in the future
+counts as due, so it cannot hold a latch indefinitely. The annotation is written
+after a successful clear. A clear the apiserver denies therefore remains due on
+every pass. The annotation update is retried inline because the repair has
+already succeeded; a persistent update failure is logged and the children
+behind it are still cleared in the same pass. The clear itself
 is a status merge patch carrying the child's `resourceVersion`, so a child whose
 status K-ORC rewrote in between is skipped and re-evaluated on the next 10s pass.
 
@@ -429,12 +428,11 @@ window and are cleared in the same pass — over several 10s passes instead of
 handing them back in one synchronized burst. One log line per cleared child is
 the record.
 
-A clear the operator cannot perform at all reports `TransportErrorRetryFailed`
-on the block's condition and returns the error; that is a Forbidden from RBAC
-predating the status-subresource grant, not a passing apiserver failure. A
-`429`, `503`, server timeout or etcd timeout is deferred to the next pass
-instead: the repair is opportunistic, and reporting it would overwrite the K-ORC
-failure the block relays. The patches need `patch` on the nine K-ORC
+An unrecoverable clear error, such as a Forbidden caused by missing status
+subresource RBAC, reports `TransportErrorRetryFailed` on the block and returns.
+A `429`, `503`, server timeout or etcd timeout is deferred to the next pass:
+the repair is opportunistic, and reporting the apiserver error would overwrite
+the K-ORC failure the block relays. The patches need `patch` on the nine K-ORC
 `<kind>/status` resources, granted by the ControlPlane marker block, and the
 annotation is written with the `patch` the same block already grants on the
 resources themselves.
@@ -442,20 +440,20 @@ resources themselves.
 ## Child Naming and Placement
 
 The K-ORC children and the generation-scoped password Secrets live in the
-**ControlPlane's namespace**, never the registration's. K-ORC reads the
+**ControlPlane's namespace**. K-ORC reads the
 clouds.yaml named by a child's `cloudCredentialsRef` from that child's own
-namespace, and the admin credential is materialized once, in the plane's
-namespace, and stays there: copying it into every allowlisted
+namespace, and the admin credential is stored once in that namespace. Copying it
+into every allowlisted
 namespace would hand each tenant the cloud-admin credential and undo the
-escalation the allowlist exists to prevent. So the children go to the
-credential, not the credential to the children.
+escalation the allowlist exists to prevent. Keeping the child CRs beside the
+credential lets K-ORC read each child's clouds.yaml without copying the
+cloud-admin credentials into tenant namespaces.
 
 Only the **delivery objects** stay in the registration's own namespace: the
 assembled source Secret, the PushSecret, the ExternalSecret, and the consumer
 Secret the service reads.
 
-The figure shows both namespaces and the path of the password. Its numbers are
-the steps below.
+The figure shows both namespaces and the path of the password.
 
 ![A KeystoneService registration from a namespace the ControlPlane does not own, in seven numbered steps. 1: the ControlPlane lists the registration namespace in spec.korc.serviceRegistrations.allowedNamespaces, and without that consent the registration reports NamespaceNotAllowed and nothing is projected. 2: the c5c3-operator writes the children into the ControlPlane namespace, beside the admin credential K-ORC reads there: a generated password Secret, the K-ORC User, Project, Role and RoleAssignment, and the catalog Service, Region and Endpoint, all marked with the labels c5c3.io/keystoneservice-name and c5c3.io/keystoneservice-namespace. 3: K-ORC creates the user in Keystone with that password. 4: the operator copies the password into a source Secret in the registration namespace. 5: a PushSecret stores it in OpenBao through the tenant secret store of that namespace. 6: an ExternalSecret reads it back into the consumer Secret {reg}-credentials. 7: the service mounts that Secret.](../../diagrams/controlplane-keystoneservice-registration.svg)
 
@@ -497,7 +495,8 @@ namespace, and `{prefix}` for the child-name prefix of
 6. The ExternalSecret `<metadata.name>-credentials` reads the properties
    `password` and `clouds.yaml` from that path into the Secret of the same name,
    with a refresh of 1h. `AccountReady` turns `True` with reason
-   `AccountProvisioned` once the materialized password equals the generated one.
+   `AccountProvisioned` once the password in the consumer Secret equals the
+   generated one.
 7. The service mounts `<metadata.name>-credentials`. It is the one child whose
    name carries no prefix.
 
@@ -508,9 +507,9 @@ namespace, and `{prefix}` for the child-name prefix of
 | Same namespace as the CR | Controller owner reference, so the garbage collector reaps the child |
 | Another namespace | The labels `c5c3.io/keystoneservice-name` and `c5c3.io/keystoneservice-namespace`, since Kubernetes rejects an owner reference across namespaces |
 
-Both halves of the label pair are required: a name is only unique within its
-namespace. Every child is stamped the moment it is created, so it is
-recognizable on the pass that writes it, not on a later one.
+Both halves of the label pair are required because a name is unique only within
+its namespace. The controller adds both labels when it creates a child, so the
+first sweep can recognize it.
 
 Before adopting a name that already exists outside the CR's namespace, the
 apply refuses anything this registration did not create. Without that check the
@@ -524,12 +523,11 @@ Every child name is composed from a per-CR prefix:
 <metadata.name>-<8 hex>-registration-<discriminator>
 ```
 
-The hash is taken over `<namespace>/<name>`, not over the name alone: the
-children live in the ControlPlane's namespace, so two same-named CRs in
-different namespaces would otherwise project onto the same child names, one
-silently reshaping and then deleting the other's Keystone identity. The
-readable base stays in front so `kubectl get user` still reads as the
-registration it belongs to.
+The hash includes `<namespace>/<name>`. Because the children live in the
+ControlPlane's namespace, this keeps same-named CRs in different namespaces
+from projecting onto the same child names and reshaping or deleting each
+other's Keystone identity. The readable name stays in front so
+`kubectl get user` identifies the registration it belongs to.
 
 | Discriminator | Child |
 | --- | --- |
@@ -558,11 +556,10 @@ limit.
 
 `reconcileDelete` runs the `c5c3.io/keystoneservice-teardown` finalizer. It
 reuses the same `sweepChildren` the per-pass prune uses, passing an empty keep
-set so everything goes, and issues the deletes dependents-first: assignments
-before roles, endpoints before the region import and the service they
-reference, all before the user and project they bind. K-ORC enforces its own ordering through finalizers, but
-issuing them in dependency order keeps the intent legible and avoids a
-guaranteed retry.
+set so everything goes, and issues deletes in dependency order: assignments
+before their Roles, Users and Projects, and Endpoints before the Region and
+Service they reference. This order mirrors the dependencies between the
+children.
 
 **With the ControlPlane present the teardown is patient.** K-ORC's finalizers
 take the catalog rows and the Keystone user out of the identity plane, so the
@@ -583,8 +580,8 @@ The children are looked for in the **resolved** `controlPlaneRef` namespace,
 which is where they are whether or not the plane itself is still readable.
 
 `removeFinalizer` releases the finalizer with one update through
-`commonreconcile.RemoveFinalizer`. A 404 on it means an earlier pass already
-released the CR, and the pass ends. A 409 means the pass read a stale copy: it
+`commonreconcile.RemoveFinalizer`. A 404 means the CR is already gone, so the
+release is complete. A 409 means the pass read a stale copy: it
 logs the Info line `finalizer removal conflict, requeueing` and requeues after
 `RequeueNextPass` (1 s), so the next pass releases the finalizer from a fresh
 read. Any other failure returns the error wrapped as
@@ -611,11 +608,11 @@ This controller contributes two entries to `subReconcilerConditionTypes`:
 | `KeystoneServiceCatalog` | `CatalogReady` |
 | `KeystoneServiceAccount` | `AccountReady` |
 
-The names carry the CR kind as a prefix because `Catalog` and `ServiceAccounts`
-already label the ControlPlane's own legs (the identity row and the
-registration aggregation), and the two must stay distinguishable per metric
-series. The condition type strings are shared with the ControlPlane's
-`CatalogReady`, which is harmless: they live on different objects.
+The sub-reconciler names carry the CR kind as a prefix because `Catalog` and
+`ServiceAccounts` already label the ControlPlane's own projections (the
+identity row and the registration aggregation). This keeps the metric series
+distinguishable. The condition type strings are shared with the ControlPlane's
+`CatalogReady`, which is harmless because they live on different objects.
 
 The drift guard `TestSubReconcilerConditionTypesCoversAllNames` asserts that
 every mapped `condition_type` is a member of the ControlPlane's
