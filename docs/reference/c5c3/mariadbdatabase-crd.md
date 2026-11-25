@@ -17,8 +17,9 @@ credential into the Secret `<metadata.name>-credentials` beside the order.
 
 The order lives in the assigned namespace, on the cluster that namespace is
 assigned on: the management cluster or a registered
-[target cluster](../target-clusters.md). Nothing in that namespace can reach
-OpenBao. The owner receives a Secret and nothing else.
+[target cluster](../target-clusters.md). The order puts no OpenBao access or
+credential machinery in that namespace; the owner receives a Secret and nothing
+else.
 
 For the control loop, the watches and the teardown order, see
 [MariaDBDatabase Reconciler Architecture](./mariadbdatabase-reconciler.md). The
@@ -138,10 +139,10 @@ refused with `DatabaseCollision` as well.
 
 An order for a namespace assigned on a target cluster is created on that
 cluster. The operator watches the kind there, writes the order's status and
-finalizer there, and writes the delivered Secret beside it. The OpenBao role,
-the generator and the ExternalSecret stay in the ControlPlane's namespace on
-the management cluster, and the Database CR beside the MariaDB on Keystone's
-cluster.
+finalizer there, and writes the delivered Secret beside it. The generator and
+ExternalSecret stay in the ControlPlane's namespace on the management cluster.
+The OpenBao role is in OpenBao, and the Database CR is beside the MariaDB on
+Keystone's cluster.
 
 The address the Secret carries is resolved for the order's cluster:
 
@@ -333,9 +334,12 @@ namespace is assigned, before anything is created. An order that never got past
 the assignment carries none and is deleted at once. Deleting a MariaDBDatabase
 that carries it runs the teardown:
 
+Without the OpenBao client certificate, the operator cannot revoke leases, so
+issued users remain until their lease expires.
+
 | Resource | `Retain` | `Delete` |
 | --- | --- | --- |
-| Every SQL user the role issued | **Dropped**: the operator revokes the role's leases | **Dropped** |
+| Every SQL user the role issued | **Dropped** by revoking its lease | **Dropped** by revoking its lease |
 | OpenBao role | **Deleted** | **Deleted** |
 | `VaultDynamicSecret` and `ExternalSecret` | **Deleted**; ESO reaps the Secret it wrote | **Deleted** |
 | Database CR | **Deleted** with `cleanupPolicy: Skip` | **Deleted** with `cleanupPolicy: Delete` |
