@@ -75,12 +75,13 @@ The v1 operator resolves the onboarding decisions as follows:
   and shadows the image's own copy. The db-sync Job and the clean-up CronJob
   mount it at the same path and therefore pass no `--config-file`. The db-index
   Job carries the same mount, though its script reads only the connection URL.
-- **The clean-up CronJob is always scheduled.** Barbican never hard-deletes:
-  deleting a secret, container, or order flips its row to deleted, so the tables
-  grow for the lifetime of the deployment. Every Barbican gets the
-  `{name}-db-clean` CronJob; `spec.dbClean` only varies its retention window,
-  schedule, extra passes, batch size and pause, and suspension. An unbounded
-  soft-delete backlog is a deferred outage rather than a posture worth offering.
+- **The clean-up CronJob is projected after config is ready.** Barbican never
+  hard-deletes: deleting a secret, container, or order flips its row to deleted,
+  so the tables grow for the lifetime of the deployment. After a
+  credential-ready default store produces config, the operator projects the
+  `{name}-db-clean` CronJob. `spec.dbClean` controls its retention window,
+  schedule, extra passes, batch size and pause, and suspension. If cleanup is
+  suspended or runs keep failing, soft-deleted rows continue to accumulate.
 
 ## Owned resources
 
@@ -112,10 +113,10 @@ by its `BarbicanSecretStore` and not by the Barbican; see
 
 ## Reference pages
 
-- [Barbican CRD](./barbican-crd.md) — the full `spec`/`status` contract
-- [BarbicanSecretStore CRD](./barbican-secret-store-crd.md) — the attached
+- [Barbican CRD](./barbican-crd.md): the full `spec`/`status` contract
+- [BarbicanSecretStore CRD](./barbican-secret-store-crd.md): the attached
   secret store, its credentials, and its conditions
-- [Controller Events](./barbican-events.md) — the Kubernetes events the two
+- [Controller Events](./barbican-events.md): the Kubernetes events the two
   controllers emit
-- [Reconciler Architecture](./barbican-reconciler.md) — the sub-reconciler
+- [Reconciler Architecture](./barbican-reconciler.md): the sub-reconciler
   pipeline, conditions, and requeue semantics

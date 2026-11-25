@@ -89,7 +89,7 @@ block matching `spec.type` and no other.
 | `type` | `BarbicanSecretStoreType` | Yes | — | Store plugin; the enum holds one value, `OpenBao`. A brownfield HashiCorp Vault server attaches under the same value: the plugin talks the KV v2 API, which OpenBao and Vault both serve, so the two are interchangeable from barbican's side. **Immutable**, and for a harder reason than `barbicanRef`: material already written through a store cannot be read back through a different plugin. |
 | `openBao` | [`*OpenBaoStoreSpec`](#openbaostorespec) | When `type: OpenBao` | — | The OpenBao-backed store. Required when `type` is `OpenBao` and forbidden otherwise (union rule). |
 | `isDefault` | `bool` | No | `false` | Marks this store the Barbican global default (`global_default` in its `[secretstore:<name>]` section). **Mutable.** One attached, credential-ready store must carry it and no more than one; the barbican-side sub-reconciler and a sibling-uniqueness webhook both enforce that. |
-| `extraOptions` | `map[string]string` | No | — | Free-form `[vault_plugin]` options not covered by the typed fields, keyed by bare option name. The entries merge into the process-global section every OpenBao store on the same Barbican shares. `MaxProperties=32`, and a CEL rule bounds each key at 256 and each value at 1024 characters. See the [denylist](#extraoptions-denylist). |
+| `extraOptions` | `map[string]string` | No | — | Free-form `[vault_plugin]` options not covered by the typed fields, keyed by bare option name. The entries merge into the process-global `[vault_plugin]` section shared by every OpenBao store on the same Barbican. `MaxProperties=32`, and a CEL rule bounds each key at 256 and each value at 1024 characters. See the [denylist](#extraoptions-denylist). |
 
 ### BarbicanRefSpec
 
@@ -108,9 +108,8 @@ keys are fixed by contract, so there is nothing to select.
 
 ### InstanceRefSpec
 
-Kept apart from `SecretNameRefSpec` so the generated schema describes what the
-name addresses: the OpenBao instance the operator provisions against, not a
-Secret.
+`InstanceRefSpec` gives the referenced name its own schema type and identifies
+its target as the OpenBao instance the operator provisions against.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -118,14 +117,13 @@ Secret.
 
 ### OpenBaoStoreSpec
 
-Two modes, selected by which of `instanceRef` and `server` is set. Managed mode
-points at an `OpenBaoCluster` this cluster runs: the operator mints the AppRole
-secret ID at runtime and checks that the KV mount exists. The mount, the policy
-and the AppRole role come from the self-init of the instance. Brownfield mode
-points at an OpenBao or HashiCorp Vault server elsewhere and is validate-only,
-the same read-only posture K-ORC takes with unmanaged imports: the operator
-reads the referenced Secrets and renders the configuration, and never creates a
-mount, a policy, an AppRole, or secret material on that server.
+Two modes are selected by which of `instanceRef` and `server` is set. Managed
+mode points at an `OpenBaoCluster`: the operator requests an AppRole secret ID
+at runtime and checks that the KV mount exists. The mount, policy and AppRole
+role come from the instance's self-init configuration. Brownfield mode points
+at an OpenBao or HashiCorp Vault server provisioned outside this operator. The
+operator reads the referenced Secrets and renders the configuration, but does
+not create a mount, policy, AppRole, or secret material on that server.
 
 The figure shows both modes for the store a ControlPlane projects, which calls
 them dedicated and external.
@@ -136,7 +134,7 @@ them dedicated and external.
 | --- | --- | --- | --- | --- |
 | `instanceRef` | [`*InstanceRefSpec`](#instancerefspec) | Managed mode | — | The `OpenBaoCluster` (`openbao.org/v1alpha1`) in this store's namespace to provision against. Everything else is derived from that name by convention: the server URL `https://<instance>.<namespace>.svc:8200`, the CA Secret `<instance>-tls-ca`, and the provisioner ServiceAccount `<instance>-provisioner` the operator mints a bound token for. |
 | `server` | [`*OpenBaoServerSpec`](#openbaoserverspec) | Brownfield mode | — | An OpenBao or Vault server provisioned outside this operator. |
-| `kvMountpoint` | `string` (MinLength=1) | No | `barbican` | The path the KV v2 engine holding barbican's material is mounted at. A managed store is pinned to the default; a brownfield store names whatever mount its server provides. The default only fills an absent field, so the `MinLength` guard is what rejects an explicitly empty path. |
+| `kvMountpoint` | `string` (MinLength=1) | No | `barbican` | The path the KV v2 engine holding barbican's material is mounted at. Managed stores are pinned to `barbican`; brownfield stores can name any mount their server provides. The defaulting webhook also sets `barbican` when the field is empty. |
 | `namespace` | `string` | No | — | Scopes every request to an OpenBao/Vault namespace (the enterprise-style multi-tenancy header). Brownfield only. It also scopes the operator's own login and capability read, since the AppRole lives in that namespace. |
 
 Three further CEL rules shape the block:
@@ -158,18 +156,22 @@ Both Secret references resolve in the store's namespace.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `url` | `string` | Yes | The server's API base URL. `MinLength=1` and pattern `^https://`. TLS is mandatory: the operator's own AppRole login and every secret barbican stores travel this URL, and a plaintext scheme would also make a supplied `caBundleSecretRef` a no-op, leaving a CR that looks TLS-configured and is not. The webhook re-checks the prefix. |
-| `caBundleSecretRef` | `*SecretNameRefSpec` | No | The Secret holding the PEM CA bundle that authenticates the server, under the fixed data key `ca.crt`. Omit it when the server presents a certificate the pods already trust through their system store; the rendered config then omits `ssl_ca_crt_file`, and no bundle is mounted. |
+| `caBundleSecretRef` | `*SecretNameRefSpec` | No | The Secret holding the PEM CA bundle that authenticates the server, under the fixed data key `ca.crt`. Omit it when the server's certificate chains to CAs trusted by both the operator and the Barbican pods; the rendered config then omits `ssl_ca_crt_file`, and no bundle is mounted. |
 | `credentialsSecretRef` | `SecretNameRefSpec` | Yes | The Secret holding the AppRole credentials barbican authenticates with, under the fixed data keys `role-id` and `secret-id`. The AppRole is created on the server outside this operator, which only reads the Secret. |
 
-**Credentials data-key contract.** Both modes read the same keys, pinned by
-contract and not selectable per CR (the constants live at the top of
+**Credentials data-key contract.** Both modes use `role-id` and `secret-id`:
+the operator writes them to the generated Secret in managed mode, while
+brownfield mode reads them from `credentialsSecretRef`. Managed mode also reads
+`ca.crt` from the generated `<instance>-tls-ca` Secret; brownfield mode reads
+`ca.crt` only when `caBundleSecretRef` is set. The keys are pinned by contract
+and not selectable per CR (the constants live at the top of
 `barbicansecretstore_types.go`):
 
 | Data key | Where it goes |
 | --- | --- |
 | `role-id` | Rendered as `[vault_plugin] approle_role_id` |
 | `secret-id` | Injected as the `OS_VAULT_PLUGIN__APPROLE_SECRET_ID` env var, never written to the config file |
-| `ca.crt` | Mounted into the API pods; the mount path is what `[vault_plugin] ssl_ca_crt_file` points at |
+| `ca.crt` | Mounted into the API pods when a CA bundle is configured; the mount path is what `[vault_plugin] ssl_ca_crt_file` points at |
 
 ## extraOptions Denylist
 
@@ -271,15 +273,14 @@ Glance backends split, barbican keeps the default marker inside the per-store
 section (`global_default`) of the one document, so the content hash changes and
 the pods roll.
 
-Deleting a store is not a no-op for the data behind it. Barbican resolves every
-stored secret through the `secret_stores` row naming the store it was written
-to, so once a `[secretstore:<name>]` section is gone, every secret written under
-it stops resolving. Nothing else says so: no finalizer holds the store CR (with
-a parent on a target cluster it carries one that only removes its credentials
-Secret there), its deletion is not validated, and the parent re-renders as soon
-as the remaining stores form a valid projection. The `SecretStoreDetached`
-Warning event fires on the pass that de-projects the store and names that
-consequence.
+Deleting a store affects secrets written through it. Barbican resolves each
+secret through the `secret_stores` row naming its store; once the
+`[secretstore:<name>]` section disappears, those secrets stop resolving. A
+local store has no finalizer. A store whose parent targets another cluster has
+a remote-children finalizer that deletes its credentials Secret. The webhook
+does not validate deletion. The parent re-renders when its remaining stores
+form a valid projection. The `SecretStoreDetached` Warning event fires on the
+de-projection pass and names the consequence.
 
 ### Conditions
 
@@ -302,9 +303,9 @@ lists the five steps and what differs per kind.
 | Type | Owner | Status | Reason | Meaning |
 | --- | --- | --- | --- | --- |
 | `CredentialsReady` | BarbicanSecretStore | True | `CredentialsAvailable` | The credentials in hand are accepted by the server: a managed store's minted pair passed a login probe, a brownfield store's referenced pair logged in and holds the `create`, `read`, `update`, `delete`, `list` capabilities on the mount's data path |
-| `CredentialsReady` | BarbicanSecretStore | False | `WaitingForCredentials` | The referenced Secret does not carry a non-empty `role-id`, `secret-id`, or `ca.crt` yet |
-| `CredentialsReady` | BarbicanSecretStore | False | `InvalidCredentials` | The server rejects the credentials. A managed store re-mints once, at most once per ten minutes, and reports the rejection in between |
-| `CredentialsReady` | BarbicanSecretStore | False | `InsufficientCapabilities` | The AppRole policy does not grant all five capabilities on the probe path |
+| `CredentialsReady` | BarbicanSecretStore | False | `WaitingForCredentials` | The credentials Secret is missing or lacks a non-empty `role-id` or `secret-id`; when a brownfield `caBundleSecretRef` is set, its Secret must also carry a non-empty `ca.crt` |
+| `CredentialsReady` | BarbicanSecretStore | False | `InvalidCredentials` | The server rejects the credentials. A managed store attempts a reactive re-mint no more than once every ten minutes; rejections during the cooldown remain reported as invalid. Brownfield credentials must be corrected outside the operator |
+| `CredentialsReady` | BarbicanSecretStore | False | `InsufficientCapabilities` | Brownfield only: the referenced AppRole policy does not grant all five capabilities on the probe path |
 | `CredentialsReady` | BarbicanSecretStore | False | `OpenBaoUnreachable` | The server did not answer, or the client could not be built |
 | `CredentialsReady` | BarbicanSecretStore | False | `WaitingForParent` | No Barbican of the name in `spec.barbicanRef` exists, so which cluster this store's credentials belong on is unknown. The store waits and requeues after 15 seconds rather than minting an AppRole secret ID against the management cluster |
 | `CredentialsReady` | BarbicanSecretStore | False | `TargetClusterUnavailable` | The parent Barbican's `spec.targetClusterRef` names a target cluster that is not registered or no longer resolves. The message carries the resolver's error, the store requeues after 15 seconds, and nothing is created on any cluster. See [Target Clusters](../target-clusters.md) |
@@ -319,7 +320,7 @@ lists the five steps and what differs per kind.
 | `Ready` | BarbicanSecretStore | True | `AllReady` | Every sub-condition of the store's mode is True for its current generation and the pass succeeded |
 | `Ready` | BarbicanSecretStore | False | `NotAllReady` | A sub-condition of the mode is missing, not True, or was last observed at an older generation |
 | `Ready` | BarbicanSecretStore | False | `ReconcileError` | Every sub-condition of the mode is current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass |
-| `SecretStoresReady` | Barbican | True | `AllStoresProjected` | Every attached store is credential-ready and projected, with a valid default |
+| `SecretStoresReady` | Barbican | True | `AllStoresProjected` | Every credential-ready attached store is projected, with exactly one credential-ready default. Attached stores that are not credential-ready are omitted from this projection. |
 | `SecretStoresReady` | Barbican | False | `NoDefaultSecretStore` | Zero or more than one credential-ready store is marked `isDefault`; last-good config is retained |
 | `SecretStoresReady` | Barbican | False | `MultipleOpenBaoStores` | More than one credential-ready store is of type `OpenBao`; the reconcile-time backstop for a store that bypassed admission |
 | `SecretStoresReady` | Barbican | False | `WaitingForSecretStores` | An attached store's spec changed since its controller last set `CredentialsReady=True`, and the last-good config is retained until it checks the new one; or the default store passed its own credential gate, but its credentials Secret could not be read this pass, or an assembled option carried a control character |
@@ -333,8 +334,8 @@ that used to name an `instanceRef` from waiting on a condition nothing sets.
 cannot be read, or an assembled `[vault_plugin]` value carries a control
 character, the barbican-side step keeps the last-good configuration, emits a
 `BarbicanSecretStoreSkipped` Warning event on the Barbican CR, and waits for the
-store watch. None of the waiting states returns an error or a requeue: a store's
-status flip re-enqueues the parent.
+store watch. Waiting states return no error or requeue. Updates to a store,
+including status transitions, enqueue the parent through the store watch.
 
 ## Immutability and Validation Summary
 
@@ -349,28 +350,29 @@ Webhook rules (defense in depth plus what CEL cannot express): the union
 re-checks, the `https://` prefix re-check, the reserved-section collision guard
 on `metadata.name`, the `extraOptions` key pattern and denylist, the
 INI-injection guard on `extraOptions` values, the single-default sibling check,
-and the single-OpenBao-store sibling check. The `kvMountpoint` default
-(`barbican`) is materialized by the defaulting webhook for callers that bypass
-it.
+and the single-OpenBao-store sibling check. The CRD schema defaults
+`kvMountpoint` to `barbican`; the defaulting webhook also fills an empty value
+with `barbican`.
 
-`metadata.name` is bounded at 55 characters, checked on create only for the
-reason the [Barbican CRD](./barbican-crd.md#defaulting-and-validation) gives for
-its own bound: the operator derives the AppRole credentials Secret by appending
-`-approle`, and a Secret name is capped at the 63 characters of a DNS label, so
-`MaxBarbicanSecretStoreNameLength = 63 − len("-approle")`.
+`metadata.name` is bounded at 55 characters on create so appending `-approle`
+keeps the derived credentials Secret within the webhook's 63-character limit:
+`MaxBarbicanSecretStoreNameLength = 63 − len("-approle")`. The create-only
+check lets grandfathered stores complete deletion, following the same approach
+as the [Barbican CRD](./barbican-crd.md#defaulting-and-validation).
 
 ## Chainsaw E2E Tests
 
-The managed flow (an `OpenBaoCluster` in the suite, the minted `-approle`
+The managed flow (an `OpenBaoCluster` in the suite, the generated `-approle`
 Secret, and the rendered store section) lives in
-`tests/e2e/barbican/secretstore-managed`. That suite also forces a proactive
-re-mint: it sets `barbican.c5c3.io/secret-id-minted-at` on the `-approle` Secret
-to `2000-01-01T00:00:00Z` and `barbican.c5c3.io/secret-id-ttl-seconds` to `3600`,
-which puts the secret ID past two thirds of its lifetime. The controller does not
-watch that Secret, so the suite then sets an annotation on the store to enqueue
-it. Once the Secret carries a new `secret-id-minted-at` and `CredentialsReady` is
-`True`, the suite reads
-`barbican_operator_secretstore_remints_total{trigger="proactive"}` off the
+`tests/e2e/barbican/secretstore-managed`. That suite forces a proactive
+credential refresh by setting
+`barbican.c5c3.io/secret-id-minted-at` on the `-approle` Secret to
+`2000-01-01T00:00:00Z` and `barbican.c5c3.io/secret-id-ttl-seconds` to `3600`.
+This puts the secret ID past two thirds of its lifetime. The local-cluster
+fixture's store controller does not watch the credentials Secret, so the suite
+sets `e2e.c5c3.io/poke` on the store to enqueue it. Once the Secret carries a
+new `secret-id-minted-at` and `CredentialsReady` is `True`, the suite reads
+`barbican_operator_secretstore_remints_total{trigger="proactive"}` from the
 barbican-operator release. The brownfield flow, where the AppRole
 is seeded outside the operator and the store is validate-only, lives in
 `tests/e2e/barbican/secretstore-brownfield`. Clearing the default, which keeps
@@ -386,26 +388,25 @@ guards, the transition rules, and both sibling rules.
 
 A managed store's AppRole credentials live in a Secret named after the store,
 `<store>-approle`, carrying `role-id` and `secret-id` under the contract keys.
-With a parent on the management cluster the operator writes it with a controller
-owner reference to the store CR, so Kubernetes garbage collection reclaims it
-when the store is deleted. With a parent that names `spec.targetClusterRef` the
-Secret lives on that cluster and carries ownership labels, and the store's
-remote-children finalizer deletes it. No finalizer revokes the AppRole, and that
-is the design: the AppRole itself is shared instance state
-the self-init contract owns rather than state of this CR, so revoking it on
-delete would break every other store on the same instance. Deleting a store
-detaches it and nothing more.
+With a parent on the management cluster, the operator writes the Secret with a
+controller owner reference, so Kubernetes garbage collection reclaims it when
+the store is deleted. With a parent that names `spec.targetClusterRef`, the
+Secret lives on that cluster, carries ownership labels, and is deleted by the
+remote-children finalizer. Deleting a managed store removes its credentials
+Secret but leaves the AppRole in place: the self-init contract owns that shared
+instance state, and other stores use it.
 
-Two annotations on that Secret carry the re-mint timer:
+Two annotations on that Secret record the credential-refresh schedule:
 
 | Annotation | Value |
 | --- | --- |
 | `barbican.c5c3.io/secret-id-minted-at` | RFC 3339 timestamp of the mint |
 | `barbican.c5c3.io/secret-id-ttl-seconds` | The TTL the server returned; `0` means the secret ID does not expire |
 
-They are the only record there is. OpenBao hands a secret ID out once and offers
-no read-back, so the operator re-mints at two thirds of the recorded TTL and
-verifies the credentials in hand with a login probe otherwise. A brownfield
-store's Secrets are referenced, never written: the operator reads `role-id`,
-`secret-id`, and (when `caBundleSecretRef` is set) `ca.crt`, and leaves their
-lifecycle to whoever created them.
+These annotations record when the current secret ID was issued. OpenBao returns
+a secret ID once and offers no read-back, so the
+operator requests a replacement when the recorded TTL passes two thirds of its
+lifetime. On other passes, it verifies the credentials in hand with a login
+probe. For a brownfield store, the operator reads `role-id` and `secret-id`
+from the referenced credentials Secret, plus `ca.crt` when `caBundleSecretRef`
+is set. Whoever created those Secrets manages their lifecycle.
