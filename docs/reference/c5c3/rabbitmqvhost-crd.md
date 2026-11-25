@@ -13,8 +13,10 @@ assigns to a service owner. The c5c3-operator creates the vhost, the user and
 the permission through the RabbitMQ Messaging Topology Operator, backs the
 credentials up to OpenBao, and writes them into the Secret
 `<metadata.name>-credentials` beside the order. On a schedule it creates a
-successor user, switches the Secret to it, and deletes the superseded user
-after a grace period.
+successor user and selects it as current when its User and Permission are
+Ready. It backs up the new credentials before updating the delivered Secret.
+The grace period starts at selection, before backup and Secret delivery
+necessarily finish; the superseded user is deleted when that period expires.
 
 The order lives in the assigned namespace, on the cluster that namespace is
 assigned on: the management cluster or a registered
@@ -72,7 +74,7 @@ its namespaces directly.
 | `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | none | The ControlPlane whose managed bus the vhost is created on. Both halves are **immutable**, as for a [KeystoneUser](./keystoneuser-crd.md#controlplanerefspec). |
 | `passwordGeneration` | `int64` | No | `1` | The lowest password generation the order must hold (`Minimum=1`). Raising it above `status.passwordGeneration` rotates at once. It may only increase. |
 | `rotation.interval` | `Duration` | No | `720h` | The time between two scheduled rotations. `0s` turns the schedule off; any other value is at least `1m`. At most `87600h`. |
-| `rotation.gracePeriod` | `Duration` | No | `24h` | How long the superseded user stays on the broker after the delivered Secret switched. Not negative, and shorter than a non-zero interval. |
+| `rotation.gracePeriod` | `Duration` | No | `24h` | How long the superseded user stays on the broker after its successor's User and Permission become Ready. The timer starts before backup and Secret delivery necessarily finish. Not negative, and shorter than a non-zero interval. |
 | `deletionPolicy` | `string` | No | `Retain` | What deleting the order does to the vhost: `Retain` keeps it with its queues and messages, `Delete` removes it. See [Deletion policy](#deletion-policy). |
 
 The vhost name is not part of the spec. It is derived from the order as
@@ -90,22 +92,26 @@ defaults itself.
 
 ### Rotation
 
-A rotation creates a new user, never a new password for the live one: a
-consumer that still holds the old password keeps a valid login until it reads
-the Secret again. Each rotation creates generation N+1 beside the delivered
-generation N:
+A rotation creates a new user, never a new password for the live one. While
+the successor is being created, a consumer holding the current password keeps
+a valid login. Once the successor's User and Permission are Ready, the grace
+timer starts before its credentials are necessarily backed up or delivered.
+The old user is deleted when that timer expires even if delivery is still
+pending, so set the grace period long enough for backup recovery and consumer
+refresh. Each rotation creates generation N+1 beside generation N:
 
 1. The operator writes the password Secret of generation N+1, creates the
    broker user `<vhost>-v<N+1>` from it, and grants it the permission once the
    broker holds the user. The delivered Secret keeps generation N, which stays
    valid, and `VhostReady` stays `True`.
 2. Once the topology operator reports the successor's User and Permission
-   Ready, the order switches to it: `status.passwordGeneration` reads N+1,
-   `status.previousPasswordGeneration` names N, and the delivered Secret is
-   rewritten as soon as the backup holds the new credentials.
+   Ready, the order selects it as current: `status.passwordGeneration` reads
+   N+1, `status.previousPasswordGeneration` names N, and the grace timer
+   starts. The delivered Secret is rewritten after the backup holds the new
+   credentials.
 3. When `status.previousPasswordDeleteAt` has passed, generation N's
    Permission and User are deleted, and the topology operator removes the user
-   from the broker.
+   from the broker, even if the delivered Secret has not switched yet.
 
 A rotation starts when one of these holds:
 
@@ -209,11 +215,12 @@ broker's in-cluster address on the management cluster and the published
 endpoint elsewhere, also reported in `status.host` and `status.port`. A managed
 bus runs no TLS listener, so the Secret carries no CA key.
 
-The Secret always carries the generation `status.passwordGeneration` names. It
-switches to a successor only once the broker holds it, and the superseded user
-stays valid for the grace period after the switch, so the delivered credential
-is never invalid. A consumer reads the Secret again within the grace period to
-pick the successor up.
+After delivery converges, the Secret carries the generation
+`status.passwordGeneration` names. During rotation, status advances when the
+successor's User and Permission are Ready, before backup and Secret delivery
+necessarily finish. The old user is removed when the grace timer expires, even
+if the Secret still carries it; set the grace period to cover backup recovery
+and consumer refresh.
 
 The backup comes first, as for a KeystoneUser: the delivered Secret is written
 once ESO reports a push of the current credentials to the backing path. The
@@ -233,11 +240,11 @@ name.
 | `conditions` | `[]metav1.Condition` | `VhostReady`, `DeliveryReady` and the aggregate `Ready`. See [Conditions](#conditions). |
 | `observedGeneration` | `int64` | The `metadata.generation` the controller last reconciled. |
 | `vhost` | `string` | The vhost on the broker, `<metadata.name>-<8 hex>`. |
-| `username` | `string` | The broker user the delivered Secret carries, `<vhost>-v<N>`. |
+| `username` | `string` | The current broker user, `<vhost>-v<N>`; the delivered Secret may still carry the previous user while delivery is pending. |
 | `host` | `string` | The broker host the delivered Secret names. |
 | `port` | `int32` | The broker port the delivered Secret names. |
-| `passwordGeneration` | `int64` | The generation of the user the delivered Secret carries. |
-| `lastRotation` | `*metav1.Time` | When that user became the delivered one. |
+| `passwordGeneration` | `int64` | The current user generation; the delivered Secret may still carry the previous generation while delivery is pending. |
+| `lastRotation` | `*metav1.Time` | When the current generation's User and Permission became Ready and the order selected it; this also starts the grace period. |
 | `nextRotation` | `*metav1.Time` | When the schedule rotates next. Absent with the schedule off. |
 | `previousPasswordGeneration` | `int64` | The generation of the superseded user, during its grace period only. |
 | `previousPasswordDeleteAt` | `*metav1.Time` | When the superseded user is deleted, during its grace period only. |
