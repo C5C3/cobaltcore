@@ -28,7 +28,8 @@ All events follow these conventions:
 
 - Reason strings are stable PascalCase identifiers. They are part of the
   controllers' public API and will not change without a deprecation notice.
-- Normal type indicates successful completion of a lifecycle transition.
+- Normal events report successful operations or other non-error states,
+  including suspension or an aborted upgrade.
 - Warning type indicates a failure, a validation error, or a condition that
   requires operator attention.
 - No events are emitted for in-progress or polling states, such as a db-sync Job
@@ -40,9 +41,9 @@ All events follow these conventions:
   where an operator reads why a detach is stuck. The one exception is
   `ServiceRemoveSkipped`, which lands on the `CinderBackend`. The
   `CinderBackupBackend` controller emits no events at all.
-- The Kubernetes API server deduplicates events by (involvedObject, reason,
-  message, source). Repeated identical events increment a counter rather than
-  creating new event objects.
+- Before sending events to the API server, the client-go event recorder
+  correlates repeats by source, involved object, type, reason, and message. It
+  updates the existing Event count for repeated matches.
 
 ---
 
@@ -138,9 +139,9 @@ the shared `RecordJobTerminalState` in `internal/common/job/terminal.go`
 (`DBPurgeMetricEmissionDeferred`)
 
 > **Note:** There is no Normal event for a successful purge run; a succeeding
-> run only flips `DBPurgeReady` back to `True`. A run that wedges rather than
-> fails reaches a terminal `Failed` state through the Job's
-> `activeDeadlineSeconds` within the hour, so it surfaces on the same path.
+> run only flips `DBPurgeReady` back to `True`. A run that remains active
+> reaches a terminal `Failed` state through the Job's `activeDeadlineSeconds`
+> within the hour and follows the same event path.
 > `spec.dbPurge.suspend` pauses the CronJob without deleting it and raises no
 > event: a suspended purge is visible only through the `DBPurgeSuspended`
 > condition reason.
@@ -162,7 +163,7 @@ Cinder CR. For the phase machine see
 | `DeploymentRolloutComplete` | Normal | The API Deployment rolled out; the phase flips to Contracting | `Deployment rollout complete during upgrade 2026.1 to 2026.2` |
 | `UpgradeComplete` | Normal | The contract phase Job succeeded; the upgrade finished | `Upgrade complete: 2026.1 to 2026.2` |
 | `UpgradeAborted` | Normal | `spec.openStackRelease` reverted to the installed release, cancelling the upgrade | `Upgrade 2026.1 to 2026.2 aborted: spec release reverted to installed release 2026.1` |
-| `UpgradeCheckEventEmissionDeferred` | Warning | Patching the last-observed Job UID annotation failed, deferring the upgrade-check report to the next reconcile | `Patching last-observed db-migrate-check Job UID failed; metric emission deferred to the next reconcile: <error>` |
+| `UpgradeCheckEventEmissionDeferred` | Warning | The last-observed Job UID annotation patch fails, so this reconcile emits the warning and skips the upgrade-check callback; the next reconcile tries the callback again | `Patching last-observed db-migrate-check Job UID failed; metric emission deferred to the next reconcile: <error>` |
 | `VersionParseError` | Warning | The installed or target release is not a valid `YYYY.N` string | `Failed to parse target release "latest": ...` |
 | `DowngradeNotSupported` | Warning | The target release is older than the installed release | `Downgrade from 2026.2 to 2026.1 is not supported` |
 | `UpgradePathInvalid` | Warning | The requested jump is not a single sequential step | `Upgrade from 2024.2 to 2026.1 is not sequential` |
@@ -173,7 +174,14 @@ Cinder CR. For the phase machine see
 
 **Source:** the shared expand-migrate-contract flow in
 `internal/common/database/upgrade.go`; `reportUpgradeCheck` in
-`reconcile_database.go` for the two check events
+`reconcile_database.go` for the two check results; the shared
+`RecordJobTerminalState` in `internal/common/job/terminal.go` for the deferred
+warning
+
+> **Note:** The shared helper's current message says “metric emission
+> deferred.” This call site uses the deferred callback to emit the
+> upgrade-check event, so the callback is the work retried on the next
+> reconcile.
 
 ### Suspension
 
@@ -293,7 +301,7 @@ groups:
 
 ## Event Flow
 
-![The event flow of the Cinder operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. CinderReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; Warning RemoteChildrenAbandoned when target cluster gone; reconcileBackends() emits Warning CinderBackendSkipped when per-backend fault; reconcileBackupBackend() emits Warning CinderBackupBackendSkipped when backup-target fault; reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides an operator-owned key; reconcileDatabase() emits Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; Normal UpgradeCheckCompleted and Warning UpgradeCheckWarnings when migrate phase terminal; Normal UpgradeInitiated or ExpandComplete or MigrateComplete or UpgradeComplete or UpgradeAborted and Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or UpgradeTargetChanged or ExpandFailed or MigrateFailed or ContractFailed when release upgrade; reconcileVolumeServices() emits Normal ServiceRemoved when detach completed; Warning ServiceRemoveJobFailed when service-remove Job failed; Warning ServiceRemoveMetricEmissionDeferred when Job-UID patch fails; reconcileBackupService() emits Warning SharedExportMountOptionsIgnored when shared export, divergent mountOptions; Warning CephKeyringConflict when one keyring file, two keys; reconcileDeployment() emits Normal DeploymentRolloutComplete when rollout ready mid-upgrade; reconcileDBPurge() emits Warning DBPurgeJobFailed when newest run failed; Warning DBPurgeMetricEmissionDeferred when Job-UID patch fails; CinderBackendReconciler.Reconcile(): reconcileDeleting() (parent Cinder already gone) emits Normal ServiceRemoveSkipped when finalizer released;](../../diagrams/service-cinder-events.svg)
+![The event flow of the Cinder operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. CinderReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; Warning RemoteChildrenAbandoned when target cluster gone; reconcileBackends() emits Warning CinderBackendSkipped when per-backend fault; reconcileBackupBackend() emits Warning CinderBackupBackendSkipped when backup-target fault; reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides an operator-owned key; reconcileDatabase() emits Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; Normal UpgradeCheckCompleted and Warning UpgradeCheckWarnings when migrate phase terminal; Warning UpgradeCheckEventEmissionDeferred when the last-observed Job UID patch fails; Normal UpgradeInitiated or ExpandComplete or MigrateComplete or UpgradeComplete or UpgradeAborted and Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or UpgradeTargetChanged or ExpandFailed or MigrateFailed or ContractFailed when release upgrade; reconcileVolumeServices() emits Normal ServiceRemoved when detach completed; Warning ServiceRemoveJobFailed when service-remove Job failed; Warning ServiceRemoveMetricEmissionDeferred when Job-UID patch fails; reconcileBackupService() emits Warning SharedExportMountOptionsIgnored when shared export, divergent mountOptions; Warning CephKeyringConflict when one keyring file, two keys; reconcileDeployment() emits Normal DeploymentRolloutComplete when rollout ready mid-upgrade; reconcileDBPurge() emits Warning DBPurgeJobFailed when newest run failed; Warning DBPurgeMetricEmissionDeferred when Job-UID patch fails; CinderBackendReconciler.Reconcile(): reconcileDeleting() (parent Cinder already gone) emits Normal ServiceRemoveSkipped when finalizer released;](../../diagrams/service-cinder-events.svg)
 
-The figure draws which sub-reconciler emits which event, and on what. The
-[Event Reasons Reference](#event-reasons-reference) describes every reason.
+The figure groups events by emitting reconciler; the [Suspension](#suspension)
+section covers the two events emitted by `GateSuspend`.
