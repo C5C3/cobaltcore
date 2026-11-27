@@ -185,13 +185,13 @@ type. The message carries the source and target release strings.
 
 | Reason | Cause |
 | --- | --- |
-| `VersionParseError` | The installed or target release is not a valid `YYYY.N` string |
+| `VersionParseError` | The installed or target release cannot be parsed by `release.ParseRelease` |
 | `DowngradeNotSupported` | The target release is older than the installed release |
 | `UpgradePathInvalid` | The requested jump is not a single sequential step |
 | `UpgradeTargetChanged` | `spec.openStackRelease` changed to a third value during an active upgrade |
-| `ExpandFailed` | The expand phase Job failed permanently |
-| `MigrateFailed` | The migrate phase Job failed permanently |
-| `ContractFailed` | The contract phase Job failed permanently |
+| `ExpandFailed` | Running the expand phase Job returns an error |
+| `MigrateFailed` | Running the migrate phase Job returns an error |
+| `ContractFailed` | Running the contract phase Job returns an error |
 
 A validation failure and a phase-Job failure both set `DatabaseReady=False`,
 emit a Warning event, and return an error, so the controller backs off and
@@ -221,9 +221,9 @@ example messages in [Controller Events](./cinder-events.md#upgrade).
 | Warning | `DowngradeNotSupported` | Target older than installed |
 | Warning | `UpgradePathInvalid` | Non-sequential jump |
 | Warning | `UpgradeTargetChanged` | Spec target changed mid-upgrade |
-| Warning | `ExpandFailed` | The expand phase Job failed permanently |
-| Warning | `MigrateFailed` | The migrate phase Job failed permanently |
-| Warning | `ContractFailed` | The contract phase Job failed permanently |
+| Warning | `ExpandFailed` | Running the expand phase Job returns an error |
+| Warning | `MigrateFailed` | Running the migrate phase Job returns an error |
+| Warning | `ContractFailed` | Running the contract phase Job returns an error |
 
 The in-progress polling states emit nothing, so a requeue loop does not flood
 the event stream.
