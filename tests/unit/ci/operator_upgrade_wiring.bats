@@ -187,7 +187,8 @@ run_block() {
     hack/ci-read-chart-version.sh \
     hack/ci-operator-upgrade-leg.sh \
     hack/ci-deploy-operator.sh \
-    .github/workflows/e2e-operator-upgrade.yaml; do
+    .github/workflows/e2e-operator-upgrade.yaml \
+    hack/install-test-deps.sh; do
     soft assert_contains "tests_operator_upgrade lists $path" "$shared" "- '$path'"
   done
   assert_not_contains "tests_operator_upgrade does not list every suite at once" \
