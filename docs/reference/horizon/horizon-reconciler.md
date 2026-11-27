@@ -6,16 +6,16 @@ quadrant: operator
 # Horizon Reconciler Architecture
 
 The Horizon controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with eight sub-reconcilers and one unnamed prune step. Every step is
-instrumented under the `horizon_operator` metrics prefix
+(`internal/common/reconcile`) with eight sub-reconcilers and one unnamed prune step. The
+sub-reconcilers emit metrics under the `horizon_operator` prefix:
 (`horizon_operator_reconcile_duration_seconds`,
-`horizon_operator_reconcile_errors_total`), and the first step to return a
-non-zero result or an error short-circuits the chain — conditions and the
-requeue are persisted on every exit path.
+`horizon_operator_reconcile_errors_total`). The pipeline stops when a step
+returns a non-zero result or an error. The controller funnels each exit
+through status aggregation and returns the result or error.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; the prune step has none of its own, and a failure of it flips ConfigReady. Secrets hands on the hash of the secret key and Config the name of the ConfigMap, which Deployment reads before it sets status.endpoint. Config never requeues. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
+![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and Config the ConfigMap name to Deployment, which reads it before setting status.endpoint. Config never requeues. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -36,8 +36,8 @@ describes that pattern in full. The table lists what each step does.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) exactly when
-all eight sub-conditions are `True`:
+The aggregate `Ready` condition is `True` (reason `AllReady`) only when all
+eight sub-conditions are `True`:
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
@@ -118,23 +118,29 @@ cleared on a suspended CR.
 ## Watches
 
 Beyond the owned resources, the controller watches Secrets (indexed reverse
-lookup on `spec.secretKeyRef.name`, plus group-scoped owner references) and
-both OpenBao-backed store kinds — a cluster-scoped `ClusterSecretStore` and a
-namespaced `SecretStore` — each bound to `storeToHorizonMapper` (the shared
+lookup on `spec.secretKeyRef.name`, plus group-scoped owner references), the
+referenced Memcached resources when that CRD is installed, and both
+OpenBao-backed store kinds: the
+cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`. A change
+to a referenced Memcached resource's `status.serverList` triggers a config
+render. Store changes use `storeToHorizonMapper` (the shared
 `watch.StoreRefFanOut`), which enqueues only the Horizon CRs whose effective
 `spec.secretStoreRef` resolves to the changed store, so upstream
 credential and backend changes retrigger reconciliation without waiting for
-a periodic requeue. The `ClusterSecretStore` leg is not registered when the
-operator runs with `--namespace`. The HTTPRoute watch is registered only when the Gateway
-API CRD is installed on the management cluster; without it, `spec.gateway`
-surfaces `HTTPRouteReady=False` with reason `GatewayAPINotInstalled` instead
-of crashing the controller. A probe the API server does not answer (anything
-but a no-match) fails the operator's start after three attempts, so the
+a periodic requeue. The `ClusterSecretStore` watch is not registered when the
+operator runs with `--namespace` because its Role cannot grant access to the
+cluster-scoped resource; in that mode, selecting one sets
+`SecretsReady=False` with reason `ClusterSecretStoreUnsupported`. The
+HTTPRoute watch is registered only when the Gateway API CRD is installed on
+the management cluster. Without it, a local Horizon
+with `spec.gateway` gets `HTTPRouteReady=False` with reason
+`GatewayAPINotInstalled` instead of crashing the controller. Setup treats a
+RESTMapper error other than a no-match as fatal after three attempts, so the
 operator never starts without the watch for a kind its cluster serves at that
 moment. That setup probe answers for CRs without a
 `spec.targetClusterRef`; a CR that names a target cluster has the kind probed
-against that cluster's RESTMapper on every pass, so the verdict follows the
-cluster its children land on.
+against that cluster's RESTMapper on every pass, so the verdict matches the
+cluster where its children are created.
 
 ## WebSSO and multi-domain rendering
 
@@ -143,8 +149,8 @@ cluster its children land on.
 (`webSSOSettings` / `multiDomainSettings` in `reconcile_config.go`).
 
 A **nil or disabled** block emits nothing at all, so a CR that never opts into
-federated login renders byte-identically to the pre-websso operator — the same
-convention the Keystone reconciler uses for a nil federation projection. Empty
+federated login renders byte-identically to the pre-websso operator. The
+Keystone reconciler uses the same convention for a nil federation projection. Empty
 optional settings are omitted rather than rendered as empty values: an empty
 `WEBSSO_IDP_MAPPING` dict or `WEBSSO_KEYSTONE_URL` string would each override an
 upstream default with something meaningless.
