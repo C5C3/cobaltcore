@@ -6,12 +6,12 @@ quadrant: operator
 # Horizon Reconciler Architecture
 
 The Horizon controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with eight sub-reconcilers and one unnamed prune step. Every step is
-instrumented under the `horizon_operator` metrics prefix
+(`internal/common/reconcile`) with eight sub-reconcilers and one unnamed prune step. The
+sub-reconcilers emit metrics under the `horizon_operator` prefix:
 (`horizon_operator_reconcile_duration_seconds`,
-`horizon_operator_reconcile_errors_total`), and the first step to return a
-non-zero result or an error short-circuits the chain — conditions and the
-requeue are persisted on every exit path.
+`horizon_operator_reconcile_errors_total`). The pipeline stops when a step
+returns a non-zero result or an error. The controller funnels each exit
+through status aggregation and returns the result or error.
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers. It
@@ -23,22 +23,22 @@ stages for every controller.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; the prune step has none of its own, and a failure of it flips ConfigReady. Secrets hands on the hash of the secret key and Config the name of the ConfigMap, which Deployment reads. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
+![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and Config the ConfigMap name to Deployment. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
-| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace — via `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation | `SecretsReady` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
 | Deployment | Ensures the uWSGI Deployment (login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
 | (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache — rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone | `HorizonAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache. Rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone | `HorizonAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the dashboard Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -141,23 +141,29 @@ cleared on a suspended CR.
 ## Watches
 
 Beyond the owned resources, the controller watches Secrets (indexed reverse
-lookup on `spec.secretKeyRef.name`, plus group-scoped owner references) and
-both OpenBao-backed store kinds — a cluster-scoped `ClusterSecretStore` and a
-namespaced `SecretStore` — each bound to `storeToHorizonMapper` (the shared
+lookup on `spec.secretKeyRef.name`, plus group-scoped owner references), the
+referenced Memcached resources when that CRD is installed, and both
+OpenBao-backed store kinds: the
+cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`. A change
+to a referenced Memcached resource's `status.serverList` triggers a config
+render. Store changes use `storeToHorizonMapper` (the shared
 `watch.StoreRefFanOut`), which enqueues only the Horizon CRs whose effective
 `spec.secretStoreRef` resolves to the changed store, so upstream
 credential and backend changes retrigger reconciliation without waiting for
-a periodic requeue. The `ClusterSecretStore` leg is not registered when the
-operator runs with `--namespace`. The HTTPRoute watch is registered only when the Gateway
-API CRD is installed on the management cluster; without it, `spec.gateway`
-surfaces `HTTPRouteReady=False` with reason `GatewayAPINotInstalled` instead
-of crashing the controller. A probe the API server does not answer (anything
-but a no-match) fails the operator's start after three attempts, so the
+a periodic requeue. The `ClusterSecretStore` watch is not registered when the
+operator runs with `--namespace` because its Role cannot grant access to the
+cluster-scoped resource; in that mode, selecting one sets
+`SecretsReady=False` with reason `ClusterSecretStoreUnsupported`. The
+HTTPRoute watch is registered only when the Gateway API CRD is installed on
+the management cluster. Without it, a local Horizon
+with `spec.gateway` gets `HTTPRouteReady=False` with reason
+`GatewayAPINotInstalled` instead of crashing the controller. Setup treats a
+RESTMapper error other than a no-match as fatal after three attempts, so the
 operator never starts without the watch for a kind its cluster serves at that
 moment. That setup probe answers for CRs without a
 `spec.targetClusterRef`; a CR that names a target cluster has the kind probed
-against that cluster's RESTMapper on every pass, so the verdict follows the
-cluster its children land on.
+against that cluster's RESTMapper on every pass, so the verdict matches the
+cluster where its children are created.
 
 ## WebSSO and multi-domain rendering
 
@@ -166,8 +172,8 @@ cluster its children land on.
 (`webSSOSettings` / `multiDomainSettings` in `reconcile_config.go`).
 
 A **nil or disabled** block emits nothing at all, so a CR that never opts into
-federated login renders byte-identically to the pre-websso operator — the same
-convention the Keystone reconciler uses for a nil federation projection. Empty
+federated login renders byte-identically to the pre-websso operator. The
+Keystone reconciler uses the same convention for a nil federation projection. Empty
 optional settings are omitted rather than rendered as empty values: an empty
 `WEBSSO_IDP_MAPPING` dict or `WEBSSO_KEYSTONE_URL` string would each override an
 upstream default with something meaningless.
