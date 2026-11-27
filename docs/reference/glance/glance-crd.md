@@ -13,7 +13,7 @@ copy (`make sync-crds` / `make verify-crd-sync`).
 
 One Glance CR describes the Image API server: its OpenStack release, container
 image, database and cache connections, and the Keystone integration. Image
-stores are **not** part of this spec — they attach out-of-band through
+stores are **not** part of this spec. They attach out-of-band through
 [`GlanceBackend`](./glance-backend-crd.md) CRs.
 
 ## Spec
@@ -125,19 +125,19 @@ empty, which is how a deployment opts out of a default restriction, and a nil
 | `disallowedPorts` | empty |
 
 Resolution never widens one default because of a value set on another field: a
-deny-list entry keeps the sibling allow-list default, and `disallowedHosts`
-entries are **unioned** onto the denylist above rather than replacing it, so
-tightening the filter cannot un-deny loopback, the metadata address, or the API
-server. The one carve-out left is `disallowedHosts` while `allowedHosts` is
+deny-list entry keeps the sibling allow-list default, and the operator adds
+`disallowedHosts` entries to its denylist. The filter continues to block
+loopback, the metadata address, and the API server. The one carve-out left is
+`disallowedHosts` while `allowedHosts` is
 non-empty: Glance ignores the host denylist then, and the allow-list is the
 stricter half, so rendering the baseline would misreport what applies.
 
 That makes a deny-list on `disallowedSchemes` or `disallowedPorts` **inert on
 its own**, because Glance evaluates a deny-list only while the matching
 allow-list is empty and the operator default keeps it populated. The shape is
-admitted — it is not wrong, only ineffective — so the validating webhook raises
-an admission warning naming the inert list. To make one authoritative, empty the
-sibling allow-list explicitly — the pair stays within the mutual-exclusivity
+admitted, but the list has no effect, so the validating webhook raises an
+admission warning naming it. To make a deny-list authoritative, empty the
+sibling allow-list explicitly. The pair stays within the mutual-exclusivity
 rule, which is keyed on non-empty lists:
 
 ```yaml
@@ -173,25 +173,25 @@ spec:
 ```
 
 `disallowedHosts` stays unset there, so the operator's host denylist keeps
-applying — but it is now the only control left, and it matches literally.
+applying. It is now the only remaining control, and it matches literally.
 Widening either allow-list past the operator default therefore raises an
 admission **warning**: the scheme-and-port pin is what keeps an import off the
 link-local metadata endpoint (which answers on `http`/80), and once it is gone
-an alternate spelling of that address — an integer or IPv4-mapped form, a raw
-ClusterIP, a trailing-dot FQDN — is not covered by any denylist entry. Contain
-the widened reach instead of relying on the denylist: pin `allowedHosts` to the
-mirrors imports are supposed to use, or restrict the API pods' egress with
+an alternate spelling of that address, such as an integer or IPv4-mapped form,
+a raw ClusterIP, or a trailing-dot FQDN, is not covered by any denylist entry.
+Contain the widened reach by pinning `allowedHosts` to the mirrors imports are
+supposed to use, or restrict the API pods' egress with
 `spec.networkPolicy.additionalEgress`.
 
 ::: warning Upgrading an operator that did not render this group
 Before the operator rendered `[import_filtering_opts]`, `web-download` ran under
 Glance's own defaults: schemes `http` and `https`, ports 80 and 443, no host
-denylist. Every Glance CR has `spec.importFiltering` unset, so the first reconcile
-after the operator upgrade narrows the filter to HTTPS on port 443 — no CR edit
-triggers it. The change rewrites the content-hashed config ConfigMap and rolls the
-Deployment, and from then on an import from an `http://` mirror or a non-443 port
-fails immediately with a synchronous `400`: it is a filter rejection, not a
-network or mirror fault.
+denylist. For a CR without `spec.importFiltering`, the first reconcile after
+the operator upgrade narrows the filter to HTTPS on port 443. No CR edit
+triggers the change. The operator rewrites the content-hashed config ConfigMap
+and rolls the Deployment. From then on, Glance rejects an import from an
+`http://` mirror or a non-443 port with a synchronous `400` before fetching the
+image.
 
 Before upgrading, check which URIs the deployment imports from. If any is
 plaintext or off port 443, apply the widening block above in the same change. The
@@ -205,7 +205,7 @@ kubectl get cm -n openstack "$(kubectl get deploy glance -n openstack \
 :::
 
 All six keys are registered as operator-owned and rejected at admission when set
-through `spec.extraConfig` — unlike most owned keys, which are honoured and merely
+through `spec.extraConfig`. Most other owned keys are honoured and merely
 reported. `spec.importFiltering` expresses every one of them, so an `extraConfig`
 override adds no reach; it only skips the exclusivity rules, the host INI guard,
 and the warning that flags a loosened filter, leaving an audit that reads
@@ -224,7 +224,7 @@ any destination, and no other port.
 
 Glance can put an imported image through a chain of plugins before the data
 reaches the backing store: unpack a compressed one, rewrite it into a single
-disk format, stamp image properties onto it. A plugin runs only while
+disk format, and add image properties. A plugin runs only while
 `[image_import_opts] image_import_plugins` names it, and this block is that
 naming. Presence of a sub-block adds its plugin to the list, nil leaves it out,
 the same opt-in convention [ImageCacheSpec](#imagecachespec) follows.
@@ -250,9 +250,8 @@ the same opt-in convention [ImageCacheSpec](#imagecachespec) follows.
 
 The rendered order is fixed (`image_decompression`, `image_conversion`,
 `inject_image_metadata`) and is not an input. Glance runs the plugins in list
-order and needs decompression ahead of conversion, since converting first would
-rewrite the archive instead of the disk image inside it. With no ordering knob,
-no shape of this block gets that wrong.
+order and needs decompression ahead of conversion. Converting first would
+rewrite the archive instead of the disk image inside it.
 
 Defaults resolve when the config is rendered, the contract
 [ImportFilteringSpec](#importfilteringspec) and [ImageCacheSpec](#imagecachespec)
@@ -301,34 +300,30 @@ they arrived as.
 
 ::: danger Size the staging area against the unpacked image, not the download
 The plugin unpacks in place with no bound on the result, and it cannot know that
-size before writing it. `image_size_cap` is no help either: it measures the
-bytes transferred, so a ~10 MiB gzip that expands past 10 GiB is well under any
-cap the deployment sets — gzip reaches roughly 1000:1 on crafted input. The
+size before writing it. `image_size_cap` measures bytes transferred. A ~10 MiB
+gzip that expands past 10 GiB stays well under the cap, since crafted input can
+reach roughly 1000:1 compression. The
 operator adds no bound of its own; the only one in the path is
 [`spec.staging.sizeLimit`](#stagingspec), whose default is `10Gi`.
 
-Breaching that bound evicts the glance-api pod rather than the offending import,
-and within one pod it is a single shared budget rather than per-import
-accounting, so **every other in-flight import on that replica dies with it**.
+When the bound is breached, the kubelet evicts the glance-api pod. The limit is
+shared across imports, so **every in-flight import on that replica dies with it**.
 The blast radius is per-replica and shared: on the single-replica layout the
 quick start uses, one `web-download` import of a compression bomb is a full
 image-service outage, repeatable on a loop. The `import_filtering_opts`
 allow-list does not catch it, since the filter inspects the URI and not the
 payload.
 
-Which is why the bound cannot stay an inherited default here: a CR enabling
+The bound cannot stay an inherited default here. A CR enabling
 `decompression` is rejected at admission unless it also sets
-`spec.staging.sizeLimit`, or `spec.staging.unbounded` to deliberately keep no
-bound. That is an acknowledgement, not a control — the ratio itself is nothing
-the operator can cap.
+`spec.staging.sizeLimit` or `spec.staging.unbounded` to keep no bound. This
+records operator acknowledgement; the operator cannot cap the expansion ratio.
 
-So enable `decompression` only where the import path is already restricted to
-trusted callers by `oslo.policy`, and size `spec.staging.sizeLimit` against the
-largest **unpacked** image the deployment expects rather than the largest
-download. Where the import path must stay open, run imports on a glance-api
-replica set of their own so an eviction cannot take the serving path with it —
-a per-tenant import quota is the other control, and neither is something this
-block can express.
+Enable `decompression` only where `oslo.policy` restricts the import path to
+trusted callers. Size `spec.staging.sizeLimit` for the largest **unpacked**
+image the deployment expects. If an eviction must not interrupt API traffic,
+run imports on a separate glance-api replica set. A per-tenant import quota is
+another control; this block provides neither.
 :::
 
 **Conversion shells out to `qemu-img`.** The plugin runs `qemu-img info` on the
@@ -381,14 +376,14 @@ Move the settings onto `spec.importPlugins` **before** rolling the operator:
 | `[inject_metadata_properties] inject` | `injectMetadata.properties` |
 | `[inject_metadata_properties] ignore_user_roles` | `injectMetadata.ignoreUserRoles` |
 
-Through a [`ControlPlane`](../c5c3/controlplane-crd.md) the same key is rejected
+The same key is rejected through a [`ControlPlane`](../c5c3/controlplane-crd.md)
 on `services.glance.extraConfig` **and** on the merged
 `spec.globalExtraConfig`, and the consequence is worse: the ControlPlane
 projects the merged `extraConfig` onto its Glance child unconditionally, so the
 child's webhook refuses the projection and nothing else the ControlPlane changes
-reaches the child either. That wedge is diagnosable rather than silent —
-`GlanceReady` goes `False` with reason `GlanceProjectionRejected` and the
-rejection message on it. Removing the key from the ControlPlane clears it.
+reaches the child either. The ControlPlane reports this projection failure:
+`GlanceReady=False` with reason `GlanceProjectionRejected` and the rejection
+message. Removing the key from the ControlPlane clears it.
 :::
 
 ### DBPurgeSpec
@@ -405,10 +400,10 @@ CronJob that reclaims that backlog.
 | `purgeImagesTable` | `*bool` | no | `false` | Chains the second `glance-manage db purge_images_table` pass, hard-deleting the images rows themselves and freeing their UUIDs for reuse |
 | `suspend` | `bool` | no | `false` | Pauses the CronJob without deleting it, matching `TrustFlushSpec.suspend` on Keystone. `DBPurgeReady` stays `True` — a paused purge is a posture, not a failure — but reports reason `DBPurgeSuspended` and a message naming the growing backlog, since nothing else surfaces a purge that stopped |
 
-The operator resolves the knobs at reconcile time, the same contract
+The operator resolves these options at reconcile time, the same contract
 [ImportFilteringSpec](#importfilteringspec) follows: a field left unset keeps
 tracking the operator default across upgrades instead of freezing today's
-value into the stored CR, so a nil `spec.dbPurge` resolves exactly like an
+value into the stored CR, so a nil `spec.dbPurge` resolves like an
 empty struct. The defaulting webhook leaves the block untouched for that
 reason. The task sweep is scheduled on every Glance either way, since an
 unbounded soft-delete backlog is an outage waiting to happen; what varies is
@@ -436,30 +431,30 @@ The CronJob renders as:
 
 `db purge` sweeps the tasks table and the image child tables in one pass but
 leaves the images table itself alone, and that omission is a security property:
-while the row survives, its UUID stays reserved, so a deleted image's ID can
+while the row remains, its UUID stays reserved, so a deleted image's ID can
 never be claimed by a different image (OSSN-0075). Because Glance's v2
 `image-create` accepts a client-supplied `id`, hard-deleting the row lets any
-project member claim the freed UUID — and every Heat template, Terraform state,
-or server `image_ref` still pinning it would then resolve to that image. The
+project member claim the freed UUID. Heat templates, Terraform state, or server
+`image_ref` values still pinning it would then resolve to that image. The
 second `db purge_images_table` pass is therefore opt-in via `purgeImagesTable`,
 for deployments whose policy denies client-supplied image IDs. When enabled it
 runs after the first, so the child rows referencing an image are already gone by
 the time that image's own row is purged.
 
 `max_rows` (1000) bounds each per-table delete transaction so a long-neglected
-backlog cannot stall a Galera cluster for the length of one write-set. It is
-operator-owned rather than a CRD field, set well above Glance's own built-in
+backlog cannot stall a Galera cluster for the length of one write-set. The
+operator owns this cap and sets it well above Glance's built-in
 default of 100 rows. The cap applies per invocation, so the schedule sets the
 throughput: on the default daily schedule the purge drains at most 1000 rows
 per table per day. That keeps up only while the deployment soft-deletes fewer
-rows per table than one run removes — a cloud importing more than 1000 images a
+rows per table than one run removes. A cloud importing more than 1000 images a
 day grows its tasks table faster than the purge drains it, and a brownfield
-backlog takes one run per batch to work off. `schedule` is the lever for both:
+backlog takes one run per batch to work off. `schedule` controls both:
 an hourly purge multiplies the daily ceiling by 24.
 
-`concurrencyPolicy: Forbid` keeps a run that outlasts its interval from being
-overtaken by the next firing — two purges deleting the same rows contend, which
-is what the per-transaction cap exists to avoid. `activeDeadlineSeconds` bounds
+`concurrencyPolicy: Forbid` prevents the next firing from starting while a run
+is still active. Concurrent purges would contend while deleting the same rows,
+which the per-transaction cap also helps avoid. `activeDeadlineSeconds` bounds
 how long a single run may stay active, so a purge wedged on a database lock or
 an unschedulable pod reaches a terminal `Failed` state instead of staying
 active indefinitely with `DBPurgeReady` still reporting a healthy schedule.
@@ -508,15 +503,15 @@ into the stored spec.
 One value covers two volumes, so one glance-api pod is expected to occupy at
 most twice the configured limit: 20Gi at the default.
 
-Two caveats decide how much node disk that number really claims. The bound is an
-eviction threshold, not a filesystem quota — the kubelet evaluates it on its
+Two caveats decide how much node disk that number really claims.
+`emptyDir.sizeLimit` is an eviction threshold. The kubelet evaluates it on its
 periodic local-storage housekeeping pass (~10 s), so a writer overshoots by
-whatever it appends within one pass, and a transfer shorter than one pass can
-finish before the kubelet ever looks. And the bound is not a scheduling
-reservation: the operator derives no `resources.requests.ephemeral-storage` from
-it, so co-scheduled replicas each get their own budget and the sum is bounded by
-the node's disk rather than by this field. Size nodes against `replicas × 2 ×
-sizeLimit` plus that overshoot. To make the scheduler account for it, add
+whatever it appends within one pass. A transfer shorter than one pass can finish
+before the kubelet checks it. The operator derives no
+`resources.requests.ephemeral-storage` from the bound. Co-scheduled replicas
+each get their own budget, and the node's disk limits their combined use. Size
+nodes against `replicas × 2 × sizeLimit` plus that overshoot. To make the
+scheduler account for it, add
 `ephemeral-storage` to `spec.deployment.resources.requests`. The operator fills
 the CPU and memory defaults per resource, so they stay beside it.
 
@@ -526,13 +521,12 @@ glance-api pod. The in-flight import dies with the pod and its image never
 reaches `active`. The Deployment then replaces the pod and the API recovers
 without operator or human intervention.
 
-Within one pod the bound is a single shared budget, not per-import accounting.
-Concurrent imports draw from it together, nothing admits or queues an import
-against the remaining space, and breaching it evicts the pod rather than the
-offending import — so every in-flight transfer on that replica dies with it,
-including well-behaved ones started by other projects. Size the bound for the
-concurrency the deployment expects, and run more than one replica so an eviction
-does not take the API with it.
+Within one pod, concurrent imports share the same budget. Nothing admits or
+queues an import based on the remaining space. If the limit is breached, the
+pod is evicted and every in-flight transfer on that replica dies, including
+transfers started by other projects. Size the bound for the expected
+concurrency, and run more than one replica so an eviction does not take the API
+with it.
 
 `web-download` imports are what make the bound matter. Glance fetches the whole
 remote image onto the staging volume first and moves it into the backing store
@@ -541,32 +535,29 @@ it reaches the store. [ImportFilteringSpec](#importfilteringspec) governs which
 URIs may be fetched at all; this block governs how much disk one fetch may
 consume.
 
-`unbounded: true` is the opt-out, and the only way to say "no bound" — the
-operator then renders both `emptyDir`s without a `sizeLimit`, exactly as it did
-before this block existed. It is a separate field rather than a sentinel
-`sizeLimit` value so the `1Mi` floor keeps rejecting the sub-byte quantities it
-exists to catch, and setting both is rejected at admission. Prefer a `sizeLimit`
-large enough for the deployment: an unbounded volume puts nothing between one
-runaway `web-download` import and the node's disk, and the pods evicted when
-that disk fills are ranked across the whole node, not only Glance's.
+`unbounded: true` removes the limit. The operator renders both `emptyDir`s
+without a `sizeLimit`, as it did before this block existed. A separate field
+keeps the `1Mi` floor in force for `sizeLimit`; admission rejects a CR that sets
+both fields. Prefer a `sizeLimit` large enough for the deployment. An unbounded
+volume lets one runaway `web-download` import fill the node's disk. Kubelet
+eviction ranks pods across the whole node, including Glance's neighbors.
 
 ::: warning The bound applies retroactively on operator upgrade
-Before this block existed the two scratch volumes were unbounded. Upgrading the
-operator stamps the resolved `10Gi` onto every existing `Deployment`, which
-rolls the glance-api pods — killing any in-flight import — and then evicts the
-pod on an import that used to succeed above `10Gi`.
+Before this block existed, the two scratch volumes were unbounded. Upgrading the
+operator sets the resolved `10Gi` on every existing `Deployment` and rolls the
+glance-api pods, killing any in-flight import. An import that used to exceed
+`10Gi` can then trigger pod eviction.
 
 Neither field can be set ahead of that upgrade. The block ships with the same
 chart version that introduces the behaviour, so against the older CRD a patch
 naming `spec.staging` is pruned as an unknown field: the request succeeds and
-stores nothing. The schema has to land before the value can, which leaves one
-working sequence — quiesce imports, upgrade, then set `sizeLimit` or
-`unbounded`, rolling the pods a second time.
+stores nothing. Install the schema before storing the value. Quiesce imports,
+upgrade, then set `sizeLimit` or `unbounded`; that rolls the pods a second time.
 :::
 
-The limit lives in the pod template, not in `glance-api.conf`. Changing it
-re-stamps `emptyDir.sizeLimit` on both volumes and rolls the Deployment, leaving
-the rendered config untouched. The effective bound is readable from the live
+The limit lives in the pod template and does not appear in `glance-api.conf`.
+Changing it sets `emptyDir.sizeLimit` on both volumes and rolls the Deployment.
+The rendered config stays unchanged. The effective bound is readable from the live
 Deployment, and is empty when `unbounded` is set:
 
 ```bash
@@ -623,14 +614,13 @@ wants, and rendering them would claim ownership of two more keys for no gain.
 The three above are registered as operator-owned and **Rejected**: the
 validating webhook refuses an `extraConfig` override of any of them, whether or
 not `spec.imageCache` is set. `extraConfig` wins over every operator default in
-the merge, and `ExtraConfigHealthy` is informational — it never gates `Ready` —
-so each of these overrides would be damage already done by the time a condition
-could report it. `image_cache_max_size` at or above the `emptyDir` bound leaves
+the merge. `ExtraConfigHealthy` does not gate `Ready`, so an override takes
+effect before a condition can report it. `image_cache_max_size` at or above the `emptyDir` bound leaves
 the pruner nothing to prune down to, so the volume grows until the kubelet
-evicts the pod. `image_cache_dir` elsewhere does not create an unbounded path —
-the root filesystem is read-only, so every writable path in the pod is already
-an `emptyDir`, bounded unless `spec.staging.unbounded` is set — it spends a
-different volume's bound, filling the
+evicts the pod. `image_cache_dir` cannot create an unbounded path elsewhere.
+The root filesystem is read-only, so writable paths use `emptyDir` volumes.
+Unless `spec.staging.unbounded` is set, those volumes remain bounded. Changing
+`image_cache_dir` would instead spend another volume's bound, filling the
 staging or tasks-work budget and evicting the pod mid-import.
 `image_cache_driver` is covered below.
 
@@ -638,7 +628,7 @@ staging or tasks-work budget and evicting the pod mid-import.
 `8589934592` and a `256Mi` bound `214748360`. The division runs before the
 multiplication, which keeps the truncation below the true 80% and never above
 it. The band matters because glance's pruner only prunes *down to*
-`image_cache_max_size`, and only when the maintenance loop runs it, so the cache
+`image_cache_max_size`, and only when the maintenance loop runs. The cache
 legitimately sits above that mark between two passes. The remaining 20% is the
 buffer between the pruner threshold and the `emptyDir` eviction threshold. The
 kubelet checks volume usage periodically, so actual use can exceed the limit
@@ -698,23 +688,23 @@ open neither the database nor `glance_store`, and they make no network calls,
 which is why `spec.networkPolicy` needs no rule for them.
 
 **The loop runs on cache size first and the clock second.** Glance applies no
-write barrier of its own — `image_cache_max_size` is read by the pruner, never
-by the API's cache filter — so a purely time-driven loop would let concurrent
-downloads pile into the `emptyDir` between two passes and cross the bound the
-kubelet does enforce. The sidecar re-reads the reclaimable cache size every 30
+write barrier of its own. The pruner reads `image_cache_max_size`; the API's
+cache filter does not. A purely time-driven loop would let concurrent downloads
+pile into the `emptyDir` between two passes and cross the bound the kubelet does
+enforce. The sidecar re-reads the reclaimable cache size every 30
 seconds. It starts a prune when it observes that size above
 `image_cache_max_size`, whatever `maintenanceInterval` says. It does not prune
 at the instant the threshold is crossed, and in-progress downloads are not
 included in the measurement. The interval remains the cadence for passes that
 run while the cache is under the mark, which bounds how long a stalled entry
-survives.
+remains.
 
-The size poll deliberately measures less than the directory holds: the
+The size poll measures only part of the directory: the
 `incomplete/`, `invalid/` and `queue/` subdirectories are excluded, because
 their entries belong to `glance-cache-cleaner` and only once
 `image_cache_stall_time` (a day) has passed. Counting them would leave the size
 trigger latched on for that whole day over bytes no prune could release. A poll
-that fails to measure at all is logged and runs a pass anyway rather than read
+that fails to measure is logged. The loop still runs a pass, and it never treats
 an unreadable directory as an empty cache.
 
 **No maintenance failure takes the pod down, and none of them reach the control
@@ -734,8 +724,8 @@ passes through the eviction API, so the `PodDisruptionBudget` the operator
 creates does **not** stagger it. If a shared failure affects every replica,
 replicas under even traffic can cross their identical bounds at roughly the
 same time and go together. What the `Glance` CR shows is
-`DeploymentReady=False` with reason `WaitingForDeployment` and nothing naming
-the cause — no condition, no event, and no metric tracks this loop.
+`DeploymentReady=False` with reason `WaitingForDeployment`. No condition, event,
+or metric names the cause or tracks this loop.
 
 The sidecar's log is therefore the only signal, and it is the one to alert on:
 
@@ -760,29 +750,29 @@ kubectl get deploy glance -n openstack \
 
 ### Defaulting and validation
 
-The mutating webhook applies the shared `DeploymentSpec`/`LoggingSpec` defaults,
-materializes the `PyMemcacheCache` cache backend, fills the `ServiceUserSpec`
+The mutating webhook applies the shared `DeploymentSpec` and `LoggingSpec`
+defaults, sets the `PyMemcacheCache` backend, and fills the `ServiceUserSpec`
 identity defaults (`glance` / `service` / `Default` / `Default`, `secretRef.key`
-→ `password`), and — only when `spec.apiServer.uwsgi` is present — the uWSGI
+→ `password`). When `spec.apiServer.uwsgi` is present, it also sets the uWSGI
 sub-field defaults (`processes` 2, `threads` 1, `httpKeepAlive` true). It leaves
-`spec.importFiltering` untouched: those lists are resolved when the config is
-rendered (see [ImportFilteringSpec](#importfilteringspec)), so materializing
-them here would freeze today's values into the stored CR.
+`spec.importFiltering` untouched. Those lists are resolved when the config is
+rendered (see [ImportFilteringSpec](#importfilteringspec)); writing them here
+would freeze today's values into the stored CR.
 
 The webhook writes no `spec.deployment.resources` either. The reconciler
 resolves them per resource when it renders the Deployment (see the
 [resource defaults](../keystone/keystone-crd.md#resource-defaults)) and sizes
 memory at 1Gi per process instead of the shared 352Mi. The glance-api
 container carries the boto3-weighted S3 store driver. In the calibration run,
-two processes serving the image traffic of the Cinder Tempest leg on 2026.1
+two processes serving image traffic in the Cinder Tempest test job on 2026.1
 reached a VPA memory target of 2063 MiB (see
 [Sizing Calibration](../testing/sizing-calibration.md)).
 Two uWSGI processes come to 2064Mi as memory request and limit.
 
 The defaulting webhook leaves `spec.dbPurge` untouched for the same reason:
-its fields are resolved at reconcile time (see
-[DBPurgeSpec](#dbpurgespec)), not written back into the CR. The validating
-webhook still checks the block as defense in depth: `retentionDays` mirrors
+its fields resolve at reconcile time and stay out of the stored CR (see
+[DBPurgeSpec](#dbpurgespec)). The validating webhook checks the block as defense
+in depth: `retentionDays` mirrors
 the CRD's `Minimum=1` marker, and `schedule` is checked against the cron
 grammar, the one rule with no CRD-schema counterpart, since a regex
 expressive enough to accept a descriptor like `@daily` alongside standard
@@ -791,16 +781,16 @@ when `retentionDays` is reduced: the shorter window applies retroactively at
 the next firing and the rows it removes do not come back.
 
 `spec.staging` is left alone by the defaulting webhook for the same reason. Its
-two rules split: `unbounded` and `sizeLimit` are mutually exclusive, enforced by
-a CEL rule on the block with the validating webhook repeating it, because
-`unbounded` is a plain boolean the schema can reason about. The floor has no
+two rules split: `unbounded` and `sizeLimit` are mutually exclusive, enforced
+by a CEL rule on the block and repeated by the validating webhook. The schema
+can check this because `unbounded` is a plain boolean. The floor has no
 schema counterpart at all: `sizeLimit` must be at least
 `1Mi`, and the validating webhook is the only gate on it. A `resource.Quantity`
 renders as `x-kubernetes-int-or-string` in the CRD schema, a type that carries
 no `Minimum` marker, and Kubernetes core validation rejects only a *negative*
-`emptyDir.sizeLimit` — so everything from `0` up to the sub-byte milli suffix
-reaches the kubelet verbatim. The floor is `1Mi` rather than mere positivity
-because the schema pattern accepts `100m`, a tenth of a byte and the most common
+`emptyDir.sizeLimit`. Everything from `0` up to the sub-byte milli suffix
+reaches the kubelet verbatim. The `1Mi` floor catches values such as `100m`, a
+tenth of a byte and the most common
 typo for `100Mi`: admitted, it would evict the glance-api pod on its first
 staged byte and the replacement on the next import, with nothing in the CR
 status naming the cause. A `ControlPlane` calls the same exported validator on
@@ -829,8 +819,8 @@ or end with whitespace, and must carry no colon, comma, newline, or carriage
 return, because the rendered `[inject_metadata_properties] inject` value is
 parsed as an oslo Dict that splits pairs on commas and each pair on its first
 colon. A property value is checked for the same characters minus the colon,
-which belongs to it. Length is the one rule with a schema counterpart for both
-halves — a CEL rule on `properties` — because every pair renders verbatim into
+which belongs to it. A CEL rule on `properties` limits both halves, because
+every pair renders verbatim into
 the one `inject` line, and an unbounded value would let a CR that etcd accepts
 render a `glance-api.conf` past the 1 MiB ConfigMap ceiling, which the API
 server then refuses on every reconcile. Each `ignoreUserRoles` item is checked
@@ -838,25 +828,26 @@ for commas and control characters, since that list renders as a plain comma
 join. A `ControlPlane` calls the same exported validator on
 `spec.services.glance.importPlugins`, so both CRs admit the same values.
 
-One more `importPlugins` rule correlates two top-level fields, which puts it out
+one more `importPlugins` rule correlates two top-level fields, which puts it out
 of reach of any marker on either type: a CR enabling `decompression` must also
-set `spec.staging.sizeLimit`, or `spec.staging.unbounded` to deliberately keep
-no bound at all. The plugin expands the staged image by a ratio the caller
-picks, which makes that bound the only one in the path, and the operator default
-was sized against the largest download rather than the largest unpacked image —
-so admission asks for the one thing it can, that somebody chose the number. A
+set `spec.staging.sizeLimit`, or `spec.staging.unbounded` to keep no bound at
+all. The plugin expands the staged image by a ratio the caller picks, making
+that bound the only one in the path. The operator default was sized for the
+largest download, which may be smaller than the largest unpacked image.
+Admission therefore requires the user to choose the bound. A
 `ControlPlane` enforces the same pairing on `spec.services.glance`, since it
 projects both blocks onto its Glance child untouched.
 
-The validating webhook additionally bounds `metadata.name` at 43 characters.
-The `{name}-db-purge` CronJob is the child object with the tightest name
-budget — Kubernetes caps a CronJob name at 52 characters, because its
-controller appends an 11-character timestamp suffix to every Job it spawns —
-so a longer Glance would name a CronJob the API server refuses to create. The
-bound applies on create only: `metadata.name` is immutable, so on update it
-could only reject a CR an earlier operator version already admitted —
-including the finalizer-removal update that completes its deletion. Such a
-grandfathered CR still reconciles: the operator collapses the overflowing tail
+The validating webhook limits `metadata.name` to 43 characters. The
+`{name}-db-purge` CronJob has the strictest name limit. Kubernetes allows
+CronJob names up to 52 characters, and its controller appends an 11-character
+timestamp suffix to each Job name. Longer Glance names would produce a CronJob
+name that the API server rejects.
+
+The webhook applies the limit only on create. Because `metadata.name` is
+immutable, enforcing the limit on update could reject a CR admitted by an
+earlier operator version. It could also block the finalizer-removal update
+needed to finish deletion. Such CRs still reconcile: the operator collapses the overflowing tail
 of the name onto a content-stable hash, naming its CronJob
 `{truncated}-{hash}-db-purge` instead of `{name}-db-purge`.
 
@@ -911,17 +902,17 @@ changes the rendered ConfigMap once, so the pods that mount it roll once; a
 value a deployment already sets through `spec.extraConfig` stays in force and is
 reported from then on.
 
-Two `importFiltering` rules have no schema-layer counterpart. A host carrying a
-newline or carriage return is rejected outright: the host lists are the only
-free-form strings in the block and are joined verbatim into
-`[import_filtering_opts]`, where a newline injects arbitrary config lines and
-smuggles a whole section past the `extraConfig` ownership and catalog gates,
-which inspect map structure and never look inside a value. And the two
-posture problems the schema cannot express are reported as admission warnings
-rather than rejections, because both are legal deployment choices: a deny-list
-that Glance will never evaluate, and an allow-list widened past the operator
-default. Both are also raised on `spec.services.glance.importFiltering` of a
-ControlPlane, which is where most deployments author the filter.
+Two `importFiltering` rules have no schema-layer counterpart. The webhook
+rejects host entries containing a newline or carriage return. The host lists
+are joined verbatim into `[import_filtering_opts]`; a newline could therefore
+inject config lines. The ownership and catalog gates validate section names
+and keys, so the webhook validates each host value separately.
+
+The webhook also reports two posture issues as admission warnings. Both are
+legal deployment choices: a deny-list that Glance will never evaluate, and an
+allow-list widened past the operator default. Both are also raised on
+`spec.services.glance.importFiltering` of a ControlPlane, which is where most
+deployments author the filter.
 
 The validating webhook also holds `spec.openStackRelease` to a release floor,
 a rule with no schema counterpart because the floor moves with the operator
@@ -961,13 +952,11 @@ reason `ReconciliationSuspended`, and the operator removes it once the field is
 cleared. `Suspended` is never aggregated into `Ready`, which keeps the value of
 the last full pass. See [Suspension](./glance-reconciler.md#suspension).
 
-::: info
-A release transition (a `spec.openStackRelease` bump with the image in lockstep)
-walks the shared expand-migrate-contract phase machine, tracked through
-`upgradePhase`/`targetRelease`. See the
+A release transition combines a `spec.openStackRelease` bump with the matching
+image update. The operator tracks its expand-migrate-contract phases through
+`upgradePhase` and `targetRelease`. See the
 [Glance Upgrade Flow](./glance-upgrade-flow.md) for the phases, condition
 reasons, events, and abort semantics.
-:::
 
 ## Sub-Resource Naming Convention
 
@@ -975,7 +964,7 @@ Operator-managed sub-resources (Deployment, Service, PodDisruptionBudget,
 HorizontalPodAutoscaler, NetworkPolicy, HTTPRoute) use the bare CR name with no
 suffix, matching the keystone convention. A Glance CR named `glance` in the
 `openstack` namespace is therefore reachable in-cluster at
-`glance.openstack.svc.cluster.local:9292` — the Service DNS name is the CR name.
+`glance.openstack.svc.cluster.local:9292`. The Service DNS name uses the CR name.
 
 The content-addressed and derived resources are the exceptions:
 
