@@ -8,15 +8,14 @@ quadrant: operator
 The Horizon operator deploys and manages the OpenStack Dashboard as a
 Kubernetes-native workload. It is the second service operator built on the
 shared scaffolding the Keystone operator established (`internal/common`, the
-`operator-library` Helm chart, the parameterized operator image) and proves
-the onboarding path is repeatable.
+`operator-library` Helm chart, and the parameterized operator image).
 
-Horizon's profile is deliberately the thin one among the service operators: a
-stateless Django/WSGI web application with no message bus, no service-catalog
-endpoints of its own, and none of Keystone's db-sync/fernet/bootstrap/upgrade
-machinery. What it needs instead: Memcached for the Django cache, the Keystone
-public endpoint, a shared Django `SECRET_KEY`, pre-built static assets, and —
-uniquely among the services — HTTP ingress by default.
+Horizon runs a stateless Django/WSGI web application with no message bus,
+service-catalog endpoints of its own, or Keystone-style
+db-sync/Fernet/bootstrap/upgrade machinery. It needs Memcached for the Django
+cache, the cluster-local Keystone endpoint, a shared Django `SECRET_KEY`, and
+pre-built static assets. `spec.gateway` optionally configures HTTP ingress
+through the Gateway API.
 
 ## Design decisions
 
@@ -95,9 +94,10 @@ The v1 operator resolves the onboarding decisions as follows:
   `OPENSTACK_REQUEST_TIMEOUT = 30`, which horizon patch 0002 passes as
   `timeout` to every keystoneauth session and service client the dashboard
   builds, the login included. The sessions pass no retries, so a call to a
-  service that stops answering ends after 30 seconds, inside the gateway's
-  60-second route, and the user sees Horizon's own error message instead of a
-  gateway 503 or 504. Without the bound the call waits out the kernel's TCP
+  service that stops answering ends after 30 seconds on the Horizon side.
+  The generated HTTPRoute has no request-timeout setting; the platform's
+  Gateway may therefore return its own error first. Otherwise, the user sees
+  Horizon's error message. Without the bound the call waits out the kernel's TCP
   retransmission limit, about 15 minutes, or glanceclient's own 600 seconds,
   and holds the uWSGI process that serves it. The cost is that a call that is
   legitimately silent for longer fails, which includes the wait for Glance's
@@ -153,13 +153,15 @@ The v1 operator resolves the onboarding decisions as follows:
   is pinned in `upper-constraints.txt`; `overrides/<release>/constraints.txt`
   removes the pin so the source install builds the ref from
   `source-refs.yaml`.
-- **Two Warning events, one optional finalizer.** The operator records no
-  Normal lifecycle events; conditions carry the state contract. It records two
-  Warning events: `ExtraConfigOwnedKeyOverride` when `spec.extraConfig`
+- **Events and finalizer.** The operator emits Normal
+  `ReconciliationSuspended` and `ReconciliationResumed` events on transitions
+  to and from the suspended state. It also records two Warning events:
+  `ExtraConfigOwnedKeyOverride` when `spec.extraConfig`
   overrides an operator-owned setting (see the
   [extraConfig ownership guard](./horizon-crd.md#extraconfig-ownership-guard)),
-  and `RemoteChildrenAbandoned` when deletion begins while the target cluster
-  a CR named no longer resolves. A CR without `spec.targetClusterRef` carries
+  and `RemoteChildrenAbandoned` when it releases the remote-children finalizer
+  after the target cluster remains unresolved through its abandon window,
+  leaving those children behind. A CR without `spec.targetClusterRef` carries
   no finalizer: every owned resource is namespace-scoped and
   garbage-collected via ownerReferences. A CR with it carries the
   `openstack.c5c3.io/remote-children` finalizer, which sweeps the children on
@@ -376,6 +378,7 @@ For a Horizon CR named `{name}` the operator manages:
 | PodDisruptionBudget | `{name}` | The budget [`spec.podDisruptionBudget`](../keystone/keystone-crd.md#poddisruptionbudgetspec) sets; unset, `minAvailable: 1` (or `maxUnavailable: 1` at a lower replica bound of one, which is the HPA's `minReplicas` while `spec.autoscaling` is set) |
 | ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `local_settings.py` |
 | HorizontalPodAutoscaler | `{name}` | Only when `spec.autoscaling` is set |
+| VerticalPodAutoscaler | `{name}` | Only when `spec.deployment.verticalAutoscaling` is set |
 | NetworkPolicy | `{name}` | Only when `spec.networkPolicy` is set |
 | HTTPRoute | `{name}` | Only when `spec.gateway` is set |
 

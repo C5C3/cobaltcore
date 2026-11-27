@@ -16,8 +16,8 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 | `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 720Mi memory request and limit for the fixed two uWSGI processes of one thread, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). Horizon runs no Job, so it has no `spec.jobs` block |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | Opts the Horizon dashboard Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `image` | `ImageSpec` | yes | Container image; at least one of `tag` or `digest` (shared CEL rule). With both, the digest decides what runs and the tag names the release |
-| `cache` | `CacheSpec` | yes | Memcached backing the Django cache. Exactly one of `clusterRef` (managed) or `servers` (brownfield); `backend` is a Django cache backend path, defaulted to `django.core.cache.backends.memcached.PyMemcacheCache`. The operator renders `CACHES["default"]["KEY_PREFIX"]` as `horizon-` plus the first 12 hex characters of the SHA-256 of the image reference (`repository:tag` or `repository@digest`), so Horizon releases that share one Memcached never read each other's entries in `default` and an image change starts with a cold cache. The prefix follows the spec and the operator never resolves the running digest: two builds pushed behind one tag share a prefix. For `PyMemcacheCache`, an empty `backend` included, the operator also renders `CACHES["default"]["OPTIONS"]` as `{"connect_timeout": 1, "ignore_exc": True, "timeout": 1}`: every pymemcache call gives up after 1 s and every pymemcache error is a cache miss, so a Memcached that stops answering or restarts costs cache hits instead of hanging the dashboard or failing a page with HTTP 500. Other backends take other options and get no `OPTIONS`. With `spec.session.backend: Cache` the operator renders a second alias, `CACHES["sessions"]`, with the `BACKEND`, `LOCATION` and `OPTIONS` of `default` and a `KEY_PREFIX` of `horizon-sessions-` plus the first 12 hex characters of the SHA-256 of `<namespace>/<name>`, which does not follow the image. For every backend and every `spec.session` the operator also renders `CACHES["template_fragments"]` as `{"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}`, the alias Django's `{% cache %}` tag prefers over `default`, so each uWSGI process keeps the Angular template fragment itself and the login page reads nothing from Memcached for it (see [Design decisions](./index.md#design-decisions)) |
-| `keystoneEndpoint` | `string` | yes | The Keystone endpoint URL (`OPENSTACK_KEYSTONE_URL`); must match `^https?://` and parse with a host. Consumed server-side by the dashboard pods, so it must be reachable from inside the cluster — for a colocated control plane use the cluster-local Service URL, not an externally routable address |
+| `cache` | `CacheSpec` | yes | Memcached backing the Django cache. Exactly one of `clusterRef` (managed) or `servers` (brownfield); `backend` is a Django cache backend path, defaulted to `django.core.cache.backends.memcached.PyMemcacheCache`. The operator renders `CACHES["default"]["KEY_PREFIX"]` as `horizon-` plus the first 12 hex characters of the SHA-256 of the image reference (`repository:tag` or `repository@digest`), so Horizon releases that share one Memcached never read each other's entries in `default` and an image change starts with a cold cache. The prefix follows the spec and the operator never resolves the running digest: two builds pushed behind one tag share a prefix. When `backend` is `PyMemcacheCache` (the default when it is empty), the operator also renders `CACHES["default"]["OPTIONS"]` as `{"connect_timeout": 1, "ignore_exc": True, "timeout": 1}`. Connection and operation timeouts are 1 s; `ignore_exc` turns pymemcache errors into misses. These timeouts bound cache calls, but cache-backed session creation can still fail during an outage (see [Cache sessions](./index.md#cache-sessions)). The operator adds no `OPTIONS` for other backends. With `spec.session.backend: Cache` the operator renders a second alias, `CACHES["sessions"]`, with the `BACKEND`, `LOCATION` and `OPTIONS` of `default` and a `KEY_PREFIX` of `horizon-sessions-` plus the first 12 hex characters of the SHA-256 of `<namespace>/<name>`, which does not follow the image. For every backend and every `spec.session` the operator also renders `CACHES["template_fragments"]` as `{"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}`, the alias Django's `{% cache %}` tag prefers over `default`, so each uWSGI process keeps the Angular template fragment itself and the login page reads nothing from Memcached for it (see [Design decisions](./index.md#design-decisions)) |
+| `keystoneEndpoint` | `string` | yes | The Keystone endpoint URL (`OPENSTACK_KEYSTONE_URL`); must match `^https?://` and parse with a host. Dashboard pods consume it server-side, so it must be reachable inside the cluster — for a colocated control plane use the cluster-local Service URL, not an externally routable address |
 | `secretKeyRef` | `SecretRefSpec` | yes | Secret holding the Django `SECRET_KEY`; `key` defaults to `secret-key`. Injected as the `HORIZON_SECRET_KEY` env var, never into the ConfigMap |
 | `gateway` | `*GatewaySpec` | no | External exposure via a Gateway API HTTPRoute on port 8080; requires `hostname` and `parentRef.name` |
 | `networkPolicy` | `*NetworkPolicySpec` | no | Ingress restricted to TCP 8080 from the listed sources; egress auto-derived (DNS, the Keystone endpoint port, cache ports). At least one ingress source is required (fail-closed) |
@@ -28,27 +28,27 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 | `websso` | `*WebSSOSpec` | no | Federated single-sign-on choices on the login page. When nil the operator renders no `WEBSSO_*` settings and the dashboard offers local credentials only. The c5c3 ControlPlane projects this from the federation backends attached to its Keystone child |
 | `multiDomain` | `*MultiDomainSpec` | no | Multi-domain login: the domain field (or dropdown) on the login form, needed when users live in domains other than the default one — typically LDAP-backed. When nil the operator renders no `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` settings |
 | `session` | [`*SessionSpec`](#sessionspec) | no | Selects the store of the dashboard's Django sessions. When nil the operator renders signed-cookie sessions, the same module as `backend: SignedCookies`. `backend: Cache` keeps the sessions in the Memcached of `spec.cache` (see [Cache sessions](./index.md#cache-sessions)). A move between signed cookies (a nil block or `SignedCookies`) and `Cache`, in either direction, renders a new ConfigMap and rolls the Deployment. It logs every user out, repeatedly while old and new pods serve side by side, until the rollout completes. The c5c3 ControlPlane projects it from `spec.services.horizon.session` |
-| `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store the dashboard resolves its `SecretsReady` gate against — `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required non-empty `name`. When omitted the shared cluster-scoped `ClusterSecretStore` `openbao-cluster-store` is used, so existing deployments are unchanged; set to a namespaced `SecretStore` in this Horizon's own namespace to reach OpenBao as a per-tenant identity. It only gates `SecretsReady` on the selected store — Horizon creates no PushSecrets. Normally projected from the owning ControlPlane |
-| `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster that receives this Horizon's children: the Deployment, the ConfigMaps, and the Secrets. The CR itself does not move, and neither do its status or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
+| `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store whose readiness gates `SecretsReady`: `kind` (`ClusterSecretStore` or `SecretStore`, default `ClusterSecretStore`) and a required non-empty `name`. When omitted, the operator uses the cluster-scoped `openbao-cluster-store`. A namespace-scoped operator cannot read a `ClusterSecretStore`, including this default; set `kind: SecretStore` and the name of a store in Horizon's namespace, or Horizon reports `SecretsReady=False` with reason `ClusterSecretStoreUnsupported`. The operator also waits for the ESO-synced `SECRET_KEY` Secret and creates no PushSecrets. The ControlPlane normally projects this field |
+| `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where Horizon reconciles child resources: the Deployment, Service, ConfigMap, PodDisruptionBudget, and any configured HPA, VPA, NetworkPolicy, or HTTPRoute. The CR, status, finalizers, and admission webhooks stay on the management cluster. Horizon reads the ESO-provisioned `secretKeyRef` Secret on the selected cluster; it does not create that Secret. When omitted, children use the local cluster. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands children on the previously selected cluster; delete and recreate the CR instead. See [Target Clusters](../target-clusters.md) |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Horizon. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its deletion path as usual. Setting it to `false` or removing it resumes reconciliation. It is the only pause switch a Horizon has, since the CR runs no CronJob. `kubectl get horizons` shows the value in the Suspended column. See [Suspension](./horizon-reconciler.md#suspension). |
 
 ### Defaulting and validation
 
-The mutating webhook applies the shared `DeploymentSpec`/`LoggingSpec`
-defaults, materializes the PyMemcacheCache backend, and defaults
-`secretKeyRef.key`. The validating webhook accumulates every violation:
-replicas floor, image tag-or-digest rule, cache mutual exclusivity, the
-`keystoneEndpoint` URL shape, gateway hostname/parentRef, network-policy
-ingress, autoscaling bounds (including the implicit `minReplicas` default
-from `deployment.replicas`, and a non-zero `spec.deployment.resources` request
-for each utilization target), logging enums, graceful-termination cross-field
-arithmetic, topology-spread selectors, PriorityClass existence, and the
-`spec.deployment.nodeSelector` label grammar and `tolerations` (the API
-server's toleration rules).
+The mutating webhook applies the shared `DeploymentSpec` and `LoggingSpec`
+defaults, sets an empty `cache.backend` to
+`django.core.cache.backends.memcached.PyMemcacheCache`, and defaults
+`secretKeyRef.key`. The validating webhook accumulates admission errors
+instead of stopping at the first one. Among its checks are deployment
+replica and termination bounds, resource requests, topology selectors,
+PriorityClass references and node placement; image and cache rules; Keystone,
+Gateway and NetworkPolicy fields; autoscaling; logging; Secret reference
+fields; and typed login and session settings. The following sections describe
+the `extraConfig`, PodDisruptionBudget, and session checks in more detail.
 
-A CEL rule over `extraConfig` keys is not expressible (the API server cannot
-build CEL type information for preserve-unknown-fields map values), so the
-empty-key and `SECRET_KEY` guards are webhook-only.
+The API server cannot apply CEL to `extraConfig` keys because the map values
+preserve unknown fields. The webhook rejects empty names, names that are not
+Python identifiers, and `SECRET_KEY`. The settings renderer rechecks the
+identifier grammar before writing `local_settings.py`.
 
 The validating webhook also holds `spec.image.tag` to a release floor when
 the tag parses as an OpenStack release; a digest-only image or a tag that names
@@ -94,20 +94,19 @@ the running pods on theirs.
 
 ### ExtraConfig ownership guard
 
-Beyond the rejected settings, the operator ships a registry of the
-`local_settings.py` settings it computes. Overriding one of them through
-`spec.extraConfig` is report-only — the value is rendered — but it flips the
-informational `ExtraConfigHealthy` condition to `False`
-(`Reason=OwnedKeysOverridden`, with the overridden settings named in the
-message; with no overrides the condition reads `True`,
-`Reason=NoOwnedKeysOverridden`) and emits a one-shot
-`ExtraConfigOwnedKeyOverride` Warning event gated on that message transition — it
-fires once on entering `False` and once more when the overridden-setting set
-changes, never on the steady reconcile poll. The condition is intentionally not
-aggregated into `Ready`, so an explicit operator override is honored rather than
-blocking the rollout. `OPENSTACK_ENDPOINT_TYPE` and `SECURE_PROXY_SSL_HEADER` are
-deliberately left unregistered as supported escape hatches, so overriding either
-stays silent. `SESSION_ENGINE` is reported while `spec.session` is unset, and
+Beyond the rejected settings, the operator tracks the `local_settings.py`
+settings it computes in an ownership registry. Overrides in `spec.extraConfig`
+are still rendered. An override of an operator-owned setting sets
+`ExtraConfigHealthy=False` with reason `OwnedKeysOverridden`; the message
+names those settings. With no overrides, the condition is `True` with reason
+`NoOwnedKeysOverridden`. The controller emits an
+`ExtraConfigOwnedKeyOverride` Warning event when the overridden-setting
+message changes: on the first `False` condition and again when the set
+changes. Steady reconciles emit no event. The condition does not aggregate
+into `Ready`, so explicit overrides do not block rollout.
+`OPENSTACK_ENDPOINT_TYPE` and `SECURE_PROXY_SSL_HEADER` are not registered
+in the ownership registry, so overrides of these supported escape hatches do
+not produce a warning. `SESSION_ENGINE` is reported while `spec.session` is unset, and
 `SESSION_CACHE_ALIAS` while it is unset or `SignedCookies`. The message names
 the typed session field. For `SESSION_ENGINE` it says that a cache engine set
 there keeps the sessions in the `default` alias, whose image-scoped
@@ -134,7 +133,7 @@ hop 2, and hop 8 uses `spec.keystoneEndpoint`.
 | `enabled` | `bool` | no | `false` | Turns the SSO selector on the login page on (`WEBSSO_ENABLED`). When false the remaining fields are inert |
 | `choices` | `[]WebSSOChoice` | no | — | Ordered entries of the "Authenticate using" dropdown (`WEBSSO_CHOICES`); order is preserved verbatim. Required (non-empty) when `enabled` is true. The defaulting webhook **prepends** the local-credentials fallback when no choice carries the id `credentials`, which is what stops enabling SSO from locking out non-federated accounts. Max 17 counts the list *after* that prepend — the 16 federated entries `idpMapping` bounds, plus the fallback — so a list that already declares `credentials` may hold 17 entries and one that does not is bounded at 16. Submitting a 17th without the fallback is rejected by the **defaulting** webhook, because mutating admission runs before schema validation and a prepend would otherwise be rejected on a count you never wrote |
 | `idpMapping` | `map[string]WebSSOIDPTarget` | no | — | Maps a choice id onto the Keystone identity provider and federation protocol (`WEBSSO_IDP_MAPPING`). A choice with no mapping entry is a local login. Every key must name a declared choice. Max 16 |
-| `initialChoice` | `string` | no | `credentials` | Preselects one of `choices` by id (`WEBSSO_INITIAL_CHOICE`). Must name a declared choice |
+| `initialChoice` | `string` | no | `credentials` when enabled with choices | Preselects one of `choices` by id (`WEBSSO_INITIAL_CHOICE`). Must name a declared choice. When WebSSO is enabled and `choices` is non-empty, the webhook sets this to `credentials` if no value is supplied |
 | `keystoneURL` | `string` | no | `""` | The **browser-facing** Keystone base URL the SSO redirect is built from (`WEBSSO_KEYSTONE_URL`); matches `^https?://`. It exists because `spec.keystoneEndpoint` is by contract the cluster-local Service URL, consumed server-side — redirecting a browser there would fail to resolve. When empty the setting is omitted and Horizon falls back to `spec.keystoneEndpoint` |
 
 ### WebSSOChoice
@@ -158,8 +157,8 @@ Two settings are rendered by the operator and are **not** configurable through
 
 - `WEBSSO_USE_HTTP_REFERER = False`. It defaults to `True` upstream, which makes
   `openstack_auth` validate the returned token against the Keystone URL derived
-  from the browser's `Referer` — i.e. the external gateway URL, resolved
-  server-side from inside the pod, where it does not reach Keystone. With
+  from the browser's `Referer`. That value is the external Gateway URL, which
+  the Horizon pod cannot use to reach Keystone. With
   `False` it validates against `OPENSTACK_KEYSTONE_URL` instead.
 - `SECURE_PROXY_SSL_HEADER = ["HTTP_X_FORWARDED_PROTO", "https"]`, rendered when
   `spec.gateway` is set. A Gateway terminates TLS and forwards plain HTTP, so
@@ -187,7 +186,7 @@ Using signed cookies as SESSION_ENGINE with OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPO
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | no | `false` | Turns on multi-domain login (`OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT`) |
-| `defaultDomain` | `string` | no | `Default` | The domain assumed for users who supply none (`OPENSTACK_KEYSTONE_DEFAULT_DOMAIN`). Materialized by the defaulting webhook |
+| `defaultDomain` | `string` | no | `Default` when enabled | The domain assumed for users who supply none (`OPENSTACK_KEYSTONE_DEFAULT_DOMAIN`). The webhook sets it to `Default` only when `multiDomain.enabled` is true |
 | `domainDropdown` | `bool` | no | `false` | Replaces the free-text domain field with a select populated from `domainChoices` (`OPENSTACK_KEYSTONE_DOMAIN_DROPDOWN`). Requires `enabled` and a non-empty `domainChoices` |
 | `domainChoices` | `[]DomainChoice` | no | — | Ordered entries of the domain dropdown (`OPENSTACK_KEYSTONE_DOMAIN_CHOICES`). Rendered only when `domainDropdown` is true. Max 32 |
 
@@ -226,8 +225,8 @@ Operator-managed sub-resources (Deployment, Service, PodDisruptionBudget,
 HorizontalPodAutoscaler, NetworkPolicy, HTTPRoute) use the bare CR name with
 no suffix, matching the keystone convention. A Horizon CR named `horizon` in
 the `openstack` namespace is therefore reachable in-cluster at
-`horizon.openstack.svc.cluster.local:8080` — the Service DNS name is the CR
-name. The immutable settings ConfigMap is the one derived name:
+`horizon.openstack.svc.cluster.local:8080`, because the Service DNS name is
+the CR name. The immutable settings ConfigMap is the one derived name:
 `{name}-config-<content-hash>`.
 
 ## Example
