@@ -164,13 +164,13 @@ Cinder CR. For the phase machine see
 | `UpgradeComplete` | Normal | The contract phase Job succeeded; the upgrade finished | `Upgrade complete: 2026.1 to 2026.2` |
 | `UpgradeAborted` | Normal | `spec.openStackRelease` reverted to the installed release, cancelling the upgrade | `Upgrade 2026.1 to 2026.2 aborted: spec release reverted to installed release 2026.1` |
 | `UpgradeCheckEventEmissionDeferred` | Warning | The last-observed Job UID annotation patch fails, so this reconcile emits the warning and skips the upgrade-check callback; the next reconcile tries the callback again | `Patching last-observed db-migrate-check Job UID failed; metric emission deferred to the next reconcile: <error>` |
-| `VersionParseError` | Warning | The installed or target release is not a valid `YYYY.N` string | `Failed to parse target release "latest": ...` |
+| `VersionParseError` | Warning | The installed or target release cannot be parsed by `release.ParseRelease` | `Failed to parse target release "latest": ...` |
 | `DowngradeNotSupported` | Warning | The target release is older than the installed release | `Downgrade from 2026.2 to 2026.1 is not supported` |
 | `UpgradePathInvalid` | Warning | The requested jump is not a single sequential step | `Upgrade from 2024.2 to 2026.1 is not sequential` |
 | `UpgradeTargetChanged` | Warning | `spec.openStackRelease` changed to a third value during an active upgrade | `Spec release changed to 2027.1 during active upgrade 2026.1 to 2026.2` |
-| `ExpandFailed` | Warning | The expand phase Job failed permanently | `Expand job cinder-db-expand failed: ...` |
-| `MigrateFailed` | Warning | The migrate phase Job failed permanently | `Migrate job cinder-db-migrate failed: ...` |
-| `ContractFailed` | Warning | The contract phase Job failed permanently | `Contract job cinder-db-contract failed: ...` |
+| `ExpandFailed` | Warning | Running the expand phase Job returns an error | `Expand job cinder-db-expand failed: ...` |
+| `MigrateFailed` | Warning | Running the migrate phase Job returns an error | `Migrate job cinder-db-migrate failed: ...` |
+| `ContractFailed` | Warning | Running the contract phase Job returns an error | `Contract job cinder-db-contract failed: ...` |
 
 **Source:** the shared expand-migrate-contract flow in
 `internal/common/database/upgrade.go`; `reportUpgradeCheck` in
