@@ -119,7 +119,7 @@ done
 
 `tests/lib/bats/common.bash` loads [bats-support](https://github.com/bats-core/bats-support/tree/v0.3.0),
 [bats-assert](https://github.com/bats-core/bats-assert/tree/v2.2.4) and
-[bats-file](https://github.com/bats-core/bats-file/tree/v0.4.0), and defines ten
+[bats-file](https://github.com/bats-core/bats-file/tree/v0.4.0), and defines eleven
 assertions that take a description as their first argument. A passed assertion prints
 nothing. A failed one prints its description and the values it compared, each cut after
 40 lines, and ends the test.
@@ -133,6 +133,7 @@ nothing. A failed one prints its description and the values it compared, each cu
 | `assert_starts_with` | description, actual, prefix | the value starts with the prefix |
 | `assert_nonzero_exit` | description, status | the status is not 0 |
 | `assert_gte` | description, actual, minimum | actual is an integer of at least the minimum |
+| `assert_before` | description, earlier, later | both are set, and earlier is an integer smaller than later |
 | `assert_file_contains_fixed` | description, file, string | `grep -qF --` finds the string |
 | `assert_file_matches` | description, file, expression | `grep -q` finds the basic regular expression |
 | `assert_file_not_matches` | description, file, expression | `grep -q` does not find it |
