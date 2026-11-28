@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,80 +18,70 @@
 #   - an empty pod log exits 2;
 #   - CHAOS_WORKLOAD_IMAGE reaches the pod.
 #
-# Usage: bash tests/unit/hack/perf_token_baseline_test.sh
+# Usage: bin/bats tests/unit/hack/perf_token_baseline.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/json'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SCRIPT="$PROJECT_ROOT/hack/perf-token-baseline.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+# phase_rules <phase>
+# Declares the two answers that hold the phase of the workload pod.
+phase_rules() {
+  stub_on kubectl 'describe *' --out "Name:   chaos-wl-perf-token
+Status: $1"
+  stub_on kubectl 'get pod *' --out-raw "$1"
+}
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_BIN="$TMP_DIR/bin"
-mkdir -p "$STUB_BIN"
-
-# The stub kubectl keeps its state in $STUB_DIR:
-#   calls         one line per call; an argument over 300 bytes is written as
-#                 <N bytes> (the workload source kubectl run carries)
+# The stub kubectl keeps its state in $STUB_DIR/state:
 #   applied.yaml  the manifest kubectl apply was given
 #   log           what the first `logs` call prints, the one workload.sh start
 #                 polls for READY; log.final, when present, is what every
 #                 later call prints
-# and reads these switches: STUB_NO_CLUSTER, STUB_NO_OPERATOR, STUB_WAIT_FAIL
-# and STUB_PHASE (Running).
-cat >"$STUB_BIN/kubectl" <<'SH'
-#!/bin/bash
-{
-  for a in "$@"; do
-    if [ "${#a}" -gt 300 ]; then printf '<%d bytes> ' "${#a}"; else printf '%s ' "$a"; fi
-  done
-  echo
-} >>"$STUB_DIR/calls"
-args=" $* "
-case "$args" in
-  *" version "*)
-    if [ -n "${STUB_NO_CLUSTER:-}" ]; then echo "The connection to the server was refused" >&2; exit 1; fi
-    ;;
-  *" get deploy "*)
-    if [ -n "${STUB_NO_OPERATOR:-}" ]; then echo 'Error from server (NotFound): deployments.apps "keystone-operator" not found' >&2; exit 1; fi
-    ;;
-  *" apply -f "*)
+# Its calls are in calls.log, one line per call; an argument of kubectl run
+# over 300 bytes is written as <N bytes> (the workload source it carries).
+# measure changes the answers through these switches: STUB_NO_CLUSTER,
+# STUB_NO_OPERATOR, STUB_WAIT_FAIL and STUB_PHASE (Running).
+# shellcheck disable=SC2016 # the bodies expand in the stub
+kubectl_rules() {
+  stub_on kubectl '*' --exec 'echo "stub kubectl: unexpected call: $*" >&2; exit 1'
+  phase_rules Running
+  stub_on kubectl '*delete *'
+  stub_on kubectl '*logs *' --exec '
+    n=$(( $(cat "$STUB_DIR/state/logs.calls" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" >"$STUB_DIR/state/logs.calls"
+    if [ "$n" -gt 1 ] && [ -f "$STUB_DIR/state/log.final" ]; then
+      cat "$STUB_DIR/state/log.final"
+    else
+      cat "$STUB_DIR/state/log"
+    fi
+    exit 0'
+  stub_on kubectl 'get secret *' --out-raw "$(printf 's3cret' | base64)"
+  stub_on kubectl '* wait *'
+  stub_on kubectl 'apply -f *' --exec '
     prev=""
     for a in "$@"; do
-      if [ "$prev" = "-f" ]; then cp "$a" "$STUB_DIR/applied.yaml"; fi
+      if [ "$prev" = "-f" ]; then cp "$a" "$STUB_DIR/state/applied.yaml"; fi
       prev="$a"
     done
-    ;;
-  *" wait "*)
-    if [ -n "${STUB_WAIT_FAIL:-}" ]; then echo "error: timed out waiting for the condition on keystones/keystone-perf-token" >&2; exit 1; fi
-    ;;
-  *" get secret "*) printf '%s' "$(printf 's3cret' | base64)" ;;
-  *" get pod "*) printf '%s' "${STUB_PHASE:-Running}" ;;
-  *" logs "*)
-    n=$(( $(cat "$STUB_DIR/logs.calls" 2>/dev/null || echo 0) + 1 ))
-    echo "$n" >"$STUB_DIR/logs.calls"
-    if [ "$n" -gt 1 ] && [ -f "$STUB_DIR/log.final" ]; then
-      cat "$STUB_DIR/log.final"
-    else
-      cat "$STUB_DIR/log"
-    fi
-    ;;
-  *" run "* | *" delete "*) ;;
-  *" describe "*) printf 'Name:   chaos-wl-perf-token\nStatus: %s\n' "${STUB_PHASE:-Running}" ;;
-  *) echo "stub kubectl: unexpected call: $*" >&2; exit 1 ;;
-esac
-exit 0
-SH
-chmod +x "$STUB_BIN/kubectl"
+    exit 0'
+  stub_on kubectl '* get deploy *'
+  stub_on kubectl 'version *'
+  # The last rule, because the workload source matches some patterns above.
+  stub_on kubectl 'run *' --no-log --exec '
+    {
+      printf "kubectl "
+      for a in "$@"; do
+        if [ "${#a}" -gt 300 ]; then printf "<%d bytes> " "${#a}"; else printf "%s " "$a"; fi
+      done
+      echo
+    } >>"$STUB_DIR/calls.log"'
+}
 
 # record <op> <ok> <ms> — print one token-stream record line.
 record() {
@@ -112,37 +102,47 @@ write_log() {
 }
 
 # new_stub [cycles] — empty the stub state; the pod log holds <cycles> cycles
-# (default 300).
+# (default 300). It also drops the rules an earlier measure declared.
 new_stub() {
-  rm -rf "$TMP_DIR/state"
-  mkdir -p "$TMP_DIR/state"
-  : >"$TMP_DIR/state/calls"
-  write_log "$TMP_DIR/state/log" "${1:-300}"
+  rm -rf "$BATS_TEST_TMPDIR/stubs"
+  kubectl_rules
+  write_log "$STUB_DIR/state/log" "${1:-300}"
 }
 
 # measure [VAR=value...] — run the script with the stub first on PATH and a
 # zero duration; OUT holds stdout and stderr, RC the exit code. Call new_stub
-# first.
+# first. A switch of the stub becomes a rule, every other VAR is exported.
 measure() {
+  local envs=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      STUB_NO_CLUSTER=*)
+        stub_on kubectl 'version *' --rc 1 --err "The connection to the server was refused"
+        ;;
+      STUB_NO_OPERATOR=*)
+        stub_on kubectl '* get deploy *' --rc 1 --err 'Error from server (NotFound): deployments.apps "keystone-operator" not found'
+        ;;
+      STUB_WAIT_FAIL=*)
+        # Not '* wait *', which also matches the workload source of kubectl run.
+        stub_on kubectl '-n * wait *' --rc 1 --err "error: timed out waiting for the condition on keystones/keystone-perf-token"
+        ;;
+      STUB_PHASE=*) phase_rules "${1#*=}" ;;
+      *) envs+=("$1") ;;
+    esac
+    shift
+  done
   RC=0
-  OUT="$(env STUB_DIR="$TMP_DIR/state" PATH="$STUB_BIN:$PATH" DURATION_SECONDS=0 \
+  OUT="$(env PATH="$STUB_DIR/bin:$PATH" DURATION_SECONDS=0 \
     RESULT_JSON="$TMP_DIR/out/nested/token.json" CHAOS_WORKLOAD_IMAGE= CHAOS_WORKLOAD_READY_SECONDS=30 \
-    "$@" bash "$SCRIPT" 2>&1)" || RC=$?
-  CALLS="$(cat "$TMP_DIR/state/calls")"
-}
-
-# json_field <file> <python expression over d> — print the value as JSON.
-json_field() {
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(json.dumps(eval(sys.argv[2])))' "$1" "$2"
+    ${envs[@]+"${envs[@]}"} bash "$SCRIPT" 2>&1)" || RC=$?
+  CALLS="$(stub_calls)"
 }
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_preflight_stops_before_any_cr() {
-  echo "Test: the preflight exits 1 before any CR is applied"
-
+@test "the preflight exits 1 before any CR is applied" {
   new_stub
   measure STUB_NO_OPERATOR=1
   assert_eq "no operator Deployment exits 1" "1" "$RC"
@@ -158,9 +158,7 @@ test_preflight_stops_before_any_cr() {
   assert_not_contains "no CR is applied" "$CALLS" "apply"
 }
 
-test_happy_path_writes_the_token_metrics() {
-  echo "Test: a full run writes the eight token metrics and cleans up"
-
+@test "a full run writes the eight token metrics and cleans up" {
   new_stub
   rm -rf "$TMP_DIR/out"
   measure IMAGE_TAG=2026.2
@@ -174,11 +172,10 @@ test_happy_path_writes_the_token_metrics() {
     assert_eq "each op counts its 300 samples" "[300, 300]" \
       "$(json_field "$out" '[d["metrics"]["token.issue.samples"], d["metrics"]["token.validate.samples"]]')"
   else
-    echo "  FAIL: $out was not written"
-    FAIL=$((FAIL + 1))
+    fail "$out was not written"
   fi
 
-  local manifest="$TMP_DIR/state/applied.yaml"
+  local manifest="$STUB_DIR/state/applied.yaml"
   assert_file_contains_fixed "the CR is keystone-perf-token" "$manifest" "name: keystone-perf-token"
   assert_file_contains_fixed "the CR has its own database" "$manifest" "database: keystone_perf_token"
   assert_file_contains_fixed "replicas sit under spec.deployment" "$manifest" "  deployment:
@@ -195,41 +192,33 @@ test_happy_path_writes_the_token_metrics() {
     "-n openstack delete keystone keystone-perf-token --ignore-not-found --wait=true --timeout=600s"
 }
 
-test_too_few_samples_exit_1() {
-  echo "Test: too few samples exit 1 naming the op and its count, with the JSON written"
-
+@test "too few samples exit 1 naming the op and its count, with the JSON written" {
   new_stub 20
   rm -rf "$TMP_DIR/out"
   measure MIN_SAMPLES=300
   assert_eq "the run exits 1" "1" "$RC"
   assert_contains "issue is named with its count" "$OUT" "FAIL: token.issue: 20 ok record(s), want at least 300"
   if [ -f "$TMP_DIR/out/nested/token.json" ]; then
-    echo "  PASS: the JSON is written"
-    PASS=$((PASS + 1))
+    check_passed "the JSON is written"
   else
-    echo "  FAIL: the JSON was not written"
-    FAIL=$((FAIL + 1))
+    fail "the JSON was not written"
   fi
   assert_contains "the CR is deleted" "$CALLS" "delete keystone keystone-perf-token"
 }
 
-test_cr_never_ready_exits_1() {
-  echo "Test: a CR that never turns Ready exits 1 after the trap deleted it"
-
+@test "a CR that never turns Ready exits 1 after the trap deleted it" {
   new_stub
   measure STUB_WAIT_FAIL=1
   assert_eq "the run exits 1" "1" "$RC"
   assert_contains "the kubectl wait error is shown" "$OUT" "timed out waiting for the condition"
   assert_contains "the script names the CR" "$OUT" "Keystone openstack/keystone-perf-token did not become Ready within 600s"
   assert_contains "the trap deletes the CR" "$CALLS" "delete keystone keystone-perf-token"
-  assert_eq "no workload pod is started" "0" "$(grep -c '^run ' "$TMP_DIR/state/calls")"
+  assert_eq "no workload pod is started" "0" "$(grep -c '^kubectl run ' "$STUB_DIR/calls.log")"
 }
 
-test_failed_workload_exits_1() {
-  echo "Test: a workload pod that fails before READY exits 1 with the harness message"
-
+@test "a workload pod that fails before READY exits 1 with the harness message" {
   new_stub
-  : >"$TMP_DIR/state/log"
+  : >"$STUB_DIR/state/log"
   measure STUB_PHASE=Failed
   assert_eq "the run exits 1" "1" "$RC"
   assert_contains "the harness message is shown" "$OUT" "FAIL: start perf-token: the pod reached Failed before READY on: token"
@@ -237,37 +226,18 @@ test_failed_workload_exits_1() {
   assert_contains "the trap deletes the CR" "$CALLS" "delete keystone keystone-perf-token"
 }
 
-test_empty_log_exits_2() {
-  echo "Test: an empty pod log exits 2"
-
+@test "an empty pod log exits 2" {
   new_stub
-  : >"$TMP_DIR/state/log.final"
+  : >"$STUB_DIR/state/log.final"
   measure
   assert_eq "the run exits 2" "2" "$RC"
   assert_contains "the tool says why" "$OUT" "the log holds no token record"
   assert_contains "the trap deletes the CR" "$CALLS" "delete keystone keystone-perf-token"
 }
 
-test_workload_image_reaches_the_pod() {
-  echo "Test: CHAOS_WORKLOAD_IMAGE reaches the workload pod"
-
+@test "CHAOS_WORKLOAD_IMAGE reaches the workload pod" {
   new_stub
   measure CHAOS_WORKLOAD_IMAGE=ghcr.io/c5c3/tempest:2026.2
   assert_eq "the run exits 0" "0" "$RC"
   assert_contains "the pod runs the given image" "$CALLS" "run chaos-wl-perf-token -n openstack --image=ghcr.io/c5c3/tempest:2026.2"
 }
-
-test_preflight_stops_before_any_cr
-test_happy_path_writes_the_token_metrics
-test_too_few_samples_exit_1
-test_cr_never_ready_exits_1
-test_failed_workload_exits_1
-test_empty_log_exits_2
-test_workload_image_reaches_the_pod
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

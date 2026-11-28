@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,23 +21,17 @@
 #      and one trailing newline; a release mismatch, a null and a key in two
 #      files exit 2.
 #
-# Usage: bash tests/unit/hack/perf_baseline_py_test.sh
+# Usage: bin/bats tests/unit/hack/perf_baseline_py.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/json'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 TOOL="$PROJECT_ROOT/hack/perf-baseline.py"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  token_log "$TMP_DIR/ok.log"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -70,11 +64,6 @@ token_log() {
   } >"$1"
 }
 
-# json_field <file> <python expression over d> — print the value as JSON.
-json_field() {
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(json.dumps(eval(sys.argv[2])))' "$1" "$2"
-}
-
 # measured <file> <release> <json metrics> — write a measured file.
 measured() {
   printf '{"meta": {"release": "%s", "measured_at": "2026-10-20T01:30:00+00:00"}, "metrics": %s}\n' "$2" "$3" >"$1"
@@ -89,19 +78,14 @@ baseline() {
 # token
 # ---------------------------------------------------------------------------
 
-test_token_writes_the_percentiles() {
-  echo "Test: token writes the nearest-rank percentiles, counts and meta.release"
-
-  token_log "$TMP_DIR/ok.log"
+@test "token writes the nearest-rank percentiles, counts and meta.release" {
   local out="$TMP_DIR/token/nested/ok.json"
   tool token --log "$TMP_DIR/ok.log" --release 2026.1 --min-samples 5 --out "$out"
   assert_eq "token exits 0" "0" "$RC"
   assert_contains "the READY line is the one skipped line" "$OUT" "skipped 1 line(s)"
   assert_contains "the issue summary is printed" "$OUT" "token.issue: 10 ok, 0 failed, p50=5 ms, p99=10 ms"
   if [ ! -f "$out" ]; then
-    echo "  FAIL: $out was not written"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$out was not written"
   fi
   assert_eq "the eight token metrics" \
     '{"token.issue.failed": 0, "token.issue.p50_ms": 5, "token.issue.p99_ms": 10, "token.issue.samples": 10, "token.validate.failed": 0, "token.validate.p50_ms": 15, "token.validate.p99_ms": 20, "token.validate.samples": 10}' \
@@ -112,9 +96,7 @@ test_token_writes_the_percentiles() {
   assert_contains "meta.measured_at is a UTC timestamp" "$(json_field "$out" 'd["meta"]["measured_at"]')" "+00:00"
 }
 
-test_token_skips_lines_that_are_not_records() {
-  echo "Test: token skips lines that are not JSON records and counts them"
-
+@test "token skips lines that are not JSON records and counts them" {
   {
     echo "READY token"
     record issue true 1
@@ -138,9 +120,7 @@ test_token_skips_lines_that_are_not_records() {
     "$(json_field "$out" '[d["metrics"][k] for k in ("token.issue.p50_ms", "token.issue.p99_ms", "token.validate.p50_ms", "token.validate.p99_ms")]')"
 }
 
-test_token_fails_on_a_failed_record() {
-  echo "Test: one failed validate record exits 1 and the JSON is still written"
-
+@test "one failed validate record exits 1 and the JSON is still written" {
   token_log "$TMP_DIR/failed.log"
   record validate false 15000 >>"$TMP_DIR/failed.log"
   local out="$TMP_DIR/failed.json"
@@ -154,14 +134,11 @@ test_token_fails_on_a_failed_record() {
     assert_eq "the JSON counts the failed record" "1" "$(json_field "$out" 'd["metrics"]["token.validate.failed"]')"
     assert_eq "the failed record's ms is not in the p99" "20" "$(json_field "$out" 'd["metrics"]["token.validate.p99_ms"]')"
   else
-    echo "  FAIL: $out was not written"
-    FAIL=$((FAIL + 1))
+    fail "$out was not written"
   fi
 }
 
-test_token_fails_on_too_few_samples() {
-  echo "Test: fewer ok records than --min-samples exits 1 naming the op and its count"
-
+@test "fewer ok records than --min-samples exits 1 naming the op and its count" {
   token_log "$TMP_DIR/short.log"
   local out="$TMP_DIR/short.json"
   rm -f "$out"
@@ -170,27 +147,21 @@ test_token_fails_on_too_few_samples() {
   assert_contains "issue is named with its count" "$OUT" "FAIL: token.issue: 10 ok record(s), want at least 300"
   assert_contains "validate is named with its count" "$OUT" "FAIL: token.validate: 10 ok record(s), want at least 300"
   if [ -f "$out" ]; then
-    echo "  PASS: the JSON is written"
-    PASS=$((PASS + 1))
+    check_passed "the JSON is written"
   else
-    echo "  FAIL: $out was not written"
-    FAIL=$((FAIL + 1))
+    fail "$out was not written"
   fi
 }
 
-test_token_input_errors() {
-  echo "Test: an empty log, a log without token records and a missing log exit 2"
-
+@test "an empty log, a log without token records and a missing log exit 2" {
   : >"$TMP_DIR/empty.log"
   tool token --log "$TMP_DIR/empty.log" --release 2026.1 --min-samples 1 --out "$TMP_DIR/empty.json"
   assert_eq "an empty log exits 2" "2" "$RC"
   assert_contains "the reason is printed" "$OUT" "token: the log holds no token record"
   if [ -e "$TMP_DIR/empty.json" ]; then
-    echo "  FAIL: an empty log wrote a JSON file"
-    FAIL=$((FAIL + 1))
+    fail "an empty log wrote a JSON file"
   else
-    echo "  PASS: an empty log writes no JSON file"
-    PASS=$((PASS + 1))
+    check_passed "an empty log writes no JSON file"
   fi
 
   { echo "READY http"; record get true 3 http; } >"$TMP_DIR/http.log"
@@ -206,9 +177,7 @@ test_token_input_errors() {
   assert_eq "a negative --min-samples exits 2" "2" "$RC"
 }
 
-test_token_op_without_an_ok_record() {
-  echo "Test: an op whose records all failed writes null percentiles and at most ten offending records"
-
+@test "an op whose records all failed writes null percentiles and at most ten offending records" {
   local i
   {
     for i in 1 2 3 4 5 6 7 8 9 10; do record issue true "$i"; done
@@ -226,9 +195,7 @@ test_token_op_without_an_ok_record() {
 # compare
 # ---------------------------------------------------------------------------
 
-test_compare_judges_the_tolerance() {
-  echo "Test: compare flags 25 % above the baseline, passes 15 % and exactly 20 %"
-
+@test "compare flags 25 % above the baseline, passes 15 % and exactly 20 %" {
   baseline "$TMP_DIR/base.json" 2026.1 '{"token.issue.p50_ms": 100}'
   measured "$TMP_DIR/m25.json" 2026.1 '{"token.issue.p50_ms": 125}'
   tool compare --baseline "$TMP_DIR/base.json" --tolerance-percent 20 --measured "$TMP_DIR/m25.json"
@@ -252,9 +219,7 @@ test_compare_judges_the_tolerance() {
   assert_eq "a _s key 50 % above exits 1" "1" "$RC"
 }
 
-test_compare_prints_counts_without_judging_them() {
-  echo "Test: compare prints .samples and .failed rows and never judges them"
-
+@test "compare prints .samples and .failed rows and never judges them" {
   baseline "$TMP_DIR/base-c.json" 2026.1 '{"token.issue.p50_ms": 100, "token.issue.samples": 300, "token.issue.failed": 0}'
   measured "$TMP_DIR/mc.json" 2026.1 '{"token.issue.p50_ms": 100, "token.issue.samples": 900, "token.issue.failed": 3, "reconcile.3.e2e_p95_s": 0.5}'
   tool compare --baseline "$TMP_DIR/base-c.json" --tolerance-percent 20 --measured "$TMP_DIR/mc.json"
@@ -267,9 +232,7 @@ test_compare_prints_counts_without_judging_them() {
     "$(grep '^reconcile.3.e2e_p95_s' <<<"$OUT" | tr -s ' ')"
 }
 
-test_compare_merges_measured_files() {
-  echo "Test: compare merges the metrics of several measured files"
-
+@test "compare merges the metrics of several measured files" {
   baseline "$TMP_DIR/base-m.json" 2026.1 '{"token.issue.p50_ms": 100, "reconcile.1.e2e_p50_s": 0.01}'
   measured "$TMP_DIR/mt.json" 2026.1 '{"token.issue.p50_ms": 101}'
   measured "$TMP_DIR/mr.json" 2026.1 '{"reconcile.1.e2e_p50_s": 0.011}'
@@ -278,9 +241,7 @@ test_compare_merges_measured_files() {
   assert_contains "the reconcile row is judged" "$OUT" "+10.0 %  ok"
 }
 
-test_compare_input_errors() {
-  echo "Test: compare exits 2 on a missing key, a null, a release mismatch and a bad file"
-
+@test "compare exits 2 on a missing key, a null, a release mismatch and a bad file" {
   baseline "$TMP_DIR/base-e.json" 2026.1 '{"token.issue.p50_ms": 100, "token.validate.p99_ms": 40}'
 
   measured "$TMP_DIR/me-missing.json" 2026.1 '{"token.issue.p50_ms": 100}'
@@ -316,17 +277,15 @@ test_compare_input_errors() {
   assert_contains "the reason is printed" "$OUT" "has no meta.release"
 }
 
-test_compare_rejects_malformed_files() {
-  echo "Test: compare exits 2 on a malformed baseline or measured file"
-
+@test "compare exits 2 on a malformed baseline or measured file" {
   # One case per line: what is wrong|baseline|measured file|reason printed.
   local name base meas want
   while IFS='|' read -r name base meas want; do
     printf '%s\n' "$base" >"$TMP_DIR/case-base.json"
     printf '%s\n' "$meas" >"$TMP_DIR/case-measured.json"
     tool compare --baseline "$TMP_DIR/case-base.json" --tolerance-percent 20 --measured "$TMP_DIR/case-measured.json"
-    assert_eq "$name exits 2" "2" "$RC"
-    assert_contains "$name is named" "$OUT" "$want"
+    soft assert_eq "$name exits 2" "2" "$RC"
+    soft assert_contains "$name is named" "$OUT" "$want"
   done <<'EOF'
 a baseline without recorded.release|{"metrics": {"token.issue.p50_ms": 100}}|{"meta": {"release": "2026.1"}, "metrics": {"token.issue.p50_ms": 100}}|has no recorded.release
 a baseline without a metrics object|{"recorded": {"release": "2026.1"}}|{"meta": {"release": "2026.1"}, "metrics": {"token.issue.p50_ms": 100}}|has no metrics object
@@ -336,16 +295,14 @@ a measured string value|{"recorded": {"release": "2026.1"}, "metrics": {"token.i
 EOF
 }
 
-test_compare_rejects_a_bad_tolerance() {
-  echo "Test: a negative, nan or inf --tolerance-percent exits 2"
-
+@test "a negative, nan or inf --tolerance-percent exits 2" {
   baseline "$TMP_DIR/base-t.json" 2026.1 '{"token.issue.p50_ms": 100}'
   measured "$TMP_DIR/mt-ok.json" 2026.1 '{"token.issue.p50_ms": 100}'
   local tolerance
   for tolerance in -1 nan inf; do
     tool compare --baseline "$TMP_DIR/base-t.json" --tolerance-percent "$tolerance" --measured "$TMP_DIR/mt-ok.json"
-    assert_eq "--tolerance-percent $tolerance exits 2" "2" "$RC"
-    assert_contains "--tolerance-percent $tolerance is refused" "$OUT" "is not a finite number of at least 0"
+    soft assert_eq "--tolerance-percent $tolerance exits 2" "2" "$RC"
+    soft assert_contains "--tolerance-percent $tolerance is refused" "$OUT" "is not a finite number of at least 0"
   done
 }
 
@@ -353,9 +310,7 @@ test_compare_rejects_a_bad_tolerance() {
 # write-baseline
 # ---------------------------------------------------------------------------
 
-test_write_baseline_merges_two_files() {
-  echo "Test: write-baseline merges two measured files under a recorded block"
-
+@test "write-baseline merges two measured files under a recorded block" {
   measured "$TMP_DIR/wt.json" 2026.1 '{"token.validate.p99_ms": 40, "token.issue.p50_ms": 12}'
   measured "$TMP_DIR/wr.json" 2026.1 '{"reconcile.1.e2e_p95_s": 0.0235}'
   local out="$TMP_DIR/written/baseline.json"
@@ -364,9 +319,7 @@ test_write_baseline_merges_two_files() {
   assert_eq "write-baseline exits 0" "0" "$RC"
   assert_contains "the file and the count are printed" "$OUT" "wrote $out (3 metrics)"
   if [ ! -f "$out" ]; then
-    echo "  FAIL: $out was not written"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$out was not written"
   fi
   assert_eq "metrics holds both files' keys" \
     '["reconcile.1.e2e_p95_s", "token.issue.p50_ms", "token.validate.p99_ms"]' \
@@ -384,9 +337,7 @@ test_write_baseline_merges_two_files() {
   assert_eq "compare accepts the written baseline" "0" "$RC"
 }
 
-test_write_baseline_input_errors() {
-  echo "Test: write-baseline exits 2 on a release mismatch, a null and a duplicate key"
-
+@test "write-baseline exits 2 on a release mismatch, a null and a duplicate key" {
   measured "$TMP_DIR/w-old.json" 2026.2 '{"token.issue.p50_ms": 12}'
   tool write-baseline --measured "$TMP_DIR/w-old.json" --release 2026.1 --commit c --run r --out "$TMP_DIR/w1.json"
   assert_eq "a release mismatch exits 2" "2" "$RC"
@@ -406,33 +357,8 @@ test_write_baseline_input_errors() {
   local f
   for f in w1 w2 w3; do
     if [ -e "$TMP_DIR/$f.json" ]; then
-      echo "  FAIL: $f.json was written despite the input error"
-      FAIL=$((FAIL + 1))
-      return
+      fail "$f.json was written despite the input error"
     fi
   done
-  echo "  PASS: no baseline is written on an input error"
-  PASS=$((PASS + 1))
+  check_passed "no baseline is written on an input error"
 }
-
-test_token_writes_the_percentiles
-test_token_skips_lines_that_are_not_records
-test_token_fails_on_a_failed_record
-test_token_fails_on_too_few_samples
-test_token_input_errors
-test_token_op_without_an_ok_record
-test_compare_judges_the_tolerance
-test_compare_prints_counts_without_judging_them
-test_compare_merges_measured_files
-test_compare_input_errors
-test_compare_rejects_malformed_files
-test_compare_rejects_a_bad_tolerance
-test_write_baseline_merges_two_files
-test_write_baseline_input_errors
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
