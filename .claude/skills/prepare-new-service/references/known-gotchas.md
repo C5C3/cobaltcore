@@ -161,9 +161,16 @@ run that paid for the lesson; the lesson itself is the part to carry.
   processes fail their pool with MySQL error 1226 and `--need-app`
   crash-loops the pod; under load the request past the cap answers 500.
   `neutronMaxUserConnections` (pool per API process plus one per uWSGI
-  thread beyond the first, the HPA ceiling, one surge pod, the worker
+  thread beyond the first, the HPA ceiling, a surge pod and a Terminating
+  pod per rolling fleet as `deployment.RollingUpdateReserve`, the worker
   Deployments, transient jobs) and `novaMaxUserConnections` (per block)
-  are the worked formulas; brownfield `User` fixtures need the same sizing.
+  are the worked formulas; Recreate
+  fleets get no reserve; brownfield `User` fixtures need the same sizing.
+  Each counted Deployment carries the sizing string in
+  `deployment.SQLConnectionCapAnnotation` through
+  `WorkloadParams.Annotations`, and `reconcileDatabase` passes the
+  members to `deployment.FleetSettled` and `!settled` as
+  `HoldUserConnections`, so a lowered cap waits for the old pods to go.
 - **uWSGI cold start vs. liveness:** nova's WSGI cold start measured
   40–78 s against a 55 s liveness kill; the HTTP front ends carry a
   30×10 s startup probe (`novaUWSGIStartupProbe`, the siblings' shape).
