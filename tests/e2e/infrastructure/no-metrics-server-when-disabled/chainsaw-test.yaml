@@ -9,7 +9,7 @@
 #
 # Why this test exists
 #   The shell unit tests
-#   (tests/unit/hack/deploy_infra_metrics_server_flag_test.sh,
+#   (tests/unit/hack/deploy_infra_metrics_server_flag.bats,
 #   tests/unit/deploy/metrics_server_overlay_test.sh) exercise the gating logic
 #   and overlay render at the source level. Neither positively asserts "default
 #   cluster has no metrics-server footprint", so a regression that accidentally

@@ -11,7 +11,7 @@
 # dedicated Namespaces).
 #
 # Why this test exists
-#   The shell unit test (tests/unit/hack/deploy_infra_prometheus_flag_test.sh)
+#   The shell unit test (tests/unit/hack/deploy_infra_prometheus_flag.bats)
 #   exercises the gating logic at the source-script level (grep + subshell
 #   sourcing). The companion happy-path suite at
 #   tests/e2e/keystone/prometheus-stack/ skips when the stack is absent.

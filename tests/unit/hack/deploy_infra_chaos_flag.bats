@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -6,11 +6,6 @@
 # Verify hack/deploy-infra.sh gates chaos-mesh behind WITH_CHAOS_MESH so the
 # kind Quick Start stays minimal by default and only installs Chaos Mesh when
 # explicitly requested.
-#
-# Implementation: bash + tests/lib/assertions.sh (project-native, matches the
-# sibling tests/unit/hack/deploy_infra_preflight_test.sh pattern). The repo
-# has zero .bats files and no bats binary on CI, so introducing one would
-# add an undeclared dependency.
 #
 # Strategy: hybrid — source the script (the `BASH_SOURCE[0] == ${0}` guard
 # at the bottom of deploy-infra.sh keeps main() from auto-running) to assert
@@ -21,20 +16,11 @@
 # shimming ~10 wait_for_* helpers, which would obscure the contract under
 # test.
 #
-# Usage: bash tests/unit/hack/deploy_infra_chaos_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_chaos_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -60,9 +46,7 @@ resolve_with_chaos_mesh() {
 # ---------------------------------------------------------------------------
 # Test 1: WITH_CHAOS_MESH defaults to false
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_CHAOS_MESH defaults to false"
-
+@test "WITH_CHAOS_MESH defaults to false" {
   # Unset any inherited value so we observe the script's own default.
   local resolved
   resolved="$(unset WITH_CHAOS_MESH; resolve_with_chaos_mesh)"
@@ -72,9 +56,7 @@ test_default_is_false() {
 # ---------------------------------------------------------------------------
 # Test 2: explicit WITH_CHAOS_MESH=true
 # ---------------------------------------------------------------------------
-test_explicit_true() {
-  echo "Test: WITH_CHAOS_MESH=true is preserved"
-
+@test "WITH_CHAOS_MESH=true is preserved" {
   local resolved
   resolved="$(resolve_with_chaos_mesh WITH_CHAOS_MESH=true)"
   assert_eq "WITH_CHAOS_MESH=true is preserved" "true" "$resolved"
@@ -83,9 +65,7 @@ test_explicit_true() {
 # ---------------------------------------------------------------------------
 # Test 3: explicit WITH_CHAOS_MESH=false
 # ---------------------------------------------------------------------------
-test_explicit_false() {
-  echo "Test: WITH_CHAOS_MESH=false is preserved"
-
+@test "WITH_CHAOS_MESH=false is preserved" {
   local resolved
   resolved="$(resolve_with_chaos_mesh WITH_CHAOS_MESH=false)"
   assert_eq "WITH_CHAOS_MESH=false is preserved" "false" "$resolved"
@@ -97,9 +77,7 @@ test_explicit_false() {
 # gate site uses the strict `== "true"` comparison. We assert the value
 # passes through verbatim AND that the four gate sites use exact-match.
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_CHAOS_MESH=yes passes through but does not trigger install"
-
+@test "WITH_CHAOS_MESH=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_chaos_mesh WITH_CHAOS_MESH=yes)"
   assert_eq "WITH_CHAOS_MESH=yes is preserved verbatim" "yes" "$resolved"
@@ -117,16 +95,14 @@ test_non_true_value_does_not_trigger_install() {
 # WITH_CHAOS_MESH gate so the default Quick Start does not install it. In kind
 # mode that directory is deploy/overlays/kind/chaos-mesh.
 # ---------------------------------------------------------------------------
-test_chaos_mesh_kustomize_is_gated() {
-  echo "Test: chaos-mesh kustomize apply is gated by WITH_CHAOS_MESH"
-
+@test "chaos-mesh kustomize apply is gated by WITH_CHAOS_MESH" {
   # The apply line itself exists, and no line applies the kind overlay by its
   # own path, which the external mode would then apply as well.
   assert_file_contains_fixed \
     "deploy-infra.sh applies the overlay root's chaos-mesh/" \
     "$DEPLOY_INFRA_SH" \
     'kubectl apply -k "${OVERLAY_ROOT}/chaos-mesh"'
-  assert_file_not_contains \
+  assert_file_not_matches \
     "no line applies deploy/overlays/kind/chaos-mesh by its own path" \
     "$DEPLOY_INFRA_SH" \
     'kubectl apply -k "${REPO_ROOT}/deploy/overlays/kind/chaos-mesh"'
@@ -155,9 +131,7 @@ test_chaos_mesh_kustomize_is_gated() {
 # load_chaos_mesh_kernel_modules must only run when WITH_CHAOS_MESH=true so
 # the default Quick Start does not require sudo / modprobe.
 # ---------------------------------------------------------------------------
-test_kernel_module_call_is_gated() {
-  echo "Test: load_chaos_mesh_kernel_modules call is gated by WITH_CHAOS_MESH"
-
+@test "load_chaos_mesh_kernel_modules call is gated by WITH_CHAOS_MESH" {
   local call_line gate_line
   # Find the call site (not the function definition). The call is invoked
   # with no arguments and at indentation, so we match a line that is exactly
@@ -174,24 +148,22 @@ test_kernel_module_call_is_gated() {
 # The Phase 3 wait must NOT statically include chaos-mesh; it must be
 # appended dynamically inside the gate.
 # ---------------------------------------------------------------------------
-test_chaos_mesh_not_in_default_helm_releases() {
-  echo "Test: chaos-mesh is appended dynamically to the helm-release wait list"
-
+@test "chaos-mesh is appended dynamically to the helm-release wait list" {
   # The static (legacy) one-liner that contained chaos-mesh inline must be
   # gone. Asserting on the surviving order is the strongest contract.
-  assert_file_not_contains \
+  assert_file_not_matches \
     "deploy-infra.sh no longer hard-codes chaos-mesh in the helm-release wait list" \
     "$DEPLOY_INFRA_SH" \
     'memcached-operator chaos-mesh envoy-gateway'
 
   # The new dynamic array must include the nine non-chaos releases in order
   # and append chaos-mesh inside the gate.
-  assert_file_contains \
+  assert_file_matches \
     "helm_releases array preserves the nine non-chaos releases in the documented order" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases=(prometheus-operator-crds shared-services/openbao mariadb-operator-crds mariadb-operator external-secrets memcached-operator envoy-gateway garage-operator openbao-operator)'
 
-  assert_file_contains \
+  assert_file_matches \
     "chaos-mesh is appended only inside the WITH_CHAOS_MESH gate" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases+=(chaos-mesh)'
@@ -224,40 +196,32 @@ test_chaos_mesh_not_in_default_helm_releases() {
 # `kustomize build --load-restrictor=LoadRestrictionsNone | kubectl apply -f -`
 # pipeline (and the standalone `kustomize` CLI is added to install-test-deps).
 # ---------------------------------------------------------------------------
-test_production_caller_matches_self_contained_overlay() {
-  echo "Test: production caller and overlay agree on the no-load-restrictor contract"
-
+@test "production caller and overlay agree on the no-load-restrictor contract" {
   # (a) The apply line is the bare kubectl form — no pipe, no flag.
   local raw
   raw="$(grep -E 'kubectl apply -k "\$\{OVERLAY_ROOT\}/chaos-mesh"' "$DEPLOY_INFRA_SH" | head -1)"
   assert_not_empty "deploy-infra.sh has the chaos-mesh kubectl apply line" "$raw"
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
-    echo "  FAIL: deploy-infra.sh's chaos-mesh apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it; switch to a 'kustomize build | kubectl apply -f -' pipeline if you really need that flag)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh's chaos-mesh apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it; switch to a 'kustomize build | kubectl apply -f -' pipeline if you really need that flag)"
   else
-    echo "  PASS: chaos-mesh apply line uses no --load-restrictor flag"
-    PASS=$((PASS + 1))
+    check_passed "chaos-mesh apply line uses no --load-restrictor flag"
   fi
 
   # Also reject a covert pipeline form that bypasses the contract: piping
   # `kustomize build` into `kubectl apply -f -` would silently re-introduce
   # the standalone-kustomize dependency without updating install-test-deps.
   if grep -E 'kustomize build.*\| *kubectl apply -f -' "$DEPLOY_INFRA_SH" >/dev/null 2>&1; then
-    echo "  FAIL: deploy-infra.sh pipes kustomize build into kubectl apply (introduces undeclared kustomize CLI dependency; remove or wire kustomize into install-test-deps)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh pipes kustomize build into kubectl apply (introduces undeclared kustomize CLI dependency; remove or wire kustomize into install-test-deps)"
   else
-    echo "  PASS: deploy-infra.sh does not pipe kustomize build into kubectl apply"
-    PASS=$((PASS + 1))
+    check_passed "deploy-infra.sh does not pipe kustomize build into kubectl apply"
   fi
 
   # (b) The overlay must have zero parent-directory raw-file imports
   # Directory bases are allowed by LoadRestrictionsRootOnly.
   local kust="$PROJECT_ROOT/deploy/overlays/kind/chaos-mesh/kustomization.yaml"
   if [[ ! -f "$kust" ]]; then
-    echo "  FAIL: $kust does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$kust does not exist"
   fi
 
   local parent_refs
@@ -265,22 +229,3 @@ test_production_caller_matches_self_contained_overlay() {
   assert_eq "deploy/overlays/kind/chaos-mesh/kustomization.yaml has no parent-directory raw-file imports" \
     "0" "${parent_refs// /}"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_explicit_true
-test_explicit_false
-test_non_true_value_does_not_trigger_install
-test_chaos_mesh_kustomize_is_gated
-test_kernel_module_call_is_gated
-test_chaos_mesh_not_in_default_helm_releases
-test_production_caller_matches_self_contained_overlay
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

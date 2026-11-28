@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -7,11 +7,6 @@
 # so the kind Quick Start stays minimal by default and only installs the
 # resource-metrics API (required by the HPA/autoscaling recipe) when
 # explicitly requested.
-#
-# Implementation: bash + tests/lib/assertions.sh — mirrors the sibling
-# tests/unit/hack/deploy_infra_prometheus_flag_test.sh pattern. The repo has
-# zero .bats files and no shellspec runner; introducing one would add an
-# undeclared test dependency.
 #
 # Strategy: hybrid — source the script (the `BASH_SOURCE[0] == ${0}` guard at
 # the bottom of deploy-infra.sh keeps main() from auto-running) to assert the
@@ -24,20 +19,11 @@
 # is asserted via grep so the user-visible summary stays in lockstep with the
 # runtime value.
 #
-# Usage: bash tests/unit/hack/deploy_infra_metrics_server_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_metrics_server_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -62,9 +48,7 @@ resolve_with_metrics_server() {
 # ---------------------------------------------------------------------------
 # Test 1: WITH_METRICS_SERVER defaults to false
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_METRICS_SERVER defaults to false"
-
+@test "WITH_METRICS_SERVER defaults to false" {
   # Unset any inherited value so we observe the script's own default.
   local resolved
   resolved="$(unset WITH_METRICS_SERVER; resolve_with_metrics_server)"
@@ -74,9 +58,7 @@ test_default_is_false() {
 # ---------------------------------------------------------------------------
 # Test 2: explicit WITH_METRICS_SERVER=true
 # ---------------------------------------------------------------------------
-test_explicit_true() {
-  echo "Test: WITH_METRICS_SERVER=true is preserved"
-
+@test "WITH_METRICS_SERVER=true is preserved" {
   local resolved
   resolved="$(resolve_with_metrics_server WITH_METRICS_SERVER=true)"
   assert_eq "WITH_METRICS_SERVER=true is preserved" "true" "$resolved"
@@ -85,9 +67,7 @@ test_explicit_true() {
 # ---------------------------------------------------------------------------
 # Test 3: explicit WITH_METRICS_SERVER=false
 # ---------------------------------------------------------------------------
-test_explicit_false() {
-  echo "Test: WITH_METRICS_SERVER=false is preserved"
-
+@test "WITH_METRICS_SERVER=false is preserved" {
   local resolved
   resolved="$(resolve_with_metrics_server WITH_METRICS_SERVER=false)"
   assert_eq "WITH_METRICS_SERVER=false is preserved" "false" "$resolved"
@@ -99,9 +79,7 @@ test_explicit_false() {
 # uses the strict `== "true"` comparison. We assert the value passes through
 # verbatim AND that all gate sites use exact-match.
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_METRICS_SERVER=yes passes through but does not trigger install"
-
+@test "WITH_METRICS_SERVER=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_metrics_server WITH_METRICS_SERVER=yes)"
   assert_eq "WITH_METRICS_SERVER=yes is preserved verbatim" "yes" "$resolved"
@@ -121,15 +99,13 @@ test_non_true_value_does_not_trigger_install() {
 # WITH_PROMETHEUS so operators can spot accidental opt-ins / opt-outs at a
 # glance. The expected line shape mirrors the prometheus banner exactly.
 # ---------------------------------------------------------------------------
-test_banner_includes_metrics_server_line() {
-  echo "Test: configuration banner surfaces WITH_METRICS_SERVER state"
-
-  assert_file_contains \
+@test "configuration banner surfaces WITH_METRICS_SERVER state" {
+  assert_file_matches \
     "deploy-infra.sh banner mentions metrics-server" \
     "$DEPLOY_INFRA_SH" \
     'metrics-server'
 
-  assert_file_contains \
+  assert_file_matches \
     "deploy-infra.sh banner shows the WITH_METRICS_SERVER value and remediation hint" \
     "$DEPLOY_INFRA_SH" \
     'set WITH_METRICS_SERVER=true to install'
@@ -140,11 +116,9 @@ test_banner_includes_metrics_server_line() {
 # The kustomize apply for deploy/overlays/kind/metrics-server must live inside the
 # WITH_METRICS_SERVER gate so the default Quick Start does not install it.
 # ---------------------------------------------------------------------------
-test_metrics_server_kustomize_is_gated() {
-  echo "Test: metrics-server kustomize apply is gated by WITH_METRICS_SERVER"
-
+@test "metrics-server kustomize apply is gated by WITH_METRICS_SERVER" {
   # The apply line itself exists.
-  assert_file_contains \
+  assert_file_matches \
     "deploy-infra.sh references the deploy/overlays/kind/metrics-server overlay" \
     "$DEPLOY_INFRA_SH" \
     'deploy/overlays/kind/metrics-server'
@@ -166,23 +140,21 @@ test_metrics_server_kustomize_is_gated() {
 # kube-prometheus-stack append, so the relative ordering of the nine base
 # releases is preserved.
 # ---------------------------------------------------------------------------
-test_metrics_server_appended_dynamically() {
-  echo "Test: metrics-server is appended dynamically to the helm-release wait list"
-
+@test "metrics-server is appended dynamically to the helm-release wait list" {
   # The base array must NOT include metrics-server inline.
-  assert_file_not_contains \
+  assert_file_not_matches \
     "deploy-infra.sh does not hard-code metrics-server in the helm-release wait list" \
     "$DEPLOY_INFRA_SH" \
     'envoy-gateway metrics-server'
 
   # The base array must preserve the nine non-opt-in releases in order.
-  assert_file_contains \
+  assert_file_matches \
     "helm_releases array preserves the nine non-opt-in releases in the documented order" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases=(prometheus-operator-crds shared-services/openbao mariadb-operator-crds mariadb-operator external-secrets memcached-operator envoy-gateway garage-operator openbao-operator)'
 
   # The dynamic append must be guarded by WITH_METRICS_SERVER.
-  assert_file_contains \
+  assert_file_matches \
     "metrics-server is appended only inside the WITH_METRICS_SERVER gate" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases+=(metrics-server)'
@@ -204,28 +176,22 @@ test_metrics_server_appended_dynamically() {
 #       LoadRestrictionsRootOnly check is satisfied and the apply succeeds
 #       without any flag.
 # ---------------------------------------------------------------------------
-test_production_caller_matches_self_contained_overlay() {
-  echo "Test: production caller and overlay agree on the no-load-restrictor contract"
-
+@test "production caller and overlay agree on the no-load-restrictor contract" {
   # (a) The apply line is the bare kubectl form — no pipe, no flag.
   local raw
   raw="$(grep -E 'kubectl apply -k "\$\{REPO_ROOT\}/deploy/overlays/kind/metrics-server"' "$DEPLOY_INFRA_SH" | head -1)"
   assert_not_empty "deploy-infra.sh has the metrics-server kubectl apply line" "$raw"
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
-    echo "  FAIL: deploy-infra.sh's metrics-server apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh's metrics-server apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
   else
-    echo "  PASS: metrics-server apply line uses no --load-restrictor flag"
-    PASS=$((PASS + 1))
+    check_passed "metrics-server apply line uses no --load-restrictor flag"
   fi
 
   # (b) The overlay must have zero `../../` parent-directory resource entries.
   local kust="$PROJECT_ROOT/deploy/overlays/kind/metrics-server/kustomization.yaml"
   if [[ ! -f "$kust" ]]; then
-    echo "  FAIL: $kust does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$kust does not exist"
   fi
 
   local parent_refs
@@ -233,22 +199,3 @@ test_production_caller_matches_self_contained_overlay() {
   assert_eq "deploy/overlays/kind/metrics-server/kustomization.yaml has no '../../' resource entries" \
     "0" "${parent_refs// /}"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_explicit_true
-test_explicit_false
-test_non_true_value_does_not_trigger_install
-test_banner_includes_metrics_server_line
-test_metrics_server_kustomize_is_gated
-test_metrics_server_appended_dynamically
-test_production_caller_matches_self_contained_overlay
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

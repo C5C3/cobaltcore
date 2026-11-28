@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -6,11 +6,6 @@
 # Verify hack/deploy-infra.sh gates the dizzy observability stack
 # (VictoriaMetrics + Grafana) behind WITH_DIZZY so the kind Quick Start stays
 # minimal by default and only installs the stack when explicitly requested.
-#
-# Implementation: bash + tests/lib/assertions.sh — mirrors the sibling
-# tests/unit/hack/deploy_infra_metrics_server_flag_test.sh pattern. The repo has
-# zero .bats files and no shellspec runner; introducing one would add an
-# undeclared test dependency.
 #
 # Strategy: hybrid — source the script (the `BASH_SOURCE[0] == ${0}` guard at
 # the bottom of deploy-infra.sh keeps main() from auto-running) to assert the
@@ -28,22 +23,13 @@
 # pinned here too: it must survive a KIND_HOST_PORT override byte-for-byte so a
 # non-privileged host port never disturbs the dizzy OTLP ingest bridge.
 #
-# Usage: bash tests/unit/hack/deploy_infra_dizzy_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_dizzy_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 KIND_CONFIG_FILE="$PROJECT_ROOT/hack/kind-config.yaml"
 DIZZY_KUSTOMIZATION="$PROJECT_ROOT/deploy/overlays/kind/dizzy/kustomization.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -69,7 +55,7 @@ resolve_with_dizzy() {
 # Sources the script and calls render_kind_config in a subshell with the given
 # KIND_HOST_PORT, writing to OUT_PATH. Echoes combined output and returns the
 # function's exit status. Subshell isolates env mutations and keeps main() from
-# running (BASH_SOURCE guard). Mirrors deploy_infra_kind_host_port_test.sh.
+# running (BASH_SOURCE guard). Mirrors deploy_infra_kind_host_port.bats.
 run_render() {
   local out_path="$1"
   local kind_host_port="$2"
@@ -84,9 +70,7 @@ run_render() {
 # ---------------------------------------------------------------------------
 # Test 1: WITH_DIZZY defaults to false
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_DIZZY defaults to false"
-
+@test "WITH_DIZZY defaults to false" {
   # Unset any inherited value so we observe the script's own default.
   local resolved
   resolved="$(unset WITH_DIZZY; resolve_with_dizzy)"
@@ -96,9 +80,7 @@ test_default_is_false() {
 # ---------------------------------------------------------------------------
 # Test 2: explicit WITH_DIZZY=true
 # ---------------------------------------------------------------------------
-test_explicit_true() {
-  echo "Test: WITH_DIZZY=true is preserved"
-
+@test "WITH_DIZZY=true is preserved" {
   local resolved
   resolved="$(resolve_with_dizzy WITH_DIZZY=true)"
   assert_eq "WITH_DIZZY=true is preserved" "true" "$resolved"
@@ -107,9 +89,7 @@ test_explicit_true() {
 # ---------------------------------------------------------------------------
 # Test 3: explicit WITH_DIZZY=false
 # ---------------------------------------------------------------------------
-test_explicit_false() {
-  echo "Test: WITH_DIZZY=false is preserved"
-
+@test "WITH_DIZZY=false is preserved" {
   local resolved
   resolved="$(resolve_with_dizzy WITH_DIZZY=false)"
   assert_eq "WITH_DIZZY=false is preserved" "false" "$resolved"
@@ -126,9 +106,7 @@ test_explicit_false() {
 #   - post-wait Grafana URL log
 #   - the dizzy: lines of the external completion banner
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_DIZZY=yes passes through but does not trigger install"
-
+@test "WITH_DIZZY=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_dizzy WITH_DIZZY=yes)"
   assert_eq "WITH_DIZZY=yes is preserved verbatim" "yes" "$resolved"
@@ -143,15 +121,13 @@ test_non_true_value_does_not_trigger_install() {
 # The user-visible summary must surface the WITH_DIZZY state so operators can
 # spot accidental opt-ins / opt-outs at a glance, and name the stack it gates.
 # ---------------------------------------------------------------------------
-test_banner_includes_dizzy_line() {
-  echo "Test: configuration banner surfaces WITH_DIZZY state"
-
-  assert_file_contains \
+@test "configuration banner surfaces WITH_DIZZY state" {
+  assert_file_matches \
     "deploy-infra.sh banner mentions the dizzy stack" \
     "$DEPLOY_INFRA_SH" \
     'dizzy stack'
 
-  assert_file_contains \
+  assert_file_matches \
     "deploy-infra.sh banner names the VictoriaMetrics + Grafana stack the flag gates" \
     "$DEPLOY_INFRA_SH" \
     'VictoriaMetrics + Grafana'
@@ -165,15 +141,13 @@ test_banner_includes_dizzy_line() {
 # the apply so the configMapGenerator's staged JSONs exist when kustomize
 # renders the ConfigMap.
 # ---------------------------------------------------------------------------
-test_dizzy_apply_is_gated_after_staging() {
-  echo "Test: dizzy overlay apply is gated and staged after dizzy.sh stage-dashboards"
-
+@test "dizzy overlay apply is gated and staged after dizzy.sh stage-dashboards" {
   # There is exactly one apply of the dizzy overlay, and it reads the overlay
   # root, which is deploy/overlays/kind in kind mode.
   local apply_hits
   apply_hits="$(grep -cF 'kubectl apply -k "${OVERLAY_ROOT}/dizzy"' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "deploy-infra.sh applies the dizzy overlay exactly once" "1" "$apply_hits"
-  assert_file_not_contains "deploy-infra.sh no longer hardcodes the kind dizzy overlay" \
+  assert_file_not_matches "deploy-infra.sh no longer hardcodes the kind dizzy overlay" \
     "$DEPLOY_INFRA_SH" 'kubectl apply -k "${REPO_ROOT}/deploy/overlays/kind/dizzy"'
 
   local apply_line stage_line gate_before_apply gate_before_stage
@@ -192,11 +166,9 @@ test_dizzy_apply_is_gated_after_staging() {
 
   # stage-dashboards must run before the apply, and both under the same gate.
   if [[ -n "$stage_line" && -n "$apply_line" && "$stage_line" -lt "$apply_line" ]]; then
-    echo "  PASS: stage-dashboards ($stage_line) runs before the overlay apply ($apply_line)"
-    PASS=$((PASS + 1))
+    check_passed "stage-dashboards ($stage_line) runs before the overlay apply ($apply_line)"
   else
-    echo "  FAIL: stage-dashboards ($stage_line) does not run before the overlay apply ($apply_line)"
-    FAIL=$((FAIL + 1))
+    fail "stage-dashboards ($stage_line) does not run before the overlay apply ($apply_line)"
   fi
 
   assert_eq "stage-dashboards and the overlay apply share the same WITH_DIZZY gate" \
@@ -210,24 +182,22 @@ test_dizzy_apply_is_gated_after_staging() {
 # ordering of the base releases is preserved. The base array declaration line is
 # pinned byte-for-byte so an accidental edit to it is caught here.
 # ---------------------------------------------------------------------------
-test_phase3_append_is_gated() {
-  echo "Test: dizzy releases are appended dynamically to the helm-release wait list"
-
+@test "dizzy releases are appended dynamically to the helm-release wait list" {
   # The base array must NOT include the dizzy releases inline.
-  assert_file_not_contains \
+  assert_file_not_matches \
     "deploy-infra.sh does not hard-code dizzy-victoria-metrics in the base wait list" \
     "$DEPLOY_INFRA_SH" \
     'openbao-operator dizzy-victoria-metrics'
 
   # The base array line is pinned byte-for-byte (copied verbatim from the
   # script) so an accidental reorder or rename of a base release trips here.
-  assert_file_contains \
+  assert_file_matches \
     "helm_releases base array line is byte-identical to the expected literal" \
     "$DEPLOY_INFRA_SH" \
     'local helm_releases=(prometheus-operator-crds shared-services/openbao mariadb-operator-crds mariadb-operator external-secrets memcached-operator envoy-gateway garage-operator openbao-operator)'
 
   # The dynamic append exists.
-  assert_file_contains \
+  assert_file_matches \
     "dizzy releases are appended via helm_releases+=(dizzy-victoria-metrics dizzy-grafana)" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases+=(dizzy-victoria-metrics dizzy-grafana)'
@@ -250,13 +220,9 @@ test_phase3_append_is_gated() {
 # the metrics-server sibling — so the prose that DOCUMENTS the no-`../..`
 # contract in the overlay's own comments does not trip the check.
 # ---------------------------------------------------------------------------
-test_overlay_is_self_contained() {
-  echo "Test: dizzy overlay has no parent-directory raw-file imports"
-
+@test "dizzy overlay has no parent-directory raw-file imports" {
   if [[ ! -f "$DIZZY_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $DIZZY_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$DIZZY_KUSTOMIZATION does not exist"
   fi
 
   local kust_refs
@@ -277,9 +243,7 @@ test_overlay_is_self_contained() {
   done <<< "$tracked"
 
   if [[ "$checked" -eq 0 ]]; then
-    echo "  FAIL: git ls-files returned no tracked overlay files"
-    FAIL=$((FAIL + 1))
-    return
+    fail "git ls-files returned no tracked overlay files"
   fi
   assert_eq "no tracked overlay file ($checked scanned) has a '../..' resource entry" \
     "0" "$total_refs"
@@ -291,14 +255,8 @@ test_overlay_is_self_contained() {
 # unconditionally so WITH_DIZZY=true can be enabled on any cluster created after
 # the mapping landed. Pin exactly one such mapping with the expected fields.
 # ---------------------------------------------------------------------------
-test_kind_config_has_8428_mapping() {
-  echo "Test: hack/kind-config.yaml has exactly one 8428 → 30428 mapping with the expected fields"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "hack/kind-config.yaml has exactly one 8428 → 30428 mapping with the expected fields" {
+  require_tool yq
 
   local count
   count="$(yq -r '[.nodes[0].extraPortMappings[] | select(.hostPort == 8428)] | length' "$KIND_CONFIG_FILE")"
@@ -329,31 +287,20 @@ test_kind_config_has_8428_mapping() {
 # dizzy 8428 mapping must be untouched, or a non-privileged host port would
 # collaterally break the dizzy OTLP ingest bridge.
 # ---------------------------------------------------------------------------
-test_8428_mapping_survives_host_port_override() {
-  echo "Test: render_kind_config KIND_HOST_PORT=8443 leaves the 8428 mapping byte-identical"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "render_kind_config KIND_HOST_PORT=8443 leaves the 8428 mapping byte-identical" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
 
   local out="$tmp/rendered.yaml"
-  local output exit_code
-  output="$(run_render "$out" "8443")"
-  exit_code=$?
+  run run_render "$out" "8443"
 
-  assert_eq "render_kind_config exits 0 with KIND_HOST_PORT=8443" "0" "$exit_code"
+  assert_eq "render_kind_config exits 0 with KIND_HOST_PORT=8443" "0" "$status"
 
   if [[ ! -f "$out" ]]; then
-    echo "  FAIL: render_kind_config did not produce the output file"
-    FAIL=$((FAIL + 1))
     echo "  output was: $output"
-    return
+    fail "render_kind_config did not produce the output file"
   fi
 
   # The 443 entry mutated to 8443.
@@ -364,31 +311,8 @@ test_8428_mapping_survives_host_port_override() {
   # The 8428 dizzy mapping is byte-identical between source and rendered output.
   if diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$KIND_CONFIG_FILE") \
           <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$out") >/dev/null; then
-    echo "  PASS: the 8428 dizzy mapping is byte-identical after the KIND_HOST_PORT override"
-    PASS=$((PASS + 1))
+    check_passed "the 8428 dizzy mapping is byte-identical after the KIND_HOST_PORT override"
   else
-    echo "  FAIL: the 8428 dizzy mapping changed under the KIND_HOST_PORT override"
-    FAIL=$((FAIL + 1))
+    fail "the 8428 dizzy mapping changed under the KIND_HOST_PORT override"
   fi
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_explicit_true
-test_explicit_false
-test_non_true_value_does_not_trigger_install
-test_banner_includes_dizzy_line
-test_dizzy_apply_is_gated_after_staging
-test_phase3_append_is_gated
-test_overlay_is_self_contained
-test_kind_config_has_8428_mapping
-test_8428_mapping_survives_host_port_override
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

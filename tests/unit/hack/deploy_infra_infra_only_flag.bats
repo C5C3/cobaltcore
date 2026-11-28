@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -8,25 +8,15 @@
 # and no CobaltCore OpenStack operator, so the c5c3-operator HelmRelease is suspended AND its
 # Deployment scaled to zero whatever the ControlPlane branch above did.
 #
-# Implementation: bash + tests/lib/assertions.sh, mirroring the sibling
-# tests/unit/hack/deploy_infra_chaos_flag_test.sh. The script is sourced (its
-# `BASH_SOURCE[0] == ${0}` guard keeps main() from running) to observe the
-# resolved default, and grepped to pin the two commands and the banner line.
+# The script is sourced (its `BASH_SOURCE[0] == ${0}` guard keeps main() from
+# running) to observe the resolved default, and grepped to pin the two
+# commands and the banner line.
 #
-# Usage: bash tests/unit/hack/deploy_infra_infra_only_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_infra_only_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -49,9 +39,7 @@ resolve_infra_only() {
 # ---------------------------------------------------------------------------
 # Test 1: INFRA_ONLY defaults to false
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: INFRA_ONLY defaults to false"
-
+@test "INFRA_ONLY defaults to false" {
   local resolved
   resolved="$(unset INFRA_ONLY; resolve_infra_only)"
   assert_eq "INFRA_ONLY defaults to false" "false" "$resolved"
@@ -62,9 +50,7 @@ test_default_is_false() {
 # A typo like INFRA_ONLY=yes must NOT take the branch: the single gate uses the
 # strict `== "true"` comparison, so anything else keeps the operator running.
 # ---------------------------------------------------------------------------
-test_explicit_values_pass_through() {
-  echo "Test: explicit INFRA_ONLY values pass through verbatim"
-
+@test "explicit INFRA_ONLY values pass through verbatim" {
   assert_eq "INFRA_ONLY=true is preserved" "true" "$(resolve_infra_only INFRA_ONLY=true)"
   assert_eq "INFRA_ONLY=false is preserved" "false" "$(resolve_infra_only INFRA_ONLY=false)"
   assert_eq "INFRA_ONLY=yes is preserved verbatim" "yes" "$(resolve_infra_only INFRA_ONLY=yes)"
@@ -83,9 +69,7 @@ test_explicit_values_pass_through() {
 # the eight service operators the flux branch un-suspends, and two controller
 # sets applying the same children is what the split exists to prevent.
 # ---------------------------------------------------------------------------
-test_gate_suspends_and_scales() {
-  echo "Test: the INFRA_ONLY gate suspends and scales down every CobaltCore OpenStack operator"
-
+@test "the INFRA_ONLY gate suspends and scales down every CobaltCore OpenStack operator" {
   local gate_line suspend_line scale_line loop_line
   gate_line="$(grep -n '"${INFRA_ONLY}" == "true"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   assert_not_empty "the INFRA_ONLY gate is found" "$gate_line"
@@ -118,7 +102,7 @@ test_gate_suspends_and_scales() {
                   glance:glance-system placement:placement-system barbican:barbican-system \
                   ovn:ovn-system neutron:neutron-system cinder:cinder-system \
                   nova:nova-system; do
-    assert_not_empty "the loop covers ${operator%%:*}-operator" \
+    soft assert_not_empty "the loop covers ${operator%%:*}-operator" \
       "$(awk -v lo="${gate_line:-0}" -v hi="${block_end:-0}" -v want="$operator" \
         'NR > lo && NR < hi && index($0, want) { print NR; exit }' "$DEPLOY_INFRA_SH")"
   done
@@ -137,9 +121,7 @@ test_gate_suspends_and_scales() {
 # that deploy the operator. A gate placed inside the else-branch would leave a
 # WITH_CONTROLPLANE target cluster running one.
 # ---------------------------------------------------------------------------
-test_gate_runs_after_the_controlplane_branch() {
-  echo "Test: the INFRA_ONLY gate runs after the ControlPlane suspend branch"
-
+@test "the INFRA_ONLY gate runs after the ControlPlane suspend branch" {
   local flux_branch_line gate_line
   flux_branch_line="$(grep -n '"${WITH_CONTROLPLANE}" == "true" && "${CONTROLPLANE_OPERATORS}" == "flux"' \
     "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
@@ -149,11 +131,9 @@ test_gate_runs_after_the_controlplane_branch() {
   assert_not_empty "the INFRA_ONLY gate is found" "$gate_line"
 
   if [ "${gate_line:-0}" -gt "${flux_branch_line:-0}" ]; then
-    echo "  PASS: the INFRA_ONLY gate sits after the ControlPlane branch"
-    PASS=$((PASS + 1))
+    check_passed "the INFRA_ONLY gate sits after the ControlPlane branch"
   else
-    echo "  FAIL: the INFRA_ONLY gate sits at line ${gate_line} — before the ControlPlane branch at ${flux_branch_line}; a WITH_CONTROLPLANE deploy would re-deploy the operator after it"
-    FAIL=$((FAIL + 1))
+    fail "the INFRA_ONLY gate sits at line ${gate_line} — before the ControlPlane branch at ${flux_branch_line}; a WITH_CONTROLPLANE deploy would re-deploy the operator after it"
   fi
 }
 
@@ -162,29 +142,11 @@ test_gate_runs_after_the_controlplane_branch() {
 # The banner is the only place a mistyped INFRA_ONLY surfaces before the deploy
 # has finished, so it must name the variable and its override.
 # ---------------------------------------------------------------------------
-test_banner_reports_the_flag() {
-  echo "Test: main()'s banner reports INFRA_ONLY"
-
-  assert_file_contains "the banner echoes the resolved INFRA_ONLY value" \
+@test "main()'s banner reports INFRA_ONLY" {
+  assert_file_matches "the banner echoes the resolved INFRA_ONLY value" \
     "$DEPLOY_INFRA_SH" \
     'Infrastructure only : ${INFRA_ONLY}'
-  assert_file_contains "the banner names the override" \
+  assert_file_matches "the banner names the override" \
     "$DEPLOY_INFRA_SH" \
     'set INFRA_ONLY=true'
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_explicit_values_pass_through
-test_gate_suspends_and_scales
-test_gate_runs_after_the_controlplane_branch
-test_banner_reports_the_flag
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

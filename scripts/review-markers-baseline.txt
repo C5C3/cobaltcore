@@ -26,5 +26,3 @@ tests/e2e/c5c3/multi-controlplane/chainsaw-test.yaml:1
 tests/e2e/chainsaw-config.yaml:1
 tests/e2e/keystone/admin-password-scheduled-rotation/chainsaw-test.yaml:1
 tests/e2e/keystone/image-upgrade/01-patch-image.yaml:1
-tests/unit/hack/deploy_infra_preflight_test.sh:1
-tests/unit/hack/install_test_deps_optional_flux_test.sh:1
