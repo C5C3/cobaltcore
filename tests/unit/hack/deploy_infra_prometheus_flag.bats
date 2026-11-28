@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -6,11 +6,6 @@
 # Verify hack/deploy-infra.sh gates kube-prometheus-stack behind WITH_PROMETHEUS
 # so the kind Quick Start stays minimal by default and only installs the
 # monitoring stack (Prometheus + Grafana) when explicitly requested
-#
-# Implementation: bash + tests/lib/assertions.sh — mirrors the sibling
-# tests/unit/hack/deploy_infra_chaos_flag_test.sh pattern. The repo has zero
-# .bats files and no shellspec runner; introducing one would add an
-# undeclared test dependency.
 #
 # Strategy: hybrid — source the script (the `BASH_SOURCE[0] == ${0}` guard at
 # the bottom of deploy-infra.sh keeps main() from auto-running) to assert the
@@ -26,20 +21,11 @@
 # The configuration-banner line is asserted via grep so the user-visible
 # summary stays in lockstep with the runtime value.
 #
-# Usage: bash tests/unit/hack/deploy_infra_prometheus_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_prometheus_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -61,12 +47,35 @@ resolve_with_prometheus() {
   )
 }
 
+# Resolve the actual selected path without running main() or touching a cluster.
+resolve_prometheus_overlay() {
+  (
+    for assignment in "$@"; do
+      export "${assignment?}"
+    done
+    # shellcheck source=/dev/null
+    source "$DEPLOY_INFRA_SH"
+    printf '%s' "$PROMETHEUS_OVERLAY_ROOT"
+  )
+}
+
+@test "prometheus namespace ownership selection" {
+  local actual
+  actual="$(unset EXTERNAL_CLUSTER EXTERNAL_OVERLAY; resolve_prometheus_overlay)"
+  assert_eq "kind uses the platform-owned namespace composition" \
+    "$PROJECT_ROOT/deploy/overlays/kind/prometheus-managed" "$actual"
+  actual="$(resolve_prometheus_overlay EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY=/example/site)"
+  assert_eq "external overlays retain their own prometheus directory" \
+    "/example/site/prometheus" "$actual"
+  actual="$(resolve_prometheus_overlay EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY=deploy/overlays/metal-stack)"
+  assert_eq "relative external overlay resolves against repository root" \
+    "$PROJECT_ROOT/deploy/overlays/metal-stack/prometheus" "$actual"
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: WITH_PROMETHEUS defaults to false
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_PROMETHEUS defaults to false"
-
+@test "WITH_PROMETHEUS defaults to false" {
   # Unset any inherited value so we observe the script's own default.
   local resolved
   resolved="$(unset WITH_PROMETHEUS; resolve_with_prometheus)"
@@ -76,9 +85,7 @@ test_default_is_false() {
 # ---------------------------------------------------------------------------
 # Test 2: explicit WITH_PROMETHEUS=true
 # ---------------------------------------------------------------------------
-test_explicit_true() {
-  echo "Test: WITH_PROMETHEUS=true is preserved"
-
+@test "WITH_PROMETHEUS=true is preserved" {
   local resolved
   resolved="$(resolve_with_prometheus WITH_PROMETHEUS=true)"
   assert_eq "WITH_PROMETHEUS=true is preserved" "true" "$resolved"
@@ -87,9 +94,7 @@ test_explicit_true() {
 # ---------------------------------------------------------------------------
 # Test 3: explicit WITH_PROMETHEUS=false
 # ---------------------------------------------------------------------------
-test_explicit_false() {
-  echo "Test: WITH_PROMETHEUS=false is preserved"
-
+@test "WITH_PROMETHEUS=false is preserved" {
   local resolved
   resolved="$(resolve_with_prometheus WITH_PROMETHEUS=false)"
   assert_eq "WITH_PROMETHEUS=false is preserved" "false" "$resolved"
@@ -101,9 +106,7 @@ test_explicit_false() {
 # the strict `== "true"` comparison. We assert the value passes through
 # verbatim AND that all gate sites use exact-match.
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_PROMETHEUS=yes passes through but does not trigger install"
-
+@test "WITH_PROMETHEUS=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_prometheus WITH_PROMETHEUS=yes)"
   assert_eq "WITH_PROMETHEUS=yes is preserved verbatim" "yes" "$resolved"
@@ -125,15 +128,13 @@ test_non_true_value_does_not_trigger_install() {
 # WITH_CHAOS_MESH so operators can spot accidental opt-ins / opt-outs at a
 # glance. The expected line shape mirrors the chaos-mesh banner exactly.
 # ---------------------------------------------------------------------------
-test_banner_includes_prometheus_line() {
-  echo "Test: configuration banner surfaces WITH_PROMETHEUS state"
-
-  assert_file_contains \
+@test "configuration banner surfaces WITH_PROMETHEUS state" {
+  assert_file_matches \
     "deploy-infra.sh banner mentions Prometheus stack" \
     "$DEPLOY_INFRA_SH" \
     'Prometheus stack'
 
-  assert_file_contains \
+  assert_file_matches \
     "deploy-infra.sh banner shows the WITH_PROMETHEUS value and remediation hint" \
     "$DEPLOY_INFRA_SH" \
     'set WITH_PROMETHEUS=true to install'
@@ -145,15 +146,13 @@ test_banner_includes_prometheus_line() {
 # in kind mode) must live inside the WITH_PROMETHEUS gate so the default Quick
 # Start does not install it.
 # ---------------------------------------------------------------------------
-test_prometheus_kustomize_is_gated() {
-  echo "Test: prometheus kustomize apply is gated by WITH_PROMETHEUS"
-
+@test "prometheus kustomize apply is gated by WITH_PROMETHEUS" {
   # There is exactly one apply of the Prometheus overlay, and it reads the
   # overlay root, which is deploy/overlays/kind in kind mode.
   local apply_hits
   apply_hits="$(grep -cF 'kubectl apply -k "${PROMETHEUS_OVERLAY_ROOT}"' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "deploy-infra.sh applies the Prometheus overlay exactly once" "1" "$apply_hits"
-  assert_file_not_contains "deploy-infra.sh no longer hardcodes the kind Prometheus overlay" \
+  assert_file_not_matches "deploy-infra.sh no longer hardcodes the kind Prometheus overlay" \
     "$DEPLOY_INFRA_SH" 'kubectl apply -k "${REPO_ROOT}/deploy/overlays/kind/prometheus"'
 
   # The line must be preceded by a WITH_PROMETHEUS gate. Use awk to confirm
@@ -173,9 +172,7 @@ test_prometheus_kustomize_is_gated() {
 # 'open keystone-operator.json: no such file or directory'. Both the copy and
 # the apply must live inside the same WITH_PROMETHEUS gate.
 # ---------------------------------------------------------------------------
-test_dashboard_copy_precedes_apply() {
-  echo "Test: dashboard JSON copy is gated and precedes the prometheus apply"
-
+@test "dashboard JSON copy is gated and precedes the prometheus apply" {
   local copy_line apply_line gate_line
   copy_line="$(grep -n 'cp -f "\${REPO_ROOT}/operators/keystone/dashboards/keystone-operator.json"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   apply_line="$(grep -nF 'kubectl apply -k "${PROMETHEUS_OVERLAY_ROOT}"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
@@ -184,11 +181,9 @@ test_dashboard_copy_precedes_apply() {
   assert_not_empty "kustomize apply line for prometheus is found" "$apply_line"
 
   if [[ -n "$copy_line" && -n "$apply_line" && "$copy_line" -lt "$apply_line" ]]; then
-    echo "  PASS: dashboard copy precedes kubectl apply -k"
-    PASS=$((PASS + 1))
+    check_passed "dashboard copy precedes kubectl apply -k"
   else
-    echo "  FAIL: dashboard copy must precede kubectl apply -k (copy=$copy_line, apply=$apply_line)"
-    FAIL=$((FAIL + 1))
+    fail "dashboard copy must precede kubectl apply -k (copy=$copy_line, apply=$apply_line)"
   fi
 
   # And both lines must sit inside a WITH_PROMETHEUS gate.
@@ -203,23 +198,21 @@ test_dashboard_copy_precedes_apply() {
 # chaos-mesh append, so the relative ordering of the nine base releases is
 # preserved.
 # ---------------------------------------------------------------------------
-test_kube_prometheus_stack_appended_dynamically() {
-  echo "Test: kube-prometheus-stack is appended dynamically to the helm-release wait list"
-
+@test "kube-prometheus-stack is appended dynamically to the helm-release wait list" {
   # The base array must NOT include kube-prometheus-stack inline.
-  assert_file_not_contains \
+  assert_file_not_matches \
     "deploy-infra.sh does not hard-code kube-prometheus-stack in the helm-release wait list" \
     "$DEPLOY_INFRA_SH" \
     'envoy-gateway kube-prometheus-stack'
 
   # The base array must preserve the nine non-opt-in releases in order.
-  assert_file_contains \
+  assert_file_matches \
     "helm_releases array preserves the nine non-opt-in releases in the documented order" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases=(prometheus-operator-crds shared-services/openbao mariadb-operator-crds mariadb-operator external-secrets memcached-operator envoy-gateway garage-operator openbao-operator)'
 
   # The dynamic append must be guarded by WITH_PROMETHEUS.
-  assert_file_contains \
+  assert_file_matches \
     "kube-prometheus-stack is appended only inside the WITH_PROMETHEUS gate" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases+=(kube-prometheus-stack)'
@@ -234,10 +227,8 @@ test_kube_prometheus_stack_appended_dynamically() {
 # the operator HelmReleases. The horizon call is what makes the horizon
 # metrics guide's kind tip true.
 # ---------------------------------------------------------------------------
-test_servicemonitor_helper_is_defined_and_gated() {
-  echo "Test: enable_operator_servicemonitor is defined and gated for keystone + horizon"
-
-  assert_file_contains \
+@test "enable_operator_servicemonitor is defined and gated for keystone + horizon" {
+  assert_file_matches \
     "enable_operator_servicemonitor function is defined" \
     "$DEPLOY_INFRA_SH" \
     '^enable_operator_servicemonitor()'
@@ -247,7 +238,7 @@ test_servicemonitor_helper_is_defined_and_gated() {
   # literal 'kubectl patch helmrelease keystone-operator -n keystone-system'
   # also matches the un-suspend patch elsewhere in the script and would be
   # ambiguous.
-  assert_file_contains \
+  assert_file_matches \
     "helper patches the operator HelmRelease values via parameterized release/namespace" \
     "$DEPLOY_INFRA_SH" \
     'kubectl patch helmrelease "${release}" -n "${namespace}" --type=merge'
@@ -282,28 +273,22 @@ test_servicemonitor_helper_is_defined_and_gated() {
 #       directory resource entries, so the default LoadRestrictionsRootOnly
 #       check is satisfied and the apply succeeds without any flag.
 # ---------------------------------------------------------------------------
-test_production_caller_matches_self_contained_overlay() {
-  echo "Test: production caller and overlay agree on the no-load-restrictor contract (/)"
-
+@test "production caller and overlay agree on the no-load-restrictor contract (/)" {
   # (a) The apply line is the bare kubectl form — no pipe, no flag.
   local raw
   raw="$(grep -F 'kubectl apply -k "${PROMETHEUS_OVERLAY_ROOT}"' "$DEPLOY_INFRA_SH" | head -1)"
   assert_not_empty "deploy-infra.sh has the prometheus kubectl apply line" "$raw"
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
-    echo "  FAIL: deploy-infra.sh's prometheus apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh's prometheus apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
   else
-    echo "  PASS: prometheus apply line uses no --load-restrictor flag"
-    PASS=$((PASS + 1))
+    check_passed "prometheus apply line uses no --load-restrictor flag"
   fi
 
   # (b) The overlay must have zero parent-directory raw-file imports.
   local kust="$PROJECT_ROOT/deploy/overlays/kind/prometheus/kustomization.yaml"
   if [[ ! -f "$kust" ]]; then
-    echo "  FAIL: $kust does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$kust does not exist"
   fi
 
   local parent_refs
@@ -311,51 +296,3 @@ test_production_caller_matches_self_contained_overlay() {
   assert_eq "deploy/overlays/kind/prometheus/kustomization.yaml has no parent-directory raw-file imports" \
     "0" "${parent_refs// /}"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-# Resolve the actual selected path without running main() or touching a cluster.
-resolve_prometheus_overlay() {
-  (
-    for assignment in "$@"; do
-      export "${assignment?}"
-    done
-    # shellcheck source=/dev/null
-    source "$DEPLOY_INFRA_SH"
-    printf '%s' "$PROMETHEUS_OVERLAY_ROOT"
-  )
-}
-
-test_prometheus_namespace_ownership_selection() {
-  local actual
-  actual="$(unset EXTERNAL_CLUSTER EXTERNAL_OVERLAY; resolve_prometheus_overlay)"
-  assert_eq "kind uses the platform-owned namespace composition" \
-    "$PROJECT_ROOT/deploy/overlays/kind/prometheus-managed" "$actual"
-  actual="$(resolve_prometheus_overlay EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY=/example/site)"
-  assert_eq "external overlays retain their own prometheus directory" \
-    "/example/site/prometheus" "$actual"
-  actual="$(resolve_prometheus_overlay EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY=deploy/overlays/metal-stack)"
-  assert_eq "relative external overlay resolves against repository root" \
-    "$PROJECT_ROOT/deploy/overlays/metal-stack/prometheus" "$actual"
-}
-
-test_prometheus_namespace_ownership_selection
-
-test_default_is_false
-test_explicit_true
-test_explicit_false
-test_non_true_value_does_not_trigger_install
-test_banner_includes_prometheus_line
-test_prometheus_kustomize_is_gated
-test_dashboard_copy_precedes_apply
-test_kube_prometheus_stack_appended_dynamically
-test_servicemonitor_helper_is_defined_and_gated
-test_production_caller_matches_self_contained_overlay
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

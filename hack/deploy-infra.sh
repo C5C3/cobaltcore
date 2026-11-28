@@ -1928,7 +1928,7 @@ valid_ipv4_cidr() {
 # caller set: WITH_VPA=true has already folded into WITH_METRICS_SERVER=true at
 # the top of the script. The flags are read by indirect expansion (${!flag})
 # rather than as literal `"${WITH_X}" == "true"` tests, because each
-# tests/unit/hack/deploy_infra_<flag>_flag_test.sh counts those literals and a
+# tests/unit/hack/deploy_infra_<flag>_flag.bats counts those literals and a
 # second gate here would change the count. The overlay checks of WITH_NFS,
 # WITH_CHAOS_MESH, WITH_DIZZY, WITH_PROMETHEUS and WITH_CEPH below are literal
 # gates, and those five tests count them.

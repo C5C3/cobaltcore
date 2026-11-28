@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -8,31 +8,12 @@
 #   - Default run (WITH_FLUX_CLI unset) skips install_flux entirely.
 #   - WITH_FLUX_CLI=true invokes install_flux and reaches verify_sha256.
 #
-# DECISION: bats vs project-native bash test runner
-# Ambiguity: task spec asked for `*.bats`, but the repo has zero .bats files,
-#   no bats binary in CI, and the Makefile wires `test-shell` to
-#   `tests/unit/hack/*_test.sh`. Sibling tests
-#   (deploy_infra_preflight_test.sh, deploy_infra_reconcile_sources_test.sh)
-#   use project-native bash + tests/lib/assertions.sh.
-# Chose: project-native bash test (tests/lib/assertions.sh).
-# Reason: matches the established pattern, auto-registers with the existing
-#   `make test-shell` glob, and avoids introducing an undeclared CI dependency.
-# Reviewer: please verify this matches intent.
-#
-# Usage: bash tests/unit/hack/install_test_deps_optional_flux_test.sh
+# Usage: bin/bats tests/unit/hack/install_test_deps_optional_flux.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 INSTALL_SCRIPT="$PROJECT_ROOT/hack/install-test-deps.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Platform detection — mirrors install-test-deps.sh detect_platform so the
@@ -71,13 +52,24 @@ extract_pinned_version() {
   awk -F'"' -v v="$var" '$0 ~ "^" v "=" {print $2; exit}' "$INSTALL_SCRIPT"
 }
 
-CHAINSAW_PIN="$(extract_pinned_version CHAINSAW)"
-FLUX_PIN="$(extract_pinned_version FLUX)"
-KIND_PIN="$(extract_pinned_version KIND)"
-KUBECTL_PIN="$(extract_pinned_version KUBECTL)"
+setup_file() {
+  detect_test_platform
+  export TEST_OS TEST_ARCH
+  CHAINSAW_PIN="$(extract_pinned_version CHAINSAW)"
+  FLUX_PIN="$(extract_pinned_version FLUX)"
+  KIND_PIN="$(extract_pinned_version KIND)"
+  KUBECTL_PIN="$(extract_pinned_version KUBECTL)"
+  export CHAINSAW_PIN FLUX_PIN KIND_PIN KUBECTL_PIN
+}
+
+setup() {
+  if [[ "$TEST_OS" == "unsupported" || "$TEST_ARCH" == "unsupported" ]]; then
+    skip "unsupported test platform ($TEST_OS/$TEST_ARCH)"
+  fi
+}
 
 # ---------------------------------------------------------------------------
-# Stub factory — populates <dir> with stubs for curl / tar / sha256sum that
+# Stub factory: declares fakes for curl / tar / sha256sum that
 # let install_flux reach `install` without touching the network.
 #
 # Env contract:
@@ -85,12 +77,8 @@ KUBECTL_PIN="$(extract_pinned_version KUBECTL)"
 #                     FLUX_SHA256 value for the current OS/ARCH).
 # ---------------------------------------------------------------------------
 install_stubs() {
-  local dir="$1"
-  mkdir -p "$dir"
-
   # curl -fsSL <url> -o <path> → create an empty file at <path>.
-  cat >"$dir/curl" <<'STUB'
-#!/bin/bash
+  stub_script curl <<'STUB'
 target=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -103,11 +91,9 @@ if [[ -n "$target" ]]; then
 fi
 exit 0
 STUB
-  chmod +x "$dir/curl"
 
   # tar -xzf <archive> -C <dir> <name> → touch <dir>/<name>, executable.
-  cat >"$dir/tar" <<'STUB'
-#!/bin/bash
+  stub_script tar <<'STUB'
 c_dir=""
 positional=()
 while [[ $# -gt 0 ]]; do
@@ -124,16 +110,13 @@ for name in "${positional[@]}"; do
 done
 exit 0
 STUB
-  chmod +x "$dir/tar"
 
   # sha256sum <file> → prints "<STUB_FLUX_HASH>  <file>" so verify_sha256
   # compares equal to the pinned hash fed into it.
-  cat >"$dir/sha256sum" <<STUB
-#!/bin/bash
+  stub_script sha256sum <<STUB
 printf '%s  %s\n' "${STUB_FLUX_HASH}" "\$1"
 exit 0
 STUB
-  chmod +x "$dir/sha256sum"
 }
 
 # Populate <dir> with "already installed" binaries for chainsaw/kind/kubectl
@@ -141,6 +124,8 @@ STUB
 # wrong pinned hash. Flux is deliberately NOT populated: the tests that want
 # to exercise the full install_flux code path (download + verify_sha256 +
 # install) leave $dir/flux absent.
+# The script calls these binaries by their path in <dir>. kubectl answers by a
+# rule, so its fake is linked into <dir>.
 prepopulate_non_flux_tools() {
   local dir="$1"
   mkdir -p "$dir"
@@ -152,11 +137,9 @@ STUB
 #!/bin/bash
 echo "kind ${KIND_PIN} go1.23.0 linux/amd64"
 STUB
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-echo "Client Version: ${KUBECTL_PIN}"
-STUB
-  chmod +x "$dir/chainsaw" "$dir/kind" "$dir/kubectl"
+  stub_on kubectl '*' --out "Client Version: ${KUBECTL_PIN}"
+  ln -s "$STUB_DIR/bin/kubectl" "$dir/kubectl"
+  chmod +x "$dir/chainsaw" "$dir/kind"
 }
 
 # Populate <dir>/flux with a stub whose `version --client` output matches the
@@ -178,21 +161,18 @@ STUB
 # Run install-test-deps.sh in a fresh subshell with a controlled INSTALL_DIR,
 # stubbed network commands on PATH, and the given WITH_FLUX_CLI value.
 #
-# Usage: run_install_script <install_dir> <stub_dir> [with_flux_cli]
+# Usage: run_install_script <install_dir> [with_flux_cli]
 run_install_script() {
   local install_dir="$1"
-  local stub_dir="$2"
-  local with_flux="${3-}"
+  local with_flux="${2-}"
 
-  if [[ $# -ge 3 ]]; then
-    PATH="$stub_dir:$PATH" \
-      INSTALL_DIR="$install_dir" \
+  if [[ $# -ge 2 ]]; then
+    INSTALL_DIR="$install_dir" \
       WITH_FLUX_CLI="$with_flux" \
-      bash "$INSTALL_SCRIPT" 2>&1
+      with_stubs bash "$INSTALL_SCRIPT" 2>&1
   else
-    PATH="$stub_dir:$PATH" \
-      INSTALL_DIR="$install_dir" \
-      bash "$INSTALL_SCRIPT" 2>&1
+    INSTALL_DIR="$install_dir" \
+      with_stubs bash "$INSTALL_SCRIPT" 2>&1
   fi
 }
 
@@ -200,24 +180,19 @@ run_install_script() {
 # Test 1: default run — WITH_FLUX_CLI unset → install_flux is not invoked.
 #
 # ---------------------------------------------------------------------------
-test_default_skips_install_flux() {
-  echo "Test: default run skips install_flux"
-
+@test "default run skips install_flux" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   STUB_FLUX_HASH="$(extract_pinned_hash FLUX)"
   export STUB_FLUX_HASH
 
-  install_stubs "$tmp/stubs"
+  install_stubs
   prepopulate_non_flux_tools "$tmp/install"
 
-  local output exit_code
-  output="$(run_install_script "$tmp/install" "$tmp/stubs")"
-  exit_code=$?
+  run run_install_script "$tmp/install"
 
-  assert_eq "install-test-deps.sh exits 0 with WITH_FLUX_CLI unset" "0" "$exit_code"
+  assert_eq "install-test-deps.sh exits 0 with WITH_FLUX_CLI unset" "0" "$status"
   # install_flux must not run — neither the "Installing" branch nor the
   # "already installed" short-circuit should appear.
   assert_not_contains "no 'Installing flux' log line" "$output" "Installing flux"
@@ -234,24 +209,19 @@ test_default_skips_install_flux() {
 # Test 2: WITH_FLUX_CLI=true — install_flux runs end-to-end and verify_sha256
 # is invoked (observed via its success log line).
 # ---------------------------------------------------------------------------
-test_with_flux_cli_true_invokes_install_flux() {
-  echo "Test: WITH_FLUX_CLI=true invokes install_flux and verify_sha256"
-
+@test "WITH_FLUX_CLI=true invokes install_flux and verify_sha256" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   STUB_FLUX_HASH="$(extract_pinned_hash FLUX)"
   export STUB_FLUX_HASH
 
-  install_stubs "$tmp/stubs"
+  install_stubs
   prepopulate_non_flux_tools "$tmp/install"
 
-  local output exit_code
-  output="$(run_install_script "$tmp/install" "$tmp/stubs" "true")"
-  exit_code=$?
+  run run_install_script "$tmp/install" "true"
 
-  assert_eq "install-test-deps.sh exits 0 with WITH_FLUX_CLI=true" "0" "$exit_code"
+  assert_eq "install-test-deps.sh exits 0 with WITH_FLUX_CLI=true" "0" "$status"
   # install_flux ran: network download log line present.
   assert_contains "install_flux was invoked" "$output" "Installing flux ${FLUX_PIN}"
   # verify_sha256 ran and succeeded (signature: "SHA256 checksum verified.").
@@ -260,11 +230,9 @@ test_with_flux_cli_true_invokes_install_flux() {
   assert_contains "install_flux completed" "$output" "flux ${FLUX_PIN} installed to"
   # Binary actually landed in INSTALL_DIR.
   if [[ -x "$tmp/install/flux" ]]; then
-    echo "  PASS: flux binary installed under INSTALL_DIR"
-    PASS=$((PASS + 1))
+    check_passed "flux binary installed under INSTALL_DIR"
   else
-    echo "  FAIL: flux binary not installed under INSTALL_DIR"
-    FAIL=$((FAIL + 1))
+    fail "flux binary not installed under INSTALL_DIR"
   fi
 }
 
@@ -275,25 +243,20 @@ test_with_flux_cli_true_invokes_install_flux() {
 # $tmp/install/flux absent. Together they cover both branches of the
 # version-check guard in install_flux.
 # ---------------------------------------------------------------------------
-test_with_flux_cli_true_short_circuits_on_correct_version() {
-  echo "Test: WITH_FLUX_CLI=true short-circuits when flux is already installed"
-
+@test "WITH_FLUX_CLI=true short-circuits when flux is already installed" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   STUB_FLUX_HASH="$(extract_pinned_hash FLUX)"
   export STUB_FLUX_HASH
 
-  install_stubs "$tmp/stubs"
+  install_stubs
   prepopulate_non_flux_tools "$tmp/install"
   prepopulate_flux_with_correct_version "$tmp/install"
 
-  local output exit_code
-  output="$(run_install_script "$tmp/install" "$tmp/stubs" "true")"
-  exit_code=$?
+  run run_install_script "$tmp/install" "true"
 
-  assert_eq "install-test-deps.sh exits 0 with flux pre-installed" "0" "$exit_code"
+  assert_eq "install-test-deps.sh exits 0 with flux pre-installed" "0" "$status"
   # Short-circuit log line from install_flux is emitted.
   assert_contains "short-circuit log line appears" "$output" "flux ${FLUX_PIN} already installed"
   # The download + verify branches must NOT have run.
@@ -302,23 +265,3 @@ test_with_flux_cli_true_short_circuits_on_correct_version() {
   # Script still reaches Done.
   assert_contains "script reached Done" "$output" "=== Done ==="
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-detect_test_platform
-if [[ "$TEST_OS" == "unsupported" || "$TEST_ARCH" == "unsupported" ]]; then
-  echo "SKIP: unsupported test platform ($TEST_OS/$TEST_ARCH)"
-  exit 0
-fi
-
-test_default_skips_install_flux
-test_with_flux_cli_true_invokes_install_flux
-test_with_flux_cli_true_short_circuits_on_correct_version
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
