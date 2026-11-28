@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,21 +17,12 @@
 # against a rendered tempfile without spinning up an actual cluster. The yq-backed
 # checks are skipped when `yq` is not installed.
 #
-# Usage: bash tests/unit/hack/deploy_infra_controlplane_replicas_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_controlplane_replicas.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 BUNDLED_CR="$PROJECT_ROOT/deploy/overlays/kind/controlplane/controlplane.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The name of the ControlPlane CR in the bundled fixture. render_controlplane_replicas
 # name-scopes its yq selector to ${CONTROLPLANE_NAME}, so the tests pin this to the
@@ -65,14 +56,8 @@ run_render() {
 # ---------------------------------------------------------------------------
 # Test 1: the checked-in bundled CR names Minimal and pins nothing.
 # ---------------------------------------------------------------------------
-test_bundled_cr_is_single_node() {
-  echo "Test: bundled kind ControlPlane CR names the Minimal profile and pins no backing service"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "bundled kind ControlPlane CR names the Minimal profile and pins no backing service" {
+  require_tool yq
 
   assert_eq "bundled CR spec.sizing.profile is Minimal" \
     "Minimal" \
@@ -91,49 +76,35 @@ test_bundled_cr_is_single_node() {
 # ---------------------------------------------------------------------------
 # Test 2: with no knob set the manifest is left byte-identical.
 # ---------------------------------------------------------------------------
-test_default_footprint() {
-  echo "Test: render_controlplane_replicas with no knob set leaves the manifest unchanged"
-
+@test "render_controlplane_replicas with no knob set leaves the manifest unchanged" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
   local out="$tmp/cr.yaml"
   cp "$BUNDLED_CR" "$out"
 
-  local exit_code
-  run_render "$out" >/dev/null
-  exit_code=$?
+  run run_render "$out"
 
-  assert_eq "render exits 0 with no knob set" "0" "$exit_code"
+  assert_eq "render exits 0 with no knob set" "0" "$status"
   if cmp -s "$BUNDLED_CR" "$out"; then
-    echo "  PASS: the rendered copy is byte-identical to the bundled CR"
-    PASS=$((PASS + 1))
+    check_passed "the rendered copy is byte-identical to the bundled CR"
   else
-    echo "  FAIL: the rendered copy differs from the bundled CR"
     diff "$BUNDLED_CR" "$out" | head -20
-    FAIL=$((FAIL + 1))
+    fail "the rendered copy differs from the bundled CR"
   fi
 }
 
 # ---------------------------------------------------------------------------
 # Test 2b: each knob set alone pins its own field and nothing else.
 # ---------------------------------------------------------------------------
-test_single_knob_pins_only_its_field() {
-  echo "Test: each knob set alone pins its own field and nothing else"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (15 checks skipped)"
-    SKIP=$((SKIP + 15))
-    return
-  fi
+@test "each knob set alone pins its own field and nothing else" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
   local out="$tmp/cr.yaml"
 
   # knob|db|cache|storage|the field it pins|its value|its node tag
-  local row knob db cache storage field value tag other exit_code
+  local row knob db cache storage field value tag other
   for row in \
     "CONTROLPLANE_DB_REPLICAS|3|||database.replicas|3|!!int" \
     "CONTROLPLANE_CACHE_REPLICAS||2||cache.replicas|2|!!int" \
@@ -141,21 +112,20 @@ test_single_knob_pins_only_its_field() {
     IFS='|' read -r knob db cache storage field value tag <<<"$row"
     cp "$BUNDLED_CR" "$out"
 
-    run_render "$out" "$db" "$cache" "$storage" >/dev/null
-    exit_code=$?
+    run run_render "$out" "$db" "$cache" "$storage"
 
-    assert_eq "render exits 0 for ${knob}=${value} alone" "0" "$exit_code"
-    assert_eq "${knob} alone: ${field} is ${value}" \
+    soft assert_eq "render exits 0 for ${knob}=${value} alone" "0" "$status"
+    soft assert_eq "${knob} alone: ${field} is ${value}" \
       "$value" \
       "$(yq -r "select(.kind == \"ControlPlane\") | .spec.infrastructure.${field}" "$out")"
     # `... | tag` reports the node type; the CRD schema types the replica
     # counts as integers and storageSize as a string.
-    assert_eq "${knob} alone: ${field} is a ${tag} node" \
+    soft assert_eq "${knob} alone: ${field} is a ${tag} node" \
       "$tag" \
       "$(yq -r "select(.kind == \"ControlPlane\") | .spec.infrastructure.${field} | tag" "$out")"
     for other in database.replicas cache.replicas database.storageSize; do
       [ "$other" = "$field" ] && continue
-      assert_eq "${knob} alone: ${other} stays with the profile" \
+      soft assert_eq "${knob} alone: ${other} stays with the profile" \
         "null" \
         "$(yq -r "select(.kind == \"ControlPlane\") | .spec.infrastructure.${other}" "$out")"
     done
@@ -165,26 +135,17 @@ test_single_knob_pins_only_its_field() {
 # ---------------------------------------------------------------------------
 # Test 3: an HA override (DB=3 Galera, cache=2) is projected as integers.
 # ---------------------------------------------------------------------------
-test_ha_override() {
-  echo "Test: render_controlplane_replicas with 3/2/100Gi projects a Galera-sized footprint"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "render_controlplane_replicas with 3/2/100Gi projects a Galera-sized footprint" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
   local out="$tmp/cr.yaml"
   cp "$BUNDLED_CR" "$out"
 
-  local exit_code
-  run_render "$out" "3" "2" "100Gi" >/dev/null
-  exit_code=$?
+  run run_render "$out" "3" "2" "100Gi"
 
-  assert_eq "render exits 0 for 3/2/100Gi" "0" "$exit_code"
+  assert_eq "render exits 0 for 3/2/100Gi" "0" "$status"
   assert_eq "database.replicas is 3 (Galera)" \
     "3" \
     "$(yq -r 'select(.kind == "ControlPlane") | .spec.infrastructure.database.replicas' "$out")"
@@ -206,18 +167,11 @@ test_ha_override() {
 # fewer schedulable nodes than members; a standalone database and the other
 # knobs leave the field to the default.
 # ---------------------------------------------------------------------------
-test_galera_preferred_anti_affinity() {
-  echo "Test: a database count above 1 sets spec.sizing.database.antiAffinity to Preferred"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "a database count above 1 sets spec.sizing.database.antiAffinity to Preferred" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
   local out="$tmp/cr.yaml"
 
   # db|cache|the antiAffinity the render leaves
@@ -225,14 +179,14 @@ test_galera_preferred_anti_affinity() {
   for row in "3||Preferred" "1||null" "|2|null"; do
     IFS='|' read -r db cache want <<<"$row"
     cp "$BUNDLED_CR" "$out"
-    run_render "$out" "$db" "$cache" >/dev/null
-    assert_eq "DB='${db}' cache='${cache}': sizing.database.antiAffinity is ${want}" \
+    run run_render "$out" "$db" "$cache"
+    soft assert_eq "DB='${db}' cache='${cache}': sizing.database.antiAffinity is ${want}" \
       "$want" \
       "$(yq -r 'select(.kind == "ControlPlane") | .spec.sizing.database.antiAffinity' "$out")"
   done
 
   cp "$BUNDLED_CR" "$out"
-  run_render "$out" "3" >/dev/null
+  run run_render "$out" "3"
   assert_eq "DB=3 keeps spec.sizing.profile Minimal" \
     "Minimal" \
     "$(yq -r 'select(.kind == "ControlPlane") | .spec.sizing.profile' "$out")"
@@ -241,53 +195,41 @@ test_galera_preferred_anti_affinity() {
 # ---------------------------------------------------------------------------
 # Test 4: invalid footprints fail fast (before kubectl apply).
 # ---------------------------------------------------------------------------
-test_invalid_footprint_rejected() {
-  echo "Test: render_controlplane_replicas rejects non-numeric, < 1, DB=2, and malformed storage"
-
+@test "render_controlplane_replicas rejects non-numeric, < 1, DB=2, and malformed storage" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/render.XXXXXX")"
   local out="$tmp/cr.yaml"
   cp "$BUNDLED_CR" "$out"
 
-  local output exit_code
-
-  output="$(run_render "$out" "not-a-number" "1")"
-  exit_code=$?
-  assert_nonzero_exit "non-numeric CONTROLPLANE_DB_REPLICAS exits non-zero" "$exit_code"
+  run run_render "$out" "not-a-number" "1"
+  assert_nonzero_exit "non-numeric CONTROLPLANE_DB_REPLICAS exits non-zero" "$status"
   assert_contains "non-numeric error surfaces the offending value" \
     "$output" "CONTROLPLANE_DB_REPLICAS='not-a-number'"
 
-  output="$(run_render "$out" "0" "1")"
-  exit_code=$?
-  assert_nonzero_exit "CONTROLPLANE_DB_REPLICAS=0 exits non-zero" "$exit_code"
+  run run_render "$out" "0" "1"
+  assert_nonzero_exit "CONTROLPLANE_DB_REPLICAS=0 exits non-zero" "$status"
 
-  output="$(run_render "$out" "1" "0")"
-  exit_code=$?
-  assert_nonzero_exit "CONTROLPLANE_CACHE_REPLICAS=0 exits non-zero" "$exit_code"
+  run run_render "$out" "1" "0"
+  assert_nonzero_exit "CONTROLPLANE_CACHE_REPLICAS=0 exits non-zero" "$status"
 
-  output="$(run_render "$out" "2" "1")"
-  exit_code=$?
-  assert_nonzero_exit "quorum-unsafe CONTROLPLANE_DB_REPLICAS=2 exits non-zero" "$exit_code"
+  run run_render "$out" "2" "1"
+  assert_nonzero_exit "quorum-unsafe CONTROLPLANE_DB_REPLICAS=2 exits non-zero" "$status"
   assert_contains "DB=2 error explains the Galera quorum constraint" \
     "$output" "quorum"
 
   # Malformed storage quantities: an SI unit (MB, not the CRD's IEC Mi) and a
   # bare number with no unit both fail the ^[0-9]+(Mi|Gi|Ti)$ pattern.
-  output="$(run_render "$out" "1" "1" "512MB")"
-  exit_code=$?
-  assert_nonzero_exit "SI-unit CONTROLPLANE_DB_STORAGE=512MB exits non-zero" "$exit_code"
+  run run_render "$out" "1" "1" "512MB"
+  assert_nonzero_exit "SI-unit CONTROLPLANE_DB_STORAGE=512MB exits non-zero" "$status"
   assert_contains "malformed storage error surfaces the offending value" \
     "$output" "CONTROLPLANE_DB_STORAGE='512MB'"
 
-  output="$(run_render "$out" "1" "1" "512")"
-  exit_code=$?
-  assert_nonzero_exit "unit-less CONTROLPLANE_DB_STORAGE=512 exits non-zero" "$exit_code"
+  run run_render "$out" "1" "1" "512"
+  assert_nonzero_exit "unit-less CONTROLPLANE_DB_STORAGE=512 exits non-zero" "$status"
 
   # The storage size is validated when it is the only knob set, too.
-  output="$(run_render "$out" "" "" "512MB")"
-  exit_code=$?
-  assert_nonzero_exit "CONTROLPLANE_DB_STORAGE=512MB alone exits non-zero" "$exit_code"
+  run run_render "$out" "" "" "512MB"
+  assert_nonzero_exit "CONTROLPLANE_DB_STORAGE=512MB alone exits non-zero" "$status"
   assert_contains "the storage-only error surfaces the offending value" \
     "$output" "CONTROLPLANE_DB_STORAGE='512MB'"
 }
@@ -297,33 +239,13 @@ test_invalid_footprint_rejected() {
 # declared with an empty default, so an unset knob leaves the field to the profile.
 # Static text checks keep this independent of stub plumbing.
 # ---------------------------------------------------------------------------
-test_main_wires_knobs() {
-  echo "Test: main() calls render_controlplane_replicas and declares the knobs"
-
-  assert_file_contains "render_controlplane_replicas is called from main()" \
+@test "main() calls render_controlplane_replicas and declares the knobs" {
+  assert_file_matches "render_controlplane_replicas is called from main()" \
     "$DEPLOY_INFRA_SH" "render_controlplane_replicas "
-  assert_file_contains "CONTROLPLANE_DB_REPLICAS defaults to unset" \
+  assert_file_matches "CONTROLPLANE_DB_REPLICAS defaults to unset" \
     "$DEPLOY_INFRA_SH" 'CONTROLPLANE_DB_REPLICAS="${CONTROLPLANE_DB_REPLICAS:-}"'
-  assert_file_contains "CONTROLPLANE_CACHE_REPLICAS defaults to unset" \
+  assert_file_matches "CONTROLPLANE_CACHE_REPLICAS defaults to unset" \
     "$DEPLOY_INFRA_SH" 'CONTROLPLANE_CACHE_REPLICAS="${CONTROLPLANE_CACHE_REPLICAS:-}"'
-  assert_file_contains "CONTROLPLANE_DB_STORAGE defaults to unset" \
+  assert_file_matches "CONTROLPLANE_DB_STORAGE defaults to unset" \
     "$DEPLOY_INFRA_SH" 'CONTROLPLANE_DB_STORAGE="${CONTROLPLANE_DB_STORAGE:-}"'
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_bundled_cr_is_single_node
-test_default_footprint
-test_single_knob_pins_only_its_field
-test_ha_override
-test_galera_preferred_anti_affinity
-test_invalid_footprint_rejected
-test_main_wires_knobs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
