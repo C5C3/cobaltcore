@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify tests/lib/bats/common.bash, the helpers every native bats file
-# loads: each of the ten assertions passes silently and fails with status 1,
+# loads: each of the eleven assertions passes silently and fails with status 1,
 # its description and its labelled values, an empty value and a missing file
 # compare as the helpers of the old form did except that a missing file now
 # fails assert_file_not_matches too, a reported value is cut
@@ -99,6 +99,27 @@ expect_failure() {
   expect_failure "the count reaches the minimum" "expected : >= 2" "actual   : 1"
 }
 
+@test "assert_before passes on a smaller first number and fails otherwise" {
+  run assert_before "the gate stands before the apply" 3 7
+  assert_success
+  assert_output ''
+
+  # Equal, the other way round, and each value missing.
+  run assert_before "the gate stands before the apply" 7 7
+  expect_failure "the gate stands before the apply" "earlier : 7" "later   : 7"
+  run assert_before "the gate stands before the apply" 7 3
+  expect_failure "the gate stands before the apply" "earlier : 7" "later   : 3"
+  run assert_before "the gate stands before the apply" '' 7
+  expect_failure "the gate stands before the apply" "earlier : " "later   : 7"
+  run assert_before "the gate stands before the apply" 3 ''
+  expect_failure "the gate stands before the apply" "earlier : 3" "later   : "
+
+  # The message of [ about a word stays off stderr.
+  run assert_before "the gate stands before the apply" three 7
+  expect_failure "the gate stands before the apply" "earlier : three" "later   : 7"
+  refute_output --partial 'integer'
+}
+
 @test "assert_file_contains_fixed matches a fixed string and fails on a missing one or a missing file" {
   printf 'qemu --nic none\na.b\n' >"$BATS_TEST_TMPDIR/file"
 
@@ -160,6 +181,7 @@ expect_failure() {
   assert_starts_with "starts with" abc a
   assert_nonzero_exit "nonzero" 1
   assert_gte "gte" 2 1
+  assert_before "before" 1 2
   assert_file_contains_fixed "fixed" "$BATS_TEST_TMPDIR/file" x
   assert_file_matches "matches" "$BATS_TEST_TMPDIR/file" '^x$'
   assert_file_not_matches "not matches" "$BATS_TEST_TMPDIR/file" '^y$'
@@ -169,7 +191,7 @@ expect_failure() {
 
   unset TEST_SHELL_CHECK_LOG
   assert_equal "$(cat "$ledger")" "$(printf "$file\t%s\n" eq "not empty" contains \
-    "not contains" "starts with" nonzero gte fixed matches "not matches" "by hand" \
+    "not contains" "starts with" nonzero gte before fixed matches "not matches" "by hand" \
     "tab here and newline")"
 }
 

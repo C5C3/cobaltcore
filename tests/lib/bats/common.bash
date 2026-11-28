@@ -9,10 +9,10 @@
 #
 # It loads bats-support, bats-assert and bats-file, sets PROJECT_ROOT, and
 # defines the description-first assertions of the old tests/lib/assertions.sh
-# as checks that end the test at the first failure, soft for checks that go
-# on, the check ledger hack/test-shell-parity.sh reads, a default teardown,
-# and the skips for a missing tool. docs/contributing/shell-unit-tests.md
-# describes the form.
+# and assert_before as checks that end the test at the first failure, soft
+# for checks that go on, the check ledger hack/test-shell-parity.sh reads, a
+# default teardown, and the skips for a missing tool.
+# docs/contributing/shell-unit-tests.md describes the form.
 #
 # bats evaluates a test file once to count its tests and once per test, so
 # this file defines functions and sets constants only.
@@ -120,8 +120,9 @@ check_passed() {
 
 # ---------------------------------------------------------------------------
 # Assertions: the description first, the comparison of tests/lib/assertions.sh
-# unchanged. A passed one prints nothing and returns 0; a failed one prints
-# the description and its values and returns 1, which ends the test.
+# unchanged, which had no assert_before. A passed one prints nothing and
+# returns 0; a failed one prints the description and its values and returns
+# 1, which ends the test.
 # ---------------------------------------------------------------------------
 
 # assert_eq <description> <expected> <actual>
@@ -185,6 +186,18 @@ assert_gte() {
     _common_ledger "$1"
   else
     _common_fail "$1" expected ">= $3" actual "$2"
+  fi
+}
+
+# assert_before <description> <earlier> <later>
+# Both values are set and the first is an integer smaller than the second.
+# For the line numbers of two statements: an empty one, from a search that
+# found nothing, fails, and so does a value that is no number.
+assert_before() {
+  if [ -n "$2" ] && [ -n "$3" ] && [ "$2" -lt "$3" ] 2>/dev/null; then
+    _common_ledger "$1"
+  else
+    _common_fail "$1" earlier "$2" later "$3"
   fi
 }
 
