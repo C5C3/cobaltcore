@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,20 +23,13 @@
 # read of the ControlPlane and that an unreadable ControlPlane stops it before
 # any wait. Nothing touches a cluster.
 #
-# Usage: bash tests/unit/hack/deploy_infra_tenant_wait_set_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_tenant_wait_set.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # shellcheck source=tests/lib/service_tenants.sh
 source "$PROJECT_ROOT/tests/lib/service_tenants.sh"
 
@@ -67,15 +60,29 @@ read_set() {
   service_tenants_column 2 | sort -u
 }
 
+# onboard <tmp> runs openbao_onboard_database_tenant in a subshell with the
+# kubectl stub first on PATH and REPO_ROOT at <tmp>/repo. Its output goes to
+# <tmp>/output.log. Call it through run: the function under test relies on the
+# errexit of the script, which a condition would switch off.
+onboard() {
+  local tmp="$1"
+  (
+    PATH="$STUB_DIR/bin:$PATH"
+    export PATH
+    # shellcheck source=hack/deploy-infra.sh
+    source "$DEPLOY_INFRA_SH"
+    REPO_ROOT="$tmp/repo"
+    openbao_onboard_database_tenant openstack controlplane
+  ) >"$tmp/output.log" 2>&1
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: both sets are readable
 # ---------------------------------------------------------------------------
 # An awk range that stops matching (a renamed function, a reformatted loop) or a
 # table that no longer parses would make every comparison below pass on two
 # empty sets.
-test_both_sets_are_readable() {
-  echo "Test: the wait set and the SERVICE_TENANTS column are both readable"
-
+@test "the wait set and the SERVICE_TENANTS column are both readable" {
   assert_not_empty "the wait set is found in openbao_onboard_database_tenant" "$(wait_set)"
   assert_not_empty "the spec-service column is found in SERVICE_TENANTS" "$(read_set)"
 }
@@ -83,9 +90,7 @@ test_both_sets_are_readable() {
 # ---------------------------------------------------------------------------
 # Test 2: every service of the table is waited for
 # ---------------------------------------------------------------------------
-test_every_table_service_is_waited_for() {
-  echo "Test: every SERVICE_TENANTS spec-service is in the wait set"
-
+@test "every SERVICE_TENANTS spec-service is in the wait set" {
   local waited svc missing=""
   waited="$(wait_set)"
   while read -r svc; do
@@ -100,9 +105,7 @@ test_every_table_service_is_waited_for() {
 # ---------------------------------------------------------------------------
 # Test 3: the wait set names no service the table never reads
 # ---------------------------------------------------------------------------
-test_the_wait_set_names_no_stranger() {
-  echo "Test: the wait set names no service outside SERVICE_TENANTS"
-
+@test "the wait set names no service outside SERVICE_TENANTS" {
   local read_services svc extra=""
   read_services="$(read_set)"
   while read -r svc; do
@@ -123,12 +126,9 @@ test_the_wait_set_names_no_stranger() {
 # stub, so the run stops at the onboarding call. Each extra read of the same
 # CR is another process and another API request per service on every
 # WITH_CONTROLPLANE onboarding.
-test_wait_namespaces_come_from_one_controlplane_read() {
-  echo "Test: the wait namespaces are resolved from a single ControlPlane read"
-
+@test "the wait namespaces are resolved from a single ControlPlane read" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/onboard.XXXXXX")"
 
   # keystone and glance in namespaces of their own; placement as an empty block
   # (present, default namespace); barbican on a dedicated database (skipped);
@@ -145,39 +145,21 @@ test_wait_namespaces_come_from_one_controlplane_read() {
 }}}
 JSON
 
-  cat >"$tmp/kubectl" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >>"$tmp/calls.log"
-if [[ "\$1 \$2" == "get controlplane" ]]; then
-  [[ " \$* " == *" -o json "* ]] && cat "$tmp/controlplane.json"
-  exit 0
-fi
-if [[ "\$1 \$2" == "get secret" ]]; then
-  printf '{"root_token":"dummy-token"}' | base64
-fi
-exit 0
-STUB
-  chmod +x "$tmp/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'get secret *' --out "$(printf '{"root_token":"dummy-token"}' | base64)"
+  stub_on kubectl 'get controlplane *-o json' --out-file "$tmp/controlplane.json"
+  stub_on kubectl 'get controlplane *-o json *' --out-file "$tmp/controlplane.json"
   mkdir -p "$tmp/repo/deploy/bases/shared-openbao/bootstrap"
   printf '#!/bin/bash\nexit 0\n' >"$tmp/repo/deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh"
 
-  local exit_code
-  (
-    PATH="$tmp:$PATH"
-    export PATH
-    # shellcheck source=hack/deploy-infra.sh
-    source "$DEPLOY_INFRA_SH"
-    REPO_ROOT="$tmp/repo"
-    openbao_onboard_database_tenant openstack controlplane
-  ) >"$tmp/output.log" 2>&1
-  exit_code=$?
+  run onboard "$tmp"
 
-  assert_eq "the onboarding succeeds" "0" "$exit_code"
+  assert_eq "the onboarding succeeds" "0" "$status"
   assert_eq "the ControlPlane is read once" \
-    "1" "$(grep -c '^get controlplane ' "$tmp/calls.log")"
+    "1" "$(grep -c '^get controlplane ' "$STUB_DIR/calls/kubectl")"
   assert_eq "MariaDB is waited for in the ControlPlane's and each shared-database service namespace" \
     "openstack identity image volume" \
-    "$(awk '$1 == "wait" && $2 == "mariadb/openstack-db" { printf "%s%s", sep, $4; sep = " " }' "$tmp/calls.log")"
+    "$(awk '$1 == "wait" && $2 == "mariadb/openstack-db" { printf "%s%s", sep, $4; sep = " " }' "$STUB_DIR/calls/kubectl")"
 }
 
 # ---------------------------------------------------------------------------
@@ -187,61 +169,24 @@ STUB
 # API server outage during the read) and succeeds everything else. Treating the
 # failure as an empty spec would wait only on the ControlPlane's namespace and
 # run the tenant script against namespaces nobody waited for.
-test_unreadable_controlplane_stops_the_onboarding() {
-  echo "Test: an unreadable ControlPlane fails the onboarding before any MariaDB wait"
-
+@test "an unreadable ControlPlane fails the onboarding before any MariaDB wait" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/onboard.XXXXXX")"
 
-  cat >"$tmp/kubectl" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >>"$tmp/calls.log"
-if [[ "\$1 \$2" == "get controlplane" ]]; then
-  echo 'Error from server (NotFound): controlplanes.c5c3.io "controlplane" not found' >&2
-  exit 1
-fi
-if [[ "\$1 \$2" == "get secret" ]]; then
-  printf '{"root_token":"dummy-token"}' | base64
-fi
-exit 0
-STUB
-  chmod +x "$tmp/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'get secret *' --out "$(printf '{"root_token":"dummy-token"}' | base64)"
+  stub_on kubectl 'get controlplane *' --rc 1 \
+    --err 'Error from server (NotFound): controlplanes.c5c3.io "controlplane" not found'
   mkdir -p "$tmp/repo/deploy/bases/shared-openbao/bootstrap"
   printf '#!/bin/bash\necho tenant-script-ran\nexit 0\n' >"$tmp/repo/deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh"
 
-  local exit_code
-  (
-    PATH="$tmp:$PATH"
-    export PATH
-    # shellcheck source=hack/deploy-infra.sh
-    source "$DEPLOY_INFRA_SH"
-    REPO_ROOT="$tmp/repo"
-    openbao_onboard_database_tenant openstack controlplane
-  ) >"$tmp/output.log" 2>&1
-  exit_code=$?
+  run onboard "$tmp"
 
-  assert_eq "the onboarding fails" "1" "$exit_code"
+  assert_eq "the onboarding fails" "1" "$status"
   assert_eq "no MariaDB is looked up or waited for" \
-    "0" "$(grep -cE '^(get|wait) mariadb/' "$tmp/calls.log")"
+    "0" "$(grep -cE '^(get|wait) mariadb/' "$STUB_DIR/calls/kubectl")"
   assert_eq "the tenant script does not run" \
     "0" "$(grep -c 'tenant-script-ran' "$tmp/output.log")"
   assert_eq "the log names the unreadable ControlPlane" \
     "1" "$(grep -c "ERROR: ControlPlane 'controlplane' not found in namespace 'openstack'" "$tmp/output.log")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_both_sets_are_readable
-test_every_table_service_is_waited_for
-test_the_wait_set_names_no_stranger
-test_wait_namespaces_come_from_one_controlplane_read
-test_unreadable_controlplane_stops_the_onboarding
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

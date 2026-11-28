@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,24 +20,15 @@
 # CR under INFRA_ONLY=true.
 #
 # Follows the stub-kubectl + source-and-invoke pattern of
-# deploy_infra_cert_manager_webhook_test.sh. The stub answers the n-th
-# dry-run with the file responses/<n>, else responses/default, else admits
-# it.
+# deploy_infra_cert_manager_webhook.bats. The stub admits every dry-run a
+# test declares no other answer for.
 #
-# Usage: bash tests/unit/hack/deploy_infra_controlplane_admission_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_controlplane_admission.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The stderr shapes kubectl prints for a dry-run the cluster does not admit
 # yet. The first two are the ones Part 1, Step 4 of the metal-stack quick
@@ -78,93 +69,54 @@ OVN_WEBHOOK_UNREACHABLE='Error from server (InternalError): error when creating 
 # Helpers
 # ---------------------------------------------------------------------------
 
-# setup_logs <tmp>
-# Points the stub's log files and its response directory into <tmp> and
-# truncates the logs. KUBECTL_CALLS_LOG gets every invocation,
-# KUBECTL_DRYRUN_LOG every `apply --dry-run=server`, KUBECTL_APPLY_LOG every
-# `apply` without it, and KUBECTL_LOGS_LOG every `logs`.
-setup_logs() {
-  local tmp="$1"
-  KUBECTL_CALLS_LOG="$tmp/calls.log"
-  KUBECTL_DRYRUN_LOG="$tmp/dryrun.log"
-  KUBECTL_APPLY_LOG="$tmp/apply.log"
-  KUBECTL_LOGS_LOG="$tmp/logs.log"
-  KUBECTL_RESPONSES="$tmp/responses"
-  : >"$KUBECTL_CALLS_LOG"
-  : >"$KUBECTL_DRYRUN_LOG"
-  : >"$KUBECTL_APPLY_LOG"
-  : >"$KUBECTL_LOGS_LOG"
-  mkdir -p "$KUBECTL_RESPONSES"
-}
-
-# respond <n|default> <stderr>
-# The stub fails the n-th dry-run (or every dry-run without a file of its
-# own) with <stderr>.
+# respond <stderr> [--times <n>]
+# The stub fails every dry-run with <stderr>, or only the next <n>. The newest
+# answer counts, so a test declares the answer to its first dry-run last.
 respond() {
-  printf '%s\n' "$2" >"$KUBECTL_RESPONSES/$1"
+  stub_on kubectl 'apply *--dry-run=server*' --rc 1 --err "$@"
 }
 
-# install_kubectl_stub <dir>
-# Writes a stub `kubectl` into <dir>. `apply --dry-run=server` answers from
-# the response files set by `respond`, and admits the dry-run when none
+# install_kubectl_stub
+# Declares a stub `kubectl`. `apply --dry-run=server` gets the answers
+# declared by `respond`, and admits the dry-run when none
 # applies. On the diagnostic path, `get pods -n <ns> -o jsonpath=...` prints
 # two pod names for <ns>. All other invocations exit 0. A no-op `sleep`
 # beside it keeps the polling tests from waiting out the 5s interval.
 install_kubectl_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-# Stub kubectl for tests/unit/hack/deploy_infra_controlplane_admission_test.sh.
-printf '%s\n' "\$*" >>"${KUBECTL_CALLS_LOG}"
-if [[ "\$1" == "apply" ]]; then
-  if [[ "\$*" == *"--dry-run=server"* ]]; then
-    printf '%s\n' "dry-run \$*" >>"${KUBECTL_DRYRUN_LOG}"
-    n="\$(wc -l <"${KUBECTL_DRYRUN_LOG}" | tr -d ' ')"
-    for response in "${KUBECTL_RESPONSES}/\${n}" "${KUBECTL_RESPONSES}/default"; do
-      if [[ -f "\${response}" ]]; then
-        cat "\${response}" >&2
-        exit 1
-      fi
-    done
-    echo "controlplane.c5c3.io/controlplane created (server dry run)"
-    exit 0
-  fi
-  printf '%s\n' "apply \$*" >>"${KUBECTL_APPLY_LOG}"
-  exit 0
-fi
-if [[ "\$1" == "get" && "\$2" == "pods" ]]; then
-  if [[ "\$*" == *jsonpath* ]]; then
-    printf '%s' "\$4-manager-abc \$4-webhook-def"
-  else
-    echo "NAME READY STATUS"
-  fi
-  exit 0
-fi
-if [[ "\$1" == "logs" ]]; then
-  printf '%s\n' "logs \$*" >>"${KUBECTL_LOGS_LOG}"
-  echo "fake log output"
-  exit 0
-fi
-exit 0
-STUB
-  chmod +x "$dir/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'logs *' --out "fake log output"
+  stub_on kubectl 'get pods *' --out "NAME READY STATUS"
+  # shellcheck disable=SC2016 # $4 expands in the stub
+  stub_on kubectl 'get pods *jsonpath*' --exec 'printf "%s" "$4-manager-abc $4-webhook-def"'
+  stub_on kubectl 'apply *--dry-run=server*' \
+    --out "controlplane.c5c3.io/controlplane created (server dry run)"
 
-  printf '#!/bin/bash\nexit 0\n' >"$dir/sleep"
-  chmod +x "$dir/sleep"
+  stub_on sleep '*'
 }
 
-# run_wait <stub_dir> <arguments of wait_for_controlplane_admission...>
+# dry_runs, applies and log_reads print the kubectl calls that are an
+# `apply --dry-run=server`, an `apply` without it, and a `logs`.
+dry_runs() {
+  stub_calls_matching '^kubectl apply .*--dry-run=server'
+}
+
+applies() {
+  stub_calls_matching '^kubectl apply ' | grep -vF -- '--dry-run=server'
+}
+
+log_reads() {
+  stub_calls_matching '^kubectl logs '
+}
+
+# run_wait <arguments of wait_for_controlplane_admission...>
 # Sources the script and calls the function under test in a subshell with
 # PATH pointing at the stub. Echoes combined stdout/stderr; returns the exit
 # status.
 run_wait() {
-  local stub_dir="$1"
-  shift
   (
     # Keep the rest of the PATH so the real date and awk remain available
     # to the function under test.
-    PATH="$stub_dir:$PATH"
+    PATH="$STUB_DIR/bin:$PATH"
     export PATH
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -173,7 +125,7 @@ run_wait() {
 }
 
 line_count() {
-  wc -l <"$1" | tr -d ' '
+  wc -l | tr -d ' '
 }
 
 # line_between <fixed string> <after> <before>
@@ -211,66 +163,44 @@ continued_call() {
   ' "$DEPLOY_INFRA_SH"
 }
 
-# assert_before <description> <line a> <line b> — a is a line before b.
-assert_before() {
-  if [ -n "$2" ] && [ -n "$3" ] && [ "$2" -lt "$3" ]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $1 (line '${2}' is not before line '${3}')"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
 # ---------------------------------------------------------------------------
 # Test 1: the first dry-run is admitted
 # ---------------------------------------------------------------------------
-test_admitted_first_poll_returns_zero() {
-  echo "Test: wait_for_controlplane_admission returns 0 once the dry-run is admitted"
-
+@test "wait_for_controlplane_admission returns 0 once the dry-run is admitted" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  install_kubectl_stub
 
-  local output exit_code
-  output="$(run_wait "$tmp" 30 "$tmp/controlplane.yaml" "$tmp/ovncentral.yaml")"
-  exit_code=$?
+  run run_wait 30 "$tmp/controlplane.yaml" "$tmp/ovncentral.yaml"
 
-  assert_eq "exits 0 when the first dry-run is admitted" "0" "$exit_code"
+  assert_eq "exits 0 when the first dry-run is admitted" "0" "$status"
   assert_contains "the wait is announced with its timeout" "$output" \
     "Waiting up to 30s for the API server to admit a server-side dry-run of the ControlPlane manifests"
   assert_contains "the admission is logged" "$output" \
     "The cluster admits the ControlPlane manifests."
-  assert_eq "exactly one dry-run issued" "1" "$(line_count "$KUBECTL_DRYRUN_LOG")"
-  assert_file_contains_fixed "one dry-run covers every manifest" "$KUBECTL_DRYRUN_LOG" \
+  assert_eq "exactly one dry-run issued" "1" "$(dry_runs | line_count)"
+  dry_runs >"$tmp/dryrun.log"
+  assert_file_contains_fixed "one dry-run covers every manifest" "$tmp/dryrun.log" \
     "-f $tmp/controlplane.yaml -f $tmp/ovncentral.yaml"
   assert_eq "no apply without --dry-run=server (the probe creates nothing)" \
-    "0" "$(line_count "$KUBECTL_APPLY_LOG")"
-  assert_eq "no diagnostics on the happy path" "0" "$(line_count "$KUBECTL_LOGS_LOG")"
+    "0" "$(applies | line_count)"
+  assert_eq "no diagnostics on the happy path" "0" "$(log_reads | line_count)"
 }
 
 # ---------------------------------------------------------------------------
 # Test 2: a missing CRD, then an unreachable webhook, then admitted
 # ---------------------------------------------------------------------------
-test_polls_through_a_missing_crd_and_an_unreachable_webhook() {
-  echo "Test: wait_for_controlplane_admission polls through a missing kind and an unreachable webhook"
-
+@test "wait_for_controlplane_admission polls through a missing kind and an unreachable webhook" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
-  respond 1 "$NO_MATCHES"
-  respond 2 "$WEBHOOK_UNREACHABLE"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  install_kubectl_stub
+  respond "$WEBHOOK_UNREACHABLE" --times 1
+  respond "$NO_MATCHES" --times 1
 
-  local output exit_code
-  output="$(run_wait "$tmp" 60 "$tmp/controlplane.yaml")"
-  exit_code=$?
+  run run_wait 60 "$tmp/controlplane.yaml"
 
-  assert_eq "exits 0 once the third dry-run is admitted" "0" "$exit_code"
-  assert_eq "three dry-runs issued" "3" "$(line_count "$KUBECTL_DRYRUN_LOG")"
+  assert_eq "exits 0 once the third dry-run is admitted" "0" "$status"
+  assert_eq "three dry-runs issued" "3" "$(dry_runs | line_count)"
   assert_contains "a refused dry-run is logged as not admitting yet" "$output" \
     "  The cluster is not admitting the ControlPlane manifests yet."
   assert_contains "the missing kind is surfaced, indented by four spaces" "$output" \
@@ -283,7 +213,7 @@ test_polls_through_a_missing_crd_and_an_unreachable_webhook() {
     "The cluster admits the ControlPlane manifests."
   assert_not_contains "neither refusal is read as a denial" "$output" \
     "The admission webhooks answer"
-  assert_eq "no apply without --dry-run=server while polling" "0" "$(line_count "$KUBECTL_APPLY_LOG")"
+  assert_eq "no apply without --dry-run=server while polling" "0" "$(applies | line_count)"
 }
 
 # ---------------------------------------------------------------------------
@@ -292,53 +222,44 @@ test_polls_through_a_missing_crd_and_an_unreachable_webhook() {
 
 # expect_denial_answers <description> <stderr>
 expect_denial_answers() {
-  local description="$1" stderr="$2"
+  local description="$1" denial="$2"
 
   local tmp
-  tmp="$(mktemp -d)"
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
-  respond default "$stderr"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  install_kubectl_stub
+  respond "$denial"
 
-  local output exit_code
-  output="$(run_wait "$tmp" 30 "$tmp/controlplane.yaml")"
-  exit_code=$?
+  run run_wait 30 "$tmp/controlplane.yaml"
 
-  assert_eq "${description}: exits 0" "0" "$exit_code"
-  assert_eq "${description}: no further poll" "1" "$(line_count "$KUBECTL_DRYRUN_LOG")"
+  assert_eq "${description}: exits 0" "0" "$status"
+  assert_eq "${description}: no further poll" "1" "$(dry_runs | line_count)"
   assert_contains "${description}: the denial is logged as the webhooks' answer" "$output" \
     "The admission webhooks answer; the dry-run was denied:"
   assert_contains "${description}: the denial is surfaced, indented by two spaces" "$output" \
-    "  $(head -n 1 <<<"$stderr")"
+    "  $(head -n 1 <<<"$denial")"
   assert_not_contains "${description}: no refusal is logged" "$output" \
     "not admitting the ControlPlane manifests yet"
-  assert_eq "${description}: no apply without --dry-run=server" "0" "$(line_count "$KUBECTL_APPLY_LOG")"
-  rm -rf "$tmp"
+  assert_eq "${description}: no apply without --dry-run=server" "0" "$(applies | line_count)"
 }
 
-test_a_forbidden_denial_counts_as_an_answer() {
-  echo "Test: a denied create with reason Forbidden is an answer"
+@test "a denied create with reason Forbidden is an answer" {
   expect_denial_answers "Forbidden denial" "$FORBIDDEN_DENIAL"
 }
 
-test_an_invalid_denial_without_error_prefix_counts_as_an_answer() {
-  echo "Test: a denial with reason Invalid, printed without an Error prefix, is an answer"
+@test "a denial with reason Invalid, printed without an Error prefix, is an answer" {
   expect_denial_answers "Invalid denial" "$INVALID_DENIAL"
 }
 
-test_a_denied_patch_record_counts_as_an_answer() {
-  echo "Test: a multi-line patch record whose for: line is denied is an answer"
+@test "a multi-line patch record whose for: line is denied is an answer" {
   expect_denial_answers "denied patch" "$PATCH_DENIAL"
 }
 
-test_a_warning_line_belongs_to_no_record() {
-  echo "Test: a Warning: line before a denial belongs to no record"
+@test "a Warning: line before a denial belongs to no record" {
   expect_denial_answers "warning and denial" "${WARNING_LINE}
 ${FORBIDDEN_DENIAL}"
 }
 
-test_a_schema_invalid_record_beside_a_denial_counts_as_an_answer() {
-  echo "Test: a schema-Invalid patch record beside a webhook denial is an answer"
+@test "a schema-Invalid patch record beside a webhook denial is an answer" {
   expect_denial_answers "denial and schema invalid" "${FORBIDDEN_DENIAL}
 ${SCHEMA_INVALID_PATCH}"
 }
@@ -354,113 +275,91 @@ expect_polling() {
   local description="$1" first="$2" second="$3"
 
   local tmp
-  tmp="$(mktemp -d)"
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
-  respond 1 "$first"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  install_kubectl_stub
   local want=2
   if [[ -n "$second" ]]; then
-    respond 2 "$second"
+    respond "$second" --times 1
     want=3
   fi
+  respond "$first" --times 1
 
-  local output exit_code
-  output="$(run_wait "$tmp" 60 "$tmp/controlplane.yaml" "$tmp/ovncentral.yaml")"
-  exit_code=$?
+  run run_wait 60 "$tmp/controlplane.yaml" "$tmp/ovncentral.yaml"
 
-  assert_eq "${description}: exits 0 once a later dry-run is admitted" "0" "$exit_code"
-  assert_eq "${description}: ${want} dry-runs issued" "$want" "$(line_count "$KUBECTL_DRYRUN_LOG")"
+  assert_eq "${description}: exits 0 once a later dry-run is admitted" "0" "$status"
+  assert_eq "${description}: ${want} dry-runs issued" "$want" "$(dry_runs | line_count)"
   assert_contains "${description}: the refusal is logged" "$output" \
     "The cluster is not admitting the ControlPlane manifests yet."
   assert_not_contains "${description}: no refusal is read as a denial" "$output" \
     "The admission webhooks answer"
-  assert_eq "${description}: no apply without --dry-run=server" "0" "$(line_count "$KUBECTL_APPLY_LOG")"
-  rm -rf "$tmp"
+  assert_eq "${description}: no apply without --dry-run=server" "0" "$(applies | line_count)"
 }
 
-test_a_denial_beside_a_failed_webhook_keeps_polling() {
-  echo "Test: a denial beside a failed webhook call keeps the wait polling"
+@test "a denial beside a failed webhook call keeps the wait polling" {
   expect_polling "denial and failed webhook" "${FORBIDDEN_DENIAL}
 ${OVN_WEBHOOK_UNREACHABLE}" ""
 }
 
-test_a_failed_webhook_patch_and_a_refused_connection_keep_polling() {
-  echo "Test: a patch record with a failed webhook call and a refused connection keep the wait polling"
+@test "a patch record with a failed webhook call and a refused connection keep the wait polling" {
   expect_polling "failed patch, then refused connection" "$PATCH_UNREACHABLE" "$CONNECTION_REFUSED"
 }
 
-test_a_stderr_without_a_record_keeps_polling() {
-  echo "Test: a failed dry-run whose stderr holds no record keeps the wait polling"
+@test "a failed dry-run whose stderr holds no record keeps the wait polling" {
   expect_polling "warning only" "$WARNING_LINE" ""
 }
 
 # ---------------------------------------------------------------------------
 # Test 11: timeout path
 # ---------------------------------------------------------------------------
-test_timeout_dumps_operator_diagnostics_and_exits_one() {
-  echo "Test: wait_for_controlplane_admission dumps the operators' pods and logs and exits 1 on timeout"
-
+@test "wait_for_controlplane_admission dumps the operators' pods and logs and exits 1 on timeout" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
-  respond default "$WEBHOOK_UNREACHABLE"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  install_kubectl_stub
+  respond "$WEBHOOK_UNREACHABLE"
 
-  local output exit_code
-  output="$(run_wait "$tmp" 0 "$tmp/controlplane.yaml")"
-  exit_code=$?
+  run run_wait 0 "$tmp/controlplane.yaml"
 
-  assert_nonzero_exit "exits non-zero on timeout" "$exit_code"
+  assert_nonzero_exit "exits non-zero on timeout" "$status"
   assert_contains "the timeout is logged" "$output" \
     "ERROR: Timed out after 0s waiting for the cluster to admit the ControlPlane manifests."
-  assert_file_contains_fixed "the c5c3-operator HelmRelease is printed" "$KUBECTL_CALLS_LOG" \
+  assert_file_contains_fixed "the c5c3-operator HelmRelease is printed" "$STUB_DIR/calls/kubectl" \
     "get helmrelease -n c5c3-system c5c3-operator"
-  assert_file_contains_fixed "the ovn-operator HelmRelease is printed" "$KUBECTL_CALLS_LOG" \
+  assert_file_contains_fixed "the ovn-operator HelmRelease is printed" "$STUB_DIR/calls/kubectl" \
     "get helmrelease -n ovn-system ovn-operator"
-  assert_file_contains_fixed "the c5c3-system pods are listed" "$KUBECTL_CALLS_LOG" \
+  assert_file_contains_fixed "the c5c3-system pods are listed" "$STUB_DIR/calls/kubectl" \
     "get pods -n c5c3-system -o wide"
-  assert_file_contains_fixed "the ovn-system pods are listed" "$KUBECTL_CALLS_LOG" \
+  assert_file_contains_fixed "the ovn-system pods are listed" "$STUB_DIR/calls/kubectl" \
     "get pods -n ovn-system -o wide"
-  assert_eq "kubectl logs runs once per pod (two per namespace)" "4" "$(line_count "$KUBECTL_LOGS_LOG")"
-  assert_file_contains_fixed "the c5c3-system pods' logs are read" "$KUBECTL_LOGS_LOG" \
+  assert_eq "kubectl logs runs once per pod (two per namespace)" "4" "$(log_reads | line_count)"
+  log_reads >"$tmp/logs.log"
+  assert_file_contains_fixed "the c5c3-system pods' logs are read" "$tmp/logs.log" \
     "logs c5c3-system-manager-abc -n c5c3-system --all-containers=true"
-  assert_file_contains_fixed "the ovn-system pods' logs are read" "$KUBECTL_LOGS_LOG" \
+  assert_file_contains_fixed "the ovn-system pods' logs are read" "$tmp/logs.log" \
     "logs ovn-system-webhook-def -n ovn-system --all-containers=true"
-  assert_file_contains_fixed "the logs are bounded to the last 10 minutes" "$KUBECTL_LOGS_LOG" \
+  assert_file_contains_fixed "the logs are bounded to the last 10 minutes" "$tmp/logs.log" \
     "--since=10m --tail=200"
-  assert_eq "no apply without --dry-run=server on the timeout path" "0" "$(line_count "$KUBECTL_APPLY_LOG")"
+  assert_eq "no apply without --dry-run=server on the timeout path" "0" "$(applies | line_count)"
 }
 
 # ---------------------------------------------------------------------------
 # Test 12: no manifest
 # ---------------------------------------------------------------------------
-test_no_manifest_exits_one_before_polling() {
-  echo "Test: wait_for_controlplane_admission exits 1 without a manifest, before calling kubectl"
+@test "wait_for_controlplane_admission exits 1 without a manifest, before calling kubectl" {
+  install_kubectl_stub
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_logs "$tmp"
-  install_kubectl_stub "$tmp"
+  run run_wait 30
 
-  local output exit_code
-  output="$(run_wait "$tmp" 30)"
-  exit_code=$?
-
-  assert_nonzero_exit "exits non-zero without a manifest" "$exit_code"
+  assert_nonzero_exit "exits non-zero without a manifest" "$status"
   assert_contains "the missing manifest is named" "$output" \
     "ERROR: wait_for_controlplane_admission needs at least one manifest."
-  assert_eq "kubectl is never called" "0" "$(line_count "$KUBECTL_CALLS_LOG")"
+  assert_eq "kubectl is never called" "0" "$(stub_calls kubectl | line_count)"
 }
 
 # ---------------------------------------------------------------------------
 # Tests 13-17: the WITH_CONTROLPLANE block of main() (static text, so these
 # stay independent of the stub plumbing above)
 # ---------------------------------------------------------------------------
-test_main_waits_for_every_operator_release_and_its_crd() {
-  echo "Test: main() waits for every operator release of the flux path, then one CRD per operator"
-
+@test "main() waits for every operator release of the flux path, then one CRD per operator" {
   # The expected set is the flux path's un-suspend list, which
   # check-service-parity requires of every service the kind base suspends,
   # plus the c5c3-operator, which the base applies suspended and the
@@ -480,7 +379,7 @@ test_main_waits_for_every_operator_release_and_its_crd() {
   assert_not_empty "a HELMRELEASE_TIMEOUT release wait names c5c3-system/c5c3-operator" "$releases_call"
   got="$(tr ' ' '\n' <<<"$releases_call" | grep -E '^[a-z0-9-]+/[a-z0-9-]+$' | sort | tr '\n' ' ' | sed 's/ $//' || true)"
   assert_eq "the wait names every un-suspended release and the c5c3-operator, namespace-qualified, and nothing else" "$want" "$got"
-  assert_file_not_contains "no soft operator wait remains" "$DEPLOY_INFRA_SH" 'not Ready yet (continuing'
+  assert_file_not_matches "no soft operator wait remains" "$DEPLOY_INFRA_SH" 'not Ready yet (continuing'
 
   local releases_end crds_line
   releases_end="$(line_of 'nova-system/nova-operator c5c3-system/c5c3-operator')"
@@ -499,11 +398,9 @@ test_main_waits_for_every_operator_release_and_its_crd() {
     op="${group%%.*}"
     file="operators/${op}/helm/${op}-operator/crds/${group}_${plural}.yaml"
     if [[ -f "$PROJECT_ROOT/$file" ]]; then
-      echo "  PASS: ${name} ships as ${file}"
-      PASS=$((PASS + 1))
+      check_passed "${name} ships as ${file}"
     else
-      echo "  FAIL: ${name} has no ${file}"
-      FAIL=$((FAIL + 1))
+      soft fail "${name} has no ${file}"
     fi
   done <<<"$names"
   assert_eq "the CRD wait names one CRD per awaited release" "$(wc -w <<<"$want" | tr -d ' ')" "$count"
@@ -512,9 +409,7 @@ test_main_waits_for_every_operator_release_and_its_crd() {
     "$(tr ' ' '\n' <<<"$want" | sed -E 's#^.*/([a-z0-9]+)-operator$#\1#' | sort | tr '\n' ' ' | sed 's/ $//')" "$ops"
 }
 
-test_main_resumes_the_c5c3_operator_after_the_korc_wait() {
-  echo "Test: main() resumes the c5c3-operator release once, between the k-orc wait and the release wait"
-
+@test "main() resumes the c5c3-operator release once, between the k-orc wait and the release wait" {
   # The devstack base applies the release suspended, so this patch is the one
   # place that starts the c5c3-operator on the flux path. Before the k-orc
   # wait, its pod could start without the K-ORC CRDs; without the patch, the
@@ -532,11 +427,9 @@ test_main_resumes_the_c5c3_operator_after_the_korc_wait() {
     "$resume_line" "$(line_of 'nova-system/nova-operator c5c3-system/c5c3-operator')"
 }
 
-test_main_applies_the_bundled_cr_once_after_the_probe() {
-  echo "Test: main() applies the bundled ControlPlane CR once, after the probe, and fails loudly"
-
-  assert_file_not_contains "the apply retry counter is gone" "$DEPLOY_INFRA_SH" 'cp_attempt'
-  assert_file_not_contains "the warm-up retry message is gone" "$DEPLOY_INFRA_SH" 'webhook warming up?'
+@test "main() applies the bundled ControlPlane CR once, after the probe, and fails loudly" {
+  assert_file_not_matches "the apply retry counter is gone" "$DEPLOY_INFRA_SH" 'cp_attempt'
+  assert_file_not_matches "the warm-up retry message is gone" "$DEPLOY_INFRA_SH" 'webhook warming up?'
 
   local apply_lines
   apply_lines="$(grep -F 'kubectl apply -f "${cp_manifest}"' "$DEPLOY_INFRA_SH" || true)"
@@ -559,9 +452,7 @@ test_main_applies_the_bundled_cr_once_after_the_probe() {
   assert_not_empty "the bundled CR is probed between its last rewrite and its apply" "$probe_line"
 }
 
-test_main_probes_before_each_by_hand_hint() {
-  echo "Test: main() probes the manifests of each by-hand hint before printing it"
-
+@test "main() probes the manifests of each by-hand hint before printing it" {
   local gate hint_overlay hint_kind
   gate="$(line_of 'elif [[ "${EXTERNAL_CLUSTER}" == "true" && -f "${OVERLAY_ROOT}/controlplane/kustomization.yaml" ]]; then')"
   hint_overlay="$(line_of 'kubectl kustomize ${OVERLAY_ROOT}/controlplane | sed')"
@@ -594,9 +485,7 @@ test_main_probes_before_each_by_hand_hint() {
     "$(sed -n "${probe:-1}p" "$DEPLOY_INFRA_SH")" '"${REPO_ROOT}/deploy/overlays/metal-stack/controlplane/ovncentral.yaml"'
 }
 
-test_main_gates_the_waits_on_infra_only() {
-  echo "Test: main() runs the operator waits only on the flux path without INFRA_ONLY"
-
+@test "main() runs the operator waits only on the flux path without INFRA_ONLY" {
   local gate_count
   gate_count="$(grep -cF '"${INFRA_ONLY}" == "true"' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "deploy-infra.sh still has exactly 1 strict INFRA_ONLY==true gate" "1" "$gate_count"
@@ -637,13 +526,11 @@ test_main_gates_the_waits_on_infra_only() {
 # Test 18: preflight refuses the bundled CR on a cluster without operators
 # ---------------------------------------------------------------------------
 
-# run_preflight <stub_dir> [env_var=value...]
+# run_preflight [env_var=value...]
 # Sources the script with the given overrides and runs preflight_checks with
 # exit-0 stubs of the tools it looks for first on the PATH; the yq stub answers
 # the version probe. Echoes combined stdout/stderr; returns the exit status.
 run_preflight() {
-  local stub_dir="$1"
-  shift
   (
     unset EXTERNAL_CLUSTER INFRA_ONLY WITH_CONTROLPLANE WITH_CONTROLPLANE_CR
     for assignment in "$@"; do
@@ -651,13 +538,13 @@ run_preflight() {
     done
     local tool
     for tool in docker kind kubectl jq; do
-      printf '#!/bin/bash\nexit 0\n' >"$stub_dir/$tool"
-      chmod +x "$stub_dir/$tool"
+      stub_on "$tool" '*'
     done
     # A current mikefarah/yq as far as the preflight probes it: strenv resolves.
-    printf '#!/bin/bash\necho "${YQ_PROBE:-}"\n' >"$stub_dir/yq"
-    chmod +x "$stub_dir/yq"
-    PATH="$stub_dir:$PATH"
+    stub_script yq <<'STUB'
+echo "${YQ_PROBE:-}"
+STUB
+    PATH="$STUB_DIR/bin:$PATH"
     export PATH
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -665,59 +552,19 @@ run_preflight() {
   ) 2>&1
 }
 
-test_preflight_refuses_infra_only_with_the_bundled_cr() {
-  echo "Test: preflight refuses INFRA_ONLY=true together with WITH_CONTROLPLANE_CR=true"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  local output exit_code
-  output="$(run_preflight "$tmp" INFRA_ONLY=true WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=true)"
-  exit_code=$?
-  assert_nonzero_exit "the combination fails preflight" "$exit_code"
+@test "preflight refuses INFRA_ONLY=true together with WITH_CONTROLPLANE_CR=true" {
+  run run_preflight INFRA_ONLY=true WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=true
+  assert_nonzero_exit "the combination fails preflight" "$status"
   assert_contains "the refusal names both flags and the reason" "$output" \
     "ERROR: INFRA_ONLY=true does not support WITH_CONTROLPLANE_CR=true: this cluster runs no CobaltCore OpenStack operator to admit or reconcile the ControlPlane CR."
 
-  output="$(run_preflight "$tmp" INFRA_ONLY=true WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=false)"
-  exit_code=$?
-  assert_eq "INFRA_ONLY=true with the by-hand ending passes preflight" "0" "$exit_code"
+  run run_preflight INFRA_ONLY=true WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=false
+  assert_eq "INFRA_ONLY=true with the by-hand ending passes preflight" "0" "$status"
   assert_not_contains "no refusal without WITH_CONTROLPLANE_CR=true" "$output" "does not support"
 
-  output="$(run_preflight "$tmp" INFRA_ONLY=true WITH_CONTROLPLANE=false WITH_CONTROLPLANE_CR=true)"
-  exit_code=$?
-  assert_eq "WITH_CONTROLPLANE_CR=true is ignored without WITH_CONTROLPLANE=true" "0" "$exit_code"
+  run run_preflight INFRA_ONLY=true WITH_CONTROLPLANE=false WITH_CONTROLPLANE_CR=true
+  assert_eq "WITH_CONTROLPLANE_CR=true is ignored without WITH_CONTROLPLANE=true" "0" "$status"
 
-  output="$(run_preflight "$tmp" INFRA_ONLY=false WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=true)"
-  exit_code=$?
-  assert_eq "the bundled CR passes preflight on a cluster with operators" "0" "$exit_code"
+  run run_preflight INFRA_ONLY=false WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=true
+  assert_eq "the bundled CR passes preflight on a cluster with operators" "0" "$status"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_admitted_first_poll_returns_zero
-test_polls_through_a_missing_crd_and_an_unreachable_webhook
-test_a_forbidden_denial_counts_as_an_answer
-test_an_invalid_denial_without_error_prefix_counts_as_an_answer
-test_a_denied_patch_record_counts_as_an_answer
-test_a_warning_line_belongs_to_no_record
-test_a_schema_invalid_record_beside_a_denial_counts_as_an_answer
-test_a_denial_beside_a_failed_webhook_keeps_polling
-test_a_failed_webhook_patch_and_a_refused_connection_keep_polling
-test_a_stderr_without_a_record_keeps_polling
-test_timeout_dumps_operator_diagnostics_and_exits_one
-test_no_manifest_exits_one_before_polling
-test_main_waits_for_every_operator_release_and_its_crd
-test_main_resumes_the_c5c3_operator_after_the_korc_wait
-test_main_applies_the_bundled_cr_once_after_the_probe
-test_main_probes_before_each_by_hand_hint
-test_main_gates_the_waits_on_infra_only
-test_preflight_refuses_infra_only_with_the_bundled_cr
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

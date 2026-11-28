@@ -2873,7 +2873,7 @@ openbao_onboard_database_tenant() {
   # The namespaces are resolved from the live CR with the same defaults the
   # operator projects (an unset namespace block means the ControlPlane's own) and
   # under the same conditions the script applies, so the wait set matches the read
-  # set exactly. tests/unit/hack/deploy_infra_tenant_wait_set_test.sh pins the loop
+  # set exactly. tests/unit/hack/deploy_infra_tenant_wait_set.bats pins the loop
   # below against the spec-service column of SERVICE_TENANTS, so a service added
   # to that table without a wait here fails the shell unit tests. The Glance leg
   # in particular is SKIPPED for a dedicated glance database (Static-only, no
@@ -3161,7 +3161,7 @@ render_kind_config() {
 # silently rewritten; tonumber keeps the replica values integers (the CRD schema
 # types replicas as integer) while storageSize stays a string.
 # Extracted from main() so it is unit-testable
-# (tests/unit/hack/deploy_infra_controlplane_replicas_test.sh).
+# (tests/unit/hack/deploy_infra_controlplane_replicas.bats).
 render_controlplane_replicas() {
   local manifest="$1"
 
