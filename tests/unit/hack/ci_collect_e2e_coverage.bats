@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,25 +17,18 @@
 #     under SCALE_DOWN=false;
 #   - a wrong family and a missing GITHUB_OUTPUT exit 1.
 #
-# Usage: bash tests/unit/hack/ci_collect_e2e_coverage_test.sh
+# Usage: bin/bats tests/unit/hack/ci_collect_e2e_coverage.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 COLLECT_SH="$PROJECT_ROOT/hack/ci-collect-e2e-coverage.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  make_stubs
+}
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_DIR="$TMP_DIR/bin"
 NODE_DIR="/var/lib/cobaltcore-coverage"
 
 # ---------------------------------------------------------------------------
@@ -45,26 +38,19 @@ NODE_DIR="/var/lib/cobaltcore-coverage"
 # make_stubs
 # kind prints $KIND_NODES, one node per line. docker cp <node>:<dir>/. <dest>
 # copies $NODE_ROOT/<node><dir> into <dest> and fails when it is missing.
-# kubectl logs its argv, prints $DEPLOYMENTS_JSON for `get deployments` (fails
-# under KUBECTL_GET_FAIL=1) and fails `wait` with a timeout under
-# KUBECTL_WAIT_FAIL=timeout or with "no matching resources found" under
-# KUBECTL_WAIT_FAIL=gone. go logs its argv and writes $CANNED/<op>.out, or a
+# kubectl prints an empty list for `get` and nothing for any other call;
+# run_collect declares the answers that differ. go writes $CANNED/<op>.out, or a
 # one-block profile of operators/<op>/, to its -o file, <op> being the base
 # name of the first -i directory; it fails for $GO_FAIL_OP.
 make_stubs() {
-  mkdir -p "$STUB_DIR"
-
-  cat >"$STUB_DIR/kind" <<'STUB'
-#!/bin/bash
+  stub_script kind <<'STUB'
 if [ -n "${KIND_NODES:-}" ]; then
   printf '%s\n' $KIND_NODES
 fi
 exit 0
 STUB
 
-  cat >"$STUB_DIR/docker" <<'STUB'
-#!/bin/bash
-echo "docker $*" >>"$DOCKER_LOG"
+  stub_script docker <<'STUB'
 [ "${1:-}" = "cp" ] || exit 1
 node="${2%%:*}"
 src="${2#*:}"
@@ -73,27 +59,10 @@ src="${src%/.}"
 cp -R "$NODE_ROOT/$node$src/." "$3"
 STUB
 
-  cat >"$STUB_DIR/kubectl" <<'STUB'
-#!/bin/bash
-echo "kubectl $*" >>"$KUBECTL_LOG"
-case "${1:-}" in
-  get)
-    [ "${KUBECTL_GET_FAIL:-}" = "1" ] && { echo "error: connection refused" >&2; exit 1; }
-    printf '%s\n' "${DEPLOYMENTS_JSON:-{\"items\": []\}}"
-    ;;
-  wait)
-    case "${KUBECTL_WAIT_FAIL:-}" in
-      timeout) echo "error: timed out waiting for the condition on pods/keystone-operator-abc" >&2; exit 1 ;;
-      gone) echo "error: no matching resources found" >&2; exit 1 ;;
-    esac
-    ;;
-esac
-exit 0
-STUB
+  stub_on kubectl '*'
+  stub_on kubectl 'get *' --out '{"items": []}'
 
-  cat >"$STUB_DIR/go" <<'STUB'
-#!/bin/bash
-echo "go $*" >>"$GO_LOG"
+  stub_script go <<'STUB'
 in="" out=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -114,17 +83,13 @@ else
   printf 'mode: atomic\ngithub.com/c5c3/cobaltcore/operators/%s/main.go:1.1,2.2 1 1\n' "$op" >"$out"
 fi
 STUB
-  chmod +x "$STUB_DIR/kind" "$STUB_DIR/docker" "$STUB_DIR/kubectl" "$STUB_DIR/go"
 }
 
-# new_case — a fresh work directory with empty logs, node root and canned
+# new_case — a fresh work directory with an empty node root and no canned
 # profiles; sets WORK.
 new_case() {
   WORK="$(mktemp -d "$TMP_DIR/case.XXXXXX")"
   mkdir -p "$WORK/nodes" "$WORK/canned" "$WORK/run"
-  : >"$WORK/docker.log"
-  : >"$WORK/kubectl.log"
-  : >"$WORK/go.log"
 }
 
 # node_counters <node> <op> [meta-only] — the files a manager leaves in its
@@ -140,22 +105,40 @@ node_counters() {
 
 # run_collect [VAR=value ...] -- <args...>
 # Runs the collector in $WORK/run with the stubs first on PATH. Sets OUTPUT,
-# RC, OUT (the GITHUB_OUTPUT lines) and SUMMARY.
+# RC, OUT (the GITHUB_OUTPUT lines) and SUMMARY. Three variables become
+# kubectl rules of this run alone: `get` prints $DEPLOYMENTS_JSON and fails
+# under KUBECTL_GET_FAIL=1, and `wait` fails with a timeout under
+# KUBECTL_WAIT_FAIL=timeout or with "no matching resources found" under
+# KUBECTL_WAIT_FAIL=gone.
 run_collect() {
   local -a assignments=()
+  local get_fail=''
+  rm -rf "$STUB_DIR/rules"
+  make_stubs
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do
-    assignments+=("$1")
+    case "$1" in
+      DEPLOYMENTS_JSON=?*) stub_on kubectl 'get *' --out "${1#*=}" ;;
+      KUBECTL_GET_FAIL=1) get_fail=1 ;;
+      KUBECTL_WAIT_FAIL=timeout)
+        stub_on kubectl 'wait *' --rc 1 --err "error: timed out waiting for the condition on pods/keystone-operator-abc"
+        ;;
+      KUBECTL_WAIT_FAIL=gone) stub_on kubectl 'wait *' --rc 1 --err "error: no matching resources found" ;;
+      *) assignments+=("$1") ;;
+    esac
     shift
   done
   shift
+  # The failed listing comes before every answer to it.
+  if [ -n "$get_fail" ]; then
+    stub_on kubectl 'get *' --rc 1 --err "error: connection refused"
+  fi
   RC=0
   : >"$WORK/output"
   : >"$WORK/summary"
   OUTPUT="$(
     cd "$WORK/run" &&
-      env PATH="$STUB_DIR:$PATH" \
+      with_stubs env \
         NODE_ROOT="$WORK/nodes" CANNED="$WORK/canned" \
-        DOCKER_LOG="$WORK/docker.log" KUBECTL_LOG="$WORK/kubectl.log" GO_LOG="$WORK/go.log" \
         GITHUB_OUTPUT="$WORK/output" GITHUB_STEP_SUMMARY="$WORK/summary" \
         ${assignments[@]+"${assignments[@]}"} bash "$COLLECT_SH" "$@" 2>&1
   )" || RC=$?
@@ -172,8 +155,7 @@ output_value() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_merges_two_operators() {
-  echo "Test: the counters of keystone and glance become one profile each, named with their flags"
+@test "the counters of keystone and glance become one profile each, named with their flags" {
   new_case
   node_counters cobaltcore-control-plane keystone
   node_counters cobaltcore-control-plane glance
@@ -191,9 +173,9 @@ test_merges_two_operators() {
     "$([ -s "$WORK/run/_output/coverage/e2e-glance.out" ] && echo true || echo false)"
   assert_eq "the keystone profile is written" "true" \
     "$([ -s "$WORK/run/_output/coverage/e2e-keystone.out" ] && echo true || echo false)"
-  assert_file_contains_fixed "keystone merges the directories of both nodes" "$WORK/go.log" \
+  assert_file_contains_fixed "keystone merges the directories of both nodes" "$STUB_DIR/calls.log" \
     "go tool covdata textfmt -i=_output/coverage/raw/cobaltcore-control-plane/keystone,_output/coverage/raw/cobaltcore-worker/keystone -o _output/coverage/e2e-keystone.out"
-  assert_file_contains_fixed "each node's directory is copied" "$WORK/docker.log" \
+  assert_file_contains_fixed "each node's directory is copied" "$STUB_DIR/calls.log" \
     "docker cp cobaltcore-worker:/var/lib/cobaltcore-coverage/. _output/coverage/raw/cobaltcore-worker/"
   assert_contains "the summary has its heading" "$SUMMARY" "### Operator coverage (e2e)"
   assert_contains "the summary has the table header" "$SUMMARY" \
@@ -201,8 +183,7 @@ test_merges_two_operators() {
   assert_contains "the summary has a glance row" "$SUMMARY" "| glance | 1 | 1 | 100.0% |"
 }
 
-test_summary_row() {
-  echo "Test: the summary row counts the operator's own statements, also under a German locale"
+@test "the summary row counts the operator's own statements, also under a German locale" {
   new_case
   node_counters cobaltcore-control-plane keystone
   cat >"$WORK/canned/keystone.out" <<'EOF'
@@ -217,17 +198,16 @@ EOF
   local locale
   for locale in C de_DE.UTF-8; do
     run_collect SCALE_DOWN=false KIND_NODES=cobaltcore-control-plane LC_ALL="$locale" -- chaos
-    assert_eq "LC_ALL=$locale: the collector exits 0" "0" "$RC"
-    assert_contains "LC_ALL=$locale: the keystone row counts 4 statements, 3 covered" "$SUMMARY" \
+    soft assert_eq "LC_ALL=$locale: the collector exits 0" "0" "$RC"
+    soft assert_contains "LC_ALL=$locale: the keystone row counts 4 statements, 3 covered" "$SUMMARY" \
       "| keystone | 4 | 3 | 75.0% |"
-    assert_contains "LC_ALL=$locale: the heading names the family" "$SUMMARY" \
+    soft assert_contains "LC_ALL=$locale: the heading names the family" "$SUMMARY" \
       "### Operator coverage (chaos)"
   done
   assert_eq "the flags carry the chaos family" "chaos-keystone,chaos-common" "$(output_value flags)"
 }
 
-test_meta_only_dir_is_skipped() {
-  echo "Test: an operator directory with a covmeta file alone is skipped"
+@test "an operator directory with a covmeta file alone is skipped" {
   new_case
   node_counters cobaltcore-control-plane keystone meta-only
   node_counters cobaltcore-control-plane glance
@@ -238,11 +218,10 @@ test_meta_only_dir_is_skipped() {
   assert_contains "it says keystone has no counters" "$OUTPUT" "::notice::keystone: no coverage counters"
   assert_eq "files names glance alone" "_output/coverage/e2e-glance.out" "$(output_value files)"
   assert_eq "flags names glance alone, then common" "e2e-glance,e2e-common" "$(output_value flags)"
-  assert_file_not_contains "keystone is never merged" "$WORK/go.log" "keystone"
+  assert_file_not_matches "keystone is never merged" "$STUB_DIR/calls/go" "keystone"
 }
 
-test_no_nodes() {
-  echo "Test: a cluster without nodes finds nothing, says so and exits 0"
+@test "a cluster without nodes finds nothing, says so and exits 0" {
   new_case
   mkdir -p "$WORK/run/_output/coverage"
   echo "mode: atomic" >"$WORK/run/_output/coverage/tempest-stale.out"
@@ -259,8 +238,7 @@ test_no_nodes() {
     "$([ -e "$WORK/run/_output/coverage/tempest-stale.out" ] && echo true || echo false)"
 }
 
-test_node_without_dir() {
-  echo "Test: a node without the coverage directory is skipped, the others are merged"
+@test "a node without the coverage directory is skipped, the others are merged" {
   new_case
   mkdir -p "$WORK/nodes/cobaltcore-control-plane"
   node_counters cobaltcore-worker keystone
@@ -272,12 +250,11 @@ test_node_without_dir() {
     "::notice::cobaltcore-control-plane has no /var/lib/cobaltcore-coverage; skipped"
   assert_eq "the other node's counters are merged" "_output/coverage/e2e-keystone.out" \
     "$(output_value files)"
-  assert_file_contains_fixed "the merge reads the worker's directory alone" "$WORK/go.log" \
+  assert_file_contains_fixed "the merge reads the worker's directory alone" "$STUB_DIR/calls/go" \
     "-i=_output/coverage/raw/cobaltcore-worker/keystone -o"
 }
 
-test_covdata_failure() {
-  echo "Test: a failed merge drops that operator and keeps the others"
+@test "a failed merge drops that operator and keeps the others" {
   new_case
   node_counters cobaltcore-control-plane keystone
   node_counters cobaltcore-control-plane glance
@@ -292,8 +269,7 @@ test_covdata_failure() {
     "$([ -e "$WORK/run/_output/coverage/e2e-glance.out" ] && echo true || echo false)"
 }
 
-test_mode_only_profile_dropped() {
-  echo "Test: a profile holding only its mode line is dropped"
+@test "a profile holding only its mode line is dropped" {
   new_case
   node_counters cobaltcore-control-plane keystone
   echo "mode: atomic" >"$WORK/canned/keystone.out"
@@ -309,8 +285,7 @@ test_mode_only_profile_dropped() {
     "No operator coverage counters were collected."
 }
 
-test_bad_directory_name() {
-  echo "Test: a directory that is no operator name is skipped with a warning"
+@test "a directory that is no operator name is skipped with a warning" {
   new_case
   node_counters cobaltcore-control-plane Bad_Name
   node_counters cobaltcore-control-plane keystone
@@ -319,7 +294,7 @@ test_bad_directory_name() {
 
   assert_eq "the collector exits 0" "0" "$RC"
   assert_contains "it warns about the name" "$OUTPUT" "::warning::skipping the coverage directory 'Bad_Name'"
-  assert_file_not_contains "Bad_Name is never merged" "$WORK/go.log" "Bad_Name"
+  assert_file_not_matches "Bad_Name is never merged" "$STUB_DIR/calls/go" "Bad_Name"
   assert_eq "flags names keystone alone, then common" "e2e-keystone,e2e-common" "$(output_value flags)"
 }
 
@@ -338,63 +313,18 @@ DEPLOYMENTS_FIXTURE='{"items": [
             "template": {"spec": {"containers": [{"name": "sidecar", "env": [{"name": "GOCOVERDIR", "value": "/coverage"}]}]}}}}
 ]}'
 
-test_scale_down_selects_instrumented_managers() {
-  echo "Test: the default final flush scales only the instrumented managers and waits on their selector"
-  new_case
-  node_counters cobaltcore-control-plane keystone
-
-  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" -- e2e
-
-  assert_eq "the collector exits 0" "0" "$RC"
-  assert_eq "kubectl lists, scales the keystone manager and waits on its pods" \
-    "kubectl get deployments --all-namespaces -o json
-kubectl scale deployment keystone-operator -n keystone-system --replicas=0
-kubectl wait pod -n keystone-system -l app.kubernetes.io/name=keystone-operator,app.kubernetes.io/instance=keystone-operator --for=delete --timeout=60s" \
-    "$(cat "$WORK/kubectl.log")"
-  assert_not_contains "no warning is printed" "$OUTPUT" "::warning::"
-  assert_eq "the profile is still produced" "e2e-keystone,e2e-common" "$(output_value flags)"
-
-  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" \
-    KUBECTL_WAIT_FAIL=gone -- e2e
-  assert_not_contains "pods already gone are not a warning" "$OUTPUT" "::warning::"
-}
-
-test_no_scale_down_when_disabled() {
-  echo "Test: SCALE_DOWN=false never scales a Deployment"
+@test "SCALE_DOWN=false never scales a Deployment" {
   new_case
   node_counters cobaltcore-control-plane keystone
 
   run_collect SCALE_DOWN=false KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" -- e2e
 
   assert_eq "the collector exits 0" "0" "$RC"
-  assert_eq "kubectl is never called" "" "$(cat "$WORK/kubectl.log")"
+  assert_eq "kubectl is never called" "" "$(stub_calls_matching '^kubectl ')"
   assert_eq "the counters are still collected" "e2e-keystone,e2e-common" "$(output_value flags)"
 }
 
-test_wait_timeout_warns_and_copies() {
-  echo "Test: a wait that times out warns and the counters are still copied"
-  new_case
-  node_counters cobaltcore-control-plane keystone
-
-  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" \
-    KUBECTL_WAIT_FAIL=timeout -- e2e
-
-  assert_eq "the collector exits 0" "0" "$RC"
-  assert_contains "it warns, naming the Deployment" "$OUTPUT" \
-    "::warning::the pods of keystone-system/keystone-operator are not gone after 60s"
-  assert_file_contains_fixed "the copy still runs" "$WORK/docker.log" \
-    "docker cp cobaltcore-control-plane:/var/lib/cobaltcore-coverage/."
-  assert_eq "the profile is still produced" "e2e-keystone,e2e-common" "$(output_value flags)"
-
-  run_collect KIND_NODES=cobaltcore-control-plane KUBECTL_GET_FAIL=1 -- e2e
-  assert_eq "a failed listing exits 0" "0" "$RC"
-  assert_contains "a failed listing warns" "$OUTPUT" \
-    "::warning::cannot list the Deployments; the managers get no final flush"
-  assert_eq "a failed listing still collects" "e2e-keystone,e2e-common" "$(output_value flags)"
-}
-
-test_usage_errors() {
-  echo "Test: a wrong family and a missing GITHUB_OUTPUT exit 1"
+@test "a wrong family and a missing GITHUB_OUTPUT exit 1" {
   new_case
 
   run_collect SCALE_DOWN=false KIND_NODES=cobaltcore-control-plane -- unit
@@ -406,40 +336,53 @@ test_usage_errors() {
   assert_contains "it names the empty family" "$OUTPUT" "::error::family must be e2e, chaos or tempest, got ''"
 
   local rc=0 output
-  output="$(cd "$WORK/run" && env -u GITHUB_OUTPUT PATH="$STUB_DIR:$PATH" bash "$COLLECT_SH" e2e 2>&1)" || rc=$?
+  output="$(cd "$WORK/run" && env -u GITHUB_OUTPUT PATH="$STUB_DIR/bin:$PATH" bash "$COLLECT_SH" e2e 2>&1)" || rc=$?
   assert_eq "a missing GITHUB_OUTPUT exits 1" "1" "$rc"
   assert_contains "it says GITHUB_OUTPUT is required" "$output" "::error::GITHUB_OUTPUT is required"
-  assert_eq "docker is never called" "" "$(cat "$WORK/docker.log")"
+  assert_eq "docker is never called" "" "$(stub_calls_matching '^docker ')"
 }
 
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-make_stubs
+@test "the default final flush scales only the instrumented managers and waits on their selector" {
+  # The final flush reads the Deployment list with jq.
+  require_tool jq
+  new_case
+  node_counters cobaltcore-control-plane keystone
 
-test_merges_two_operators
-test_summary_row
-test_meta_only_dir_is_skipped
-test_no_nodes
-test_node_without_dir
-test_covdata_failure
-test_mode_only_profile_dropped
-test_bad_directory_name
-test_no_scale_down_when_disabled
-test_usage_errors
+  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" -- e2e
 
-# The final flush reads the Deployment list with jq.
-if command -v jq >/dev/null 2>&1; then
-  test_scale_down_selects_instrumented_managers
-  test_wait_timeout_warns_and_copies
-else
-  echo "SKIP: jq not installed (the final-flush checks are skipped)"
-  SKIP=$((SKIP + 1))
-fi
+  assert_eq "the collector exits 0" "0" "$RC"
+  assert_eq "kubectl lists, scales the keystone manager and waits on its pods" \
+    "kubectl get deployments --all-namespaces -o json
+kubectl scale deployment keystone-operator -n keystone-system --replicas=0
+kubectl wait pod -n keystone-system -l app.kubernetes.io/name=keystone-operator,app.kubernetes.io/instance=keystone-operator --for=delete --timeout=60s" \
+    "$(stub_calls_matching '^kubectl ')"
+  assert_not_contains "no warning is printed" "$OUTPUT" "::warning::"
+  assert_eq "the profile is still produced" "e2e-keystone,e2e-common" "$(output_value flags)"
 
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" \
+    KUBECTL_WAIT_FAIL=gone -- e2e
+  assert_not_contains "pods already gone are not a warning" "$OUTPUT" "::warning::"
+}
+
+@test "a wait that times out warns and the counters are still copied" {
+  # The final flush reads the Deployment list with jq.
+  require_tool jq
+  new_case
+  node_counters cobaltcore-control-plane keystone
+
+  run_collect KIND_NODES=cobaltcore-control-plane DEPLOYMENTS_JSON="$DEPLOYMENTS_FIXTURE" \
+    KUBECTL_WAIT_FAIL=timeout -- e2e
+
+  assert_eq "the collector exits 0" "0" "$RC"
+  assert_contains "it warns, naming the Deployment" "$OUTPUT" \
+    "::warning::the pods of keystone-system/keystone-operator are not gone after 60s"
+  assert_file_contains_fixed "the copy still runs" "$STUB_DIR/calls.log" \
+    "docker cp cobaltcore-control-plane:/var/lib/cobaltcore-coverage/."
+  assert_eq "the profile is still produced" "e2e-keystone,e2e-common" "$(output_value flags)"
+
+  run_collect KIND_NODES=cobaltcore-control-plane KUBECTL_GET_FAIL=1 -- e2e
+  assert_eq "a failed listing exits 0" "0" "$RC"
+  assert_contains "a failed listing warns" "$OUTPUT" \
+    "::warning::cannot list the Deployments; the managers get no final flush"
+  assert_eq "a failed listing still collects" "e2e-keystone,e2e-common" "$(output_value flags)"
+}

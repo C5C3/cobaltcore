@@ -2791,7 +2791,7 @@ The script works in four steps:
 It exits 1 for a family other than the three or a missing `GITHUB_OUTPUT`, and 0
 in every other case. It removes the profiles and counters an earlier run left in
 `_output/coverage`, because a self-hosted runner reuses its workspace.
-`tests/unit/hack/ci_collect_e2e_coverage_test.sh` drives it with stub `kind`,
+`tests/unit/hack/ci_collect_e2e_coverage.bats` drives it with stub `kind`,
 `docker`, `kubectl` and `go` binaries.
 
 ### hack/ci-resolve-ovn-version.sh
