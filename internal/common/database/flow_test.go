@@ -304,6 +304,114 @@ func TestReconcileProvision_forwardsMaxUserConnections(t *testing.T) {
 	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(18)))
 }
 
+// The hold keeps a live cap above the sized one only while the caller reports
+// an unsettled fleet; a raise and a first create always take the sized value,
+// and a zero cap or Dynamic mode never reads the User.
+func TestReconcileProvision_HoldUserConnections(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      string
+		live      int32 // 0 seeds no User
+		sized     int32
+		hold      bool
+		want      int32
+		wantGets  int
+		wantNoCap bool
+	}{
+		{name: "a hold keeps a live cap above the sized one", live: 18, sized: 10, hold: true, want: 18, wantGets: 1},
+		{name: "a hold lets a raise through in the same pass", live: 10, sized: 18, hold: true, want: 18, wantGets: 1},
+		{name: "a hold creates a missing User with the sized cap", sized: 10, hold: true, want: 10, wantGets: 1},
+		{name: "no hold lowers the live cap", live: 18, sized: 10, want: 10},
+		{name: "a zero cap with a hold reads no User and sets no field", hold: true, wantNoCap: true},
+		{name: "a zero cap without a hold reads no User and sets no field", wantNoCap: true},
+		{name: "Dynamic mode with a hold reads no User", mode: commonv1.CredentialsModeDynamic, live: 18, sized: 10, hold: true, want: 18},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := flowScheme()
+			owner := flowOwner()
+			var conds []metav1.Condition
+			objects := []client.Object{owner, readyMariaDB(), readyDatabaseCR()}
+			if tt.live > 0 {
+				user := readyUserNamed(flowInstance)
+				user.Spec.MaxUserConnections = tt.live
+				objects = append(objects, user)
+			}
+			userGets := 0
+			c := fake.NewClientBuilder().WithScheme(s).
+				WithObjects(objects...).
+				WithStatusSubresource(readyDatabaseCR()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*mariadbv1alpha1.User); ok {
+							userGets++
+						}
+						return cl.Get(ctx, key, obj, opts...)
+					},
+				}).
+				Build()
+
+			spec := managedDBSpec()
+			spec.CredentialsMode = tt.mode
+			p := provisionParamsFor(spec, &conds, owner)
+			p.Client, p.Scheme = c, s
+			p.MaxUserConnections = tt.sized
+			p.HoldUserConnections = tt.hold
+
+			_, err := ReconcileProvision(context.Background(), p)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(userGets).To(Equal(tt.wantGets))
+
+			users := &mariadbv1alpha1.UserList{}
+			g.Expect(c.List(context.Background(), users)).To(Succeed())
+			g.Expect(users.Items).To(HaveLen(1))
+			if tt.wantNoCap {
+				g.Expect(users.Items[0].Spec.MaxUserConnections).To(BeZero())
+				return
+			}
+			g.Expect(users.Items[0].Spec.MaxUserConnections).To(Equal(tt.want))
+		})
+	}
+}
+
+// A failed read of the live User must not fall back to the sized cap: that
+// would lower it under a fleet the caller reported as unsettled.
+func TestReconcileProvision_HoldUserReadError(t *testing.T) {
+	g := NewWithT(t)
+	s := flowScheme()
+	owner := flowOwner()
+	var conds []metav1.Condition
+	boom := errors.New("apiserver unavailable")
+	var applied []string
+	funcs := applyRecorder(&applied, "", "", nil)
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*mariadbv1alpha1.User); ok {
+			return boom
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	c := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(owner, readyMariaDB(), readyDatabaseCR()).
+		WithStatusSubresource(readyDatabaseCR()).
+		WithInterceptorFuncs(funcs).
+		Build()
+
+	p := provisionParamsFor(managedDBSpec(), &conds, owner)
+	p.Client, p.Scheme = c, s
+	p.MaxUserConnections = 10
+	p.HoldUserConnections = true
+
+	_, err := ReconcileProvision(context.Background(), p)
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix(`reading User "keystone" to hold its connection cap:`))
+	g.Expect(applied).NotTo(ContainElement("User/" + flowInstance))
+	users := &mariadbv1alpha1.UserList{}
+	g.Expect(c.List(context.Background(), users)).To(Succeed())
+	g.Expect(users.Items).To(BeEmpty())
+}
+
 func TestReconcileProvision_dynamicSkipsUser(t *testing.T) {
 	g := NewWithT(t)
 	s := flowScheme()

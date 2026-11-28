@@ -93,6 +93,13 @@ type ProvisionFlowParams struct {
 	// MaxUserConnections is forwarded to the User builder; see
 	// ProvisionParams.MaxUserConnections for the zero-value contract.
 	MaxUserConnections int32
+	// HoldUserConnections, when true and MaxUserConnections is positive, keeps
+	// a live User's spec.maxUserConnections that is above the sized value, so
+	// a cap rises in the pass that sizes it and is lowered only once the
+	// caller's fleet has settled (deployment.FleetSettled). The flow then reads
+	// the User before it applies it. It is ignored in brownfield and Dynamic
+	// modes, where no User is applied, and when MaxUserConnections is zero.
+	HoldUserConnections bool
 	// AdditionalDatabaseNames are the extra SQL schemas of this block. Each is
 	// provisioned as one more Database CR and, in Static mode, one more Grant CR
 	// on the block's user, both named AdditionalResourceName(InstanceName,
@@ -231,6 +238,13 @@ func ReconcileProvision(ctx context.Context, p ProvisionFlowParams) (ctrl.Result
 	// engine-issued logins for a downtime-free cutover; retiring the static user
 	// is a documented migration step (see the migration guide).
 	if p.Database.CredentialsMode != commonv1.CredentialsModeDynamic {
+		if p.HoldUserConnections && p.MaxUserConnections > 0 {
+			held, err := heldUserConnections(ctx, p.Client, client.ObjectKey{Namespace: p.Namespace, Name: p.InstanceName}, p.MaxUserConnections)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			pp.MaxUserConnections = held
+		}
 		userReady, err := EnsureDatabaseUser(ctx, p.Client, p.Scheme, p.Owner, BuildUser(pp), BuildGrant(pp))
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("ensuring database user: %w", err)
@@ -253,6 +267,26 @@ func ReconcileProvision(ctx context.Context, p ProvisionFlowParams) (ctrl.Result
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// heldUserConnections returns the connection cap to apply to the User at key
+// while its fleet has not settled: the live spec.maxUserConnections when it is
+// above sized, so pods of the old fleet keep their connections, and sized
+// otherwise. A User that does not exist yet gets sized.
+func heldUserConnections(ctx context.Context, c client.Reader, key client.ObjectKey, sized int32) (int32, error) {
+	user := &mariadbv1alpha1.User{}
+	if err := c.Get(ctx, key, user); err != nil {
+		if apierrors.IsNotFound(err) {
+			return sized, nil
+		}
+		return 0, fmt.Errorf("reading User %q to hold its connection cap: %w", key.Name, err)
+	}
+	if live := user.Spec.MaxUserConnections; live > sized {
+		log.FromContext(ctx).Info("holding the SQL user's connection cap until the fleet settles",
+			"user", key.Name, "held", live, "sized", sized)
+		return live, nil
+	}
+	return sized, nil
 }
 
 // SyncFlowParams carries everything ReconcileSyncJobs needs. The service bits —
