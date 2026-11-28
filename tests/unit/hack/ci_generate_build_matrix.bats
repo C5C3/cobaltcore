@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,35 +18,19 @@
 #     on the same platforms as the build matrix, and are empty ([] and
 #     {"include":[]}) whenever no nova pair does.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh),
-# mirroring tests/unit/hack/ci_generate_cleanup_matrix_test.sh.
-#
-# Usage: bash tests/unit/hack/ci_generate_build_matrix_test.sh
+# Usage: bin/bats tests/unit/hack/ci_generate_build_matrix.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 MATRIX_SH="$PROJECT_ROOT/hack/ci-generate-build-matrix.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-# have_tools — true when yq and jq are both installed.
-have_tools() {
-  command -v yq >/dev/null 2>&1 && command -v jq >/dev/null 2>&1
-}
 
 # run_matrix <dir> [ENV=value ...]
 # Runs the generator with <dir> as its working directory and GITHUB_OUTPUT
@@ -63,9 +47,8 @@ run_matrix() {
 # assert_output <description> <key> <expected-value>
 # Compares one whole output line, so `matrix=` never matches `build-matrix=`.
 assert_output() {
-  local description="$1" key="$2" expected="$3" actual
-  actual="$(grep -E "^${key}=" <<<"$OUTPUT")"
-  assert_eq "$description" "${key}=${expected}" "$actual"
+  local description="$1" key="$2" expected="$3"
+  assert_eq "$description" "${key}=${expected}" "$(grep -E "^${key}=" <<<"$OUTPUT")"
 }
 
 # A tree with two releases: glance and keystone in both, neutron in one only.
@@ -104,14 +87,8 @@ COMPUTE_PUSH_BUILD_MATRIX='{"include":[{"release":"2025.2","platform":"linux/amd
 # ---------------------------------------------------------------------------
 # Test 1: SERVICES unset and SERVICES=all both keep every pair
 # ---------------------------------------------------------------------------
-test_unset_and_all_keep_every_pair() {
-  echo "Test: SERVICES unset and SERVICES=all keep every {service, release} pair"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "SERVICES unset and SERVICES=all keep every {service, release} pair" {
+  require_tool yq jq
 
   local tree
   tree="$(make_tree)"
@@ -139,14 +116,8 @@ test_unset_and_all_keep_every_pair() {
 # ---------------------------------------------------------------------------
 # Test 2: a service list filters both service matrices, and nothing else
 # ---------------------------------------------------------------------------
-test_service_list_filters_service_matrices() {
-  echo "Test: SERVICES=glance keeps the Glance pairs across every release"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "SERVICES=glance keeps the Glance pairs across every release" {
+  require_tool yq jq
 
   local tree
   tree="$(make_tree)"
@@ -166,14 +137,8 @@ test_service_list_filters_service_matrices() {
 # ---------------------------------------------------------------------------
 # Test 3: the empty string empties the service matrices, successfully
 # ---------------------------------------------------------------------------
-test_empty_services_empties_service_matrices() {
-  echo "Test: SERVICES='' yields empty service matrices and exits 0"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+@test "SERVICES='' yields empty service matrices and exits 0" {
+  require_tool yq jq
 
   local tree
   tree="$(make_nova_tree)"
@@ -195,14 +160,8 @@ test_empty_services_empties_service_matrices() {
 # ---------------------------------------------------------------------------
 # Test 4: an unknown service fails before any matrix is written
 # ---------------------------------------------------------------------------
-test_unknown_service_fails_before_any_output() {
-  echo "Test: an unknown name in SERVICES exits 1 with no matrix line"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "an unknown name in SERVICES exits 1 with no matrix line" {
+  require_tool yq jq
 
   local tree
   tree="$(make_tree)"
@@ -220,14 +179,8 @@ test_unknown_service_fails_before_any_output() {
 # ---------------------------------------------------------------------------
 # Test 5: a tree without releases/ keeps its error and its empty matrices
 # ---------------------------------------------------------------------------
-test_no_releases_directory() {
-  echo "Test: a tree without releases/ emits empty matrices and exits 0"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "a tree without releases/ emits empty matrices and exits 0" {
+  require_tool yq jq
 
   local tree="$TMP_DIR/empty"
   mkdir -p "$tree"
@@ -250,14 +203,8 @@ test_no_releases_directory() {
 # ---------------------------------------------------------------------------
 # Test 6: the nova-compute outputs follow the nova pairs
 # ---------------------------------------------------------------------------
-test_nova_compute_follows_nova_pairs() {
-  echo "Test: the nova-compute outputs follow the nova pairs that survive SERVICES"
-
-  if ! have_tools; then
-    echo "  SKIP: yq or jq not installed (11 checks skipped)"
-    SKIP=$((SKIP + 11))
-    return
-  fi
+@test "the nova-compute outputs follow the nova pairs that survive SERVICES" {
+  require_tool yq jq
 
   local tree
   tree="$(make_nova_tree)"
@@ -294,20 +241,3 @@ test_nova_compute_follows_nova_pairs() {
     "$OUTPUT" "::error::Unknown service 'bogus' in SERVICES"
   assert_not_contains "no nova-compute line is written" "$OUTPUT" "nova-compute-"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_unset_and_all_keep_every_pair
-test_service_list_filters_service_matrices
-test_empty_services_empties_service_matrices
-test_unknown_service_fails_before_any_output
-test_no_releases_directory
-test_nova_compute_follows_nova_pairs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

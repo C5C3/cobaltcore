@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -14,26 +14,15 @@
 #   - a tree without images/ and operators/ exits 1 with an ::error::
 #     annotation instead of an empty matrix.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh),
-# mirroring tests/unit/hack/ci_resolve_ovn_version_test.sh.
-#
-# Usage: bash tests/unit/hack/ci_generate_cleanup_matrix_test.sh
+# Usage: bin/bats tests/unit/hack/ci_generate_cleanup_matrix.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 MATRIX_SH="$PROJECT_ROOT/hack/ci-generate-cleanup-matrix.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -51,14 +40,8 @@ run_matrix() {
 # ---------------------------------------------------------------------------
 # Test 1: images/ and go.mod operators become packages, the rest do not
 # ---------------------------------------------------------------------------
-test_derives_packages_from_images_and_go_mod_operators() {
-  echo "Test: images/ and operators with a go.mod become the package lists"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "images/ and operators with a go.mod become the package lists" {
+  require_tool jq
 
   local tree="$TMP_DIR/tree"
   mkdir -p "$tree/images/alpha" \
@@ -84,14 +67,8 @@ test_derives_packages_from_images_and_go_mod_operators() {
 # ---------------------------------------------------------------------------
 # Test 2: a tree without images/ and operators/ fails loudly
 # ---------------------------------------------------------------------------
-test_empty_tree_fails() {
-  echo "Test: a tree without any package directory exits 1 with ::error::"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "a tree without any package directory exits 1 with ::error::" {
+  require_tool jq
 
   local tree="$TMP_DIR/empty"
   mkdir -p "$tree"
@@ -103,16 +80,3 @@ test_empty_tree_fails() {
   assert_contains "generator emits an ::error:: for the empty matrix" \
     "$OUTPUT" "::error::No container packages found under images/ or operators/"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_derives_packages_from_images_and_go_mod_operators
-test_empty_tree_fails
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
