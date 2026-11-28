@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -176,20 +176,12 @@
 # main() runs against a recording kubectl stub on a private PATH prefix and the
 # real yq; the external-cluster checks are SKIP without yq.
 #
-# Usage: bash tests/unit/hack/teardown_infra_external_cluster_test.sh
+# Usage: bin/bats tests/unit/hack/teardown_infra_external_cluster.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 TEARDOWN_SH="$PROJECT_ROOT/hack/teardown-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 STACK_CRDS="certificates.cert-manager.io
 controlplanes.c5c3.io
@@ -245,9 +237,10 @@ ippools.crd.projectcalico.org"
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir>
-# kubectl, kind and docker stubs that append their argv to $CALL_LOG. The
-# kubectl stub answers from the environment:
+# make_stubs
+# kubectl, kind and docker stubs, and the files the kubectl stub answers from,
+# in $STUB_DIR/state. The arguments of run_teardown change what it answers;
+# kubectl_switches declares their rules:
 #   KUBECTL_VERSION_RC     exit code of `version` (default 0)
 #   KUBECTL_SECOND_RUN     non-empty: the stack is gone (no Flux, c5c3 or ovn
 #                          CRD, no OpenBao instance, no stack CRD, no chart
@@ -327,7 +320,7 @@ ippools.crd.projectcalico.org"
 #                          inline nfs.csi.k8s.io volume
 #   KUBECTL_NFS_POD_READS  a number n: the first n of those reads answer that
 #                          pod, the later ones do not (the reads are counted
-#                          in pod-reads beside the stub)
+#                          in $STUB_DIR/state/pod-reads)
 #   KUBECTL_PODS_RC        non-empty: that read fails with Forbidden
 #   KUBECTL_PODS_TRUNCATED non-empty: that read answers a truncated document
 #   KUBECTL_NFS_PV_BOUND   non-empty: `get pv -o json` also answers the
@@ -391,12 +384,13 @@ ippools.crd.projectcalico.org"
 #   KUBECTL_CEPH_CLEANUP_READS
 #                          a number n: the first n cleanup Job reads answer no
 #                          Job, the later ones both (the reads are counted in
-#                          job-reads beside the stub)
+#                          $STUB_DIR/state/job-reads)
 #   KUBECTL_OPENBAO        the pod shared-services/openbao-0 exists, and its
 #                          `bao status` answers: unsealed, sealed (until
-#                          KUBECTL_OPENBAO_THRESHOLD keys are in unseal-keys
-#                          beside the stub), uninitialized, or unreachable
-#                          (the exec fails); empty (default): no such pod
+#                          KUBECTL_OPENBAO_THRESHOLD keys are in
+#                          $STUB_DIR/state/unseal-keys), uninitialized, or
+#                          unreachable (the exec fails); empty (default): no
+#                          such pod
 #   KUBECTL_OPENBAO_POD_RC non-empty: the read of that pod fails with Forbidden
 #   KUBECTL_OPENBAO_THRESHOLD
 #                          the unseal threshold `bao status` reports (default 3)
@@ -425,8 +419,9 @@ ippools.crd.projectcalico.org"
 # A `delete -f -` records the kinds it received on stdin, and fails the way
 # kubectl does when stdin holds no object.
 make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir"
+  stub_on kind '*'
+  stub_on docker '*'
+  local dir="$STUB_DIR/state"
   printf '%s\n' "$STACK_CRDS" "$PLATFORM_CRDS" |
     sed 's#^#customresourcedefinition.apiextensions.k8s.io/#' >"$dir/crds.txt"
   printf '%s\n' "$PLATFORM_CRDS" |
@@ -877,22 +872,42 @@ def connect(cloud=None, load_envvars=True, **kwargs):
     return _Connection()
 PY
 
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-dir="$(dirname "$0")"
-args="$*"
-# The CRD reads leave out the chaos-mesh.org group under KUBECTL_CHAOS_ABSENT.
-crd_filter() {
-  if [ -n "${KUBECTL_CHAOS_ABSENT:-}" ]; then
-    grep -v 'chaos-mesh\.org' || true
-  else
-    cat
+  # run_teardown starts each run from a copy of these rules, because the copy
+  # takes a fraction of the time of the declaration. set +T keeps the DEBUG
+  # trap of bats out of both, which saves the file about 5 s.
+  rm -rf "$STUB_DIR/rules/kubectl" "$BATS_TEST_TMPDIR/kubectl-defaults"
+  : >"$dir/switches"
+  (set +T; kubectl_defaults)
+  cp -R "$STUB_DIR/rules/kubectl" "$BATS_TEST_TMPDIR/kubectl-defaults"
+}
+
+# kubectl_error <status> <pattern> <message>
+# Adds a kubectl rule that fails with the status and prints the message to
+# stderr. An empty status and 0 stand for a switch that is not set: no rule.
+kubectl_error() {
+  if [ "${1:-0}" != "0" ]; then
+    stub_on kubectl "$2" --rc "$1" --err "$3"
   fi
 }
-case "$args" in
-  "delete -f -"*)
+
+# kubectl_body <pattern> [--no-log]
+# Adds a kubectl rule whose --exec body comes from stdin, for an answer that
+# depends on the arguments, stdin or an earlier call. The body sees the
+# switches of the run, which kubectl_switches writes to $STUB_DIR/state.
+kubectl_body() {
+  local body
+  IFS= read -r -d '' body || true
+  # shellcheck disable=SC2016 # $STUB_DIR expands when the stub runs
+  stub_on kubectl "$@" --exec '. "$STUB_DIR/state/switches"'$'\n'"$body"
+}
+
+# kubectl_stdin_delete
+# A `delete -f -` logs the kinds it received in place of the plain line, then
+# answers like every other delete. Its rule has to be newer than theirs.
+kubectl_stdin_delete() {
+  kubectl_body 'delete -f -*' --no-log <<'BODY'
     kinds="$(grep '^kind:' | sed 's/^kind: //' | sort | tr '\n' ' ')"
-    echo "kubectl ${args} [kinds: ${kinds% }]" >>"$CALL_LOG"
+    echo "kubectl ${_stub_args} [kinds: ${kinds% }]" >>"$STUB_DIR/calls.log"
     if [ -z "$kinds" ]; then
       echo "error: no objects passed to delete" >&2
       exit 1
@@ -901,425 +916,36 @@ case "$args" in
       echo "error: timed out waiting for the condition on helmreleases/chaos-mesh" >&2
       exit 1
     fi
-    ;;
-  "apply -f -")
-    manifest="$(cat)"
-    kinds="$(grep '^kind:' <<<"$manifest" | sed 's/^kind: //' | sort | tr '\n' ' ')"
-    echo "kubectl ${args} [kinds: ${kinds% }]" >>"$CALL_LOG"
-    printf '%s\n' "$manifest" >"$dir/applied.yaml"
-    ;;
-  "exec -i -n openstack teardown-openstack-cleanup -- python3 - "*)
-    # The program arrives on stdin; the test runs it against the stand-in.
-    cat >"$dir/cleanup.py"
-    echo "kubectl ${args}" >>"$CALL_LOG"
-    ;;
-  "exec -i -n shared-services openbao-0 -- env "*" bao write sys/unseal key=-")
-    # The unseal key arrives on stdin, one per call.
-    { cat; echo; } >>"$dir/unseal-keys"
-    echo "kubectl ${args}" >>"$CALL_LOG"
-    ;;
-  *) echo "kubectl ${args}" >>"$CALL_LOG" ;;
-esac
-case "$args" in
-  "get controlplanes.c5c3.io -n openstack -o name")
-    if [ "${KUBECTL_CONTROLPLANES_RC:-0}" != "0" ]; then
-      echo 'Error from server (Forbidden): controlplanes.c5c3.io is forbidden: User "lab" cannot list resource "controlplanes" in API group "c5c3.io" in the namespace "openstack"' >&2
-      exit "${KUBECTL_CONTROLPLANES_RC}"
-    fi
-    if [ -n "${KUBECTL_CONTROLPLANE_NOISE:-}" ]; then
-      echo 'W1001 10:00:00.000000    4242 warnings.go:70] v1 ControlPlane is deprecated'
-    fi
-    [ -n "${KUBECTL_NO_CONTROLPLANE:-}" ] || echo 'controlplane.c5c3.io/controlplane'
-    ;;
-  "get secret controlplane-admin-password-cloud -n openstack --ignore-not-found -o name")
-    if [ "${KUBECTL_ADMIN_CLOUD_RC:-0}" != "0" ]; then
-      echo 'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout' >&2
-      exit "${KUBECTL_ADMIN_CLOUD_RC}"
-    fi
-    [ -n "${KUBECTL_ADMIN_CLOUD_ABSENT:-}" ] || echo 'secret/controlplane-admin-password-cloud'
-    ;;
-  "get deployment controlplane-nova -n openstack --ignore-not-found -o jsonpath="*)
-    if [ "${KUBECTL_NOVA_DEPLOYMENT_RC:-0}" != "0" ]; then
-      echo 'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout' >&2
-      exit "${KUBECTL_NOVA_DEPLOYMENT_RC}"
-    fi
-    [ -n "${KUBECTL_NOVA_ABSENT:-}" ] || printf '%s' 'ghcr.io/c5c3/nova:2026.1'
-    ;;
-  "wait pod/teardown-openstack-cleanup -n openstack --for=condition=Ready "*)
-    if [ "${KUBECTL_CLEANUP_POD_WAIT_RC:-0}" != "0" ]; then
-      echo 'error: timed out waiting for the condition on pods/teardown-openstack-cleanup' >&2
-      exit "${KUBECTL_CLEANUP_POD_WAIT_RC}"
-    fi
-    echo 'pod/teardown-openstack-cleanup condition met'
-    ;;
-  "exec -i -n openstack teardown-openstack-cleanup -- python3 - "*)
-    echo 'Deleting server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a'
-    if [ "${KUBECTL_CLEANUP_RC:-0}" != "0" ]; then
-      echo "ERROR: 1 server(s) still present after ${args##* }s:"
-      echo '  server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a task deleting'
-      exit "${KUBECTL_CLEANUP_RC}"
-    fi
-    echo 'Every server is gone'
-    ;;
-  version*)
-    if [ "${KUBECTL_VERSION_RC:-0}" != "0" ]; then
-      echo "The connection to the server api.lab.example:443 was refused - did you specify the right host or port?" >&2
-      exit "${KUBECTL_VERSION_RC}"
-    fi
-    echo "Client Version: v1.35.0"
-    ;;
-  "config current-context"*) echo "lab-forge" ;;
-  "get pod openbao-0 -n shared-services --ignore-not-found -o name")
-    if [ -n "${KUBECTL_OPENBAO_POD_RC:-}" ]; then
-      echo 'Error from server (Forbidden): pods "openbao-0" is forbidden: User "lab" cannot get resource "pods" in API group "" in the namespace "shared-services"' >&2
-      exit 1
-    fi
-    [ -z "${KUBECTL_OPENBAO:-}" ] || echo 'pod/openbao-0'
-    ;;
-  "exec -n shared-services openbao-0 -- env "*" bao status -format=json")
-    threshold="${KUBECTL_OPENBAO_THRESHOLD:-3}"
-    applied=0
-    [ ! -f "$dir/unseal-keys" ] || applied="$(grep -c . "$dir/unseal-keys")"
-    case "${KUBECTL_OPENBAO:-}" in
-      unreachable)
-        echo 'error: unable to upgrade connection: container not found ("openbao")' >&2
-        exit 1
-        ;;
-      uninitialized)
-        echo '{"type":"shamir","initialized":false,"sealed":true,"t":0,"n":0,"progress":0}'
-        echo 'command terminated with exit code 2' >&2
-        exit 2
-        ;;
-    esac
-    if [ "${KUBECTL_OPENBAO}" = "unsealed" ] ||
-      { [ -z "${KUBECTL_OPENBAO_STUCK:-}" ] && [ "$applied" -ge "$threshold" ]; }; then
-      echo "{\"type\":\"shamir\",\"initialized\":true,\"sealed\":false,\"t\":${threshold},\"n\":5,\"progress\":0}"
-    else
-      echo "{\"type\":\"shamir\",\"initialized\":true,\"sealed\":true,\"t\":${threshold},\"n\":5,\"progress\":${applied}}"
-      echo 'command terminated with exit code 2' >&2
-      exit 2
-    fi
-    ;;
-  "get secret openbao-init-keys -n shared-services -o json")
-    if [ -n "${KUBECTL_OPENBAO_KEYS_ABSENT:-}" ]; then
-      echo 'Error from server (NotFound): secrets "openbao-init-keys" not found' >&2
-      exit 1
-    fi
-    # init-output: the bao operator init output, with the unseal keys
-    # unseal-key-1 to unseal-key-5.
-    echo '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"openbao-init-keys"},"data":{"init-output":"eyJ1bnNlYWxfa2V5c19iNjQiOlsidW5zZWFsLWtleS0xIiwidW5zZWFsLWtleS0yIiwidW5zZWFsLWtleS0zIiwidW5zZWFsLWtleS00IiwidW5zZWFsLWtleS01Il0sInJvb3RfdG9rZW4iOiJzLnJvb3QtdG9rZW4ifQ=="}}'
-    ;;
-  "exec -i -n shared-services openbao-0 -- env "*" bao write sys/unseal key=-")
-    if [ -n "${KUBECTL_OPENBAO_UNSEAL_RC:-}" ]; then
-      printf '%s\n' 'Error writing data to sys/unseal: Error making API request.' '' \
-        'URL: PUT https://127.0.0.1:8200/v1/sys/unseal' 'Code: 400. Errors:' '' '* Unseal failed, invalid key' >&2
-      echo 'command terminated with exit code 2' >&2
-      exit 2
-    fi
-    ;;
-  "get crd controlplanes.c5c3.io"*)
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "controlplanes.c5c3.io" not found' >&2
-      exit 1
-    fi
-    ;;
-  "get openbaoclusters.openbao.org openbao-instance -n openstack"*)
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'error: the server doesn'"'"'t have a resource type "openbaoclusters"' >&2
-      exit 1
-    fi
-    ;;
-  "patch openbaoclusters.openbao.org openbao-instance "*)
-    if [ "${KUBECTL_OPENBAO_PATCH_RC:-0}" != "0" ]; then
-      echo 'Error from server (Forbidden): openbaoclusters.openbao.org "openbao-instance" is forbidden: User "lab" cannot patch resource "openbaoclusters"' >&2
-      exit "${KUBECTL_OPENBAO_PATCH_RC}"
-    fi
-    ;;
-  "get crd ovncentrals.ovn.openstack.c5c3.io"*)
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "ovncentrals.ovn.openstack.c5c3.io" not found' >&2
-      exit 1
-    fi
-    ;;
-  "get crd novacomputes.nova.openstack.c5c3.io"* | "get crd neutronmetadataagents.neutron.openstack.c5c3.io"* | \
-    "get crd ovnchassis.ovn.openstack.c5c3.io"* | "get crd hypervisors.kvm.cloud.sap"* | \
-    "get crd evictions.kvm.cloud.sap"* | "get crd migrations.kvm.cloud.sap"*)
-    crd="${args#get crd }"
-    crd="${crd%% *}"
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ] || [[ " ${KUBECTL_ABSENT_CRDS:-} " == *" ${crd} "* ]]; then
-      echo "Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"${crd}\" not found" >&2
-      exit 1
-    fi
-    ;;
-  "get domains.openstack.k-orc.cloud hvo-cc3test -n openstack"*)
-    if [ -n "${KUBECTL_DOMAIN_NOISE:-}" ]; then
-      echo 'E1001 10:00:00.000000    4242 memcache.go:287] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1: the server is currently unable to handle the request' >&2
+    if [ "${KUBECTL_DELETE_RC:-0}" != "0" ]; then
+      echo "error: timed out waiting for the condition on namespaces/openstack" >&2
+      exit "${KUBECTL_DELETE_RC}"
     fi
     if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'error: the server doesn'"'"'t have a resource type "domains"' >&2
+      echo 'error: resource mapping not found for name: "openstack-db" namespace: "openstack" from "STDIN": no matches for kind "MariaDB" in version "k8s.mariadb.com/v1alpha1"' >&2
+      echo 'ensure CRDs are installed first' >&2
       exit 1
     fi
-    if [ "${KUBECTL_DOMAIN_GET_RC:-0}" != "0" ]; then
-      echo 'Error from server (Timeout): the server was unable to return a response in the time allotted, but may still be processing the request (get domains.openstack.k-orc.cloud hvo-cc3test)' >&2
-      exit "${KUBECTL_DOMAIN_GET_RC}"
-    fi
-    if [ -n "${KUBECTL_DOMAIN_ABSENT:-}" ]; then
-      [[ "$args" != *--ignore-not-found* ]] || exit 0
-      echo 'Error from server (NotFound): domains.openstack.k-orc.cloud "hvo-cc3test" not found' >&2
+BODY
+}
+
+# kubectl_defaults
+# Declares what the kubectl stub answers without a switch. A call takes the
+# newest rule that matches it, so a wide pattern comes before a narrow one.
+kubectl_defaults() {
+  local dir="$STUB_DIR/state" list='{"apiVersion":"v1","kind":"List","items":['
+  stub_on kubectl '*'
+  # The base overlay. Its switches are in the body: a rule declared for one
+  # would beat the four narrower renders below.
+  kubectl_body 'kustomize *' <<'BODY'
+    if [ -n "${KUBECTL_RENDER_RC:-}" ]; then
+      echo 'error: accumulating resources: must build at directory: not a valid directory' >&2
       exit 1
     fi
-    echo 'domain.openstack.k-orc.cloud/hvo-cc3test'
-    ;;
-  "patch domains.openstack.k-orc.cloud hvo-cc3test "*)
-    if [ -n "${KUBECTL_DOMAIN_ABSENT:-}" ]; then
-      echo 'Error from server (NotFound): domains.openstack.k-orc.cloud "hvo-cc3test" not found' >&2
-      exit 1
-    fi
-    ;;
-  "wait domains.openstack.k-orc.cloud/hvo-cc3test -n openstack"*)
-    if [ "${KUBECTL_DOMAIN_WAIT_RC:-0}" != "0" ]; then
-      echo 'error: timed out waiting for the condition on domains/hvo-cc3test' >&2
-      exit "${KUBECTL_DOMAIN_WAIT_RC}"
-    fi
-    ;;
-  "get nodes -o name")
-    if [ "${KUBECTL_NODES_RC:-0}" != "0" ]; then
-      echo 'Error from server (Forbidden): nodes is forbidden: User "lab" cannot list resource "nodes"' >&2
-      exit "${KUBECTL_NODES_RC}"
-    fi
-    printf '%s\n' node/lab-a node/lab-b
-    ;;
-  "get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope,KIND:.spec.names.kind --no-headers")
-    if [ -n "${KUBECTL_CRD_SCOPE_RC:-}" ]; then
-      echo 'Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io is forbidden' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      cat "$dir/crd-columns-after.txt"
-    else
-      crd_filter <"$dir/crd-columns.txt"
-    fi
-    ;;
-  "get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers")
-    if [ -n "${KUBECTL_CHAOS_CRD_SCOPE_RC:-}" ]; then
-      echo 'Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io is forbidden: User "lab" cannot list resource "customresourcedefinitions"' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      awk '{ print $1, $2 }' "$dir/crd-columns-after.txt"
-    else
-      crd_filter <"$dir/crd-columns.txt" | awk '{ print $1, $2 }'
-    fi
-    ;;
-  "get pods -A -o json")
-    if [ -n "${KUBECTL_PODS_RC:-}" ]; then
-      echo 'Error from server (Forbidden): pods is forbidden: User "lab" cannot list resource "pods" in API group "" at the cluster scope' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_PODS_TRUNCATED:-}" ]; then
-      echo '{"apiVersion":"v1","kind":"List","items":['
-      exit 0
-    fi
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo '{"items":[]}'
-      exit 0
-    fi
-    if [ -n "${KUBECTL_NFS_POD_READS:-}" ]; then
-      reads=$(( $(cat "$dir/pod-reads" 2>/dev/null || echo 0) + 1 ))
-      echo "$reads" >"$dir/pod-reads"
-      [ "$reads" -gt "$KUBECTL_NFS_POD_READS" ] || KUBECTL_NFS_POD_LEFT=1
-    fi
-    items="$(cat "$dir/pods.json")"
-    if [ -n "${KUBECTL_NFS_POD_LEFT:-}" ]; then
-      items="${items},{\"metadata\":{\"namespace\":\"openstack\",\"name\":\"cinder-volume-nfs1-0\",
-        \"deletionTimestamp\":\"2026-10-03T19:00:00Z\"},\"spec\":{\"volumes\":[
-        {\"name\":\"nfs-volumes\",\"csi\":{\"driver\":\"nfs.csi.k8s.io\",
-        \"volumeAttributes\":{\"server\":\"nfs-server.openstack.svc.cluster.local\",\"share\":\"/volumes\"}}}]}}"
-    fi
-    printf '{"apiVersion":"v1","kind":"List","items":[%s]}\n' "$items"
-    ;;
-  "get pv -o json")
-    if [ -n "${KUBECTL_PVS_RC:-}" ]; then
-      echo 'Error from server (Forbidden): persistentvolumes is forbidden: User "lab" cannot list resource "persistentvolumes" in API group "" at the cluster scope' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo '{"items":[]}'
-      exit 0
-    fi
-    items="$(cat "$dir/pvs.json")"
-    if [ -n "${KUBECTL_NFS_PV_BOUND:-}" ]; then
-      items="${items},{\"metadata\":{\"name\":\"nfs-health-volumes\"},\"spec\":{\"csi\":{\"driver\":\"nfs.csi.k8s.io\"},
-        \"claimRef\":{\"namespace\":\"nfs-health-probe\",\"name\":\"nfs-health-volumes\"}},\"status\":{\"phase\":\"Bound\"}}"
-    fi
-    printf '{"apiVersion":"v1","kind":"List","items":[%s]}\n' "$items"
-    ;;
-  "get "*".c5c3.io -A -o json")
-    if [ -n "${KUBECTL_ORDERS_RC:-}" ]; then
-      echo 'Error from server (Forbidden): keystoneusers.c5c3.io is forbidden: User "lab" cannot list resource "keystoneusers" in API group "c5c3.io" at the cluster scope' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_NO_ORDERS:-}" ]; then
-      echo '{"apiVersion":"v1","kind":"List","items":[]}'
-      exit 0
-    fi
-    printf '{"apiVersion":"v1","kind":"List","items":[%s]}\n' "$(cat "$dir/orders.json")"
-    ;;
-  "get "*" -n openstack -o json")
-    if [ -n "${KUBECTL_CR_READ_RC:-}" ]; then
-      echo 'error: You must be logged in to the server (Unauthorized)' >&2
-      exit 1
-    fi
-    items="$(cat "$dir/openstack-crs.json")"
-    if [ -n "${KUBECTL_CR_LEFT:-}" ]; then
-      items="${items},{\"apiVersion\":\"keystone.openstack.c5c3.io/v1alpha1\",\"kind\":\"Keystone\",
-        \"metadata\":{\"name\":\"${KUBECTL_CR_LEFT}\",\"uid\":\"uid-keystone\",\"deletionTimestamp\":\"2026-09-30T19:00:00Z\"}}"
-    fi
-    if [ -n "${KUBECTL_CR_ORPHANED:-}" ]; then
-      items="${items},{\"apiVersion\":\"external-secrets.io/v1\",\"kind\":\"SecretStore\",
-        \"metadata\":{\"name\":\"${KUBECTL_CR_ORPHANED}\",\"uid\":\"uid-store\",
-        \"ownerReferences\":[{\"apiVersion\":\"c5c3.io/v1alpha1\",\"kind\":\"ControlPlane\",\"name\":\"controlplane\",\"uid\":\"uid-controlplane\"}]}}"
-    fi
-    if [ -n "${KUBECTL_CLUSTER_SCOPED_CR:-}" ]; then
-      case "$args" in
-        *gatewayclasses.gateway.networking.k8s.io*)
-          items="${items},{\"apiVersion\":\"gateway.networking.k8s.io/v1\",\"kind\":\"GatewayClass\",
-            \"metadata\":{\"name\":\"envoy\",\"uid\":\"uid-gatewayclass\",\"deletionTimestamp\":\"2026-09-30T19:00:00Z\"}}"
-          ;;
-      esac
-    fi
-    printf '{"apiVersion":"v1","kind":"List","items":[%s]}\n' "$items"
-    ;;
-  "get crd -o name")
-    if [ -n "${KUBECTL_CRD_RC:-}" ]; then
-      echo 'error: You must be logged in to the server (Unauthorized)' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ] || grep -q 'delete customresourcedefinition' "$CALL_LOG"; then
-      cat "$dir/crds-after.txt"
-      if [ -n "${KUBECTL_CRD_LEFT:-}" ]; then
-        echo "customresourcedefinition.apiextensions.k8s.io/${KUBECTL_CRD_LEFT}"
-      fi
-    else
-      crd_filter <"$dir/crds.txt"
-    fi
-    ;;
-  "get helmrelease -A -o json")
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'error: the server doesn'"'"'t have a resource type "helmrelease"' >&2
-      exit 1
-    fi
-    cat "$dir/helmreleases.json"
-    ;;
-  "get helmrelease csi-driver-nfs -n kube-system"*)
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'error: the server doesn'"'"'t have a resource type "helmrelease"' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_NFS_RELEASE_RC:-}" ]; then
-      echo 'Error from server (Forbidden): helmreleases.helm.toolkit.fluxcd.io "csi-driver-nfs" is forbidden: User "lab" cannot get resource "helmreleases" in API group "helm.toolkit.fluxcd.io" in the namespace "kube-system"' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_NFS_RELEASE_ABSENT:-}" ]; then
-      [[ "$args" != *--ignore-not-found* ]] || exit 0
-      echo 'Error from server (NotFound): helmreleases.helm.toolkit.fluxcd.io "csi-driver-nfs" not found' >&2
-      exit 1
-    fi
-    echo 'helmrelease.helm.toolkit.fluxcd.io/csi-driver-nfs'
-    ;;
-  "get kustomization -n flux-system -o json")
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      echo 'error: the server doesn'"'"'t have a resource type "kustomization"' >&2
-      exit 1
-    fi
-    cat "$dir/kustomizations.json"
-    ;;
-  "get namespace rook-ceph --ignore-not-found -o jsonpath="*)
-    if [ -n "${KUBECTL_CEPH_NODES_READ_RC:-}" ]; then
-      echo 'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout' >&2
-      exit 1
-    fi
-    printf '%s' "${KUBECTL_CEPH_NODES_SAVED:-}"
-    ;;
-  "get namespace "*)
-    if [ -n "${KUBECTL_NS_RC:-}" ]; then
-      echo 'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_NS_LEFT:-}" ]; then echo "namespace/${KUBECTL_NS_LEFT}"; fi
-    ;;
-  "get clusterrole,clusterrolebinding,mutatingwebhookconfiguration,validatingwebhookconfiguration -l "*)
-    if [ -n "${KUBECTL_CHART_OBJECTS_RC:-}" ] ||
-      { [ -n "${KUBECTL_CHART_OBJECTS_FINAL_RC:-}" ] && grep -q 'delete customresourcedefinition' "$CALL_LOG"; }; then
-      echo 'Error from server (Forbidden): clusterroles.rbac.authorization.k8s.io is forbidden: User "lab" cannot list resource "clusterroles" in API group "rbac.authorization.k8s.io" at the cluster scope' >&2
-      exit 1
-    fi
-    if [ -z "${KUBECTL_SECOND_RUN:-}" ] &&
-      ! grep -qF 'kubectl delete clusterrole.rbac.authorization.k8s.io/' "$CALL_LOG"; then
-      cat "$dir/chart-objects.txt"
-    elif [ -n "${KUBECTL_CHART_OBJECT_LEFT:-}" ]; then
-      echo "${KUBECTL_CHART_OBJECT_LEFT}"
-    else
-      [[ "$args" == *--ignore-not-found* ]] || echo 'No resources found' >&2
-    fi
-    ;;
-  "kustomize "*"/chaos-mesh")
-    if [ -n "${KUBECTL_CHAOS_RENDER_RC:-}" ]; then
-      echo 'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'../../../bases/chaos-mesh'"'"': must build at directory' >&2
-      exit 1
-    fi
-    cat "$dir/chaos-render.yaml"
-    ;;
-  "kustomize "*"/dizzy-soak")
-    if [ -n "${KUBECTL_SOAK_RENDER_RC:-}" ]; then
-      echo 'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'identity.yaml'"'"': open identity.yaml: no such file or directory' >&2
-      exit 1
-    fi
-    cat "$dir/soak-render.yaml"
-    ;;
-  "kustomize "*"/ceph/cluster")
-    if [ -n "${KUBECTL_CEPH_CLUSTER_RENDER_RC:-}" ]; then
-      echo 'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'cluster.yaml'"'"': open cluster.yaml: no such file or directory' >&2
-      exit 1
-    fi
-    cat "$dir/ceph-cluster-render.yaml"
-    ;;
-  "kustomize "*"/ceph")
-    if [ -n "${KUBECTL_CEPH_RENDER_RC:-}" ]; then
-      echo 'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'release.yaml'"'"': open release.yaml: no such file or directory' >&2
-      exit 1
-    fi
-    cat "$dir/ceph-render.yaml"
-    ;;
-  "get crd cephclusters.ceph.rook.io"*)
-    if [ -n "${KUBECTL_SECOND_RUN:-}" ] || [ -n "${KUBECTL_CEPH_CRD_ABSENT:-}" ]; then
-      echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "cephclusters.ceph.rook.io" not found' >&2
-      exit 1
-    fi
-    ;;
-  "get cephcluster rook-ceph -n rook-ceph"*)
-    if [ -n "${KUBECTL_CEPH_CLUSTER_READ_RC:-}" ]; then
-      echo 'Error from server (Forbidden): cephclusters.ceph.rook.io "rook-ceph" is forbidden: User "lab" cannot get resource "cephclusters" in API group "ceph.rook.io" in the namespace "rook-ceph"' >&2
-      exit 1
-    fi
-    if [ -z "${KUBECTL_CEPH_CLUSTER_GONE:-}" ]; then
-      echo 'cephcluster.ceph.rook.io/rook-ceph'
-    fi
-    ;;
-  "get pods -n rook-ceph -l "*)
-    if [ -n "${KUBECTL_CEPH_PODS_RC:-}" ]; then
-      echo 'Error from server (Forbidden): pods is forbidden: User "lab" cannot list resource "pods" in API group "" in the namespace "rook-ceph"' >&2
-      exit 1
-    fi
-    echo '{"items":[{"spec":{"nodeName":"lab-a"}},{"spec":{"nodeName":"lab-a"}},{"spec":{"nodeName":"lab-b"}},{"spec":{}}]}'
-    ;;
-  "get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json")
-    if [ -n "${KUBECTL_CEPH_JOBS_RC:-}" ]; then
-      echo 'Error from server (Forbidden): jobs.batch is forbidden: User "lab" cannot list resource "jobs" in API group "batch" in the namespace "rook-ceph"' >&2
-      exit 1
-    fi
-    reads=$(( $(cat "$dir/job-reads" 2>/dev/null || echo 0) + 1 ))
-    echo "$reads" >"$dir/job-reads"
+    cat "${BASE_RENDER:-$STUB_DIR/state/base-render.yaml}"
+BODY
+  kubectl_body 'get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' <<'BODY'
+    reads=$(( $(cat "$STUB_DIR/state/job-reads" 2>/dev/null || echo 0) + 1 ))
+    echo "$reads" >"$STUB_DIR/state/job-reads"
     if [ -n "${KUBECTL_CEPH_CLEANUP_READS:-}" ] && [ "$reads" -le "$KUBECTL_CEPH_CLEANUP_READS" ]; then
       echo '{"items":[]}'
       exit 0
@@ -1333,142 +959,434 @@ case "$args" in
       items="${items},{\"metadata\":{\"name\":\"cluster-cleanup-job-node-a\"},\"status\":{\"active\":1}}"
     fi
     printf '{"items":[%s]}\n' "$items"
-    ;;
-  "kustomize "*)
-    if [ -n "${KUBECTL_RENDER_RC:-}" ]; then
-      echo 'error: accumulating resources: must build at directory: not a valid directory' >&2
+BODY
+  stub_on kubectl 'get pods -n rook-ceph -l *' \
+    --out '{"items":[{"spec":{"nodeName":"lab-a"}},{"spec":{"nodeName":"lab-a"}},{"spec":{"nodeName":"lab-b"}},{"spec":{}}]}'
+  stub_on kubectl 'get cephcluster rook-ceph -n rook-ceph*' --out 'cephcluster.ceph.rook.io/rook-ceph'
+  stub_on kubectl 'kustomize */ceph' --out-file "$dir/ceph-render.yaml"
+  stub_on kubectl 'kustomize */ceph/cluster' --out-file "$dir/ceph-cluster-render.yaml"
+  stub_on kubectl 'kustomize */dizzy-soak' --out-file "$dir/soak-render.yaml"
+  stub_on kubectl 'kustomize */chaos-mesh' --out-file "$dir/chaos-render.yaml"
+  kubectl_body 'get clusterrole,clusterrolebinding,mutatingwebhookconfiguration,validatingwebhookconfiguration -l *' <<'BODY'
+    if [ -n "${KUBECTL_CHART_OBJECTS_RC:-}" ] ||
+      { [ -n "${KUBECTL_CHART_OBJECTS_FINAL_RC:-}" ] && grep -q 'delete customresourcedefinition' "$STUB_DIR/calls.log"; }; then
+      echo 'Error from server (Forbidden): clusterroles.rbac.authorization.k8s.io is forbidden: User "lab" cannot list resource "clusterroles" in API group "rbac.authorization.k8s.io" at the cluster scope' >&2
       exit 1
     fi
-    cat "${BASE_RENDER:-$dir/base-render.yaml}"
-    ;;
-  delete*)
-    case "$args" in
-      "delete keystoneapplicationcredential.c5c3.io/"*)
-        if [ "${KUBECTL_ORDER_DELETE_RC:-0}" != "0" ]; then
-          echo 'keystoneapplicationcredential.c5c3.io "workflow-appcred" deleted from workflow namespace'
-          echo "error: timed out waiting for the condition on keystoneusers/workflow" >&2
-          exit "${KUBECTL_ORDER_DELETE_RC}"
-        fi
-        ;;
-      "delete ovncentrals.ovn.openstack.c5c3.io "*)
-        if [ "${KUBECTL_OVNCENTRAL_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on ovncentrals/controlplane-ovn" >&2
-          exit "${KUBECTL_OVNCENTRAL_DELETE_RC}"
-        fi
-        ;;
-      "delete clusterrole.rbac.authorization.k8s.io/"*)
-        if [ "${KUBECTL_CHART_OBJECT_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on clusterroles/envoy-gateway-gateway-helm-certgen:envoy-gateway-system" >&2
-          exit "${KUBECTL_CHART_OBJECT_DELETE_RC}"
-        fi
-        ;;
-      "delete lease "*)
-        if [ "${KUBECTL_LEASE_DELETE_RC:-0}" != "0" ]; then
-          echo 'Error from server (Forbidden): leases.coordination.k8s.io "cert-manager-controller" is forbidden: User "lab" cannot delete resource "leases" in API group "coordination.k8s.io" in the namespace "kube-system"' >&2
-          exit "${KUBECTL_LEASE_DELETE_RC}"
-        fi
-        ;;
-      "delete novacomputes.nova.openstack.c5c3.io "*)
-        if [ "${KUBECTL_NOVACOMPUTE_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on novacomputes/lab" >&2
-          exit "${KUBECTL_NOVACOMPUTE_DELETE_RC}"
-        fi
-        ;;
-      "delete helmreleases.helm.toolkit.fluxcd.io dizzy-victoria-metrics "*)
-        if [ "${KUBECTL_DIZZY_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on helmreleases/dizzy-victoria-metrics" >&2
-          exit "${KUBECTL_DIZZY_DELETE_RC}"
-        fi
-        ;;
-      "delete -f "*"/deploy/bases/prometheus/release.yaml "*)
-        if [ "${KUBECTL_PROMETHEUS_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on helmreleases/kube-prometheus-stack" >&2
-          exit "${KUBECTL_PROMETHEUS_DELETE_RC}"
-        fi
-        ;;
-      "delete service,endpoints kube-prometheus-stack-kubelet "*)
-        if [ "${KUBECTL_KUBELET_SERVICE_DELETE_RC:-0}" != "0" ]; then
-          echo 'Error from server (Forbidden): services "kube-prometheus-stack-kubelet" is forbidden: User "lab" cannot delete resource "services" in API group "" in the namespace "kube-system"' >&2
-          exit "${KUBECTL_KUBELET_SERVICE_DELETE_RC}"
-        fi
-        ;;
-      "delete cephcluster rook-ceph -n rook-ceph --ignore-not-found --wait --timeout="*)
-        if [ "${KUBECTL_CEPH_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on cephclusters/rook-ceph" >&2
-          exit "${KUBECTL_CEPH_DELETE_RC}"
-        fi
-        ;;
-      "delete jobs.batch/dizzy-soak "*)
-        if [ "${KUBECTL_SOAK_DELETE_RC:-0}" != "0" ]; then
-          echo "error: timed out waiting for the condition on jobs/dizzy-soak" >&2
-          exit "${KUBECTL_SOAK_DELETE_RC}"
-        fi
-        ;;
-      "delete networkchaos.chaos-mesh.org,"*)
-        if [ "${KUBECTL_CHAOS_DELETE_RC:-0}" != "0" ]; then
-          echo "networkchaos.chaos-mesh.org \"lab-keystone-delay\" deleted" >&2
-          echo "error: timed out waiting for the condition on networkchaos/lab-keystone-delay" >&2
-          exit "${KUBECTL_CHAOS_DELETE_RC}"
-        fi
-        ;;
-    esac
-    if [ "${KUBECTL_DELETE_RC:-0}" != "0" ]; then
-      echo "error: timed out waiting for the condition on namespaces/openstack" >&2
-      exit "${KUBECTL_DELETE_RC}"
+    if [ -z "${KUBECTL_SECOND_RUN:-}" ] &&
+      ! grep -qF 'kubectl delete clusterrole.rbac.authorization.k8s.io/' "$STUB_DIR/calls.log"; then
+      cat "$STUB_DIR/state/chart-objects.txt"
+    elif [ -n "${KUBECTL_CHART_OBJECT_LEFT:-}" ]; then
+      echo "${KUBECTL_CHART_OBJECT_LEFT}"
+    else
+      [[ "$_stub_args" == *--ignore-not-found* ]] || echo 'No resources found' >&2
+    fi
+BODY
+  stub_on kubectl 'get kustomization -n flux-system -o json' --out-file "$dir/kustomizations.json"
+  stub_on kubectl 'get helmrelease csi-driver-nfs -n kube-system*' \
+    --out 'helmrelease.helm.toolkit.fluxcd.io/csi-driver-nfs'
+  stub_on kubectl 'get helmrelease -A -o json' --out-file "$dir/helmreleases.json"
+  kubectl_body 'get crd -o name' <<'BODY'
+    if [ -n "${KUBECTL_SECOND_RUN:-}" ] || grep -q 'delete customresourcedefinition' "$STUB_DIR/calls.log"; then
+      cat "$STUB_DIR/state/crds-after.txt"
+      if [ -n "${KUBECTL_CRD_LEFT:-}" ]; then
+        echo "customresourcedefinition.apiextensions.k8s.io/${KUBECTL_CRD_LEFT}"
+      fi
+    elif [ -n "${KUBECTL_CHAOS_ABSENT:-}" ]; then
+      grep -v 'chaos-mesh\.org' "$STUB_DIR/state/crds.txt" || true
+    else
+      cat "$STUB_DIR/state/crds.txt"
+    fi
+BODY
+  stub_on kubectl 'get * -n openstack -o json' --out "${list}$(cat "$dir/openstack-crs.json")]}"
+  stub_on kubectl 'get *.c5c3.io -A -o json' --out "${list}$(cat "$dir/orders.json")]}"
+  stub_on kubectl 'get pv -o json' --out "${list}$(cat "$dir/pvs.json")]}"
+  kubectl_body 'get pods -A -o json' <<'BODY'
+    if [ -n "${KUBECTL_NFS_POD_READS:-}" ]; then
+      reads=$(( $(cat "$STUB_DIR/state/pod-reads" 2>/dev/null || echo 0) + 1 ))
+      echo "$reads" >"$STUB_DIR/state/pod-reads"
+      [ "$reads" -gt "$KUBECTL_NFS_POD_READS" ] || KUBECTL_NFS_POD_LEFT=1
+    fi
+    items="$(cat "$STUB_DIR/state/pods.json")"
+    if [ -n "${KUBECTL_NFS_POD_LEFT:-}" ]; then
+      items="${items},{\"metadata\":{\"namespace\":\"openstack\",\"name\":\"cinder-volume-nfs1-0\",
+        \"deletionTimestamp\":\"2026-10-03T19:00:00Z\"},\"spec\":{\"volumes\":[
+        {\"name\":\"nfs-volumes\",\"csi\":{\"driver\":\"nfs.csi.k8s.io\",
+        \"volumeAttributes\":{\"server\":\"nfs-server.openstack.svc.cluster.local\",\"share\":\"/volumes\"}}}]}}"
+    fi
+    printf '{"apiVersion":"v1","kind":"List","items":[%s]}\n' "$items"
+BODY
+  # Two bodies, because a test changes crd-columns.txt between two runs.
+  kubectl_body 'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers' <<'BODY'
+    awk '{ print $1, $2 }' "$STUB_DIR/state/crd-columns.txt"
+BODY
+  kubectl_body 'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope,KIND:.spec.names.kind --no-headers' <<'BODY'
+    cat "$STUB_DIR/state/crd-columns.txt"
+BODY
+  stub_on kubectl 'get nodes -o name' --out 'node/lab-a
+node/lab-b'
+  kubectl_body 'get domains.openstack.k-orc.cloud hvo-cc3test -n openstack*' <<'BODY'
+    if [ -n "${KUBECTL_DOMAIN_NOISE:-}" ]; then
+      echo 'E1001 10:00:00.000000    4242 memcache.go:287] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1: the server is currently unable to handle the request' >&2
     fi
     if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
-      case "$args" in
-        "delete -k "* | "delete -f "*)
-          echo 'error: resource mapping not found for name: "openstack-db" namespace: "openstack" from "STDIN": no matches for kind "MariaDB" in version "k8s.mariadb.com/v1alpha1"' >&2
-          echo 'ensure CRDs are installed first' >&2
-          exit 1
-          ;;
-        "delete fluxinstance "*)
-          echo 'error: the server doesn'"'"'t have a resource type "fluxinstance"' >&2
-          exit 1
-          ;;
-        "delete helmreleases.helm.toolkit.fluxcd.io "*)
-          echo 'error: the server doesn'"'"'t have a resource type "helmreleases"' >&2
-          exit 1
-          ;;
-        "delete helmrepositories.source.toolkit.fluxcd.io "*)
-          echo 'error: the server doesn'"'"'t have a resource type "helmrepositories"' >&2
-          exit 1
-          ;;
-      esac
+      echo 'error: the server doesn'"'"'t have a resource type "domains"' >&2
+      exit 1
     fi
-    ;;
-esac
-exit 0
-STUB
-  chmod +x "$dir/kubectl"
-
-  local tool
-  for tool in kind docker; do
-    # shellcheck disable=SC2016 # $* and $CALL_LOG expand when the stub runs
-    printf '#!/bin/bash\necho "%s $*" >>"$CALL_LOG"\nexit 0\n' "$tool" >"$dir/$tool"
-    chmod +x "$dir/$tool"
-  done
+    if [ "${KUBECTL_DOMAIN_GET_RC:-0}" != "0" ]; then
+      echo 'Error from server (Timeout): the server was unable to return a response in the time allotted, but may still be processing the request (get domains.openstack.k-orc.cloud hvo-cc3test)' >&2
+      exit "${KUBECTL_DOMAIN_GET_RC}"
+    fi
+    if [ -n "${KUBECTL_DOMAIN_ABSENT:-}" ]; then
+      [[ "$_stub_args" != *--ignore-not-found* ]] || exit 0
+      echo 'Error from server (NotFound): domains.openstack.k-orc.cloud "hvo-cc3test" not found' >&2
+      exit 1
+    fi
+    echo 'domain.openstack.k-orc.cloud/hvo-cc3test'
+BODY
+  stub_on kubectl 'get openbaoclusters.openbao.org openbao-instance -n openstack*'
+  kubectl_body 'exec -i -n shared-services openbao-0 -- env * bao write sys/unseal key=-' <<'BODY'
+    # The unseal key arrives on stdin, one per call.
+    { cat; echo; } >>"$STUB_DIR/state/unseal-keys"
+    if [ -n "${KUBECTL_OPENBAO_UNSEAL_RC:-}" ]; then
+      printf '%s\n' 'Error writing data to sys/unseal: Error making API request.' '' \
+        'URL: PUT https://127.0.0.1:8200/v1/sys/unseal' 'Code: 400. Errors:' '' '* Unseal failed, invalid key' >&2
+      echo 'command terminated with exit code 2' >&2
+      exit 2
+    fi
+BODY
+  # init-output: the bao operator init output, with the unseal keys
+  # unseal-key-1 to unseal-key-5.
+  stub_on kubectl 'get secret openbao-init-keys -n shared-services -o json' \
+    --out '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"openbao-init-keys"},"data":{"init-output":"eyJ1bnNlYWxfa2V5c19iNjQiOlsidW5zZWFsLWtleS0xIiwidW5zZWFsLWtleS0yIiwidW5zZWFsLWtleS0zIiwidW5zZWFsLWtleS00IiwidW5zZWFsLWtleS01Il0sInJvb3RfdG9rZW4iOiJzLnJvb3QtdG9rZW4ifQ=="}}'
+  kubectl_body 'exec -n shared-services openbao-0 -- env * bao status -format=json' <<'BODY'
+    threshold="${KUBECTL_OPENBAO_THRESHOLD:-3}"
+    applied=0
+    [ ! -f "$STUB_DIR/state/unseal-keys" ] || applied="$(grep -c . "$STUB_DIR/state/unseal-keys")"
+    if [ -z "${KUBECTL_OPENBAO_STUCK:-}" ] && [ "$applied" -ge "$threshold" ]; then
+      echo "{\"type\":\"shamir\",\"initialized\":true,\"sealed\":false,\"t\":${threshold},\"n\":5,\"progress\":0}"
+    else
+      echo "{\"type\":\"shamir\",\"initialized\":true,\"sealed\":true,\"t\":${threshold},\"n\":5,\"progress\":${applied}}"
+      echo 'command terminated with exit code 2' >&2
+      exit 2
+    fi
+BODY
+  stub_on kubectl 'config current-context*' --out "lab-forge"
+  stub_on kubectl 'version*' --out "Client Version: v1.35.0"
+  kubectl_body 'exec -i -n openstack teardown-openstack-cleanup -- python3 - *' <<'BODY'
+    # The program arrives on stdin; the test runs it against the stand-in.
+    cat >"$STUB_DIR/state/cleanup.py"
+    echo 'Deleting server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a'
+    if [ "${KUBECTL_CLEANUP_RC:-0}" != "0" ]; then
+      echo "ERROR: 1 server(s) still present after ${_stub_args##* }s:"
+      echo '  server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a task deleting'
+      exit "${KUBECTL_CLEANUP_RC}"
+    fi
+    echo 'Every server is gone'
+BODY
+  stub_on kubectl 'wait pod/teardown-openstack-cleanup -n openstack --for=condition=Ready *' \
+    --out 'pod/teardown-openstack-cleanup condition met'
+  stub_on kubectl 'get deployment controlplane-nova -n openstack --ignore-not-found -o jsonpath=*' \
+    --out-raw 'ghcr.io/c5c3/nova:2026.1'
+  stub_on kubectl 'get secret controlplane-admin-password-cloud -n openstack --ignore-not-found -o name' \
+    --out 'secret/controlplane-admin-password-cloud'
+  stub_on kubectl 'get controlplanes.c5c3.io -n openstack -o name' --out 'controlplane.c5c3.io/controlplane'
+  # An `apply -f -` logs the kinds it received in place of the plain line.
+  kubectl_body 'apply -f -' --no-log <<'BODY'
+    manifest="$(cat)"
+    kinds="$(grep '^kind:' <<<"$manifest" | sed 's/^kind: //' | sort | tr '\n' ' ')"
+    echo "kubectl ${_stub_args} [kinds: ${kinds% }]" >>"$STUB_DIR/calls.log"
+    printf '%s\n' "$manifest" >"$STUB_DIR/state/applied.yaml"
+BODY
+  kubectl_stdin_delete
 }
 
-# run_teardown <stub_dir> [env_var=value...]
-# Runs hack/teardown-infra.sh with the stubs first on PATH and the given
-# overrides. Echoes combined output; returns the script's exit status. The wait
-# loops poll every second unless an override says otherwise, so a case that
-# runs a 1-second TEARDOWN_TIMEOUT out costs one second, not five.
-run_teardown() {
-  local stub_dir="$1"
-  shift
-  (
-    unset EXTERNAL_CLUSTER EXTERNAL_OVERLAY TEARDOWN_TIMEOUT PURGE_REGISTRY_CACHE
-    export TEARDOWN_POLL_SECONDS=1
-    for assignment in "$@"; do
-      export "${assignment?}"
+# kubectl_switches [env_var=value...]
+# Adds the rules of the KUBECTL_* variables and BASE_RENDER to the defaults.
+# Where several answer one call, the rule of the one that wins comes last. A
+# body that depends on a variable itself reads it from
+# $STUB_DIR/state/switches.
+kubectl_switches() {
+  local dir="$STUB_DIR/state" assignment pattern crd items columns names
+  local list='{"apiVersion":"v1","kind":"List","items":['
+  : >"$dir/switches"
+  for assignment in "$@"; do
+    case "$assignment" in
+      KUBECTL_*=* | BASE_RENDER=*)
+        local "${assignment?}"
+        printf '%s=%q\n' "${assignment%%=*}" "${assignment#*=}" >>"$dir/switches"
+        ;;
+    esac
+  done
+
+  # The deletes: what a second run reports, then every waiting delete, then
+  # the deletes that fail alone.
+  if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
+    kubectl_error 1 'delete helmrepositories.source.toolkit.fluxcd.io *' \
+      'error: the server doesn'"'"'t have a resource type "helmrepositories"'
+    kubectl_error 1 'delete helmreleases.helm.toolkit.fluxcd.io *' \
+      'error: the server doesn'"'"'t have a resource type "helmreleases"'
+    kubectl_error 1 'delete fluxinstance *' \
+      'error: the server doesn'"'"'t have a resource type "fluxinstance"'
+    for pattern in 'delete -f *' 'delete -k *'; do
+      kubectl_error 1 "$pattern" \
+        'error: resource mapping not found for name: "openstack-db" namespace: "openstack" from "STDIN": no matches for kind "MariaDB" in version "k8s.mariadb.com/v1alpha1"
+ensure CRDs are installed first'
     done
-    PATH="$stub_dir:$PATH"
-    export PATH
-    bash "$TEARDOWN_SH"
-  ) 2>&1
+  fi
+  kubectl_error "${KUBECTL_DELETE_RC:-0}" 'delete*' \
+    "error: timed out waiting for the condition on namespaces/openstack"
+  if [ -n "${KUBECTL_SECOND_RUN:-}" ] || [ "${KUBECTL_DELETE_RC:-0}" != "0" ]; then
+    kubectl_stdin_delete
+  fi
+  kubectl_error "${KUBECTL_CHAOS_DELETE_RC:-0}" 'delete networkchaos.chaos-mesh.org,*' \
+    'networkchaos.chaos-mesh.org "lab-keystone-delay" deleted
+error: timed out waiting for the condition on networkchaos/lab-keystone-delay'
+  kubectl_error "${KUBECTL_SOAK_DELETE_RC:-0}" 'delete jobs.batch/dizzy-soak *' \
+    "error: timed out waiting for the condition on jobs/dizzy-soak"
+  kubectl_error "${KUBECTL_CEPH_DELETE_RC:-0}" \
+    'delete cephcluster rook-ceph -n rook-ceph --ignore-not-found --wait --timeout=*' \
+    "error: timed out waiting for the condition on cephclusters/rook-ceph"
+  kubectl_error "${KUBECTL_KUBELET_SERVICE_DELETE_RC:-0}" 'delete service,endpoints kube-prometheus-stack-kubelet *' \
+    'Error from server (Forbidden): services "kube-prometheus-stack-kubelet" is forbidden: User "lab" cannot delete resource "services" in API group "" in the namespace "kube-system"'
+  kubectl_error "${KUBECTL_PROMETHEUS_DELETE_RC:-0}" 'delete -f */deploy/bases/prometheus/release.yaml *' \
+    "error: timed out waiting for the condition on helmreleases/kube-prometheus-stack"
+  kubectl_error "${KUBECTL_DIZZY_DELETE_RC:-0}" 'delete helmreleases.helm.toolkit.fluxcd.io dizzy-victoria-metrics *' \
+    "error: timed out waiting for the condition on helmreleases/dizzy-victoria-metrics"
+  kubectl_error "${KUBECTL_NOVACOMPUTE_DELETE_RC:-0}" 'delete novacomputes.nova.openstack.c5c3.io *' \
+    "error: timed out waiting for the condition on novacomputes/lab"
+  kubectl_error "${KUBECTL_LEASE_DELETE_RC:-0}" 'delete lease *' \
+    'Error from server (Forbidden): leases.coordination.k8s.io "cert-manager-controller" is forbidden: User "lab" cannot delete resource "leases" in API group "coordination.k8s.io" in the namespace "kube-system"'
+  kubectl_error "${KUBECTL_CHART_OBJECT_DELETE_RC:-0}" 'delete clusterrole.rbac.authorization.k8s.io/*' \
+    "error: timed out waiting for the condition on clusterroles/envoy-gateway-gateway-helm-certgen:envoy-gateway-system"
+  kubectl_error "${KUBECTL_OVNCENTRAL_DELETE_RC:-0}" 'delete ovncentrals.ovn.openstack.c5c3.io *' \
+    "error: timed out waiting for the condition on ovncentrals/controlplane-ovn"
+  if [ "${KUBECTL_ORDER_DELETE_RC:-0}" != "0" ]; then
+    stub_on kubectl 'delete keystoneapplicationcredential.c5c3.io/*' --rc "${KUBECTL_ORDER_DELETE_RC}" \
+      --out 'keystoneapplicationcredential.c5c3.io "workflow-appcred" deleted from workflow namespace' \
+      --err "error: timed out waiting for the condition on keystoneusers/workflow"
+  fi
+
+  # Ceph.
+  kubectl_error "${KUBECTL_CEPH_JOBS_RC:+1}" 'get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' \
+    'Error from server (Forbidden): jobs.batch is forbidden: User "lab" cannot list resource "jobs" in API group "batch" in the namespace "rook-ceph"'
+  kubectl_error "${KUBECTL_CEPH_PODS_RC:+1}" 'get pods -n rook-ceph -l *' \
+    'Error from server (Forbidden): pods is forbidden: User "lab" cannot list resource "pods" in API group "" in the namespace "rook-ceph"'
+  if [ -n "${KUBECTL_CEPH_CLUSTER_GONE:-}" ]; then
+    stub_on kubectl 'get cephcluster rook-ceph -n rook-ceph*'
+  fi
+  kubectl_error "${KUBECTL_CEPH_CLUSTER_READ_RC:+1}" 'get cephcluster rook-ceph -n rook-ceph*' \
+    'Error from server (Forbidden): cephclusters.ceph.rook.io "rook-ceph" is forbidden: User "lab" cannot get resource "cephclusters" in API group "ceph.rook.io" in the namespace "rook-ceph"'
+  if [ -n "${KUBECTL_SECOND_RUN:-}" ] || [ -n "${KUBECTL_CEPH_CRD_ABSENT:-}" ]; then
+    kubectl_error 1 'get crd cephclusters.ceph.rook.io*' \
+      'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "cephclusters.ceph.rook.io" not found'
+  fi
+
+  # The renders.
+  kubectl_error "${KUBECTL_CEPH_RENDER_RC:+1}" 'kustomize */ceph' \
+    'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'release.yaml'"'"': open release.yaml: no such file or directory'
+  kubectl_error "${KUBECTL_CEPH_CLUSTER_RENDER_RC:+1}" 'kustomize */ceph/cluster' \
+    'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'cluster.yaml'"'"': open cluster.yaml: no such file or directory'
+  kubectl_error "${KUBECTL_SOAK_RENDER_RC:+1}" 'kustomize */dizzy-soak' \
+    'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'identity.yaml'"'"': open identity.yaml: no such file or directory'
+  kubectl_error "${KUBECTL_CHAOS_RENDER_RC:+1}" 'kustomize */chaos-mesh' \
+    'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'../../../bases/chaos-mesh'"'"': must build at directory'
+
+  # The namespaces. The read of the saved node count is no final read.
+  if [ -n "${KUBECTL_NS_LEFT:-}" ]; then
+    stub_on kubectl 'get namespace *' --out "namespace/${KUBECTL_NS_LEFT}"
+  fi
+  kubectl_error "${KUBECTL_NS_RC:+1}" 'get namespace *' \
+    'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout'
+  stub_on kubectl 'get namespace rook-ceph --ignore-not-found -o jsonpath=*' \
+    --out-raw "${KUBECTL_CEPH_NODES_SAVED:-}"
+  kubectl_error "${KUBECTL_CEPH_NODES_READ_RC:+1}" 'get namespace rook-ceph --ignore-not-found -o jsonpath=*' \
+    'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout'
+
+  # The Flux objects.
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get kustomization -n flux-system -o json' \
+    'error: the server doesn'"'"'t have a resource type "kustomization"'
+  if [ -n "${KUBECTL_NFS_RELEASE_ABSENT:-}" ]; then
+    kubectl_error 1 'get helmrelease csi-driver-nfs -n kube-system*' \
+      'Error from server (NotFound): helmreleases.helm.toolkit.fluxcd.io "csi-driver-nfs" not found'
+    stub_on kubectl 'get helmrelease csi-driver-nfs -n kube-system*--ignore-not-found*'
+  fi
+  kubectl_error "${KUBECTL_NFS_RELEASE_RC:+1}" 'get helmrelease csi-driver-nfs -n kube-system*' \
+    'Error from server (Forbidden): helmreleases.helm.toolkit.fluxcd.io "csi-driver-nfs" is forbidden: User "lab" cannot get resource "helmreleases" in API group "helm.toolkit.fluxcd.io" in the namespace "kube-system"'
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get helmrelease csi-driver-nfs -n kube-system*' \
+    'error: the server doesn'"'"'t have a resource type "helmrelease"'
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get helmrelease -A -o json' \
+    'error: the server doesn'"'"'t have a resource type "helmrelease"'
+
+  # The stack CRs in openstack.
+  kubectl_error "${KUBECTL_CRD_RC:+1}" 'get crd -o name' \
+    'error: You must be logged in to the server (Unauthorized)'
+  items="$(cat "$dir/openstack-crs.json")"
+  if [ -n "${KUBECTL_CR_LEFT:-}" ]; then
+    items="${items},{\"apiVersion\":\"keystone.openstack.c5c3.io/v1alpha1\",\"kind\":\"Keystone\",
+        \"metadata\":{\"name\":\"${KUBECTL_CR_LEFT}\",\"uid\":\"uid-keystone\",\"deletionTimestamp\":\"2026-09-30T19:00:00Z\"}}"
+  fi
+  if [ -n "${KUBECTL_CR_ORPHANED:-}" ]; then
+    items="${items},{\"apiVersion\":\"external-secrets.io/v1\",\"kind\":\"SecretStore\",
+        \"metadata\":{\"name\":\"${KUBECTL_CR_ORPHANED}\",\"uid\":\"uid-store\",
+        \"ownerReferences\":[{\"apiVersion\":\"c5c3.io/v1alpha1\",\"kind\":\"ControlPlane\",\"name\":\"controlplane\",\"uid\":\"uid-controlplane\"}]}}"
+  fi
+  if [ -n "${KUBECTL_CR_LEFT:-}${KUBECTL_CR_ORPHANED:-}" ]; then
+    stub_on kubectl 'get * -n openstack -o json' --out "${list}${items}]}"
+  fi
+  if [ -n "${KUBECTL_CLUSTER_SCOPED_CR:-}" ]; then
+    items="${items},{\"apiVersion\":\"gateway.networking.k8s.io/v1\",\"kind\":\"GatewayClass\",
+            \"metadata\":{\"name\":\"envoy\",\"uid\":\"uid-gatewayclass\",\"deletionTimestamp\":\"2026-09-30T19:00:00Z\"}}"
+    stub_on kubectl 'get *gatewayclasses.gateway.networking.k8s.io* -n openstack -o json' --out "${list}${items}]}"
+  fi
+  kubectl_error "${KUBECTL_CR_READ_RC:+1}" 'get * -n openstack -o json' \
+    'error: You must be logged in to the server (Unauthorized)'
+
+  # The orders.
+  if [ -n "${KUBECTL_NO_ORDERS:-}" ]; then
+    stub_on kubectl 'get *.c5c3.io -A -o json' --out "${list}]}"
+  fi
+  kubectl_error "${KUBECTL_ORDERS_RC:+1}" 'get *.c5c3.io -A -o json' \
+    'Error from server (Forbidden): keystoneusers.c5c3.io is forbidden: User "lab" cannot list resource "keystoneusers" in API group "c5c3.io" at the cluster scope'
+
+  # The PersistentVolumes and the pods of every namespace.
+  if [ -n "${KUBECTL_NFS_PV_BOUND:-}" ]; then
+    items="$(cat "$dir/pvs.json"),{\"metadata\":{\"name\":\"nfs-health-volumes\"},\"spec\":{\"csi\":{\"driver\":\"nfs.csi.k8s.io\"},
+        \"claimRef\":{\"namespace\":\"nfs-health-probe\",\"name\":\"nfs-health-volumes\"}},\"status\":{\"phase\":\"Bound\"}}"
+    stub_on kubectl 'get pv -o json' --out "${list}${items}]}"
+  fi
+  if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
+    stub_on kubectl 'get pv -o json' --out '{"items":[]}'
+    stub_on kubectl 'get pods -A -o json' --out '{"items":[]}'
+  fi
+  kubectl_error "${KUBECTL_PVS_RC:+1}" 'get pv -o json' \
+    'Error from server (Forbidden): persistentvolumes is forbidden: User "lab" cannot list resource "persistentvolumes" in API group "" at the cluster scope'
+  if [ -n "${KUBECTL_PODS_TRUNCATED:-}" ]; then
+    stub_on kubectl 'get pods -A -o json' --out "$list"
+  fi
+  kubectl_error "${KUBECTL_PODS_RC:+1}" 'get pods -A -o json' \
+    'Error from server (Forbidden): pods is forbidden: User "lab" cannot list resource "pods" in API group "" at the cluster scope'
+
+  # The CRD scope reads, without the chaos-mesh.org group under
+  # KUBECTL_CHAOS_ABSENT.
+  columns=
+  if [ -n "${KUBECTL_SECOND_RUN:-}" ]; then
+    columns="$(cat "$dir/crd-columns-after.txt")"
+  elif [ -n "${KUBECTL_CHAOS_ABSENT:-}" ]; then
+    columns="$(grep -v 'chaos-mesh\.org' "$dir/crd-columns.txt")"
+  fi
+  if [ -n "$columns" ]; then
+    stub_on kubectl 'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers' \
+      --out "$(awk '{ print $1, $2 }' <<<"$columns")"
+    stub_on kubectl 'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope,KIND:.spec.names.kind --no-headers' \
+      --out "$columns"
+  fi
+  kubectl_error "${KUBECTL_CHAOS_CRD_SCOPE_RC:+1}" \
+    'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers' \
+    'Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io is forbidden: User "lab" cannot list resource "customresourcedefinitions"'
+  kubectl_error "${KUBECTL_CRD_SCOPE_RC:+1}" \
+    'get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope,KIND:.spec.names.kind --no-headers' \
+    'Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io is forbidden'
+
+  # Step 0.
+  kubectl_error "${KUBECTL_NODES_RC:-0}" 'get nodes -o name' \
+    'Error from server (Forbidden): nodes is forbidden: User "lab" cannot list resource "nodes"'
+  kubectl_error "${KUBECTL_DOMAIN_WAIT_RC:-0}" 'wait domains.openstack.k-orc.cloud/hvo-cc3test -n openstack*' \
+    'error: timed out waiting for the condition on domains/hvo-cc3test'
+  if [ -n "${KUBECTL_DOMAIN_ABSENT:-}" ]; then
+    kubectl_error 1 'patch domains.openstack.k-orc.cloud hvo-cc3test *' \
+      'Error from server (NotFound): domains.openstack.k-orc.cloud "hvo-cc3test" not found'
+  fi
+  for crd in novacomputes.nova.openstack.c5c3.io neutronmetadataagents.neutron.openstack.c5c3.io \
+    ovnchassis.ovn.openstack.c5c3.io hypervisors.kvm.cloud.sap evictions.kvm.cloud.sap migrations.kvm.cloud.sap; do
+    if [ -n "${KUBECTL_SECOND_RUN:-}" ] || [[ " ${KUBECTL_ABSENT_CRDS:-} " == *" ${crd} "* ]]; then
+      kubectl_error 1 "get crd ${crd}*" \
+        "Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"${crd}\" not found"
+    fi
+  done
+  kubectl_error "${KUBECTL_CLEANUP_POD_WAIT_RC:-0}" \
+    'wait pod/teardown-openstack-cleanup -n openstack --for=condition=Ready *' \
+    'error: timed out waiting for the condition on pods/teardown-openstack-cleanup'
+  if [ -n "${KUBECTL_NOVA_ABSENT:-}" ]; then
+    stub_on kubectl 'get deployment controlplane-nova -n openstack --ignore-not-found -o jsonpath=*'
+  fi
+  kubectl_error "${KUBECTL_NOVA_DEPLOYMENT_RC:-0}" \
+    'get deployment controlplane-nova -n openstack --ignore-not-found -o jsonpath=*' \
+    'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout'
+  if [ -n "${KUBECTL_ADMIN_CLOUD_ABSENT:-}" ]; then
+    stub_on kubectl 'get secret controlplane-admin-password-cloud -n openstack --ignore-not-found -o name'
+  fi
+  kubectl_error "${KUBECTL_ADMIN_CLOUD_RC:-0}" \
+    'get secret controlplane-admin-password-cloud -n openstack --ignore-not-found -o name' \
+    'Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout'
+  if [ -n "${KUBECTL_CONTROLPLANE_NOISE:-}${KUBECTL_NO_CONTROLPLANE:-}" ]; then
+    names=
+    if [ -n "${KUBECTL_CONTROLPLANE_NOISE:-}" ]; then
+      names='W1001 10:00:00.000000    4242 warnings.go:70] v1 ControlPlane is deprecated'$'\n'
+    fi
+    [ -n "${KUBECTL_NO_CONTROLPLANE:-}" ] || names="${names}controlplane.c5c3.io/controlplane"$'\n'
+    stub_on kubectl 'get controlplanes.c5c3.io -n openstack -o name' --out-raw "$names"
+  fi
+  kubectl_error "${KUBECTL_CONTROLPLANES_RC:-0}" 'get controlplanes.c5c3.io -n openstack -o name' \
+    'Error from server (Forbidden): controlplanes.c5c3.io is forbidden: User "lab" cannot list resource "controlplanes" in API group "c5c3.io" in the namespace "openstack"'
+
+  # Steps 1 and 2.
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get crd ovncentrals.ovn.openstack.c5c3.io*' \
+    'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "ovncentrals.ovn.openstack.c5c3.io" not found'
+  kubectl_error "${KUBECTL_OPENBAO_PATCH_RC:-0}" 'patch openbaoclusters.openbao.org openbao-instance *' \
+    'Error from server (Forbidden): openbaoclusters.openbao.org "openbao-instance" is forbidden: User "lab" cannot patch resource "openbaoclusters"'
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get openbaoclusters.openbao.org openbao-instance -n openstack*' \
+    'error: the server doesn'"'"'t have a resource type "openbaoclusters"'
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get crd controlplanes.c5c3.io*' \
+    'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "controlplanes.c5c3.io" not found'
+
+  # The shared OpenBao and the API server.
+  kubectl_error "${KUBECTL_OPENBAO_KEYS_ABSENT:+1}" 'get secret openbao-init-keys -n shared-services -o json' \
+    'Error from server (NotFound): secrets "openbao-init-keys" not found'
+  case "${KUBECTL_OPENBAO:-}" in
+    unsealed)
+      stub_on kubectl 'exec -n shared-services openbao-0 -- env * bao status -format=json' \
+        --out "{\"type\":\"shamir\",\"initialized\":true,\"sealed\":false,\"t\":${KUBECTL_OPENBAO_THRESHOLD:-3},\"n\":5,\"progress\":0}"
+      ;;
+    uninitialized)
+      stub_on kubectl 'exec -n shared-services openbao-0 -- env * bao status -format=json' --rc 2 \
+        --out '{"type":"shamir","initialized":false,"sealed":true,"t":0,"n":0,"progress":0}' \
+        --err 'command terminated with exit code 2'
+      ;;
+    unreachable)
+      kubectl_error 1 'exec -n shared-services openbao-0 -- env * bao status -format=json' \
+        'error: unable to upgrade connection: container not found ("openbao")'
+      ;;
+  esac
+  if [ -n "${KUBECTL_OPENBAO:-}" ]; then
+    stub_on kubectl 'get pod openbao-0 -n shared-services --ignore-not-found -o name' --out 'pod/openbao-0'
+  fi
+  kubectl_error "${KUBECTL_OPENBAO_POD_RC:+1}" 'get pod openbao-0 -n shared-services --ignore-not-found -o name' \
+    'Error from server (Forbidden): pods "openbao-0" is forbidden: User "lab" cannot get resource "pods" in API group "" in the namespace "shared-services"'
+  kubectl_error "${KUBECTL_VERSION_RC:-0}" 'version*' \
+    "The connection to the server api.lab.example:443 was refused - did you specify the right host or port?"
+}
+
+# run_teardown [env_var=value...]
+# Runs hack/teardown-infra.sh with the stubs first on PATH and the given
+# overrides; $output and $status hold its combined output and its exit status.
+# A KUBECTL_* override or BASE_RENDER changes the kubectl stub for this run and
+# is not exported. The wait loops poll every second unless an override says
+# otherwise, so a case that runs a 1-second TEARDOWN_TIMEOUT out costs one
+# second, not five.
+run_teardown() {
+  local assignment exports=(TEARDOWN_POLL_SECONDS=1)
+  rm -rf "${STUB_DIR:?}/rules/kubectl"
+  cp -R "$BATS_TEST_TMPDIR/kubectl-defaults" "$STUB_DIR/rules/kubectl"
+  (set +T; kubectl_switches "$@")
+  for assignment in "$@"; do
+    case "$assignment" in
+      KUBECTL_*=* | BASE_RENDER=*) ;;
+      *) exports+=("$assignment") ;;
+    esac
+  done
+  run with_stubs env -u EXTERNAL_CLUSTER -u EXTERNAL_OVERLAY -u TEARDOWN_TIMEOUT -u PURGE_REGISTRY_CACHE \
+    "${exports[@]}" bash "$TEARDOWN_SH"
 }
 
 # resolve <expression> [env_var=value...]
@@ -1487,21 +1405,17 @@ resolve() {
   )
 }
 
-# mutations <call log>
+# mutations
 # The recorded kubectl calls that change the cluster, plus the render, with the
 # delete flags every call carries and the patch payloads stripped, one per line.
 mutations() {
-  grep -E '^kubectl (delete|patch|kustomize|label|annotate|apply) ' "$1" |
+  grep -E '^kubectl (delete|patch|kustomize|label|annotate|apply) ' "$STUB_DIR/calls.log" |
     sed -e 's/ --ignore-not-found --wait --timeout=[0-9]*s//' \
       -e "s# --type merge -p {\"spec\":{\"suspend\":false}}##" \
       -e "s# --type merge -p {\"spec\":{\"deletionPolicy\":\"DeletePVCs\"}}##" \
       -e "s# --type merge -p {\"spec\":{\"resource\":{\"enabled\":false}}}##" \
       -e "s# --type merge -p {\"spec\":{\"cleanupPolicy\":{\"confirmation\":\"yes-really-destroy-data\"}}}##" \
       -e "s#${PROJECT_ROOT}/##g"
-}
-
-have_yq() {
-  command -v yq >/dev/null 2>&1
 }
 
 # stack_namespace_names — the Namespaces of deploy/bases/operators/namespaces.yaml,
@@ -1517,9 +1431,7 @@ stack_namespace_names() {
 # Test 1: the knobs
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016 # resolve expands the expression after it sources the script
-test_knobs() {
-  echo "Test: EXTERNAL_CLUSTER, EXTERNAL_OVERLAY, TEARDOWN_TIMEOUT and TEARDOWN_POLL_SECONDS"
-
+@test "EXTERNAL_CLUSTER, EXTERNAL_OVERLAY, TEARDOWN_TIMEOUT and TEARDOWN_POLL_SECONDS" {
   assert_eq "EXTERNAL_CLUSTER defaults to false" "false" "$(resolve '${EXTERNAL_CLUSTER}')"
   assert_eq "EXTERNAL_CLUSTER=yes is preserved verbatim" "yes" \
     "$(resolve '${EXTERNAL_CLUSTER}' EXTERNAL_CLUSTER=yes)"
@@ -1540,50 +1452,31 @@ test_knobs() {
 # ---------------------------------------------------------------------------
 # Test 2: the default teardown is the kind one
 # ---------------------------------------------------------------------------
-test_default_deletes_the_kind_cluster() {
-  echo "Test: the default teardown deletes the kind cluster and never calls kubectl"
+@test "the default teardown deletes the kind cluster and never calls kubectl" {
+  make_stubs
+  stub_calls_clear
 
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
-  : >"$CALL_LOG"
-
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=yes)"
-  rc=$?
-  assert_eq "the kind teardown exits 0" "0" "$rc"
-  assert_contains "kind delete cluster is called" "$(cat "$CALL_LOG")" "kind delete cluster --name cobaltcore"
-  assert_not_contains "kubectl is never called" "$(cat "$CALL_LOG")" "kubectl"
-  unset CALL_LOG
+  run_teardown EXTERNAL_CLUSTER=yes
+  assert_eq "the kind teardown exits 0" "0" "$status"
+  assert_contains "kind delete cluster is called" "$(stub_calls)" "kind delete cluster --name cobaltcore"
+  assert_not_contains "kubectl is never called" "$(stub_calls)" "kubectl"
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: the external teardown, in order
 # ---------------------------------------------------------------------------
-test_external_teardown_order() {
-  echo "Test: the external teardown removes the stack in finalizer order"
+@test "the external teardown removes the stack in finalizer order" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (34 checks skipped)"
-    SKIP=$((SKIP + 34))
-    return
-  fi
+  make_stubs
+  stub_calls_clear
 
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
-  : >"$CALL_LOG"
-
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true PURGE_REGISTRY_CACHE=true)"
-  rc=$?
-  assert_eq "the external teardown exits 0" "0" "$rc"
+  run_teardown EXTERNAL_CLUSTER=true PURGE_REGISTRY_CACHE=true
+  assert_eq "the external teardown exits 0" "0" "$status"
   # By line start: the CRD scope read's custom-columns end in `.kind`.
-  assert_eq "kind is never called" "" "$(grep '^kind ' "$CALL_LOG" || true)"
+  assert_eq "kind is never called" "" "$(grep '^kind ' "$STUB_DIR/calls.log" || true)"
   assert_not_contains "docker is never called, even with PURGE_REGISTRY_CACHE=true" \
-    "$(cat "$CALL_LOG")" "docker "
+    "$(stub_calls)" "docker "
   assert_contains "the context is logged" "$output" "Kubeconfig context  : lab-forge"
   assert_contains "the final report counts nothing left" "$output" \
     "Stack CRDs left: 0; stack namespaces left: 0; cluster-scoped chart objects left: 0"
@@ -1650,10 +1543,10 @@ test_external_teardown_order() {
     'kubectl delete clusterrolebinding flux-operator-cluster-admin' \
     'kubectl delete clusterrole flux-operator-edit flux-operator-view flux-web-admin flux-web-user' \
     "kubectl delete namespace $(stack_namespace_names)" \
-    "kubectl delete $(paste -sd' ' "$tmp/bin/chart-objects.txt")" \
+    "kubectl delete $(paste -sd' ' "$STUB_DIR/state/chart-objects.txt")" \
     'kubectl delete lease cert-manager-cainjector-leader-election cert-manager-controller -n kube-system')"
   local actual
-  actual="$(mutations "$CALL_LOG" | grep -v 'customresourcedefinition')"
+  actual="$(mutations | grep -v 'customresourcedefinition')"
   assert_eq "the deletes run in finalizer order, Chaos Mesh, the dizzy soak and the lab hypervisors first (patches only for installed, suspended objects)" \
     "$expected" "$actual"
 
@@ -1662,23 +1555,23 @@ test_external_teardown_order() {
   # cleanup. The per-pod records are left to the CRD delete of step 8.
   local scope_read scope_line chaos_first_line chaos_overlay_line step0_line
   scope_read='kubectl get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers'
-  scope_line="$(grep -nxF "$scope_read" "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  chaos_first_line="$(grep -n '^kubectl delete schedules\.chaos-mesh\.org,' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  chaos_overlay_line="$(grep -nF '[kinds: DaemonSet HelmRelease HelmRepository]' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  step0_line="$(grep -n '^kubectl get crd controlplanes\.c5c3\.io' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  assert_eq "the Chaos Mesh CRD scope is read once" "1" "$(grep -cxF "$scope_read" "$CALL_LOG")"
+  scope_line="$(grep -nxF "$scope_read" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  chaos_first_line="$(grep -n '^kubectl delete schedules\.chaos-mesh\.org,' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  chaos_overlay_line="$(grep -nF '[kinds: DaemonSet HelmRelease HelmRepository]' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  step0_line="$(grep -n '^kubectl get crd controlplanes\.c5c3\.io' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  assert_eq "the Chaos Mesh CRD scope is read once" "1" "$(grep -cxF "$scope_read" "$STUB_DIR/calls.log")"
   assert_eq "and before the schedules and workflows are deleted" "true" \
     "$([[ -n "$scope_line" && -n "$chaos_first_line" && "$scope_line" -lt "$chaos_first_line" ]] && echo true || echo false)"
   assert_eq "the Chaos Mesh overlay is deleted before the first call of step 0" "true" \
     "$([[ -n "$chaos_overlay_line" && -n "$step0_line" && "$chaos_overlay_line" -lt "$step0_line" ]] && echo true || echo false)"
   assert_eq "no Chaos Mesh delete names podnetworkchaos, podiochaos or podhttpchaos" "" \
-    "$(grep -E '^kubectl delete [a-z]+\.chaos-mesh\.org' "$CALL_LOG" | grep -E 'pod(network|io|http)chaos' || true)"
+    "$(grep -E '^kubectl delete [a-z]+\.chaos-mesh\.org' "$STUB_DIR/calls.log" | grep -E 'pod(network|io|http)chaos' || true)"
 
   # The fixtures' domain: disabled, then waited for, then deleted with them.
   local patch_line domain_wait_line fixtures_line
-  patch_line="$(grep -n '^kubectl patch domains.openstack.k-orc.cloud hvo-cc3test ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  domain_wait_line="$(grep -n '^kubectl wait domains.openstack.k-orc.cloud/hvo-cc3test ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  fixtures_line="$(grep -n 'delete -k .*/hypervisor-fixtures ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  patch_line="$(grep -n '^kubectl patch domains.openstack.k-orc.cloud hvo-cc3test ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  domain_wait_line="$(grep -n '^kubectl wait domains.openstack.k-orc.cloud/hvo-cc3test ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  fixtures_line="$(grep -n 'delete -k .*/hypervisor-fixtures ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "the domain is waited for after it is disabled" "true" \
     "$([[ -n "$patch_line" && -n "$domain_wait_line" && "$domain_wait_line" -gt "$patch_line" ]] && echo true || echo false)"
   assert_eq "and the fixtures are deleted after the wait" "true" \
@@ -1690,16 +1583,16 @@ test_external_teardown_order() {
   # platform kind is read. The Gateway, the eso-tenant Certificate and its
   # CertificateRequest are not being reaped, so the first read ends the wait.
   local messaging_line wait_line operators_line reads read_kinds
-  messaging_line="$(grep -n 'delete -k .*deploy/bases/messaging' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  wait_line="$(grep -n -- '^kubectl get [^ ]* -n openstack -o json$' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  operators_line="$(grep -n 'patch helmrelease c5c3-operator' "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  messaging_line="$(grep -n 'delete -k .*deploy/bases/messaging' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  wait_line="$(grep -n -- '^kubectl get [^ ]* -n openstack -o json$' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  operators_line="$(grep -n 'patch helmrelease c5c3-operator' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "the stack CRs in openstack are read after the message-bus overlay" "true" \
     "$([[ -n "$wait_line" && -n "$messaging_line" && "$wait_line" -gt "$messaging_line" ]] && echo true || echo false)"
   assert_eq "and before the operators are resumed and removed" "true" \
     "$([[ -n "$wait_line" && -n "$operators_line" && "$wait_line" -lt "$operators_line" ]] && echo true || echo false)"
-  reads="$(grep -c -- '^kubectl get [^ ]* -n openstack -o json$' "$CALL_LOG")"
+  reads="$(grep -c -- '^kubectl get [^ ]* -n openstack -o json$' "$STUB_DIR/calls.log")"
   assert_eq "the Gateway and the objects nothing reaps end the wait on the first read" "1" "$reads"
-  read_kinds="$(grep -- '^kubectl get [^ ]* -n openstack -o json$' "$CALL_LOG" | head -n1 |
+  read_kinds="$(grep -- '^kubectl get [^ ]* -n openstack -o json$' "$STUB_DIR/calls.log" | head -n1 |
     cut -d' ' -f3 | tr ',' '\n' | sort)"
   assert_eq "the one read names every namespaced stack kind and nothing else" \
     "$(grep -vx -e 'gatewayclasses.gateway.networking.k8s.io' -e 'hypervisors.kvm.cloud.sap' \
@@ -1712,10 +1605,10 @@ test_external_teardown_order() {
   # pods.json mounts one and neither PersistentVolume of pvs.json is a Bound
   # one of the driver, so one read ends the wait.
   local release_line pods_line pvs_line nfs_line
-  release_line="$(grep -n -- '^kubectl get helmrelease csi-driver-nfs -n kube-system ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  pods_line="$(grep -nx -- 'kubectl get pods -A -o json' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  pvs_line="$(grep -nx -- 'kubectl get pv -o json' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  nfs_line="$(grep -n 'delete -k .*/deploy/overlays/metal-stack/nfs ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  release_line="$(grep -n -- '^kubectl get helmrelease csi-driver-nfs -n kube-system ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  pods_line="$(grep -nx -- 'kubectl get pods -A -o json' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  pvs_line="$(grep -nx -- 'kubectl get pv -o json' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  nfs_line="$(grep -n 'delete -k .*/deploy/overlays/metal-stack/nfs ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "the csi-driver-nfs HelmRelease is read after the stack CRs in openstack and before the pods" "true" \
     "$([[ -n "$release_line" && -n "$wait_line" && -n "$pods_line" &&
       "$release_line" -gt "$wait_line" && "$release_line" -lt "$pods_line" ]] && echo true || echo false)"
@@ -1726,9 +1619,9 @@ test_external_teardown_order() {
   assert_eq "so are the PersistentVolumes" "true" \
     "$([[ -n "$pvs_line" && -n "$nfs_line" && "$pvs_line" -gt "$wait_line" && "$pvs_line" -lt "$nfs_line" ]] && echo true || echo false)"
   assert_eq "pods without an nfs.csi.k8s.io volume end the wait on the first read" "1" \
-    "$(grep -cx -- 'kubectl get pods -A -o json' "$CALL_LOG")"
+    "$(grep -cx -- 'kubectl get pods -A -o json' "$STUB_DIR/calls.log")"
   assert_eq "and so do another driver's Bound and the driver's Released PersistentVolume" "1" \
-    "$(grep -cx -- 'kubectl get pv -o json' "$CALL_LOG")"
+    "$(grep -cx -- 'kubectl get pv -o json' "$STUB_DIR/calls.log")"
 
   # The cluster-scoped objects the charts left behind: selected by the release
   # namespace label, read once the stack namespaces are gone (before that the
@@ -1736,17 +1629,17 @@ test_external_teardown_order() {
   local chart_read namespaces_line chart_read_line
   chart_read="kubectl get clusterrole,clusterrolebinding,mutatingwebhookconfiguration,validatingwebhookconfiguration -l helm.toolkit.fluxcd.io/namespace in ($(stack_namespace_names | tr ' ' ','),flux-system) --ignore-not-found -o name"
   assert_contains "the chart objects are read by the label of every stack namespace" \
-    "$(cat "$CALL_LOG")" "$chart_read"
-  namespaces_line="$(grep -nF "kubectl delete namespace $(stack_namespace_names) " "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  chart_read_line="$(grep -nxF "$chart_read" "$CALL_LOG" | cut -d: -f1 | head -n1)"
+    "$(stub_calls)" "$chart_read"
+  namespaces_line="$(grep -nF "kubectl delete namespace $(stack_namespace_names) " "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  chart_read_line="$(grep -nxF "$chart_read" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "the chart objects are read after the stack namespaces are deleted" "true" \
     "$([[ -n "$namespaces_line" && -n "$chart_read_line" && "$chart_read_line" -gt "$namespaces_line" ]] && echo true || echo false)"
   assert_eq "each of the three chart objects is logged" "3" "$(grep -c 'Chart leftover: ' <<<"$output")"
   assert_eq "the chart objects are read twice: before their delete and in the final count" "2" \
-    "$(grep -cxF "$chart_read" "$CALL_LOG")"
+    "$(grep -cxF "$chart_read" "$STUB_DIR/calls.log")"
 
   local deletes without_flag
-  deletes="$(grep -E '^kubectl delete ' "$CALL_LOG")"
+  deletes="$(grep -E '^kubectl delete ' "$STUB_DIR/calls.log")"
   without_flag="$(grep -v -e '--ignore-not-found' <<<"$deletes" || true)"
   assert_eq "every delete carries --ignore-not-found" "" "$without_flag"
   # The one delete that does not wait marks the CephCluster for deletion
@@ -1756,31 +1649,28 @@ test_external_teardown_order() {
       -e '^kubectl delete cephcluster rook-ceph -n rook-ceph --ignore-not-found --wait=false$' <<<"$deletes" || true)"
 
   local crd_line crd_args
-  crd_line="$(grep -E '^kubectl delete customresourcedefinition' "$CALL_LOG")"
+  crd_line="$(grep -E '^kubectl delete customresourcedefinition' "$STUB_DIR/calls.log")"
   assert_eq "the CRDs are deleted last" "$crd_line" "$(tail -n1 <<<"$deletes")"
   crd_args="$(tr ' ' '\n' <<<"$crd_line" | grep '^customresourcedefinition' |
     sed 's#^customresourcedefinition.apiextensions.k8s.io/##' | sort)"
   assert_eq "exactly the stack CRDs are deleted" "$(sort <<<"$STACK_CRDS")" "$crd_args"
   local platform
   for platform in $PLATFORM_CRDS; do
-    assert_not_contains "the platform CRD ${platform} is never deleted" "$crd_line" "$platform"
+    soft assert_not_contains "the platform CRD ${platform} is never deleted" "$crd_line" "$platform"
   done
 
   # Every namespace the teardown names: none outside the stack's.
   local named
-  named="$(grep -E '^kubectl delete (namespace|ns) ' "$CALL_LOG" |
+  named="$(grep -E '^kubectl delete (namespace|ns) ' "$STUB_DIR/calls.log" |
     sed -e 's/^kubectl delete [a-z]* //' -e 's/ --ignore-not-found.*//' | tr ' ' '\n' |
     grep -vxF -f <({ echo flux-system; stack_namespace_names | tr ' ' '\n'; }) || true)"
   assert_eq "no namespace outside the stack's is deleted" "" "$named"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: the script names no platform namespace
 # ---------------------------------------------------------------------------
-test_script_names_no_platform_namespace() {
-  echo "Test: teardown-infra.sh names no namespace outside the stack's"
-
+@test "teardown-infra.sh names no namespace outside the stack's" {
   local deletes named
   deletes="$(grep -E '(delete|delete_and_wait "[^"]*") (namespace|ns) ' "$TEARDOWN_SH")"
   assert_eq "the script deletes namespaces by name on two lines" "2" "$(grep -c . <<<"$deletes")"
@@ -1795,7 +1685,7 @@ test_script_names_no_platform_namespace() {
     "$TEARDOWN_SH" 'namespace_list="$(stack_namespaces)"'
   local ns
   for ns in kube-system firewall metallb-system default; do
-    assert_file_not_contains "the script never names namespace ${ns} for deletion" \
+    soft assert_file_not_matches "the script never names namespace ${ns} for deletion" \
       "$TEARDOWN_SH" "namespace ${ns}"
   done
 }
@@ -1803,32 +1693,22 @@ test_script_names_no_platform_namespace() {
 # ---------------------------------------------------------------------------
 # Test 5: the abort paths and the second run
 # ---------------------------------------------------------------------------
-test_external_teardown_failures() {
-  echo "Test: the external teardown aborts on an unreachable cluster, a timeout or leftovers"
+@test "the external teardown aborts on an unreachable cluster, a timeout or leftovers" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (116 checks skipped)"
-    SKIP=$((SKIP + 116))
-    return
-  fi
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
 
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
-
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_VERSION_RC=1)"
-  rc=$?
-  assert_nonzero_exit "an unreachable API server exits non-zero" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_VERSION_RC=1
+  assert_nonzero_exit "an unreachable API server exits non-zero" "$status"
   assert_contains "quotes kubectl's error" "$output" "api.lab.example:443 was refused"
-  assert_not_contains "nothing is deleted" "$(cat "$CALL_LOG")" "kubectl delete"
+  assert_not_contains "nothing is deleted" "$(stub_calls)" "kubectl delete"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DELETE_RC=1)"
-  rc=$?
-  assert_eq "a wait that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DELETE_RC=1
+  assert_eq "a wait that runs out exits 1" "1" "$status"
   assert_contains "the error says the delete did not finish" "$output" "did not finish within 600s"
   assert_contains "the error names the object still present" "$output" "namespaces/openstack"
 
@@ -1836,47 +1716,42 @@ test_external_teardown_failures() {
   # operator is resumed or removed, naming the object, so its controller is
   # still there when the operator looks at it. One is being deleted, the other
   # has lost its ControlPlane and waits for garbage collection to mark it.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_LEFT=controlplane-keystone)"
-  rc=$?
-  assert_eq "a stack CR being deleted in openstack exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_LEFT=controlplane-keystone
+  assert_eq "a stack CR being deleted in openstack exits 1" "1" "$status"
   assert_contains "the error says the CRs were not finalized" "$output" \
     "the stack CRs in openstack were not finalized within 1s"
   assert_contains "and names the object" "$output" "Keystone/controlplane-keystone"
   assert_not_contains "and not the Gateway nothing reaps before step 3" "$output" "Gateway/openstack-gw"
-  assert_not_contains "no operator is resumed or removed afterwards" "$(cat "$CALL_LOG")" "patch helmrelease"
+  assert_not_contains "no operator is resumed or removed afterwards" "$(stub_calls)" "patch helmrelease"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_ORPHANED=openbao-tenant-store)"
-  rc=$?
-  assert_eq "a stack CR whose ControlPlane is gone exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_ORPHANED=openbao-tenant-store
+  assert_eq "a stack CR whose ControlPlane is gone exits 1" "1" "$status"
   assert_contains "and names the object" "$output" "SecretStore/openbao-tenant-store"
   assert_not_contains "and not the CertificateRequest whose Certificate is there" "$output" \
     "CertificateRequest/eso-tenant-client-tls-1"
-  assert_not_contains "no operator is resumed or removed afterwards" "$(cat "$CALL_LOG")" "patch helmrelease"
+  assert_not_contains "no operator is resumed or removed afterwards" "$(stub_calls)" "patch helmrelease"
 
   # A read that keeps failing is not an empty namespace.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_READ_RC=1)"
-  rc=$?
-  assert_eq "a stack-CR read that keeps failing exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CR_READ_RC=1
+  assert_eq "a stack-CR read that keeps failing exits 1" "1" "$status"
   assert_contains "and names kubectl's error" "$output" \
     "cannot read them: error: You must be logged in to the server (Unauthorized)"
-  assert_not_contains "no operator is resumed or removed afterwards" "$(cat "$CALL_LOG")" "patch helmrelease"
+  assert_not_contains "no operator is resumed or removed afterwards" "$(stub_calls)" "patch helmrelease"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CRD_SCOPE_RC=1)"
-  rc=$?
-  assert_eq "a CRD scope that cannot be read exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CRD_SCOPE_RC=1
+  assert_eq "a CRD scope that cannot be read exits 1" "1" "$status"
   assert_contains "says the scope cannot be read" "$output" "cannot read the scope of the cluster's CRDs"
-  assert_not_contains "no operator is resumed or removed afterwards" "$(cat "$CALL_LOG")" "patch helmrelease"
+  assert_not_contains "no operator is resumed or removed afterwards" "$(stub_calls)" "patch helmrelease"
 
   # A pod that still mounts a share of csi-driver-nfs: exit 1 before any part
   # of the NFS stack or any operator goes, naming that pod alone.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_POD_LEFT=1)"
-  rc=$?
-  assert_eq "a pod with an nfs.csi.k8s.io volume that outlives the wait exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_POD_LEFT=1
+  assert_eq "a pod with an nfs.csi.k8s.io volume that outlives the wait exits 1" "1" "$status"
   assert_contains "the error says pods still mount a share" "$output" \
     "ERROR: pods or bound PersistentVolumes still use an nfs.csi.k8s.io volume after 1s:"
   assert_contains "and names the pod" "$output" "openstack/cinder-volume-nfs1-0"
@@ -1884,104 +1759,96 @@ test_external_teardown_failures() {
   assert_not_contains "nor the pod with another driver's inline volume" "$output" "garage-0"
   assert_contains "and says what has to happen first" "$output" \
     "The csi-driver-nfs node plugin has to unmount them before it is removed; delete what owns these pods and claims and rerun."
-  assert_eq "the NFS overlay is not deleted" "" "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
-  assert_not_contains "nor the CSIDriver" "$(cat "$CALL_LOG")" "delete csidriver"
-  assert_not_contains "and no operator is resumed or removed" "$(cat "$CALL_LOG")" "patch helmrelease"
+  assert_eq "the NFS overlay is not deleted" "" "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "nor the CSIDriver" "$(stub_calls)" "delete csidriver"
+  assert_not_contains "and no operator is resumed or removed" "$(stub_calls)" "patch helmrelease"
 
   # A share mounted through a claim, as the nfs-health probe does: its Bound
   # PersistentVolume holds the wait, and the error names it with its claim.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_PV_BOUND=1)"
-  rc=$?
-  assert_eq "a Bound nfs.csi.k8s.io PersistentVolume that outlives the wait exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_PV_BOUND=1
+  assert_eq "a Bound nfs.csi.k8s.io PersistentVolume that outlives the wait exits 1" "1" "$status"
   assert_contains "the error names the PersistentVolume and its claim" "$output" \
     "pv/nfs-health-volumes (claim nfs-health-probe/nfs-health-volumes)"
   assert_not_contains "and not the driver's Released one" "$output" "pv/nfs-health-backups"
   assert_not_contains "nor another driver's Bound one" "$output" "pv-shoot-data-garage-0"
   assert_eq "the NFS overlay is not deleted while the claim binds it" "" \
-    "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
-  assert_not_contains "and no operator is resumed or removed" "$(cat "$CALL_LOG")" "patch helmrelease"
+    "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "and no operator is resumed or removed" "$(stub_calls)" "patch helmrelease"
 
   # A pod that unmounts its share during the wait: the second read finds none,
   # and the NFS stack goes.
-  rm -f "$tmp/bin/pod-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=30 KUBECTL_NFS_POD_READS=1)"
-  rc=$?
-  assert_eq "a pod that unmounts its share during the wait lets the teardown go on" "0" "$rc"
-  assert_eq "after a second pod read" "2" "$(grep -cx -- 'kubectl get pods -A -o json' "$CALL_LOG")"
-  assert_contains "and the NFS overlay is deleted then" "$(cat "$CALL_LOG")" \
+  rm -f "$STUB_DIR/state/pod-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=30 KUBECTL_NFS_POD_READS=1
+  assert_eq "a pod that unmounts its share during the wait lets the teardown go on" "0" "$status"
+  assert_eq "after a second pod read" "2" "$(grep -cx -- 'kubectl get pods -A -o json' "$STUB_DIR/calls.log")"
+  assert_contains "and the NFS overlay is deleted then" "$(stub_calls)" \
     "delete -k $PROJECT_ROOT/deploy/overlays/metal-stack/nfs "
 
   # A read that keeps failing is not a cluster without mounts.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PODS_RC=1)"
-  rc=$?
-  assert_eq "a pod read that keeps failing exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PODS_RC=1
+  assert_eq "a pod read that keeps failing exits 1" "1" "$status"
   assert_contains "and names kubectl's error" "$output" \
     "cannot read them: Error from server (Forbidden): pods is forbidden"
   assert_eq "the NFS overlay is not deleted after a failed read" "" \
-    "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
-  assert_not_contains "and no operator is resumed or removed" "$(cat "$CALL_LOG")" "patch helmrelease"
+    "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "and no operator is resumed or removed" "$(stub_calls)" "patch helmrelease"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PVS_RC=1)"
-  rc=$?
-  assert_eq "a PersistentVolume read that keeps failing exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PVS_RC=1
+  assert_eq "a PersistentVolume read that keeps failing exits 1" "1" "$status"
   assert_contains "and names kubectl's error" "$output" \
     "cannot read them: Error from server (Forbidden): persistentvolumes is forbidden"
   assert_eq "the NFS overlay is not deleted after a failed PersistentVolume read" "" \
-    "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
+    "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PODS_TRUNCATED=1)"
-  rc=$?
-  assert_eq "a pod read yq cannot parse exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_PODS_TRUNCATED=1
+  assert_eq "a pod read yq cannot parse exits 1" "1" "$status"
   assert_contains "and says yq cannot read it" "$output" "yq cannot read them (its error is above)"
   assert_eq "the NFS overlay is not deleted after an unreadable answer" "" \
-    "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
+    "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
 
   # A cluster whose NFS CSI driver the platform runs: the deploy refused
   # WITH_NFS=true there, so no HelmRelease csi-driver-nfs exists, and a Bound
   # PersistentVolume of nfs.csi.k8s.io is the platform's, not the teardown's
   # to wait for.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 \
-    KUBECTL_NFS_RELEASE_ABSENT=1 KUBECTL_NFS_PV_BOUND=1)"
-  rc=$?
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 \
+    KUBECTL_NFS_RELEASE_ABSENT=1 KUBECTL_NFS_PV_BOUND=1
   assert_eq "without the csi-driver-nfs HelmRelease a Bound nfs.csi.k8s.io PersistentVolume does not hold the teardown" \
-    "0" "$rc"
-  assert_not_contains "no pod is read" "$(cat "$CALL_LOG")" "get pods -A"
-  assert_not_contains "nor a PersistentVolume" "$(cat "$CALL_LOG")" "get pv "
-  assert_contains "and the NFS overlay delete still runs" "$(cat "$CALL_LOG")" \
+    "0" "$status"
+  assert_not_contains "no pod is read" "$(stub_calls)" "get pods -A"
+  assert_not_contains "nor a PersistentVolume" "$(stub_calls)" "get pv "
+  assert_contains "and the NFS overlay delete still runs" "$(stub_calls)" \
     "delete -k $PROJECT_ROOT/deploy/overlays/metal-stack/nfs "
 
   # A read of that HelmRelease that fails is not an absent one.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_RELEASE_RC=1)"
-  rc=$?
-  assert_eq "a csi-driver-nfs HelmRelease read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_NFS_RELEASE_RC=1
+  assert_eq "a csi-driver-nfs HelmRelease read that fails exits 1" "1" "$status"
   assert_contains "the error names the HelmRelease" "$output" \
     "ERROR: cannot read the HelmRelease kube-system/csi-driver-nfs:"
   assert_contains "and quotes kubectl's error" "$output" \
     'helmreleases.helm.toolkit.fluxcd.io "csi-driver-nfs" is forbidden'
   assert_eq "the NFS overlay is not deleted after that read failed" "" \
-    "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
-  assert_not_contains "and no operator is resumed or removed" "$(cat "$CALL_LOG")" "patch helmrelease"
+    "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "and no operator is resumed or removed" "$(stub_calls)" "patch helmrelease"
 
   # An overlay without nfs/: no pod read, no NFS delete.
   mkdir -p "$tmp/no-nfs/base" "$tmp/no-nfs/infrastructure"
   : >"$tmp/no-nfs/base/kustomization.yaml"
   : >"$tmp/no-nfs/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-nfs")"
-  rc=$?
-  assert_eq "an overlay without nfs/ tears down" "0" "$rc"
-  assert_not_contains "without reading the pods" "$(cat "$CALL_LOG")" "get pods -A"
-  assert_not_contains "or the PersistentVolumes" "$(cat "$CALL_LOG")" "get pv "
-  assert_eq "without deleting an nfs/ overlay" "" "$(grep -E 'delete -k .*/nfs ' "$CALL_LOG" || true)"
-  assert_not_contains "or a client policy" "$(cat "$CALL_LOG")" "client-policy.yaml"
-  assert_not_contains "or a CSIDriver" "$(cat "$CALL_LOG")" "delete csidriver"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-nfs"
+  assert_eq "an overlay without nfs/ tears down" "0" "$status"
+  assert_not_contains "without reading the pods" "$(stub_calls)" "get pods -A"
+  assert_not_contains "or the PersistentVolumes" "$(stub_calls)" "get pv "
+  assert_eq "without deleting an nfs/ overlay" "" "$(grep -E 'delete -k .*/nfs ' "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "or a client policy" "$(stub_calls)" "client-policy.yaml"
+  assert_not_contains "or a CSIDriver" "$(stub_calls)" "delete csidriver"
 
   # An overlay whose nfs/ ships no client-policy.yaml: the overlay and the
   # CSIDriver go, and no policy is named.
@@ -1989,191 +1856,165 @@ test_external_teardown_failures() {
   : >"$tmp/no-policy/base/kustomization.yaml"
   : >"$tmp/no-policy/infrastructure/kustomization.yaml"
   : >"$tmp/no-policy/nfs/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-policy")"
-  rc=$?
-  assert_eq "an overlay whose nfs/ has no client-policy.yaml tears down" "0" "$rc"
-  assert_contains "its nfs/ overlay is deleted" "$(cat "$CALL_LOG")" "delete -k $tmp/no-policy/nfs "
-  assert_not_contains "and no client policy" "$(cat "$CALL_LOG")" "client-policy.yaml"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-policy"
+  assert_eq "an overlay whose nfs/ has no client-policy.yaml tears down" "0" "$status"
+  assert_contains "its nfs/ overlay is deleted" "$(stub_calls)" "delete -k $tmp/no-policy/nfs "
+  assert_not_contains "and no client policy" "$(stub_calls)" "client-policy.yaml"
 
   # The cluster-scoped GatewayClass is never read in openstack: kubectl would
   # ignore -n and report the one step 3 deletes.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CLUSTER_SCOPED_CR=1)"
-  rc=$?
-  assert_eq "a GatewayClass being deleted does not hold the wait" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CLUSTER_SCOPED_CR=1
+  assert_eq "a GatewayClass being deleted does not hold the wait" "0" "$status"
   assert_not_contains "the cluster-scoped CRD is not read in openstack" \
-    "$(grep -- ' -n openstack -o json$' "$CALL_LOG")" "gatewayclasses"
+    "$(grep -- ' -n openstack -o json$' "$STUB_DIR/calls.log")" "gatewayclasses"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NS_LEFT=openstack)"
-  rc=$?
-  assert_eq "a namespace left behind exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NS_LEFT=openstack
+  assert_eq "a namespace left behind exits 1" "1" "$status"
   assert_contains "the report counts it" "$output" "stack namespaces left: 1"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CRD_LEFT=certificates.cert-manager.io)"
-  rc=$?
-  assert_eq "a stack CRD left behind exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CRD_LEFT=certificates.cert-manager.io
+  assert_eq "a stack CRD left behind exits 1" "1" "$status"
   assert_contains "the report counts it" "$output" "Stack CRDs left: 1; stack namespaces left: 0"
   assert_contains "and says objects were left" "$output" "the teardown left stack objects behind"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true \
-    KUBECTL_CHART_OBJECT_LEFT=clusterrole.rbac.authorization.k8s.io/new-hook)"
-  rc=$?
-  assert_eq "a chart object left behind exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true \
+    KUBECTL_CHART_OBJECT_LEFT=clusterrole.rbac.authorization.k8s.io/new-hook
+  assert_eq "a chart object left behind exits 1" "1" "$status"
   assert_contains "the report counts it" "$output" \
     "Stack CRDs left: 0; stack namespaces left: 0; cluster-scoped chart objects left: 1"
   assert_contains "and names it" "$output" "Still present: clusterrole.rbac.authorization.k8s.io/new-hook"
   assert_contains "and says objects were left" "$output" "the teardown left stack objects behind"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CRD_RC=1)"
-  rc=$?
-  assert_eq "a CRD list that cannot be read exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CRD_RC=1
+  assert_eq "a CRD list that cannot be read exits 1" "1" "$status"
   assert_contains "says the CRDs cannot be listed" "$output" "cannot list the cluster's CRDs"
-  assert_contains "in step 8, after the stack namespaces are deleted" "$(cat "$CALL_LOG")" \
+  assert_contains "in step 8, after the stack namespaces are deleted" "$(stub_calls)" \
     "kubectl delete namespace $(stack_namespace_names)"
-  assert_not_contains "and deletes no CRD blind" "$(cat "$CALL_LOG")" "delete customresourcedefinition"
+  assert_not_contains "and deletes no CRD blind" "$(stub_calls)" "delete customresourcedefinition"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_RENDER_RC=1)"
-  rc=$?
-  assert_eq "a base overlay that does not render exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_RENDER_RC=1
+  assert_eq "a base overlay that does not render exits 1" "1" "$status"
   assert_contains "says the overlay cannot be rendered" "$output" "cannot render"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NS_RC=1)"
-  rc=$?
-  assert_eq "a final namespace read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NS_RC=1
+  assert_eq "a final namespace read that fails exits 1" "1" "$status"
   assert_contains "says the namespaces cannot be read" "$output" "cannot read the stack namespaces"
 
   # The final read of the chart objects fails: an unreadable cluster is not one
   # without leftovers, so no report is printed.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECTS_FINAL_RC=1)"
-  rc=$?
-  assert_eq "a final chart-object read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECTS_FINAL_RC=1
+  assert_eq "a final chart-object read that fails exits 1" "1" "$status"
   assert_contains "says the chart objects cannot be read" "$output" \
     "cannot read the cluster-scoped objects of the stack's charts"
   assert_not_contains "and prints no report" "$output" "Stack CRDs left"
 
-  : >"$CALL_LOG"
-  yq 'select(.kind != "Gateway" and .kind != "GatewayClass")' "$tmp/bin/base-render.yaml" \
+  stub_calls_clear
+  yq 'select(.kind != "Gateway" and .kind != "GatewayClass")' "$STUB_DIR/state/base-render.yaml" \
     >"$tmp/no-gateway.yaml"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true BASE_RENDER="$tmp/no-gateway.yaml")"
-  rc=$?
-  assert_eq "an overlay without a Gateway still tears down (the empty pass is absence)" "0" "$rc"
+  run_teardown EXTERNAL_CLUSTER=true BASE_RENDER="$tmp/no-gateway.yaml"
+  assert_eq "an overlay without a Gateway still tears down (the empty pass is absence)" "0" "$status"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  assert_eq "a second run that finds nothing exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  assert_eq "a second run that finds nothing exits 0" "0" "$status"
   assert_contains "and reports nothing left" "$output" \
     "Stack CRDs left: 0; stack namespaces left: 0; cluster-scoped chart objects left: 0"
   assert_not_contains "and deletes no ControlPlane without the c5c3 CRD" \
-    "$(cat "$CALL_LOG")" "delete controlplane"
+    "$(stub_calls)" "delete controlplane"
   assert_not_contains "and deletes no OVNCentral without the ovn CRD" \
-    "$(cat "$CALL_LOG")" "delete ovncentrals"
+    "$(stub_calls)" "delete ovncentrals"
   assert_not_contains "and patches no OpenBao instance that is gone" \
-    "$(cat "$CALL_LOG")" "patch openbaoclusters"
+    "$(stub_calls)" "patch openbaoclusters"
   # Step 6 deletes the flux-operator ClusterRoles on every run; the chart
   # objects are named with their group.
   assert_not_contains "and deletes no chart object when the read finds none" \
-    "$(cat "$CALL_LOG")" "delete clusterrole.rbac.authorization.k8s.io/"
+    "$(stub_calls)" "delete clusterrole.rbac.authorization.k8s.io/"
   assert_not_contains "and does not print kubectl's empty-read notice" "$output" "No resources found"
   assert_contains "and still deletes the cert-manager Leases, which --ignore-not-found lets pass" \
-    "$(cat "$CALL_LOG")" \
+    "$(stub_calls)" \
     "kubectl delete lease cert-manager-cainjector-leader-election cert-manager-controller -n kube-system"
   assert_not_contains "and, without the HelmRelease kind, reads no pod for the NFS wait" \
-    "$(cat "$CALL_LOG")" "get pods -A"
-  assert_not_contains "and no PersistentVolume" "$(cat "$CALL_LOG")" "get pv "
+    "$(stub_calls)" "get pods -A"
+  assert_not_contains "and no PersistentVolume" "$(stub_calls)" "get pv "
   assert_contains "and its NFS overlay delete, whose HelmRelease kind has no mapping, passes" \
-    "$(cat "$CALL_LOG")" "kubectl delete -k $PROJECT_ROOT/deploy/overlays/metal-stack/nfs "
+    "$(stub_calls)" "kubectl delete -k $PROJECT_ROOT/deploy/overlays/metal-stack/nfs "
 
   # The chart objects cannot be read: exit 1 after the stack namespaces, with
   # kubectl's error, and before any CRD is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECTS_RC=1)"
-  rc=$?
-  assert_eq "a chart-object read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECTS_RC=1
+  assert_eq "a chart-object read that fails exits 1" "1" "$status"
   assert_contains "says the chart objects cannot be read" "$output" \
     "cannot read the cluster-scoped objects of the stack's charts"
   assert_contains "and quotes kubectl's error" "$output" "clusterroles.rbac.authorization.k8s.io is forbidden"
-  assert_contains "in step 7, after the stack namespaces are deleted" "$(cat "$CALL_LOG")" \
+  assert_contains "in step 7, after the stack namespaces are deleted" "$(stub_calls)" \
     "kubectl delete namespace $(stack_namespace_names)"
-  assert_not_contains "and deletes no CRD" "$(cat "$CALL_LOG")" "delete customresourcedefinition"
+  assert_not_contains "and deletes no CRD" "$(stub_calls)" "delete customresourcedefinition"
 
   # The delete of the chart objects runs out: exit 1, and the CRDs stay.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECT_DELETE_RC=1)"
-  rc=$?
-  assert_eq "a chart-object delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHART_OBJECT_DELETE_RC=1
+  assert_eq "a chart-object delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the chart-object step" "$output" \
     "deleting the cluster-scoped objects the stack's charts left behind failed or did not finish within 600s"
-  assert_not_contains "and no CRD is deleted afterwards" "$(cat "$CALL_LOG")" "delete customresourcedefinition"
+  assert_not_contains "and no CRD is deleted afterwards" "$(stub_calls)" "delete customresourcedefinition"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO_PATCH_RC=1)"
-  rc=$?
-  assert_nonzero_exit "an OpenBao instance that cannot be switched to DeletePVCs exits non-zero" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO_PATCH_RC=1
+  assert_nonzero_exit "an OpenBao instance that cannot be switched to DeletePVCs exits non-zero" "$status"
   assert_contains "with kubectl's error" "$output" 'openbaoclusters.openbao.org "openbao-instance" is forbidden'
   # Step 0 deletes the hypervisor overlays before the patch; no other overlay goes.
   assert_eq "before any later overlay is deleted" "" \
-    "$(grep 'kubectl delete -k' "$CALL_LOG" | grep -v '/deploy/overlays/metal-stack/hypervisor' || true)"
+    "$(grep 'kubectl delete -k' "$STUB_DIR/calls.log" | grep -v '/deploy/overlays/metal-stack/hypervisor' || true)"
 
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OVNCENTRAL_DELETE_RC=1)"
-  rc=$?
-  assert_eq "an OVNCentral delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OVNCENTRAL_DELETE_RC=1
+  assert_eq "an OVNCentral delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the OVNCentral step" "$output" \
     "deleting the OVNCentrals in openstack failed or did not finish within 600s"
   assert_contains "the error names the OVNCentral still present" "$output" \
     "error: timed out waiting for the condition on ovncentrals/controlplane-ovn"
   assert_eq "and no later step deletes an overlay" "" \
-    "$(grep 'kubectl delete -k' "$CALL_LOG" | grep -v '/deploy/overlays/metal-stack/hypervisor' || true)"
+    "$(grep 'kubectl delete -k' "$STUB_DIR/calls.log" | grep -v '/deploy/overlays/metal-stack/hypervisor' || true)"
 
   # A Lease delete the cluster refuses: exit 1 before step 8 deletes a CRD.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_LEASE_DELETE_RC=1)"
-  rc=$?
-  assert_eq "a refused Lease delete exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_LEASE_DELETE_RC=1
+  assert_eq "a refused Lease delete exits 1" "1" "$status"
   assert_contains "the error names the Lease step" "$output" \
     "deleting the cert-manager leader election Leases in kube-system failed or did not finish within 600s"
   assert_contains "and quotes kubectl's error" "$output" \
     'leases.coordination.k8s.io "cert-manager-controller" is forbidden'
-  assert_not_contains "and no CRD is deleted" "$(cat "$CALL_LOG")" "delete customresourcedefinition"
-  unset CALL_LOG
+  assert_not_contains "and no CRD is deleted" "$(stub_calls)" "delete customresourcedefinition"
 }
 
 # ---------------------------------------------------------------------------
 # Test 6: step 0, the lab hypervisors
 # ---------------------------------------------------------------------------
-test_hypervisor_step_zero() {
-  echo "Test: step 0 removes the lab hypervisors only where the overlay and the CRDs have them"
+@test "step 0 removes the lab hypervisors only where the overlay and the CRDs have them" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (40 checks skipped)"
-    SKIP=$((SKIP + 40))
-    return
-  fi
-
-  local tmp output rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
 
   # An overlay without hypervisor/: step 0 reads and deletes nothing.
   mkdir -p "$tmp/overlay/base" "$tmp/overlay/infrastructure"
   : >"$tmp/overlay/base/kustomization.yaml"
   : >"$tmp/overlay/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/overlay")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without hypervisor/ tears down as before" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/overlay"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without hypervisor/ tears down as before" "0" "$status"
   assert_eq "and step 0 makes no call" "" \
     "$(grep -E -e '^kubectl (get crd|delete) (novacomputes|neutronmetadataagents|ovnchassis|hypervisors|evictions|migrations)\.' \
       -e 'domains\.openstack' -e 'delete -k [^ ]*/hypervisor' -e 'maint-' -e '^kubectl (get|label|annotate) nodes' \
@@ -2181,26 +2022,24 @@ test_hypervisor_step_zero() {
       <<<"$calls" || true)"
   assert_eq "the order deletes and the ControlPlane delete still come first" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations "$CALL_LOG" | head -n 3)"
+    "$(mutations | head -n 3)"
 
   # A step 0 kind whose CRD is absent is skipped without an error.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true \
-    KUBECTL_ABSENT_CRDS="hypervisors.kvm.cloud.sap novacomputes.nova.openstack.c5c3.io")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "absent step 0 CRDs do not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true \
+    KUBECTL_ABSENT_CRDS="hypervisors.kvm.cloud.sap novacomputes.nova.openstack.c5c3.io"
+  calls="$(stub_calls)"
+  assert_eq "absent step 0 CRDs do not fail the teardown" "0" "$status"
   assert_not_contains "no Hypervisor is deleted without its CRD" "$calls" "delete hypervisors.kvm.cloud.sap"
   assert_not_contains "no NovaCompute is deleted without its CRD" "$calls" "delete novacomputes"
   assert_contains "the Evictions, whose CRD exists, still are" "$calls" "delete evictions.kvm.cloud.sap --all"
 
   # A pool that still holds servers: the wait runs out, the hint follows the
   # error, and nothing after it is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NOVACOMPUTE_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a NovaCompute delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NOVACOMPUTE_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a NovaCompute delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the NovaCompute still present" "$output" \
     "error: timed out waiting for the condition on novacomputes/lab"
   assert_eq "the last line is the servers hint" \
@@ -2213,11 +2052,10 @@ test_hypervisor_step_zero() {
   # 1 before the fixtures are deleted. An enabled domain whose delete has
   # begun stays: Keystone refuses the delete, and K-ORC applies no spec change
   # to an object that is being deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_GET_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a domain read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_GET_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a domain read that fails exits 1" "1" "$status"
   assert_contains "the error names the domain" "$output" \
     "ERROR: cannot read the fixtures' domain hvo-cc3test:"
   assert_contains "and quotes kubectl's error" "$output" \
@@ -2227,11 +2065,10 @@ test_hypervisor_step_zero() {
 
   # K-ORC does not disable the domain in time: exit 1 before the fixtures,
   # the overlay or the ControlPlane are deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_WAIT_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a domain that stays enabled exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_WAIT_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a domain that stays enabled exits 1" "1" "$status"
   assert_contains "the error names the domain" "$output" \
     "ERROR: K-ORC did not disable the domain hvo-cc3test within 600s:"
   assert_contains "and quotes kubectl's error" "$output" \
@@ -2241,11 +2078,10 @@ test_hypervisor_step_zero() {
 
   # A rerun after a partial delete: the domain is gone, the image and the
   # flavor may not be. The fixtures are deleted without the disable.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a domain already gone does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a domain already gone does not fail the teardown" "0" "$status"
   assert_not_contains "nothing patches the domain" "$calls" "patch domains"
   assert_not_contains "nothing waits for it" "$calls" "wait domains"
   assert_contains "the fixtures are still deleted" "$calls" \
@@ -2253,29 +2089,26 @@ test_hypervisor_step_zero() {
 
   # The same rerun while kubectl writes to stderr and exits 0: only the
   # domain's name in the read counts, not the noise beside it.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_ABSENT=1 KUBECTL_DOMAIN_NOISE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "stderr beside a domain already gone does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_ABSENT=1 KUBECTL_DOMAIN_NOISE=1
+  calls="$(stub_calls)"
+  assert_eq "stderr beside a domain already gone does not fail the teardown" "0" "$status"
   assert_not_contains "nothing patches the absent domain" "$calls" "patch domains"
 
   # A domain that exists is still disabled while kubectl writes to stderr.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_NOISE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "stderr beside the domain does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DOMAIN_NOISE=1
+  calls="$(stub_calls)"
+  assert_eq "stderr beside the domain does not fail the teardown" "0" "$status"
   assert_contains "the domain is still disabled" "$calls" \
     "kubectl patch domains.openstack.k-orc.cloud hvo-cc3test -n openstack"
 
   # The nodes cannot be listed: exit 1 before the maint- objects, the labels
   # and the ControlPlane.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NODES_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a node list that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NODES_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a node list that fails exits 1" "1" "$status"
   assert_contains "the error says the nodes cannot be listed" "$output" \
     "ERROR: cannot list the nodes (kubectl's error is above)."
   assert_not_contains "no maint- object is deleted" "$calls" "maint-"
@@ -2283,11 +2116,10 @@ test_hypervisor_step_zero() {
   assert_not_contains "no ControlPlane is deleted" "$calls" "delete controlplane"
 
   # A second run: the CRDs and the domain are gone.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_eq "it deletes none of the six step 0 kinds" "" \
     "$(grep -E '^kubectl delete (novacomputes|neutronmetadataagents|ovnchassis|hypervisors|evictions|migrations)' <<<"$calls" || true)"
   assert_not_contains "it patches no domain" "$calls" "patch domains"
@@ -2295,7 +2127,6 @@ test_hypervisor_step_zero() {
   assert_contains "its fixtures delete finds nothing and passes" "$calls" \
     "kubectl delete -k $PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor-fixtures "
   assert_contains "it reads the CRDs it would delete from" "$calls" "get crd hypervisors.kvm.cloud.sap"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
@@ -2310,35 +2141,26 @@ run_program() {
   printf '%s\n' "$state" >"$tmp/state.json"
   : >"$tmp/sdk.log"
   (
-    export FAKE_SDK_STATE="$tmp/state.json" FAKE_SDK_LOG="$tmp/sdk.log" PYTHONPATH="$tmp/bin/pysdk"
-    python3 -B "$tmp/bin/cleanup.py" "$timeout"
+    export FAKE_SDK_STATE="$tmp/state.json" FAKE_SDK_LOG="$tmp/sdk.log" PYTHONPATH="$STUB_DIR/state/pysdk"
+    python3 -B "$STUB_DIR/state/cleanup.py" "$timeout"
   ) 2>&1
 }
 
-test_openstack_cleanup_step() {
-  echo "Test: step 0 deletes the servers, backups, snapshots and volumes in OpenStack before the NovaComputes"
+@test "step 0 deletes the servers, backups, snapshots and volumes in OpenStack before the NovaComputes" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (62 checks skipped)"
-    SKIP=$((SKIP + 62))
-    return
-  fi
-
-  local tmp output rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
 
   # The default run: the Secret and the Deployment are read, the pod of an
   # earlier run is deleted, the pod is applied from the Nova image with the
   # Secret mounted, waited for, the program exec'd with the timeout, and the
   # pod deleted, all before the NovaCompute CRD is read.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=120)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "the default run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=120
+  calls="$(stub_calls)"
+  assert_eq "the default run exits 0" "0" "$status"
   assert_eq "the cleanup calls run in order" \
     "$(printf '%s\n' \
       'kubectl get crd controlplanes.c5c3.io' \
@@ -2357,65 +2179,60 @@ test_openstack_cleanup_step() {
     "Deleting the servers, volume backups, snapshots and volumes of ControlPlane controlplane in every project..."
   assert_contains "the program's lines are logged" "$output" \
     "Deleting server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a"
-  assert_contains "the pod runs the Nova API's image" "$(cat "$tmp/bin/applied.yaml")" \
+  assert_contains "the pod runs the Nova API's image" "$(cat "$STUB_DIR/state/applied.yaml")" \
     "image: ghcr.io/c5c3/nova:2026.1"
-  assert_contains "and mounts the admin clouds.yaml Secret" "$(cat "$tmp/bin/applied.yaml")" \
+  assert_contains "and mounts the admin clouds.yaml Secret" "$(cat "$STUB_DIR/state/applied.yaml")" \
     "secretName: controlplane-admin-password-cloud"
-  assert_contains "the pod sleeps until the program is exec'd" "$(cat "$tmp/bin/applied.yaml")" \
+  assert_contains "the pod sleeps until the program is exec'd" "$(cat "$STUB_DIR/state/applied.yaml")" \
     'command: ["sleep", "infinity"]'
-  assert_contains "the pod runs as the openstack user of nix/lib/fhs-layout.nix" "$(cat "$tmp/bin/applied.yaml")" \
+  assert_contains "the pod runs as the openstack user of nix/lib/fhs-layout.nix" "$(cat "$STUB_DIR/state/applied.yaml")" \
     "runAsUser: 42424"
-  assert_not_contains "the pod mounts no ServiceAccount token" "$(cat "$tmp/bin/applied.yaml")" \
+  assert_not_contains "the pod mounts no ServiceAccount token" "$(cat "$STUB_DIR/state/applied.yaml")" \
     "automountServiceAccountToken: true"
-  assert_contains "the program reads the clouds.yaml under /etc/openstack" "$(cat "$tmp/bin/cleanup.py")" \
+  assert_contains "the program reads the clouds.yaml under /etc/openstack" "$(cat "$STUB_DIR/state/cleanup.py")" \
     'CLOUDS_FILE = "/etc/openstack/clouds.yaml"'
 
   # Noise on stdout beside the ControlPlane name is not a ControlPlane.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CONTROLPLANE_NOISE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a warning beside the ControlPlane name does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CONTROLPLANE_NOISE=1
+  calls="$(stub_calls)"
+  assert_eq "a warning beside the ControlPlane name does not fail the teardown" "0" "$status"
   assert_eq "and names no second ControlPlane" "1" "$(grep -c 'admin-password-cloud' <<<"$calls")"
 
   # The ControlPlanes cannot be listed: exit 1 before any pod.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CONTROLPLANES_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a ControlPlane list that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CONTROLPLANES_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a ControlPlane list that fails exits 1" "1" "$status"
   assert_contains "the error says the ControlPlanes cannot be listed" "$output" \
     "ERROR: cannot list the ControlPlanes in openstack (kubectl's error is above)."
   assert_not_contains "no pod is applied" "$calls" "kubectl apply"
   assert_not_contains "no NovaCompute is deleted" "$calls" "delete novacomputes"
 
   # No ControlPlane: no Secret read, no pod, and the NovaComputes still go.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NO_CONTROLPLANE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cluster without a ControlPlane tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NO_CONTROLPLANE=1
+  calls="$(stub_calls)"
+  assert_eq "a cluster without a ControlPlane tears down" "0" "$status"
   assert_not_contains "no Secret is read" "$calls" "admin-password-cloud"
   assert_not_contains "no pod is applied" "$calls" "kubectl apply"
   assert_contains "the NovaComputes are still deleted" "$calls" "delete novacomputes.nova.openstack.c5c3.io --all -n openstack"
 
   # The Secret is missing: the ControlPlane is skipped with a line and the
   # NovaCompute delete still runs. A read that fails exits 1 instead.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_ADMIN_CLOUD_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a ControlPlane without the admin clouds.yaml does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_ADMIN_CLOUD_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a ControlPlane without the admin clouds.yaml does not fail the teardown" "0" "$status"
   assert_contains "the skip is logged" "$output" \
     "ControlPlane controlplane has no Secret controlplane-admin-password-cloud; its servers and volumes are left to their owners."
   assert_not_contains "no Deployment is read" "$calls" "get deployment controlplane-nova"
   assert_not_contains "no pod is applied" "$calls" "kubectl apply"
   assert_contains "the NovaComputes are still deleted" "$calls" "delete novacomputes.nova.openstack.c5c3.io --all -n openstack"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_ADMIN_CLOUD_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a Secret read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_ADMIN_CLOUD_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a Secret read that fails exits 1" "1" "$status"
   assert_contains "the error names the Secret" "$output" \
     "ERROR: cannot read the Secret controlplane-admin-password-cloud in openstack:"
   assert_contains "and quotes kubectl's error" "$output" "Unable to connect to the server"
@@ -2424,31 +2241,28 @@ test_openstack_cleanup_step() {
 
   # The ControlPlane runs no Nova: skipped with a line. A read that fails
   # exits 1 instead.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NOVA_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a ControlPlane without Nova does not fail the teardown" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NOVA_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a ControlPlane without Nova does not fail the teardown" "0" "$status"
   assert_contains "the skip is logged" "$output" \
     "ControlPlane controlplane runs no Nova (no Deployment controlplane-nova in openstack); nothing to delete in OpenStack."
   assert_not_contains "no pod is applied" "$calls" "kubectl apply"
   assert_contains "the NovaComputes are still deleted" "$calls" "delete novacomputes.nova.openstack.c5c3.io --all -n openstack"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NOVA_DEPLOYMENT_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a Deployment read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NOVA_DEPLOYMENT_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a Deployment read that fails exits 1" "1" "$status"
   assert_contains "the error names the Deployment" "$output" \
     "ERROR: cannot read the Deployment controlplane-nova in openstack (kubectl's error is above)."
   assert_not_contains "no pod is applied" "$calls" "kubectl apply"
 
   # The pod does not turn Ready: exit 1, the pod stays for a look, nothing
   # of the node layer is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CLEANUP_POD_WAIT_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a pod that does not turn Ready exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CLEANUP_POD_WAIT_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a pod that does not turn Ready exits 1" "1" "$status"
   assert_contains "the error names the pod and the wait" "$output" \
     "ERROR: the pod teardown-openstack-cleanup in openstack did not turn Ready within 600s:"
   assert_contains "and quotes kubectl's error" "$output" \
@@ -2461,11 +2275,10 @@ test_openstack_cleanup_step() {
 
   # The program exits 1: its listing is logged, the pod is deleted, the
   # teardown exits 1 before the NovaComputes and the ControlPlane.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CLEANUP_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cleanup that ends 1 exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CLEANUP_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a cleanup that ends 1 exits 1" "1" "$status"
   assert_contains "the program's listing is logged" "$output" "ERROR: 1 server(s) still present after 600s:"
   assert_contains "with the object" "$output" \
     "server lab-0 (55eccc79-9983-45a3-a33c-f6255fb5ea58) ACTIVE project ad9b0d2d on lab-a task deleting"
@@ -2480,22 +2293,16 @@ test_openstack_cleanup_step() {
   assert_not_contains "no ControlPlane is deleted" "$calls" "delete controlplane"
 
   # A second run: the ControlPlane CRD is gone, so nothing is listed or run.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_not_contains "it lists no ControlPlane" "$calls" "get controlplanes.c5c3.io"
   assert_not_contains "it applies no pod" "$calls" "kubectl apply"
 
   # The program, against the stand-in openstacksdk the stubs ship.
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "  SKIP: python3 not installed (22 checks skipped)"
-    SKIP=$((SKIP + 22))
-    unset CALL_LOG
-    return
-  fi
-  assert_eq "the program compiles" "0" "$(python3 -B -m py_compile "$tmp/bin/cleanup.py" >/dev/null 2>&1; echo $?)"
+  require_tool python3
+  assert_eq "the program compiles" "0" "$(python3 -B -m py_compile "$STUB_DIR/state/cleanup.py" >/dev/null 2>&1; echo $?)"
 
   # Everything goes: the servers, then the backups, the snapshots and the
   # volumes, every delete forced, the volume's stale attachment removed first,
@@ -2509,9 +2316,8 @@ test_openstack_cleanup_step() {
           "volumes":[{"id":"v-0","name":"lab-vol","status":"in-use","project_id":"p1",
                       "attachments":[{"attachment_id":"a-0","server_id":"s-0"}]},
                      {"id":"v-1","name":"lab-nfs","status":"available","project_id":"p1"}]}'
-  output="$(run_program "$tmp" "$state" 600)"
-  rc=$?
-  assert_eq "the program exits 0 once everything is gone" "0" "$rc"
+  run run_program "$tmp" "$state" 600
+  assert_eq "the program exits 0 once everything is gone" "0" "$status"
   assert_eq "it calls the stand-in in dependency order" \
     "$(printf '%s\n' \
       "OpenStackConfig config_files=['/etc/openstack/clouds.yaml'] load_envvars=False vendor_files=[]" \
@@ -2548,9 +2354,8 @@ test_openstack_cleanup_step() {
     "$output"
 
   # Nothing to delete: one list per kind, no delete.
-  output="$(run_program "$tmp" '{}' 600)"
-  rc=$?
-  assert_eq "an empty cloud exits 0" "0" "$rc"
+  run run_program "$tmp" '{}' 600
+  assert_eq "an empty cloud exits 0" "0" "$status"
   assert_eq "it says so per kind" \
     "$(printf '%s\n' 'No server is present' 'No volume backup is present' 'No volume snapshot is present' 'No volume is present')" \
     "$output"
@@ -2561,9 +2366,8 @@ test_openstack_cleanup_step() {
   state='{"servers":[{"id":"s-0","name":"lab-0","status":"ACTIVE","project_id":"p1","compute_host":"lab-a","stuck":true},
                      {"id":"s-1","name":"lab-1","status":"ACTIVE","project_id":"p1","compute_host":"lab-b"}],
           "volumes":[{"id":"v-0","name":"lab-vol","status":"available","project_id":"p1"}]}'
-  output="$(run_program "$tmp" "$state" 0)"
-  rc=$?
-  assert_eq "a server that stays exits 1" "1" "$rc"
+  run run_program "$tmp" "$state" 0
+  assert_eq "a server that stays exits 1" "1" "$status"
   assert_contains "the deadline names the count and the timeout" "$output" "ERROR: 1 server(s) still present after 0s:"
   assert_contains "and the server" "$output" "  server lab-0 (s-0) ACTIVE project p1 on lab-a"
   assert_not_contains "but not the one that went" "$output" "  server lab-1"
@@ -2571,49 +2375,37 @@ test_openstack_cleanup_step() {
 
   # A delete the API refuses is logged and left to the deadline.
   state='{"servers":[{"id":"s-0","name":"lab-0","status":"ACTIVE","project_id":"p1","refused":true}]}'
-  output="$(run_program "$tmp" "$state" 0)"
-  rc=$?
-  assert_eq "a refused delete exits 1 on the deadline" "1" "$rc"
+  run run_program "$tmp" "$state" 0
+  assert_eq "a refused delete exits 1 on the deadline" "1" "$status"
   assert_contains "the refusal is logged" "$output" "  delete refused: lab-0 is locked"
   assert_contains "and the server named on the deadline" "$output" "  server lab-0 (s-0) ACTIVE project p1"
 
   # A catalog without block-storage: the servers go, Cinder is never called.
   state='{"services":["compute"],"servers":[{"id":"s-0","name":"lab-0","status":"ACTIVE","project_id":"p1"}],
           "volumes":[{"id":"v-0","name":"lab-vol","status":"available","project_id":"p1"}]}'
-  output="$(run_program "$tmp" "$state" 600)"
-  rc=$?
-  assert_eq "a cloud without Cinder exits 0" "0" "$rc"
+  run run_program "$tmp" "$state" 600
+  assert_eq "a cloud without Cinder exits 0" "0" "$status"
   assert_contains "the missing service is logged" "$output" \
     "The catalog has no block-storage service; no volume to delete"
   assert_contains "the servers still go" "$(cat "$tmp/sdk.log")" "delete server lab-0 force=True"
   assert_not_contains "and no volume is listed" "$(cat "$tmp/sdk.log")" "list volume"
 
   # A clouds.yaml with two clouds: refused before any connection.
-  output="$(run_program "$tmp" '{"clouds":["admin","other"]}' 600)"
-  rc=$?
-  assert_eq "two clouds exit 1" "1" "$rc"
+  run run_program "$tmp" '{"clouds":["admin","other"]}' 600
+  assert_eq "two clouds exit 1" "1" "$status"
   assert_contains "the error counts them" "$output" "ERROR: /etc/openstack/clouds.yaml names 2 clouds, expected one"
   assert_not_contains "and nothing connects" "$(cat "$tmp/sdk.log")" "connect"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 6b: step 1, the orders before the ControlPlanes
 # ---------------------------------------------------------------------------
-test_orders_step() {
-  echo "Test: step 1 deletes the orders in every namespace before the ControlPlanes"
+@test "step 1 deletes the orders in every namespace before the ControlPlanes" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (38 checks skipped)"
-    SKIP=$((SKIP + 38))
-    return
-  fi
-
-  local tmp output rc calls shipped order_read read_line nodes_line cp_line kind
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls shipped order_read read_line nodes_line cp_line kind
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
 
   # The fixture holds every CRD the c5c3-operator ships, so the read below
   # names each of its namespaced kinds: a kind added to the operator without
@@ -2622,7 +2414,7 @@ test_orders_step() {
     yq -r '.metadata.name + " " + .spec.scope' "$kind"
   done | sort)"
   assert_eq "the stub serves every CRD of the c5c3-operator with its scope" "$shipped" \
-    "$(awk '$1 ~ /^[^.]+\.c5c3\.io$/ { print $1, $2 }' "$tmp/bin/crd-columns.txt" | sort)"
+    "$(awk '$1 ~ /^[^.]+\.c5c3\.io$/ { print $1, $2 }' "$STUB_DIR/state/crd-columns.txt" | sort)"
   order_read="kubectl get $(awk '$2 == "Namespaced" && $1 != "controlplanes.c5c3.io" { print $1 }' <<<"$shipped" |
     paste -sd, -) -A -o json"
 
@@ -2630,25 +2422,24 @@ test_orders_step() {
   # 0; each order is logged and deleted with the others of its namespace;
   # neither the ControlPlane's own KeystoneServices nor the CredentialRotation
   # and the SecretAggregate are.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a teardown with orders exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "a teardown with orders exits 0" "0" "$status"
   assert_eq "the orders are read once, by every namespaced kind of c5c3.io but the ControlPlane" "1" \
     "$(grep -cxF "$order_read" <<<"$calls")"
-  read_line="$(grep -nxF "$order_read" "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  nodes_line="$(grep -n '^kubectl annotate nodes --all ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  cp_line="$(grep -n '^kubectl delete controlplane --all -n openstack ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  read_line="$(grep -nxF "$order_read" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  nodes_line="$(grep -n '^kubectl annotate nodes --all ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  cp_line="$(grep -n '^kubectl delete controlplane --all -n openstack ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "after step 0 and before the ControlPlane delete" "true" \
     "$([[ -n "$read_line" && -n "$nodes_line" && -n "$cp_line" &&
       "$read_line" -gt "$nodes_line" && "$read_line" -lt "$cp_line" ]] && echo true || echo false)"
   assert_eq "the orders are deleted per namespace, right before the ControlPlanes" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations "$CALL_LOG" | grep -A2 -m1 -F 'delete keystoneservice.c5c3.io/designate')"
+    "$(mutations | grep -A2 -m1 -F 'delete keystoneservice.c5c3.io/designate')"
   for kind in keystoneuser keystoneproject keystoneroleassignment keystoneapplicationcredential \
     keystonecatalogentry keystoneservice mariadbdatabase rabbitmqvhost; do
-    assert_eq "the ${kind} order is deleted" "1" \
+    soft assert_eq "the ${kind} order is deleted" "1" \
       "$(grep -cE "^kubectl delete .*${kind}\.c5c3\.io/" <<<"$calls")"
   done
   assert_eq "each of the eight orders is logged" "8" "$(grep -c '  Order: ' <<<"$output")"
@@ -2659,34 +2450,31 @@ test_orders_step() {
   assert_not_contains "nor is a SecretAggregate" "$calls" "controlplane-secrets"
 
   # No order: nothing of c5c3.io but the ControlPlanes is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_NO_ORDERS=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a teardown without orders exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NO_ORDERS=1
+  calls="$(stub_calls)"
+  assert_eq "a teardown without orders exits 0" "0" "$status"
   assert_eq "and deletes no order" "" "$(grep -E '^kubectl delete [a-z]+\.c5c3\.io/' <<<"$calls" || true)"
   assert_contains "but the ControlPlanes" "$calls" "kubectl delete controlplane --all -n openstack"
 
   # A cluster whose only namespaced c5c3.io kind is the ControlPlane: no
   # order read, and none of the cluster-scoped SizingProfiles.
   awk '!($2 == "Namespaced" && $1 ~ /^[^.]+\.c5c3\.io$/ && $1 != "controlplanes.c5c3.io")' \
-    "$tmp/bin/crd-columns.txt" >"$tmp/columns" && mv "$tmp/columns" "$tmp/bin/crd-columns.txt"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cluster without order kinds tears down" "0" "$rc"
+    "$STUB_DIR/state/crd-columns.txt" >"$tmp/columns" && mv "$tmp/columns" "$STUB_DIR/state/crd-columns.txt"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "a cluster without order kinds tears down" "0" "$status"
   assert_eq "without reading orders" "" "$(grep -E '^kubectl get [^ ]*c5c3\.io -A -o json$' <<<"$calls" || true)"
   assert_contains "and still deletes the ControlPlanes" "$calls" "kubectl delete controlplane --all -n openstack"
-  make_stubs "$tmp/bin"
+  make_stubs
 
   # A read of the orders that fails: exit 1 before any order or ControlPlane
   # delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_ORDERS_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an order read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_ORDERS_RC=1
+  calls="$(stub_calls)"
+  assert_eq "an order read that fails exits 1" "1" "$status"
   assert_contains "says the orders cannot be read" "$output" \
     "ERROR: cannot read the orders of the c5c3-operator (kubectl's error is above)."
   assert_contains "after kubectl's error" "$output" 'cannot list resource "keystoneusers"'
@@ -2694,57 +2482,45 @@ test_orders_step() {
   assert_eq "nor an order" "" "$(grep -E '^kubectl delete [a-z]+\.c5c3\.io/' <<<"$calls" || true)"
 
   # A CRD scope read that fails: exit 1 before the orders are read.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CRD_SCOPE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a CRD scope read that fails in step 1 exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CRD_SCOPE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a CRD scope read that fails in step 1 exits 1" "1" "$status"
   assert_eq "before the orders are read" "" "$(grep -E '^kubectl get [^ ]*c5c3\.io -A -o json$' <<<"$calls" || true)"
   assert_not_contains "and before the ControlPlanes are deleted" "$calls" "delete controlplane"
 
   # An order delete that runs out: exit 1 with kubectl's line, after the
   # namespace before it, and no ControlPlane delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_ORDER_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an order delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_ORDER_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "an order delete that runs out exits 1" "1" "$status"
   assert_contains "names the namespace" "$output" \
     "ERROR: deleting the orders in workflow failed or did not finish within 600s:"
   assert_contains "and kubectl's error" "$output" "timed out waiting for the condition on keystoneusers/workflow"
   assert_contains "after the orders of the namespace before it" "$calls" "delete keystoneservice.c5c3.io/designate -n dns"
   assert_not_contains "and deletes no ControlPlane" "$calls" "delete controlplane"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: Chaos Mesh, before step 0
 # ---------------------------------------------------------------------------
-test_chaos_mesh_step() {
-  echo "Test: the Chaos Mesh step releases the faults first and stops on what it cannot read, delete or render"
+@test "the Chaos Mesh step releases the faults first and stops on what it cannot read, delete or render" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (35 checks skipped)"
-    SKIP=$((SKIP + 35))
-    return
-  fi
-
-  local tmp output rc calls scope_read overlay_delete hint
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls scope_read overlay_delete hint
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
   scope_read='kubectl get crd -o custom-columns=NAME:.metadata.name,SCOPE:.spec.scope --no-headers'
   overlay_delete='[kinds: DaemonSet HelmRelease HelmRepository]'
   hint="A Chaos Mesh experiment keeps its finalizer until chaos-controller-manager has released its fault. Read 'kubectl logs -n chaos-mesh deployment/chaos-controller-manager' before rerunning; do not remove the finalizer by hand, the fault would stay injected."
 
   # An experiment whose fault is not released in time: kubectl's error names
   # it, the hint follows, and nothing after it is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHAOS_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an experiment delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "an experiment delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the experiment step" "$output" \
     "deleting the Chaos Mesh experiments failed or did not finish within 600s"
   assert_contains "and the object kubectl still waits for" "$output" \
@@ -2760,22 +2536,20 @@ test_chaos_mesh_step() {
   assert_not_contains "nor does step 1" "$calls" "delete controlplane"
 
   # The scope read fails: exit 1 before any delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHAOS_CRD_SCOPE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a CRD scope read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_CRD_SCOPE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a CRD scope read that fails exits 1" "1" "$status"
   assert_contains "says the scope cannot be read" "$output" \
     "ERROR: cannot read the scope of the cluster's CRDs (kubectl's error is above)."
   assert_contains "below kubectl's error" "$output" "customresourcedefinitions.apiextensions.k8s.io is forbidden"
   assert_not_contains "before any delete" "$calls" "kubectl delete"
 
   # chaos-mesh/ does not render: exit 1 before its delete and before step 0.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHAOS_RENDER_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a chaos-mesh/ that does not render exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_RENDER_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a chaos-mesh/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/chaos-mesh (kustomize's error is above)."
   assert_not_contains "no overlay delete follows" "$calls" "delete -f -"
@@ -2783,11 +2557,10 @@ test_chaos_mesh_step() {
 
   # The helm-controller's uninstall outlives the overlay delete: exit 1 before
   # step 0, and before Flux, which clears the HelmRelease finalizer, goes.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHAOS_OVERLAY_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_OVERLAY_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "an overlay delete that runs out exits 1" "1" "$status"
   assert_contains "names the overlay step" "$output" \
     "deleting the Chaos Mesh overlay (HelmRelease, HelmRepository and module loader) failed or did not finish within 600s"
   assert_contains "and the HelmRelease kubectl still waits for" "$output" \
@@ -2797,11 +2570,10 @@ test_chaos_mesh_step() {
 
   # A cluster without any chaos-mesh.org CRD: no experiment delete, and the
   # overlay delete passes on what is there.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CHAOS_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cluster without Chaos Mesh CRDs tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a cluster without Chaos Mesh CRDs tears down" "0" "$status"
   assert_eq "without an experiment delete" "" \
     "$(grep -E '^kubectl delete [a-z]+\.chaos-mesh\.org' <<<"$calls" || true)"
   assert_contains "with the overlay delete" "$calls" "$overlay_delete"
@@ -2812,48 +2584,37 @@ test_chaos_mesh_step() {
   mkdir -p "$tmp/no-chaos/base" "$tmp/no-chaos/infrastructure"
   : >"$tmp/no-chaos/base/kustomization.yaml"
   : >"$tmp/no-chaos/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-chaos")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without chaos-mesh/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-chaos"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without chaos-mesh/ tears down" "0" "$status"
   assert_eq "without the CRD scope read of the Chaos Mesh step" "0" "$(grep -cxF "$scope_read" <<<"$calls")"
   assert_eq "without an experiment delete or a chaos-mesh/ render" "" \
     "$(grep -E -e '^kubectl delete [a-z]+\.chaos-mesh\.org' -e '^kubectl kustomize .*/chaos-mesh$' <<<"$calls" || true)"
   assert_eq "and the order deletes and the ControlPlane delete are still the first mutations" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations "$CALL_LOG" | head -n 3)"
+    "$(mutations | head -n 3)"
 
   # A second run: the Chaos Mesh CRDs are gone, and so is the HelmRelease kind.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_eq "it deletes no experiment" "" \
     "$(grep -E '^kubectl delete [a-z]+\.chaos-mesh\.org' <<<"$calls" || true)"
   assert_contains "its overlay delete, whose HelmRelease kind has no mapping, passes" "$calls" "$overlay_delete"
   assert_not_contains "and it prints no 'No resources found'" "$output" "No resources found"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 7b: the dizzy stack, at the end of step 3
 # ---------------------------------------------------------------------------
-test_dizzy_step() {
-  echo "Test: the dizzy step uninstalls both charts before it deletes the claims, and stops on a delete that runs out"
+@test "the dizzy step uninstalls both charts before it deletes the claims, and stops on a delete that runs out" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (28 checks skipped)"
-    SKIP=$((SKIP + 28))
-    return
-  fi
-
-  local tmp output rc calls releases repositories claims flags
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls releases repositories claims flags
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
   flags='--ignore-not-found --wait --timeout=600s'
   releases="kubectl delete helmreleases.helm.toolkit.fluxcd.io dizzy-victoria-metrics dizzy-grafana -n dizzy $flags"
   repositories="kubectl delete helmrepositories.source.toolkit.fluxcd.io victoria-metrics grafana -n flux-system $flags"
@@ -2862,11 +2623,10 @@ test_dizzy_step() {
   # The default overlay carries dizzy/. The stub answers the three deletes
   # with no output and exit 0, as a cluster deployed without WITH_DIZZY=true
   # does.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "the teardown exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "the teardown exits 0" "0" "$status"
   local monitoring_line releases_line repositories_line claims_line shared_line
   monitoring_line="$(grep -nF 'kubectl delete -f '"$PROJECT_ROOT"'/deploy/bases/prometheus/release.yaml ' <<<"$calls" | cut -d: -f1 | head -n1)"
   releases_line="$(grep -nxF "$releases" <<<"$calls" | cut -d: -f1 | head -n1)"
@@ -2897,11 +2657,10 @@ test_dizzy_step() {
   mkdir -p "$tmp/no-dizzy/base" "$tmp/no-dizzy/infrastructure"
   : >"$tmp/no-dizzy/base/kustomization.yaml"
   : >"$tmp/no-dizzy/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-dizzy")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without dizzy/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-dizzy"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without dizzy/ tears down" "0" "$status"
   assert_not_contains "without the HelmRelease delete" "$calls" "delete helmreleases.helm.toolkit.fluxcd.io dizzy-victoria-metrics"
   assert_not_contains "without the HelmRepository delete" "$calls" "delete helmrepositories.source.toolkit.fluxcd.io victoria-metrics"
   assert_not_contains "without the claim delete" "$calls" "delete pvc --all -n dizzy"
@@ -2909,11 +2668,10 @@ test_dizzy_step() {
   # The helm-controller's uninstall outlives the HelmRelease delete: exit 1
   # with kubectl's line, and nothing after it is deleted, the claims and Flux
   # included.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_DIZZY_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a HelmRelease delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DIZZY_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a HelmRelease delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the step" "$output" \
     "ERROR: deleting the dizzy HelmReleases failed or did not finish within 600s:"
   assert_contains "and the HelmRelease kubectl still waits for" "$output" \
@@ -2924,44 +2682,33 @@ test_dizzy_step() {
   assert_not_contains "and Flux stays" "$calls" "delete fluxinstance"
 
   # A second run: the HelmRelease and HelmRepository kinds are gone.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_contains "its HelmRelease delete, whose kind has no mapping, passes" "$calls" "$releases"
   assert_contains "and so does the claim delete after it" "$calls" "$claims"
   assert_not_contains "and it prints no 'No resources found'" "$output" "No resources found"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 7d: the dizzy soak, after Chaos Mesh and before step 0
 # ---------------------------------------------------------------------------
-test_dizzy_soak_step() {
-  echo "Test: the dizzy soak step ends a soak before the hypervisors go, then deletes its objects"
+@test "the dizzy soak step ends a soak before the hypervisors go, then deletes its objects" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (29 checks skipped)"
-    SKIP=$((SKIP + 29))
-    return
-  fi
-
-  local tmp output rc calls job objects flags
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls job objects flags
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
   flags='--ignore-not-found --wait --timeout=600s'
   job="kubectl delete jobs.batch/dizzy-soak pod/dizzy-soak-reader -n dizzy --cascade=foreground $flags"
   objects="kubectl delete -f - $flags [kinds: ClusterRole ClusterRoleBinding Domain PersistentVolumeClaim Project Role RoleAssignment ServiceAccount User]"
 
   # The default overlay carries dizzy-soak/ and hypervisor/.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "the teardown exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "the teardown exits 0" "0" "$status"
   local chaos_line job_line render_line objects_line hypervisor_line controlplane_line
   chaos_line="$(grep -nF '[kinds: DaemonSet HelmRelease HelmRepository]' <<<"$calls" | cut -d: -f1 | head -n1)"
   job_line="$(grep -nxF "$job" <<<"$calls" | cut -d: -f1 | head -n1)"
@@ -2991,39 +2738,36 @@ test_dizzy_soak_step() {
   : >"$tmp/no-hypervisor/base/kustomization.yaml"
   : >"$tmp/no-hypervisor/infrastructure/kustomization.yaml"
   cp -R "$PROJECT_ROOT/deploy/overlays/metal-stack/dizzy-soak" "$tmp/no-hypervisor/dizzy-soak"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-hypervisor")"
-  rc=$?
-  assert_eq "an overlay with dizzy-soak/ and without hypervisor/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-hypervisor"
+  assert_eq "an overlay with dizzy-soak/ and without hypervisor/ tears down" "0" "$status"
   assert_eq "the soak's deletes are its first mutations, the orders' and the ControlPlane's next" "$(printf '%s\n' \
     'kubectl delete jobs.batch/dizzy-soak pod/dizzy-soak-reader -n dizzy --cascade=foreground' \
     "kubectl kustomize $tmp/no-hypervisor/dizzy-soak" \
     'kubectl delete -f - [kinds: ClusterRole ClusterRoleBinding Domain PersistentVolumeClaim Project Role RoleAssignment ServiceAccount User]' \
     "$ORDER_DELETES" \
-    'kubectl delete controlplane --all -n openstack')" "$(mutations "$CALL_LOG" | head -n 6)"
+    'kubectl delete controlplane --all -n openstack')" "$(mutations | head -n 6)"
 
   # An overlay without dizzy-soak/: neither delete nor the render.
   mkdir -p "$tmp/no-soak/base" "$tmp/no-soak/infrastructure"
   : >"$tmp/no-soak/base/kustomization.yaml"
   : >"$tmp/no-soak/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-soak")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without dizzy-soak/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-soak"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without dizzy-soak/ tears down" "0" "$status"
   assert_not_contains "without the Job and reader pod delete" "$calls" "jobs.batch/dizzy-soak"
   assert_not_contains "without the render" "$calls" "/dizzy-soak"
   assert_eq "and the order deletes and the ControlPlane delete are the first mutations" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations "$CALL_LOG" | head -n 3)"
+    "$(mutations | head -n 3)"
 
   # A soak whose teardown outlives the wait: exit 1 with kubectl's line, and
   # nothing after it is deleted, step 0 included.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SOAK_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a Job delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SOAK_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a Job delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the step" "$output" \
     "ERROR: deleting the dizzy soak Job and reader pod failed or did not finish within 600s:"
   assert_contains "and the Job kubectl still waits for" "$output" "error: timed out waiting for the condition on jobs/dizzy-soak"
@@ -3032,51 +2776,40 @@ test_dizzy_soak_step() {
   assert_not_contains "nor the ControlPlane" "$calls" "delete controlplane"
 
   # dizzy-soak/ does not render: exit 1 before its delete and step 0.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SOAK_RENDER_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a dizzy-soak/ that does not render exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SOAK_RENDER_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a dizzy-soak/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/dizzy-soak (kustomize's error is above)."
   assert_not_contains "no objects' delete follows" "$calls" "[kinds: ClusterRole"
   assert_not_contains "and no step 0 delete" "$calls" "delete novacomputes"
 
   # A second run: the Job is gone, and so are the K-ORC kinds.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_contains "its Job delete passes" "$calls" "$job"
   assert_not_contains "and it prints no 'No resources found'" "$output" "No resources found"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 7b2: the lab Ceph, at the end of step 2
 # ---------------------------------------------------------------------------
-test_ceph_step() {
-  echo "Test: the Ceph step marks the CephCluster for deletion under its cleanup policy, deletes its dependents, waits for it and its cleanup, then deletes the claims and the operator"
+@test "the Ceph step marks the CephCluster for deletion under its cleanup policy, deletes its dependents, waits for it and its cleanup, then deletes the claims and the operator" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (114 checks skipped)"
-    SKIP=$((SKIP + 114))
-    return
-  fi
-
-  local tmp output rc calls flags deps operator
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls flags deps operator
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
   flags='--ignore-not-found --wait --timeout=600s'
   deps="kubectl delete -f - $flags [kinds: CephBlockPool CephClient Certificate Deployment ExternalSecret PushSecret SecretStore ServiceAccount]"
   operator="kubectl delete -f - $flags [kinds: HelmRelease HelmRepository]"
 
   # line <pattern> — the first line of the call log matching the fixed string.
   line() {
-    grep -nF -- "$1" "$CALL_LOG" | cut -d: -f1 | head -n1
+    grep -nF -- "$1" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1
   }
   # in_order <line>... — true when every line is set and each is above the next.
   in_order() {
@@ -3090,16 +2823,15 @@ test_ceph_step() {
   }
 
   # The default overlay carries ceph/ and ceph/cluster/.
-  : >"$CALL_LOG"
-  rm -f "$tmp/bin/job-reads"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "the teardown exits 0" "0" "$rc"
+  stub_calls_clear
+  rm -f "$STUB_DIR/state/job-reads"
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "the teardown exits 0" "0" "$status"
   local csidriver render deps_line crd_read cluster_read pods_read annotate patch mark delete jobs unannotate pvc render_op op_line resume
   csidriver="$(line 'kubectl delete csidriver -l helm.toolkit.fluxcd.io/name=csi-driver-nfs')"
   render="$(line "kubectl kustomize $PROJECT_ROOT/deploy/overlays/metal-stack/ceph/cluster")"
-  deps_line="$(grep -nxF "$deps" "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  deps_line="$(grep -nxF "$deps" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   crd_read="$(line 'kubectl get crd cephclusters.ceph.rook.io')"
   cluster_read="$(line 'kubectl get cephcluster rook-ceph -n rook-ceph --ignore-not-found -o name')"
   pods_read="$(line 'kubectl get pods -n rook-ceph -l app in (rook-ceph-mon,rook-ceph-mgr,rook-ceph-osd,')"
@@ -3110,13 +2842,13 @@ test_ceph_step() {
   jobs="$(line 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json')"
   unannotate="$(line 'kubectl annotate namespace rook-ceph teardown.c5c3.io/ceph-nodes-')"
   pvc="$(line "kubectl delete pvc --all -n rook-ceph $flags")"
-  render_op="$(grep -nx "kubectl kustomize .*/deploy/overlays/metal-stack/ceph" "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  render_op="$(grep -nx "kubectl kustomize .*/deploy/overlays/metal-stack/ceph" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   # The first of two: the base overlay's HelmReleases follow in step 3.
-  op_line="$(grep -nxF "$operator" "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  op_line="$(grep -nxF "$operator" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   resume="$(line 'kubectl patch helmrelease c5c3-operator')"
   assert_eq "ceph/cluster/ is rendered after the NFS stack" "$(in_order "$csidriver" "$render")" "true"
   assert_eq "its render without the CephCluster is deleted once, ignoring absence and waiting" "1" \
-    "$(grep -cxF "$deps" "$CALL_LOG")"
+    "$(grep -cxF "$deps" "$STUB_DIR/calls.log")"
   assert_eq "then the CRD and the CephCluster are read" "true" "$(in_order "$render" "$crd_read" "$cluster_read")"
   assert_eq "then the nodes of its daemons, before the confirmation" "true" "$(in_order "$cluster_read" "$pods_read" "$patch")"
   # A rerun that finds the CephCluster gone counts the cleanup Jobs against it.
@@ -3128,7 +2860,7 @@ test_ceph_step() {
   assert_eq "the CephCluster delete is waited for once they are gone" "true" "$(in_order "$deps_line" "$delete")"
   assert_eq "the cleanup Jobs are read after the delete" "true" "$(in_order "$delete" "$jobs")"
   assert_eq "and the finished Jobs end the wait on the first read" "1" \
-    "$(grep -cxF 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' "$CALL_LOG")"
+    "$(grep -cxF 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' "$STUB_DIR/calls.log")"
   # A rerun must not wait for Jobs this run saw done.
   assert_eq "the saved count is removed once they are done, before the claims" "true" \
     "$(in_order "$jobs" "$unannotate" "$pvc")"
@@ -3140,19 +2872,18 @@ test_ceph_step() {
   assert_contains "the wait names the two nodes the daemons ran on" "$output" \
     "Waiting for the Rook cleanup Jobs in rook-ceph, one for each of the 2 nodes that ran a Ceph daemon..."
   assert_contains "step 7 deletes rook-ceph" "$calls" "kubectl delete namespace $(stack_namespace_names) "
-  assert_contains "step 8 deletes the Rook CRDs" "$(grep '^kubectl delete customresourcedefinition' "$CALL_LOG")" \
+  assert_contains "step 8 deletes the Rook CRDs" "$(grep '^kubectl delete customresourcedefinition' "$STUB_DIR/calls.log")" \
     "customresourcedefinition.apiextensions.k8s.io/cephclusters.ceph.rook.io"
-  assert_contains "the objectbucket.io CRDs the chart keeps" "$(grep '^kubectl delete customresourcedefinition' "$CALL_LOG")" \
+  assert_contains "the objectbucket.io CRDs the chart keeps" "$(grep '^kubectl delete customresourcedefinition' "$STUB_DIR/calls.log")" \
     "customresourcedefinition.apiextensions.k8s.io/objectbuckets.objectbucket.io"
-  assert_contains "and those of the CSI operator" "$(grep '^kubectl delete customresourcedefinition' "$CALL_LOG")" \
+  assert_contains "and those of the CSI operator" "$(grep '^kubectl delete customresourcedefinition' "$STUB_DIR/calls.log")" \
     "customresourcedefinition.apiextensions.k8s.io/cephconnections.csi.ceph.io"
 
   # Without the CephCluster CRD: no CephCluster call, both render deletes.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CRD_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cluster without the CephCluster CRD tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CRD_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a cluster without the CephCluster CRD tears down" "0" "$status"
   assert_not_contains "without reading the CephCluster" "$calls" "get cephcluster"
   assert_not_contains "patching it" "$calls" "patch cephcluster"
   assert_not_contains "deleting it" "$calls" "delete cephcluster"
@@ -3161,12 +2892,11 @@ test_ceph_step() {
   assert_contains "and the operator's" "$calls" "$operator"
 
   # A cleanup Job that stays active: exit 1 naming it, before the claims.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLEANUP_ACTIVE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cleanup Job that stays active exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLEANUP_ACTIVE=1
+  calls="$(stub_calls)"
+  assert_eq "a cleanup Job that stays active exits 1" "1" "$status"
   assert_contains "the error says the Jobs are not done" "$output" \
     "ERROR: the Rook cleanup Jobs in rook-ceph are not done after 1s:"
   assert_contains "and names the active Job" "$output" "         cluster-cleanup-job-node-a"
@@ -3178,42 +2908,38 @@ test_ceph_step() {
 
   # Jobs that are never created: the CephCluster delete returns before Rook
   # starts them, so an empty answer is not done.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLEANUP_READS=1000)"
-  rc=$?
-  assert_eq "cleanup Jobs that are never created exit 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLEANUP_READS=1000
+  assert_eq "cleanup Jobs that are never created exit 1" "1" "$status"
   assert_contains "naming how many exist" "$output" "         0 of 2 cleanup Jobs created"
-  assert_not_contains "before the claims" "$(cat "$CALL_LOG")" "delete pvc --all -n rook-ceph"
-  assert_not_contains "the saved count stays for the rerun" "$(cat "$CALL_LOG")" \
+  assert_not_contains "before the claims" "$(stub_calls)" "delete pvc --all -n rook-ceph"
+  assert_not_contains "the saved count stays for the rerun" "$(stub_calls)" \
     "kubectl annotate namespace rook-ceph teardown.c5c3.io/ceph-nodes-"
 
   # Jobs created after the first read are waited for.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=30 KUBECTL_CEPH_CLEANUP_READS=1)"
-  rc=$?
-  assert_eq "cleanup Jobs created during the wait let the teardown go on" "0" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=30 KUBECTL_CEPH_CLEANUP_READS=1
+  assert_eq "cleanup Jobs created during the wait let the teardown go on" "0" "$status"
   assert_eq "after a second Job read" "2" \
-    "$(grep -cxF 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' "$CALL_LOG")"
+    "$(grep -cxF 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json' "$STUB_DIR/calls.log")"
 
   # A failed cleanup Job is a warning, not an abort.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLEANUP_FAILED=1)"
-  rc=$?
-  assert_eq "a failed cleanup Job does not stop the teardown" "0" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLEANUP_FAILED=1
+  assert_eq "a failed cleanup Job does not stop the teardown" "0" "$status"
   assert_contains "it is logged with no success" "$output" "  cluster-cleanup-job-lab-b: succeeded: 0"
   assert_contains "and named in a warning" "$output" \
     "WARNING: the Rook cleanup Job cluster-cleanup-job-lab-b failed; /var/lib/rook may remain on its node."
 
   # A CephCluster delete that runs out: exit 1 with the finalizer hint.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a CephCluster delete that runs out exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a CephCluster delete that runs out exits 1" "1" "$status"
   assert_contains "with kubectl's line" "$output" "error: timed out waiting for the condition on cephclusters/rook-ceph"
   assert_contains "and the finalizer hint" "$output" \
     "The rook-ceph-operator has to clear the CephCluster's finalizer; read 'kubectl -n rook-ceph logs deploy/rook-ceph-operator' and 'kubectl -n rook-ceph get cephcluster rook-ceph -o jsonpath={.status.conditions}'."
@@ -3221,21 +2947,19 @@ test_ceph_step() {
   assert_not_contains "and the claims are not deleted" "$calls" "delete pvc --all -n rook-ceph"
 
   # A CephCluster read that fails: exit 1 before the confirmation.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_READ_RC=1)"
-  rc=$?
-  assert_eq "a CephCluster read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_READ_RC=1
+  assert_eq "a CephCluster read that fails exits 1" "1" "$status"
   assert_contains "naming kubectl's error" "$output" \
     "ERROR: cannot read the CephCluster rook-ceph/rook-ceph:"
-  assert_not_contains "before the confirmation" "$(cat "$CALL_LOG")" "patch cephcluster"
-  assert_not_contains "and before any dependent is deleted" "$(cat "$CALL_LOG")" "[kinds: CephBlockPool"
+  assert_not_contains "before the confirmation" "$(stub_calls)" "patch cephcluster"
+  assert_not_contains "and before any dependent is deleted" "$(stub_calls)" "[kinds: CephBlockPool"
 
   # A read of the daemons' nodes that fails: exit 1 before the confirmation.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_PODS_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a read of the Ceph daemon pods that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_PODS_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a read of the Ceph daemon pods that fails exits 1" "1" "$status"
   assert_contains "says what it could not read" "$output" \
     "ERROR: cannot read the nodes the Ceph daemons run on (the error is above)."
   assert_contains "after kubectl's error" "$output" 'pods is forbidden: User "lab" cannot list resource "pods"'
@@ -3244,12 +2968,11 @@ test_ceph_step() {
 
   # The rerun after a cleanup wait ran out: the CRD is left, the CephCluster
   # is gone, and the Jobs it left are waited for before the claims.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a rerun without the CephCluster tears down" "0" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1
+  calls="$(stub_calls)"
+  assert_eq "a rerun without the CephCluster tears down" "0" "$status"
   assert_not_contains "without reading its daemons' nodes" "$calls" "get pods -n rook-ceph"
   assert_not_contains "patching it" "$calls" "patch cephcluster"
   assert_not_contains "or deleting it" "$calls" "delete cephcluster"
@@ -3262,13 +2985,12 @@ test_ceph_step() {
 
   # The rerun after a run that saved its node count and Rook created no
   # cleanup Job: an empty answer is not done, and the error names the way on.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLUSTER_GONE=1 \
-    KUBECTL_CEPH_NODES_SAVED=2 KUBECTL_CEPH_CLEANUP_READS=1000)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a rerun that finds fewer cleanup Jobs than the saved count exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLUSTER_GONE=1 \
+    KUBECTL_CEPH_NODES_SAVED=2 KUBECTL_CEPH_CLEANUP_READS=1000
+  calls="$(stub_calls)"
+  assert_eq "a rerun that finds fewer cleanup Jobs than the saved count exits 1" "1" "$status"
   assert_contains "it waits for one Job per node the first run read" "$output" \
     "Waiting for the Rook cleanup Jobs in rook-ceph, one for each of the 2 nodes that ran a Ceph daemon..."
   assert_contains "naming how many exist" "$output" "         0 of 2 cleanup Jobs created"
@@ -3281,11 +3003,10 @@ test_ceph_step() {
 
   # The rerun once Rook has created a cleanup Job per saved node: the count is
   # spent and removed before the claims.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 KUBECTL_CEPH_NODES_SAVED=2)"
-  rc=$?
-  assert_eq "a rerun that finds a finished Job per saved node tears down" "0" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 KUBECTL_CEPH_NODES_SAVED=2
+  assert_eq "a rerun that finds a finished Job per saved node tears down" "0" "$status"
   assert_eq "and removes the saved count between the Job read and the claims" "true" \
     "$(in_order "$(line 'kubectl get jobs -n rook-ceph -l rook-ceph-cleanup=true -o json')" \
       "$(line 'kubectl annotate namespace rook-ceph teardown.c5c3.io/ceph-nodes-')" \
@@ -3297,24 +3018,22 @@ test_ceph_step() {
   local saved
   # shellcheck disable=SC2016 # the command substitution is the annotation's value, unexpanded
   for saved in 'PATH[$(touch '"$tmp"'/ran)]' two 08; do
-    rm -f "$tmp/bin/job-reads"
-    : >"$CALL_LOG"
-    output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 "KUBECTL_CEPH_NODES_SAVED=$saved")"
-    rc=$?
-    assert_eq "a saved count of '$saved' exits 1" "1" "$rc"
+    rm -f "$STUB_DIR/state/job-reads"
+    stub_calls_clear
+    run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 "KUBECTL_CEPH_NODES_SAVED=$saved"
+    soft assert_eq "a saved count of '$saved' exits 1" "1" "$status"
     assert_contains "naming the annotation and how to remove it" "$output" \
       "ERROR: the annotation teardown.c5c3.io/ceph-nodes on the namespace rook-ceph is not a node count; remove it with 'kubectl annotate namespace rook-ceph teardown.c5c3.io/ceph-nodes-' and rerun."
-    assert_not_contains "before the cleanup Jobs are read" "$(cat "$CALL_LOG")" "rook-ceph-cleanup"
+    assert_not_contains "before the cleanup Jobs are read" "$(stub_calls)" "rook-ceph-cleanup"
   done
   assert_eq "the command in the annotation never runs" "false" "$([[ -e "$tmp/ran" ]] && echo true || echo false)"
 
   # A rerun whose read of the saved node count fails: exit 1 before the wait.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 KUBECTL_CEPH_NODES_READ_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a read of the saved node count that fails exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_GONE=1 KUBECTL_CEPH_NODES_READ_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a read of the saved node count that fails exits 1" "1" "$status"
   assert_contains "says what it could not read" "$output" \
     "ERROR: cannot read the node count a previous run saved on the namespace rook-ceph (kubectl's error is above)."
   assert_not_contains "before the cleanup Jobs are read" "$calls" "rook-ceph-cleanup"
@@ -3322,32 +3041,29 @@ test_ceph_step() {
 
   # The same rerun with a cleanup Job that stays active: exit 1 before the
   # claims.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLUSTER_GONE=1 \
-    KUBECTL_CEPH_CLEANUP_ACTIVE=1)"
-  rc=$?
-  assert_eq "a rerun with a cleanup Job that stays active exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_CLUSTER_GONE=1 \
+    KUBECTL_CEPH_CLEANUP_ACTIVE=1
+  assert_eq "a rerun with a cleanup Job that stays active exits 1" "1" "$status"
   assert_contains "naming the active Job" "$output" "         cluster-cleanup-job-node-a"
-  assert_not_contains "before the claims" "$(cat "$CALL_LOG")" "delete pvc --all -n rook-ceph"
+  assert_not_contains "before the claims" "$(stub_calls)" "delete pvc --all -n rook-ceph"
 
   # A cleanup Job read that fails until the wait runs out: exit 1 with
   # kubectl's line, before the claims.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_JOBS_RC=1)"
-  rc=$?
-  assert_eq "a cleanup Job read that keeps failing exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true TEARDOWN_TIMEOUT=1 KUBECTL_CEPH_JOBS_RC=1
+  assert_eq "a cleanup Job read that keeps failing exits 1" "1" "$status"
   assert_contains "naming kubectl's error" "$output" \
     '         cannot read them: Error from server (Forbidden): jobs.batch is forbidden: User "lab" cannot list resource "jobs" in API group "batch" in the namespace "rook-ceph"'
-  assert_not_contains "before the claims" "$(cat "$CALL_LOG")" "delete pvc --all -n rook-ceph"
+  assert_not_contains "before the claims" "$(stub_calls)" "delete pvc --all -n rook-ceph"
 
   # ceph/cluster/ does not render: exit 1 before any delete of the step.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_RENDER_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a ceph/cluster/ that does not render exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_CLUSTER_RENDER_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a ceph/cluster/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/ceph/cluster (kustomize's error is above)."
   assert_not_contains "no dependent is deleted" "$calls" "[kinds: CephBlockPool"
@@ -3356,12 +3072,11 @@ test_ceph_step() {
 
   # ceph/ does not render: exit 1 after the claims, before the operator's
   # delete.
-  rm -f "$tmp/bin/job-reads"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_CEPH_RENDER_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a ceph/ that does not render exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/job-reads"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_CEPH_RENDER_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a ceph/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/ceph (kustomize's error is above)."
   assert_contains "after the claims in rook-ceph" "$calls" "kubectl delete pvc --all -n rook-ceph"
@@ -3371,45 +3086,34 @@ test_ceph_step() {
   mkdir -p "$tmp/no-ceph/base" "$tmp/no-ceph/infrastructure"
   : >"$tmp/no-ceph/base/kustomization.yaml"
   : >"$tmp/no-ceph/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-ceph")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without ceph/cluster/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-ceph"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without ceph/cluster/ tears down" "0" "$status"
   assert_not_contains "without a Ceph render" "$calls" "kustomize $tmp/no-ceph/ceph"
   assert_not_contains "without a CRD read of the step" "$calls" "get crd cephclusters.ceph.rook.io"
   assert_not_contains "without a CephCluster read" "$calls" "get cephcluster rook-ceph"
   assert_not_contains "and without a delete in rook-ceph" "$calls" "-n rook-ceph"
 
   # A second run: the Ceph CRDs are gone.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_not_contains "without a CephCluster read" "$calls" "get cephcluster"
   assert_contains "its claim delete passes" "$calls" "kubectl delete pvc --all -n rook-ceph"
   assert_not_contains "and it prints no 'No resources found'" "$output" "No resources found"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 7c: kube-prometheus-stack and what its uninstall leaves, in step 3
 # ---------------------------------------------------------------------------
-test_prometheus_step() {
-  echo "Test: the Prometheus step uninstalls the chart, then deletes its claims and the kubelet Service, and stops on a delete that fails"
+@test "the Prometheus step uninstalls the chart, then deletes its claims and the kubelet Service, and stops on a delete that fails" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (24 checks skipped)"
-    SKIP=$((SKIP + 24))
-    return
-  fi
-
-  local tmp output rc calls release claims kubelet flags
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local tmp calls release claims kubelet flags
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
   flags='--ignore-not-found --wait --timeout=600s'
   release="kubectl delete -f $PROJECT_ROOT/deploy/bases/prometheus/release.yaml $flags"
   claims="kubectl delete pvc --all -n monitoring $flags"
@@ -3417,11 +3121,10 @@ test_prometheus_step() {
 
   # The stub answers the three deletes with no output and exit 0, as a
   # cluster deployed without WITH_PROMETHEUS=true does.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "the teardown exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "the teardown exits 0" "0" "$status"
   local base_line release_line claims_line kubelet_line dizzy_line shared_line
   base_line="$(grep -nE '^kubectl delete -f - .*\[kinds: HelmRelease HelmRepository\]$' <<<"$calls" | cut -d: -f1 | tail -n1)"
   release_line="$(grep -nxF "$release" <<<"$calls" | cut -d: -f1 | head -n1)"
@@ -3450,21 +3153,19 @@ test_prometheus_step() {
   mkdir -p "$tmp/no-prometheus/base" "$tmp/no-prometheus/infrastructure"
   : >"$tmp/no-prometheus/base/kustomization.yaml"
   : >"$tmp/no-prometheus/infrastructure/kustomization.yaml"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-prometheus")"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an overlay without prometheus/ tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/no-prometheus"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without prometheus/ tears down" "0" "$status"
   assert_eq "with all three deletes" "3" \
     "$(grep -cxF -e "$release" -e "$claims" -e "$kubelet" <<<"$calls")"
 
   # The helm-controller's uninstall outlives the release delete: exit 1 with
   # kubectl's line, and no claim or Service is deleted.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_PROMETHEUS_DELETE_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a release delete that runs out exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_PROMETHEUS_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a release delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the step" "$output" \
     "ERROR: deleting the kube-prometheus-stack release failed or did not finish within 600s:"
   assert_contains "and the HelmRelease kubectl still waits for" "$output" \
@@ -3475,67 +3176,47 @@ test_prometheus_step() {
   assert_not_contains "nor the kubelet Service delete" "$calls" "delete service,endpoints kube-prometheus-stack-kubelet"
 
   # The API server refuses the Service delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_KUBELET_SERVICE_DELETE_RC=1)"
-  rc=$?
-  assert_eq "a refused kubelet Service delete exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_KUBELET_SERVICE_DELETE_RC=1
+  assert_eq "a refused kubelet Service delete exits 1" "1" "$status"
   assert_contains "with kubectl's line" "$output" \
     'Error from server (Forbidden): services "kube-prometheus-stack-kubelet" is forbidden'
 
   # A second run: the HelmRelease kind is gone.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a second run exits 0" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_SECOND_RUN=1
+  calls="$(stub_calls)"
+  assert_eq "a second run exits 0" "0" "$status"
   assert_contains "its release delete, whose kind has no mapping, passes" "$calls" "$release"
   assert_contains "and so does the kubelet Service delete after it" "$calls" "$kubelet"
   assert_not_contains "and it prints no 'No resources found'" "$output" "No resources found"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 8: yq is required
 # ---------------------------------------------------------------------------
-test_requires_yq() {
-  echo "Test: the external teardown requires yq"
+@test "the external teardown requires yq" {
+  make_stubs
+  ln -s "$(command -v dirname)" "$STUB_DIR/bin/dirname"
+  ln -s "$(command -v date)" "$STUB_DIR/bin/date"
+  stub_calls_clear
 
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  ln -s "$(command -v dirname)" "$tmp/bin/dirname"
-  ln -s "$(command -v date)" "$tmp/bin/date"
-  export CALL_LOG="$tmp/calls.log"
-  : >"$CALL_LOG"
-
-  output="$(
-    unset TEARDOWN_TIMEOUT
-    EXTERNAL_CLUSTER=true PATH="$tmp/bin" "$BASH" "$TEARDOWN_SH" 2>&1
-  )"
-  rc=$?
-  assert_nonzero_exit "the external teardown exits non-zero without yq" "$rc"
+  run env -u TEARDOWN_TIMEOUT EXTERNAL_CLUSTER=true PATH="$STUB_DIR/bin" "$BASH" "$TEARDOWN_SH"
+  assert_nonzero_exit "the external teardown exits non-zero without yq" "$status"
   assert_contains "names yq as missing" "$output" "'yq' is not installed"
-  assert_not_contains "nothing is deleted" "$(cat "$CALL_LOG")" "kubectl delete"
-  unset CALL_LOG
+  assert_not_contains "nothing is deleted" "$(stub_calls)" "kubectl delete"
 }
 
 # ---------------------------------------------------------------------------
 # Test 9: yq must be mikefarah/yq v4.40.1 or newer
 # ---------------------------------------------------------------------------
-test_requires_mikefarah_yq() {
-  echo "Test: the external teardown requires mikefarah/yq v4.40.1 or newer"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  ln -s "$(command -v dirname)" "$tmp/bin/dirname"
-  ln -s "$(command -v date)" "$tmp/bin/date"
+@test "the external teardown requires mikefarah/yq v4.40.1 or newer" {
+  make_stubs
+  ln -s "$(command -v dirname)" "$STUB_DIR/bin/dirname"
+  ln -s "$(command -v date)" "$STUB_DIR/bin/date"
   # The jq wrapper Debian packages as yq: it hands the expression to jq, which
   # does not know strenv.
-  cat >"$tmp/bin/yq" <<'STUB'
-#!/bin/bash
+  stub_script yq <<'STUB'
 if [ "$1" = "--version" ]; then
   echo "yq 3.4.3"
   exit 0
@@ -3543,132 +3224,108 @@ fi
 echo "jq: error: strenv/1 is not defined at <top-level>, line 1:" >&2
 exit 3
 STUB
-  chmod +x "$tmp/bin/yq"
-  export CALL_LOG="$tmp/calls.log"
-  : >"$CALL_LOG"
+  stub_calls_clear
 
-  output="$(
-    unset TEARDOWN_TIMEOUT
-    EXTERNAL_CLUSTER=true PATH="$tmp/bin" "$BASH" "$TEARDOWN_SH" 2>&1
-  )"
-  rc=$?
-  assert_nonzero_exit "the external teardown exits non-zero with the jq wrapper" "$rc"
+  run env -u TEARDOWN_TIMEOUT EXTERNAL_CLUSTER=true PATH="$STUB_DIR/bin" "$BASH" "$TEARDOWN_SH"
+  assert_nonzero_exit "the external teardown exits non-zero with the jq wrapper" "$status"
   assert_contains "names the yq it wants" "$output" "is not mikefarah/yq v4.40.1 or newer"
   assert_contains "names the yq it found" "$output" "yq --version: yq 3.4.3"
-  assert_not_contains "nothing is deleted" "$(cat "$CALL_LOG")" "kubectl delete"
-  unset CALL_LOG
+  assert_not_contains "nothing is deleted" "$(stub_calls)" "kubectl delete"
 }
 
 # ---------------------------------------------------------------------------
 # Test 10: a sealed OpenBao is unsealed before the first delete
 # ---------------------------------------------------------------------------
-test_openbao_unseal() {
-  echo "Test: a sealed OpenBao is unsealed before the first delete"
+@test "a sealed OpenBao is unsealed before the first delete" {
+  require_tool yq
 
-  if ! have_yq; then
-    echo "  SKIP: yq not installed (46 checks skipped)"
-    SKIP=$((SKIP + 46))
-    return
-  fi
-
-  local tmp output rc calls status_read unseal_write first_unseal first_delete
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+  local calls status_read unseal_write first_unseal first_delete
+  make_stubs
   status_read='kubectl exec -n shared-services openbao-0 -- env BAO_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/openbao/tls/ca.crt VAULT_CLIENT_CERT=/openbao/client-tls/tls.crt VAULT_CLIENT_KEY=/openbao/client-tls/tls.key bao status -format=json'
   unseal_write='kubectl exec -i -n shared-services openbao-0 -- env BAO_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/openbao/tls/ca.crt VAULT_CLIENT_CERT=/openbao/client-tls/tls.crt VAULT_CLIENT_KEY=/openbao/client-tls/tls.key bao write sys/unseal key=-'
 
   # No openbao-0 (the default of every other test): one pod read, nothing else.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a cluster without openbao-0 tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  calls="$(stub_calls)"
+  assert_eq "a cluster without openbao-0 tears down" "0" "$status"
   assert_eq "after one read of the pod" "1" \
     "$(grep -cxF 'kubectl get pod openbao-0 -n shared-services --ignore-not-found -o name' <<<"$calls")"
   assert_not_contains "and no exec into it" "$calls" "openbao-0 -- env"
   assert_not_contains "nor a read of the unseal keys" "$calls" "openbao-init-keys"
 
   # An unsealed OpenBao: one status read, no key.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=unsealed)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an unsealed OpenBao tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=unsealed
+  calls="$(stub_calls)"
+  assert_eq "an unsealed OpenBao tears down" "0" "$status"
   assert_eq "after one status read" "1" "$(grep -cxF "$status_read" <<<"$calls")"
   assert_not_contains "without reading the unseal keys" "$calls" "openbao-init-keys"
   assert_not_contains "or unsealing" "$output" "Unsealing OpenBao"
 
   # A sealed OpenBao: the first three keys of openbao-init-keys, each on
   # stdin, before the first delete, then a second status read.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a sealed OpenBao tears down" "0" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed
+  calls="$(stub_calls)"
+  assert_eq "a sealed OpenBao tears down" "0" "$status"
   assert_contains "says it unseals" "$output" \
     "Unsealing OpenBao shared-services/openbao-0, which is sealed (it seals itself on every restart)..."
   assert_eq "reads the unseal keys once" "1" \
     "$(grep -cxF 'kubectl get secret openbao-init-keys -n shared-services -o json' <<<"$calls")"
   assert_eq "sends three keys" "3" "$(grep -cxF "$unseal_write" <<<"$calls")"
   assert_eq "the first three of the Secret, in order, on stdin" \
-    "$(printf '%s\n' unseal-key-1 unseal-key-2 unseal-key-3)" "$(cat "$tmp/bin/unseal-keys")"
+    "$(printf '%s\n' unseal-key-1 unseal-key-2 unseal-key-3)" "$(cat "$STUB_DIR/state/unseal-keys")"
   assert_not_contains "no key is an argument" "$calls" "unseal-key-"
   assert_not_contains "nor is printed" "$output" "unseal-key-"
   assert_eq "reads the status again afterwards" "2" "$(grep -cxF "$status_read" <<<"$calls")"
   assert_contains "says it is unsealed" "$output" "OpenBao shared-services/openbao-0 is unsealed."
-  first_unseal="$(grep -nxF "$unseal_write" "$CALL_LOG" | cut -d: -f1 | head -n1)"
-  first_delete="$(grep -n '^kubectl delete ' "$CALL_LOG" | cut -d: -f1 | head -n1)"
+  first_unseal="$(grep -nxF "$unseal_write" "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
+  first_delete="$(grep -n '^kubectl delete ' "$STUB_DIR/calls.log" | cut -d: -f1 | head -n1)"
   assert_eq "before the first delete" "true" \
     "$([[ -n "$first_unseal" && -n "$first_delete" && "$first_unseal" -lt "$first_delete" ]] && echo true || echo false)"
 
   # The threshold comes from bao status.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_THRESHOLD=2)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a threshold of two tears down" "0" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_THRESHOLD=2
+  calls="$(stub_calls)"
+  assert_eq "a threshold of two tears down" "0" "$status"
   assert_eq "with two keys" "2" "$(grep -cxF "$unseal_write" <<<"$calls")"
 
   # An OpenBao that was never initialized holds nothing: no key.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=uninitialized)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an uninitialized OpenBao tears down" "0" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=uninitialized
+  calls="$(stub_calls)"
+  assert_eq "an uninitialized OpenBao tears down" "0" "$status"
   assert_contains "says so" "$output" "was never initialized, so it holds nothing to finalize; leaving it sealed."
   assert_not_contains "without reading the unseal keys" "$calls" "openbao-init-keys"
 
   # The pod read fails: exit 1 before any delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO_POD_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a pod read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO_POD_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a pod read that fails exits 1" "1" "$status"
   assert_contains "says so" "$output" \
     "ERROR: cannot read the pod shared-services/openbao-0 (kubectl's error is above)."
   assert_not_contains "and deletes nothing" "$calls" "kubectl delete"
 
   # The status read fails: exit 1 with kubectl's error, before any delete.
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=unreachable)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a status read that fails exits 1" "1" "$rc"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=unreachable
+  calls="$(stub_calls)"
+  assert_eq "a status read that fails exits 1" "1" "$status"
   assert_contains "says so" "$output" "ERROR: cannot read the seal status of OpenBao shared-services/openbao-0:"
   assert_contains "with kubectl's error" "$output" 'unable to upgrade connection: container not found ("openbao")'
   assert_not_contains "and deletes nothing" "$calls" "kubectl delete"
 
   # Sealed without the Secret: exit 1 before any key and any delete.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_KEYS_ABSENT=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a sealed OpenBao without its keys exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_KEYS_ABSENT=1
+  calls="$(stub_calls)"
+  assert_eq "a sealed OpenBao without its keys exits 1" "1" "$status"
   assert_contains "says so" "$output" \
     "ERROR: cannot read the unseal keys in Secret shared-services/openbao-init-keys (the error is above)."
   assert_contains "after kubectl's error" "$output" 'secrets "openbao-init-keys" not found'
@@ -3676,65 +3333,34 @@ test_openbao_unseal() {
   assert_not_contains "and deletes nothing" "$calls" "kubectl delete"
 
   # Fewer keys than the threshold: exit 1 before any key.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_THRESHOLD=6)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "fewer keys than the threshold exit 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_THRESHOLD=6
+  calls="$(stub_calls)"
+  assert_eq "fewer keys than the threshold exit 1" "1" "$status"
   assert_contains "says so" "$output" \
     "ERROR: Secret shared-services/openbao-init-keys holds fewer than the 6 unseal keys OpenBao needs."
   assert_eq "sends no key" "0" "$(grep -cxF "$unseal_write" <<<"$calls")"
 
   # A key OpenBao rejects: exit 1 after it, before any delete.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_UNSEAL_RC=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a rejected key exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_UNSEAL_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a rejected key exits 1" "1" "$status"
   assert_contains "names it" "$output" \
     "ERROR: OpenBao rejected unseal key 1/3 of Secret shared-services/openbao-init-keys (the error is above)."
   assert_contains "after bao's error" "$output" "* Unseal failed, invalid key"
   assert_not_contains "and deletes nothing" "$calls" "kubectl delete"
 
   # Still sealed after the keys: exit 1 before any delete.
-  rm -f "$tmp/bin/unseal-keys"
-  : >"$CALL_LOG"
-  output="$(run_teardown "$tmp/bin" EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_STUCK=1)"
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "an OpenBao still sealed after the keys exits 1" "1" "$rc"
+  rm -f "$STUB_DIR/state/unseal-keys"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO=sealed KUBECTL_OPENBAO_STUCK=1
+  calls="$(stub_calls)"
+  assert_eq "an OpenBao still sealed after the keys exits 1" "1" "$status"
   assert_contains "says so" "$output" \
     "ERROR: OpenBao shared-services/openbao-0 is still sealed after the unseal keys of Secret shared-services/openbao-init-keys."
   assert_eq "after three keys" "3" "$(grep -cxF "$unseal_write" <<<"$calls")"
   assert_not_contains "and deletes nothing" "$calls" "kubectl delete"
-  unset CALL_LOG
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_knobs
-test_default_deletes_the_kind_cluster
-test_external_teardown_order
-test_script_names_no_platform_namespace
-test_external_teardown_failures
-test_hypervisor_step_zero
-test_openstack_cleanup_step
-test_orders_step
-test_chaos_mesh_step
-test_dizzy_step
-test_dizzy_soak_step
-test_ceph_step
-test_prometheus_step
-test_requires_yq
-test_requires_mikefarah_yq
-test_openbao_unseal
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
