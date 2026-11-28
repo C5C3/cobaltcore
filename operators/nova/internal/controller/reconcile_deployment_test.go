@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -154,6 +155,28 @@ func tlsNova() *novav1alpha1.Nova {
 // phase every workload step gates on.
 func rollingUpdateNova() *novav1alpha1.Nova {
 	return upgradingNova(commonv1.UpgradePhaseRollingUpdate)
+}
+
+// Every Deployment novaMaxUserConnections counts records the sizing of both
+// blocks' caps, on the object and not the pod template, so the database step can
+// tell whether the running fleet is the one the caps were sized for without
+// rolling a pod.
+func TestBuildDeployments_StampTheConnectionCapSizing(t *testing.T) {
+	nova := validNova()
+	art := workloadArtifacts()
+	for name, deploy := range map[string]*appsv1.Deployment{
+		"api":          buildAPIDeployment(nova, art, workloadDigests{}),
+		"metadata":     buildMetadataDeployment(nova, art, workloadDigests{}),
+		"scheduler":    buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort),
+		"conductor":    buildConductorDeployment(nova, art, workloadDigests{}, testEgressPort),
+		"consoleproxy": buildConsoleProxyDeployment(nova, art, workloadDigests{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "60/66"))
+			g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+		})
+	}
 }
 
 // TestTopologySpreadSelectorsMatchTheDeployments feeds the pod selector of every

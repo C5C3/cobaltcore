@@ -18,6 +18,8 @@ import (
 // pinNovaMetadataDeploymentDefaultGolden is the metadata Deployment of the
 // shared fixture, carrying every rollout digest the front end reads.
 const pinNovaMetadataDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: metadata
     app.kubernetes.io/instance: nova
@@ -237,6 +239,8 @@ status: {}
 // verifies every transport: both schemas' client keypairs and the broker's CA
 // bundle.
 const pinNovaMetadataDeploymentTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: metadata
     app.kubernetes.io/instance: nova

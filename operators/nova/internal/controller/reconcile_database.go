@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -281,10 +282,13 @@ func blockDatabase(nova *novav1alpha1.Nova, block dbBlock) *commonv1.DatabaseSpe
 //   - the scheduler and the conductor, replicas × worker processes each, since
 //     a worker is a process with a pool of its own.
 //
-// The +1 on every replica count is the rolling-update surge: the strategy runs a
-// full extra pod's workers alongside the fleet during an update. The trailing +4
-// is the migration Jobs' headroom, two connections for each of the two schemas a
-// db-sync or a phase Job opens while the fleet keeps serving.
+// The deployment.RollingUpdateReserve on every replica count is the
+// rolling-update surge, a full extra pod's workers the strategy runs alongside
+// the fleet during an update, and the old pod the surge replaces, which is
+// Terminating and keeps its connections at least through its preStop sleep
+// while the next surge pod starts. The trailing +4 is the migration Jobs'
+// headroom, two connections for each of the two
+// schemas a db-sync or a phase Job opens while the fleet keeps serving.
 //
 // The console proxy is on the cell block alone: it reads the console tokens out
 // of the cell schema and never opens nova_api.
@@ -296,23 +300,43 @@ func blockDatabase(nova *novav1alpha1.Nova, block dbBlock) *commonv1.DatabaseSpe
 func novaMaxUserConnections(nova *novav1alpha1.Nova, block dbBlock) int32 {
 	spec := &nova.Spec
 
-	apiPods := deployment.EffectiveReplicas(&spec.API.Deployment)
-	if spec.Autoscaling != nil {
-		apiPods = spec.Autoscaling.MaxReplicas
-	}
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(spec.API.UWSGI)
 	metadataProcesses, metadataThreads := deployment.EffectiveUWSGIConcurrency(spec.Metadata.UWSGI)
 
-	total := (apiPods+1)*apiProcesses*apiThreads +
-		(deployment.EffectiveReplicas(&spec.Metadata.Deployment)+1)*metadataProcesses*metadataThreads +
-		(deployment.EffectiveReplicas(&spec.Scheduler.Deployment)+1)*effectiveWorkers(spec.Scheduler.Workers) +
-		(deployment.EffectiveReplicas(&spec.Conductor.Deployment)+1)*effectiveWorkers(spec.Conductor.Workers)
+	total := (deployment.EffectiveMaxReplicas(&spec.API.Deployment, spec.Autoscaling)+deployment.RollingUpdateReserve)*apiProcesses*apiThreads +
+		(deployment.EffectiveReplicas(&spec.Metadata.Deployment)+deployment.RollingUpdateReserve)*metadataProcesses*metadataThreads +
+		(deployment.EffectiveReplicas(&spec.Scheduler.Deployment)+deployment.RollingUpdateReserve)*effectiveWorkers(spec.Scheduler.Workers) +
+		(deployment.EffectiveReplicas(&spec.Conductor.Deployment)+deployment.RollingUpdateReserve)*effectiveWorkers(spec.Conductor.Workers)
 	total = 2*total + 4
 
 	if block == blockCell && spec.ConsoleProxyEnabled() {
-		total += 2 * (consoleProxyReplicas(nova) + 1)
+		total += 2 * (consoleProxyReplicas(nova) + deployment.RollingUpdateReserve)
 	}
 	return total
+}
+
+// novaConnectionCapSizing is the sizing string every counted Deployment carries
+// in deployment.SQLConnectionCapAnnotation: the API block's cap and the cell
+// block's cap, in decimal, joined by a slash.
+func novaConnectionCapSizing(nova *novav1alpha1.Nova) string {
+	return fmt.Sprintf("%d/%d", novaMaxUserConnections(nova, blockAPI), novaMaxUserConnections(nova, blockCell))
+}
+
+// novaCapFleet lists the Deployments novaMaxUserConnections counts, each with
+// the pod count the formula counts for it: the API, the metadata API, the
+// scheduler and the conductor, and the console proxy while it is enabled.
+func novaCapFleet(nova *novav1alpha1.Nova) []deployment.FleetMember {
+	spec := &nova.Spec
+	members := []deployment.FleetMember{
+		{Name: nova.Name, Pods: deployment.EffectiveMaxReplicas(&spec.API.Deployment, spec.Autoscaling)},
+		{Name: metadataName(nova), Pods: deployment.EffectiveReplicas(&spec.Metadata.Deployment)},
+		{Name: schedulerName(nova), Pods: deployment.EffectiveReplicas(&spec.Scheduler.Deployment)},
+		{Name: conductorName(nova), Pods: deployment.EffectiveReplicas(&spec.Conductor.Deployment)},
+	}
+	if spec.ConsoleProxyEnabled() {
+		members = append(members, deployment.FleetMember{Name: consoleProxyName(nova), Pods: consoleProxyReplicas(nova)})
+	}
+	return members
 }
 
 // consoleProxyReplicas resolves the console proxy's replica count. The block is
@@ -339,21 +363,31 @@ func consoleProxyReplicas(nova *novav1alpha1.Nova) int32 {
 func (r *NovaReconciler) reconcileDatabase(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, configMapName string,
 ) (ctrl.Result, error) {
+	// A lower cap reaches either SQL user only once every counted Deployment
+	// runs the fleet it was sized for; until then both flows keep the higher
+	// live value. Every member connects to both schemas, so one unsettled member
+	// holds both caps.
+	settled, err := deployment.FleetSettled(ctx, children, nova.Namespace, novaConnectionCapSizing(nova), novaCapFleet(nova))
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// The nova_api block: MariaDB cluster gate, Database/User/Grant ensure,
 	// Dynamic-credentials skip of the User/Grant. A non-zero result means the
 	// flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              nova,
-		InstanceName:       apiInstanceName(nova),
-		Namespace:          nova.Namespace,
-		Database:           &nova.Spec.APIDatabase,
-		Conditions:         &nova.Status.Conditions,
-		Generation:         nova.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: novaMaxUserConnections(nova, blockAPI),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               nova,
+		InstanceName:        apiInstanceName(nova),
+		Namespace:           nova.Namespace,
+		Database:            &nova.Spec.APIDatabase,
+		Conditions:          &nova.Status.Conditions,
+		Generation:          nova.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  novaMaxUserConnections(nova, blockAPI),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err
@@ -376,6 +410,7 @@ func (r *NovaReconciler) reconcileDatabase(ctx context.Context, children client.
 		ConditionType:           "DatabaseReady",
 		RequeueAfter:            RequeueDatabaseWait,
 		MaxUserConnections:      novaMaxUserConnections(nova, blockCell),
+		HoldUserConnections:     !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

@@ -18,6 +18,8 @@ import (
 // pinNovaSchedulerDeploymentDefaultGolden is the scheduler Deployment of the
 // shared fixture.
 const pinNovaSchedulerDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: scheduler
     app.kubernetes.io/instance: nova
@@ -195,6 +197,8 @@ status: {}
 // verifies every transport: both schemas' client keypairs and the broker's CA
 // bundle.
 const pinNovaSchedulerDeploymentTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: scheduler
     app.kubernetes.io/instance: nova

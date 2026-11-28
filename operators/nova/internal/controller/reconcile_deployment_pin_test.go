@@ -22,6 +22,8 @@ import (
 // pinNovaAPIDeploymentDefaultGolden is the API Deployment of the shared fixture:
 // three replicas under uWSGI, json logging, and no optional projection.
 const pinNovaAPIDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
@@ -226,6 +228,8 @@ status: {}
 // pinNovaAPIDeploymentAutoscalingGolden is the same Deployment with an HPA
 // owning the replica count and every rollout digest stamped.
 const pinNovaAPIDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 68/74
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
@@ -434,6 +438,8 @@ status: {}
 // pinNovaAPIDeploymentTLSGolden is the Deployment of a Nova that verifies every
 // transport: both schemas' client keypairs and the broker's CA bundle.
 const pinNovaAPIDeploymentTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: 60/66
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
