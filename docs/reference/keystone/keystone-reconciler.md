@@ -641,10 +641,10 @@ the group.
 
 ## Finalizer
 
-The KeystoneReconciler installs a finalizer on every Keystone CR so that the
-MariaDB `Database`, `User`, and `Grant` CRs owned by the Keystone are
-deterministically torn down **before** the Keystone CR itself is removed from
-etcd. Without a finalizer, the Keystone CR would be deleted
+The KeystoneReconciler installs a finalizer on every Keystone CR so that it
+issues delete requests for the owned MariaDB `Database`, `User`, and `Grant`
+CRs **before** the Keystone CR itself is removed from etcd. Without a finalizer,
+the Keystone CR would be deleted
 immediately on `kubectl delete keystone <name>` and the controller would have
 no opportunity to clean up the MariaDB resources it orchestrated — leaving them
 orphaned when redeploying or tearing down the service.
@@ -832,7 +832,7 @@ target cluster is gone:
 | Reason | Type | Message | Emitted When |
 | --- | --- | --- | --- |
 | `FinalizingDatabase` | `Normal` | `"Cleaning up MariaDB Database, User, and Grant before removing Keystone"` | First terminating reconcile pass where at least one MariaDB CR is still live (not emitted for brownfield CRs or when all CRs are already gone) |
-| `DatabaseFinalized` | `Normal` | `"MariaDB Database, User, and Grant removed; releasing finalizer"` | Once per termination, immediately before `RemoveFinalizer` + `Update` |
+| `DatabaseFinalized` | `Normal` | `"MariaDB Database, User, and Grant marked for deletion; releasing finalizer"` | Once per termination, immediately before `RemoveFinalizer` + `Update` |
 | `RemoteChildrenAbandoned` | `Warning` | `"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it"` | The CR's `spec.targetClusterRef` no longer resolves while it terminates. Replaces both Normal Events for that pass: nothing on the deregistered cluster can be reached, so each finalizer is released against no cleanup at all. See [Target Clusters](../target-clusters.md) |
 
 > **Note:** The two Events are intentionally asymmetric. A
@@ -865,7 +865,7 @@ deletion. The finalizer is deliberately additive, not a replacement:
 | Mechanism | What it guarantees |
 | --- | --- |
 | Owner references | MariaDB CRs are eventually garbage-collected after Keystone CR removal |
-| Finalizer | Keystone CR is removed **only after** all three MariaDB CRs are confirmed NotFound; cleanup is observable via Events and logs |
+| Finalizer | Issues Delete for the three MariaDB CRs before removing the Keystone finalizer; it does not wait for them to disappear |
 
 The two mechanisms do not conflict: `Delete` is idempotent under `NotFound`,
 so if GC removes a CR before the finalizer's `Delete` call, the finalizer
@@ -882,8 +882,8 @@ the Fernet and credential signing keys to OpenBao. Without this
 finalizer, deleting a Keystone CR would garbage-collect the PushSecret CRs
 via owner references **without** triggering the remote delete on the KV-v2
 path — leaving stale cryptographic material in OpenBao after the Keystone
-CR is gone. The two finalizers are independent: each is installed, tracked,
-and released by its own handler, and they can complete in either order.
+CR is gone. The handlers have separate cleanup responsibilities. `Reconcile`
+handles the MariaDB finalizer first, then the OpenBao finalizer.
 
 ### Finalizer Constant
 
@@ -1162,10 +1162,10 @@ The deletion handler proceeds as follows:
 
 ### Why the finalizer waits
 
-Unlike the MariaDB finalizer (which deliberately does **not** wait for the
-MariaDB CRs to disappear from etcd — see
+Unlike the MariaDB finalizer (which does **not** wait for the MariaDB CRs to
+disappear from etcd — see
 [Why the finalizer does not wait](#why-the-finalizer-does-not-wait)), the
-OpenBao finalizer **must** wait for the PushSecrets to be fully
+OpenBao finalizer normally waits for the PushSecrets to be fully
 garbage-collected. The asymmetry is driven by the cleanup mechanism:
 
 - MariaDB: the `Database` CR owns the actual remote resource (the
@@ -1179,9 +1179,13 @@ garbage-collected. The asymmetry is driven by the cleanup mechanism:
   PushSecret may be garbage-collected by the API server while the remote
   path still exists — leaking cryptographic material.
 
-Waiting on the re-`Get` therefore provides the critical guarantee:
-"Keystone CR gone" implies "remote KV-v2 path purged (or ESO has surfaced
-the failure via its own status)".
+On the normal path, waiting on the re-`Get` keeps the Keystone CR until ESO
+has finished processing each PushSecret's deletion. This guarantee is bounded:
+if cleanup exceeds `OpenBaoCleanupStallTimeout`, the operator emits an
+`OpenBaoCleanupStalled` Warning and removes the stuck PushSecret finalizers;
+if the target cluster is unavailable, it emits `RemoteChildrenAbandoned` and
+releases the finalizer. Either exception can leave a KV-v2 path for manual
+cleanup.
 
 ### NotFound Tolerance and Idempotency
 
@@ -1314,9 +1318,11 @@ primary observability signal. `reconcileDeleteOpenBao` returns
 `ctrl.Result{RequeueAfter: RequeueSecretPolling}` (15 s — see
 `internal/common/reconcile`) on `(done=false, nil)`, so the adoption wait is
 actively polled every 15 s until ESO installs its cleanup finalizer.
-The handler never force-deletes: if ESO is permanently broken, the
-Keystone CR correctly stays Terminating until an operator investigates
-(see [Why the finalizer waits](#why-the-finalizer-waits)).
+If ESO has not adopted the PushSecret when `OpenBaoAdoptionWaitTimeout`
+expires, the handler emits an `ESOAdoptionTimedOut` Warning and proceeds to
+delete it. If ESO is unavailable, the KV-v2 path may remain and need manual
+cleanup; the bounded wait prevents the Keystone CR from staying Terminating
+indefinitely.
 
 ### SecretsReady=False / OpenBaoFinalizerBlocked
 
@@ -1395,13 +1401,14 @@ but GC alone is insufficient here:
 | --- | --- |
 | Owner references | PushSecret CRs are eventually garbage-collected after Keystone CR removal |
 | `Spec.DeletionPolicy=Delete` | ESO purges the remote KV-v2 path when the PushSecret's own `Delete` is processed |
-| OpenBao finalizer | Keystone CR is removed **only after** both PushSecrets are confirmed `NotFound`, guaranteeing the remote purge has actually run |
+| OpenBao finalizer | Normally keeps the Keystone CR until both PushSecrets are `NotFound`; after a bounded cleanup timeout or target-cluster loss, it releases with a Warning and the remote path may remain |
 
 Without the finalizer, cascade-deletion of the PushSecret would race
 against ESO's own reconciliation — the PushSecret object could be
 garbage-collected by the API server before ESO has had a chance to run its
-`DeletionPolicy=Delete` path. The finalizer's `Delete` + re-`Get` loop
-forces the ordering to be deterministic and observable.
+`DeletionPolicy=Delete` path. The finalizer's `Delete` + re-`Get` loop normally keeps the ordering observable
+until ESO finishes. The bounded-timeout and unavailable-target exceptions above
+can release the Keystone CR while remote data remains.
 
 ---
 
@@ -2479,9 +2486,13 @@ When the Deployment becomes ready, `status.endpoint` is set via the
 | `spec.gateway` | Resulting `status.endpoint` |
 | --- | --- |
 | nil | `http://{name}.{namespace}.svc.cluster.local:5000/v3` |
-| set (hostname `api.example.com`) | `https://api.example.com/v3` |
+| set, `spec.bootstrap.publicEndpoint` set | The configured public endpoint |
+| set, `spec.bootstrap.publicEndpoint` empty (hostname `api.example.com`) | `https://api.example.com/v3` |
 
-The helper is owned by `reconcile_httproute.go` but invoked from
+When `spec.gateway` is set, `spec.bootstrap.publicEndpoint` takes precedence;
+otherwise the endpoint uses the Gateway hostname. Without a Gateway, it uses
+the cluster-local Service URL. The helper is defined in `reconcile_httproute.go`
+but invoked from
 `reconcileDeployment` because the endpoint must be populated before the
 `reconcileHealthCheck` step reads it. `reconcileHTTPRoute` runs later in the
 sequence and does not mutate `status.endpoint`.
@@ -2749,8 +2760,9 @@ condition with a short requeue rather than a permanent error.
 
 **`status.endpoint` Derivation:** The gateway-aware helper
 `keystoneStatusEndpoint()` is defined alongside this sub-reconciler but called
-from `reconcileDeployment`. When `spec.gateway.hostname` is set, the helper
-returns `https://{hostname}/v3`; otherwise it returns the cluster-local
+from `reconcileDeployment`. When `spec.gateway` is set, the helper returns
+`spec.bootstrap.publicEndpoint` when non-empty, or `https://{hostname}/v3`
+otherwise. Without a Gateway, it returns the cluster-local
 `http://{name}.{namespace}.svc.cluster.local:5000/v3`. The gateway path
 prefix from `spec.gateway.path` is used for HTTPRoute routing only; it is not
 appended to `status.endpoint`. The `https` scheme is emitted unconditionally
