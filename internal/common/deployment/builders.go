@@ -49,6 +49,16 @@ func EffectiveMinReplicas(spec *commonv1.DeploymentSpec, autoscaling *commonv1.A
 	return commonv1.LowerReplicaBound(spec.Replicas, autoscaling)
 }
 
+// EffectiveMaxReplicas returns the highest pod count the API Deployment can run
+// at: autoscaling.maxReplicas while an HPA owns the count, EffectiveReplicas(spec)
+// otherwise.
+func EffectiveMaxReplicas(spec *commonv1.DeploymentSpec, autoscaling *commonv1.AutoscalingSpec) int32 {
+	if autoscaling != nil {
+		return autoscaling.MaxReplicas
+	}
+	return EffectiveReplicas(spec)
+}
+
 // DeploymentReplicas returns the desired .spec.replicas for the API
 // Deployment. When autoscaling is set, it returns nil so the field is left
 // unmanaged and the HorizontalPodAutoscaler owns the replica count; otherwise

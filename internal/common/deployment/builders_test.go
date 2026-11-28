@@ -114,6 +114,32 @@ func TestEffectiveMinReplicas(t *testing.T) {
 	}
 }
 
+// The upper replica bound is the HPA maximum while autoscaling is set, and
+// the effective replica count otherwise.
+func TestEffectiveMaxReplicas(t *testing.T) {
+	tests := []struct {
+		name        string
+		spec        commonv1.DeploymentSpec
+		autoscaling *commonv1.AutoscalingSpec
+		want        int32
+	}{
+		{name: "replicas without autoscaling", spec: commonv1.DeploymentSpec{Replicas: 2}, want: 2},
+		{name: "zero replicas without autoscaling", spec: commonv1.DeploymentSpec{Replicas: 0}, want: 3},
+		{
+			name:        "HPA maximum",
+			spec:        commonv1.DeploymentSpec{Replicas: 3},
+			autoscaling: &commonv1.AutoscalingSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 5},
+			want:        5,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			g.Expect(EffectiveMaxReplicas(&tc.spec, tc.autoscaling)).To(gomega.Equal(tc.want))
+		})
+	}
+}
+
 // An autoscaler that may scale three configured replicas down to one pod
 // must get maxUnavailable=1: minAvailable=1 would block every eviction of
 // that last pod and stall the drain.
