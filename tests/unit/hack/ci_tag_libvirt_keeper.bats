@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,55 +26,49 @@
 #     allowedVersions are the script's version shape plus -r<N>, and the prune
 #     still keeps the Debian-shaped keepers of the Docker-built image.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh).
-#
-# Usage: bash tests/unit/hack/ci_tag_libvirt_keeper_test.sh
+# Usage: bin/bats tests/unit/hack/ci_tag_libvirt_keeper.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 KEEPER_SH="$PROJECT_ROOT/hack/ci-tag-libvirt-keeper.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_DIR="$TMP_DIR/bin"
-DOCKER_LOG="$TMP_DIR/docker.log"
-SLEEP_LOG="$TMP_DIR/sleep.log"
-INSPECT_COUNT="$TMP_DIR/inspect.count"
-OUTPUT_FILE="$TMP_DIR/github_output"
-STDERR_FILE="$TMP_DIR/stderr"
 
 IMAGE="ghcr.io/c5c3/libvirt"
 DIGEST="sha256:$(printf '%.0sa' {1..64})"
 OTHER_DIGEST="sha256:$(printf '%.0sb' {1..64})"
 VERSION="12.2.0"
 
-# Two commits under images/libvirt and one elsewhere: the revision is 2.
-FIXTURE="$TMP_DIR/fixture"
 # The revision paths besides images/libvirt. For each, a clone of the fixture
 # plus one commit that touches that path alone: the revision is 3.
 OTHER_PATHS=(nix/pkgs/libvirt.nix nix/lib/image-defaults.nix flake.lock)
-# A history whose only commit is outside the four paths.
-NO_LIBVIRT="$TMP_DIR/no-libvirt"
-SHALLOW="$TMP_DIR/shallow"
-NOT_A_REPO="$TMP_DIR/not-a-repo"
+
+# No test changes a repository, so all tests share one set.
+setup_file() {
+  export TMP_DIR="$BATS_FILE_TMPDIR"
+
+  # Two commits under images/libvirt and one elsewhere: the revision is 2.
+  export FIXTURE="$TMP_DIR/fixture"
+  # A history whose only commit is outside the four paths.
+  export NO_LIBVIRT="$TMP_DIR/no-libvirt"
+  export SHALLOW="$TMP_DIR/shallow"
+  export NOT_A_REPO="$TMP_DIR/not-a-repo"
+
+  make_repos
+}
+
+setup() {
+  OUTPUT_FILE="$BATS_TEST_TMPDIR/github_output"
+  STDERR_FILE="$BATS_TEST_TMPDIR/stderr"
+
+  make_stubs
+  INSPECT_COUNT="$STUB_DIR/state/inspect.count"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 make_stubs() {
-  mkdir -p "$STUB_DIR"
-
   # docker: records its argv, one line per call.
   #   run                  prints STUB_LINE, by default the line libvirtd
   #                        --version prints for STUB_VERSION, or fails with
@@ -84,9 +78,7 @@ make_stubs() {
   #                        a 502), the next STUB_READBACK_FAILS calls with not
   #                        found, every later one with STUB_READBACK_DIGEST
   #   imagetools create    exits STUB_CREATE_RC
-  cat >"$STUB_DIR/docker" <<'STUB'
-#!/bin/bash
-echo "docker $*" >>"$DOCKER_LOG"
+  stub_script docker <<'STUB'
 case "$1" in
   run)
     if [ "${STUB_RUN_RC:-0}" -ne 0 ]; then
@@ -131,14 +123,9 @@ esac
 echo "docker stub: unexpected call: $*" >&2
 exit 99
 STUB
-  chmod +x "$STUB_DIR/docker"
 
   # sleep: records its argument, one line per call, and returns at once.
-  cat >"$STUB_DIR/sleep" <<'STUB'
-#!/bin/bash
-echo "$*" >>"$SLEEP_LOG"
-STUB
-  chmod +x "$STUB_DIR/sleep"
+  stub_on sleep '*'
 }
 
 # fixture_commit <dir> <path> — append a line to <path> and commit it.
@@ -186,10 +173,11 @@ make_repos() {
 # in SLEEPS and the output file in GH_OUTPUT.
 run_keeper() {
   RC=0
-  rm -f "$DOCKER_LOG" "$SLEEP_LOG" "$INSPECT_COUNT" "$OUTPUT_FILE"
+  stub_calls_clear
+  rm -f "$INSPECT_COUNT" "$OUTPUT_FILE"
   : >"$OUTPUT_FILE"
   STDOUT="$(
-    export IMAGE DIGEST OTHER_DIGEST DOCKER_LOG SLEEP_LOG INSPECT_COUNT
+    export IMAGE DIGEST OTHER_DIGEST INSPECT_COUNT
     export LIBVIRT_REPO_DIR="$FIXTURE" RETRY_DELAY=0 GITHUB_OUTPUT="$OUTPUT_FILE" \
       STUB_VERSION="$VERSION" STUB_FIRST_INSPECT=absent STUB_READBACK_DIGEST="$DIGEST"
     unset STUB_RUN_RC STUB_CREATE_RC STUB_READBACK_FAILS
@@ -203,17 +191,11 @@ run_keeper() {
         *) export "${assignment?}" ;;
       esac
     done
-    PATH="$STUB_DIR:$PATH" bash "$KEEPER_SH" 2>"$STDERR_FILE"
+    with_stubs bash "$KEEPER_SH" 2>"$STDERR_FILE"
   )" || RC=$?
   STDERR="$(cat "$STDERR_FILE")"
-  DOCKER_CALLS=""
-  if [ -f "$DOCKER_LOG" ]; then
-    DOCKER_CALLS="$(cat "$DOCKER_LOG")"
-  fi
-  SLEEPS=""
-  if [ -f "$SLEEP_LOG" ]; then
-    SLEEPS="$(cat "$SLEEP_LOG")"
-  fi
+  DOCKER_CALLS="$(stub_calls_matching '^docker ')"
+  SLEEPS="$(stub_calls sleep)"
   GH_OUTPUT="$(cat "$OUTPUT_FILE")"
 }
 
@@ -223,15 +205,10 @@ calls_of() {
   printf '%s\n' "$DOCKER_CALLS" | grep -cF -- "$1" || true
 }
 
-make_stubs
-make_repos
-
 # ---------------------------------------------------------------------------
 # Test 1: an absent tag is minted once on DIGEST
 # ---------------------------------------------------------------------------
-test_absent_tag_is_minted() {
-  echo "Test: a tag the registry does not have is minted once on DIGEST and read back"
-
+@test "a tag the registry does not have is minted once on DIGEST and read back" {
   run_keeper
 
   assert_eq "the script exits 0" "0" "$RC"
@@ -250,9 +227,7 @@ test_absent_tag_is_minted() {
 # ---------------------------------------------------------------------------
 # Test 2: an existing tag is not moved
 # ---------------------------------------------------------------------------
-test_present_tag_is_not_moved() {
-  echo "Test: a tag the registry has stays on the digest it names"
-
+@test "a tag the registry has stays on the digest it names" {
   run_keeper STUB_FIRST_INSPECT=present
 
   assert_eq "the script exits 0" "0" "$RC"
@@ -266,9 +241,7 @@ test_present_tag_is_not_moved() {
 # ---------------------------------------------------------------------------
 # Test 3: an unreadable registry mints nothing
 # ---------------------------------------------------------------------------
-test_registry_error_mints_nothing() {
-  echo "Test: an inspect that fails with a 502 leaves the tag alone and fails"
-
+@test "an inspect that fails with a 502 leaves the tag alone and fails" {
   run_keeper STUB_FIRST_INSPECT=error
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -281,9 +254,7 @@ test_registry_error_mints_nothing() {
 # ---------------------------------------------------------------------------
 # Test 4: a shallow clone fails before docker runs
 # ---------------------------------------------------------------------------
-test_shallow_clone_fails() {
-  echo "Test: a shallow clone fails with the fetch-depth hint before docker runs"
-
+@test "a shallow clone fails with the fetch-depth hint before docker runs" {
   run_keeper LIBVIRT_REPO_DIR="$SHALLOW"
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -295,9 +266,7 @@ test_shallow_clone_fails() {
 # ---------------------------------------------------------------------------
 # Test 5: a history without the image fails
 # ---------------------------------------------------------------------------
-test_no_libvirt_commit_fails() {
-  echo "Test: a history with no commit under the four paths fails"
-
+@test "a history with no commit under the four paths fails" {
   run_keeper LIBVIRT_REPO_DIR="$NO_LIBVIRT"
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -313,17 +282,17 @@ test_no_libvirt_commit_fails() {
 # the image, and a re-lock of nixpkgs-images can rebuild QEMU, Ceph or glibc
 # while libvirt keeps its version. A count that missed one of them would find
 # the old tag on the old digest and leave the new build without a keeper.
-test_other_path_commit_raises_n() {
+@test "other path commit raises n" {
   local path
   for path in "${OTHER_PATHS[@]}"; do
     echo "Test: a commit that touches $path alone raises N by one"
 
     run_keeper LIBVIRT_REPO_DIR="$(one_commit_repo "$path")"
 
-    assert_eq "$path: the script exits 0" "0" "$RC"
-    assert_contains "$path: the tag is <version>-r3" "$DOCKER_CALLS" \
+    soft assert_eq "$path: the script exits 0" "0" "$RC"
+    soft assert_contains "$path: the tag is <version>-r3" "$DOCKER_CALLS" \
       "docker buildx imagetools create -t ${IMAGE}:${VERSION}-r3 ${IMAGE}@${DIGEST}"
-    assert_eq "$path: GITHUB_OUTPUT holds the raised tag" \
+    soft assert_eq "$path: GITHUB_OUTPUT holds the raised tag" \
       "$(printf 'tag=%s\nminted=true' "${VERSION}-r3")" "$GH_OUTPUT"
   done
 }
@@ -331,9 +300,7 @@ test_other_path_commit_raises_n() {
 # ---------------------------------------------------------------------------
 # Test 6: a directory that is no repository fails with git's message
 # ---------------------------------------------------------------------------
-test_not_a_repository_fails() {
-  echo "Test: a LIBVIRT_REPO_DIR that is no git repository fails before docker runs"
-
+@test "a LIBVIRT_REPO_DIR that is no git repository fails before docker runs" {
   run_keeper LIBVIRT_REPO_DIR="$NOT_A_REPO"
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -347,9 +314,7 @@ test_not_a_repository_fails() {
 # ---------------------------------------------------------------------------
 # Test 7: a failing docker run fails
 # ---------------------------------------------------------------------------
-test_failing_run_fails() {
-  echo "Test: a docker run that exits 125 fails before imagetools runs"
-
+@test "a docker run that exits 125 fails before imagetools runs" {
   run_keeper STUB_RUN_RC=125
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -361,16 +326,14 @@ test_failing_run_fails() {
 # ---------------------------------------------------------------------------
 # Test 8: a version outside the keeper shape fails
 # ---------------------------------------------------------------------------
-test_unexpected_version_fails() {
-  echo "Test: an empty line, a foreign line and a release candidate fail before imagetools runs"
-
+@test "an empty line, a foreign line and a release candidate fail before imagetools runs" {
   local line
   for line in "" "libvirt 12.2.0"; do
     run_keeper STUB_LINE="$line"
-    assert_eq "'$line' exits 1" "1" "$RC"
-    assert_contains "'$line' is named as not the libvirtd version line" "$STDERR" \
+    soft assert_eq "'$line' exits 1" "1" "$RC"
+    soft assert_contains "'$line' is named as not the libvirtd version line" "$STDERR" \
       "::error::libvirtd --version printed '${line}', not 'libvirtd (libvirt) <version>'"
-    assert_eq "'$line' never reaches imagetools" "0" "$(calls_of "imagetools")"
+    soft assert_eq "'$line' never reaches imagetools" "0" "$(calls_of "imagetools")"
   done
 
   run_keeper STUB_LINE="libvirtd (libvirt) 12.2.0-rc1"
@@ -389,9 +352,7 @@ test_unexpected_version_fails() {
 # ---------------------------------------------------------------------------
 # Test 9: IMAGE and DIGEST are checked before anything runs
 # ---------------------------------------------------------------------------
-test_missing_or_malformed_inputs_fail() {
-  echo "Test: IMAGE unset, DIGEST unset and DIGEST=latest fail before docker runs"
-
+@test "IMAGE unset, DIGEST unset and DIGEST=latest fail before docker runs" {
   run_keeper unset:IMAGE
   assert_eq "IMAGE unset exits 1" "1" "$RC"
   assert_contains "the message names IMAGE" "$STDERR" "IMAGE is required"
@@ -412,9 +373,7 @@ test_missing_or_malformed_inputs_fail() {
 # ---------------------------------------------------------------------------
 # Test 10: a failing create fails
 # ---------------------------------------------------------------------------
-test_failing_create_fails() {
-  echo "Test: an imagetools create that exits 1 fails"
-
+@test "an imagetools create that exits 1 fails" {
   run_keeper STUB_CREATE_RC=1
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -426,9 +385,7 @@ test_failing_create_fails() {
 # ---------------------------------------------------------------------------
 # Test 11: a read-back of another digest fails after three reads
 # ---------------------------------------------------------------------------
-test_wrong_readback_fails() {
-  echo "Test: a tag that reads back as another digest fails after three reads"
-
+@test "a tag that reads back as another digest fails after three reads" {
   run_keeper STUB_READBACK_DIGEST="$OTHER_DIGEST" RETRY_DELAY=5
 
   assert_eq "the script exits 1" "1" "$RC"
@@ -446,9 +403,7 @@ test_wrong_readback_fails() {
 # ---------------------------------------------------------------------------
 # Test 12: a read-back that answers not found is retried
 # ---------------------------------------------------------------------------
-test_readback_not_found_is_retried() {
-  echo "Test: a read-back that answers not found once is retried, and the tag is reported minted"
-
+@test "a read-back that answers not found once is retried, and the tag is reported minted" {
   run_keeper STUB_READBACK_FAILS=1 RETRY_DELAY=5
 
   assert_eq "the script exits 0" "0" "$RC"
@@ -466,9 +421,7 @@ test_readback_not_found_is_retried() {
 # ---------------------------------------------------------------------------
 # A tag the script mints but the prune does not keep loses the digest the lab
 # pins once latest moves on; a tag Renovate does not allow is never proposed.
-test_keeper_shape_lockstep() {
-  echo "Test: the prune keep pattern and Renovate's allowedVersions are the script's shape plus -r<N>"
-
+@test "the prune keep pattern and Renovate's allowedVersions are the script's shape plus -r<N>" {
   local shape want prune debian renovate
   shape="$(sed -n "s/^version_shape='\(.*\)'$/\1/p" "$KEEPER_SH")"
   want="${shape%\$}-r[0-9]+\$"
@@ -503,28 +456,3 @@ PYEOF
   assert_not_empty "the prune still keeps the Debian-shaped keepers" "$debian"
   assert_eq "Renovate's allowedVersions is the script's shape plus -r<N>" "$want" "$renovate"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_absent_tag_is_minted
-test_present_tag_is_not_moved
-test_registry_error_mints_nothing
-test_shallow_clone_fails
-test_no_libvirt_commit_fails
-test_other_path_commit_raises_n
-test_not_a_repository_fails
-test_failing_run_fails
-test_unexpected_version_fails
-test_missing_or_malformed_inputs_fail
-test_failing_create_fails
-test_wrong_readback_fails
-test_readback_not_found_is_retried
-test_keeper_shape_lockstep
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

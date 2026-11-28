@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -10,25 +10,15 @@
 # mode reads that input from a fixture instead of the GHCR API, so every case
 # below runs offline.
 #
-# Usage: bash tests/unit/hack/ghcr_prune_stale_versions_test.sh
+# Usage: bin/bats tests/unit/hack/ghcr_prune_stale_versions.bats
 
-set -euo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SCRIPT_UNDER_TEST="$PROJECT_ROOT/hack/ghcr-prune-stale-versions.py"
 
-PASS=0
-FAIL=0
-TMPDIR_BASE=$(mktemp -d)
-
-cleanup() {
-  rm -rf "$TMPDIR_BASE"
+setup() {
+  TMPDIR_BASE="$BATS_TEST_TMPDIR"
 }
-trap cleanup EXIT
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # Digests are only compared for equality, so a repeated nibble per manifest keeps
 # the fixtures readable while staying the right length for the referrer regex.
@@ -90,8 +80,7 @@ plan_messages() {
 }
 
 # --- Test 1: a manifest carrying a release tag survives, with its children ---
-test_keeper_tag_protects_manifest_and_children() {
-  echo "Test: a release-tagged manifest and its index children are kept"
+@test "a release-tagged manifest and its index children are kept" {
   local fixture="$TMPDIR_BASE/keep.json" output
   write_fixture "$fixture"
   output=$(plan "$fixture")
@@ -107,8 +96,7 @@ test_keeper_tag_protects_manifest_and_children() {
 }
 
 # --- Test 2: composite and SHA tags with no version tag are deletable ---
-test_superseded_build_is_deleted() {
-  echo "Test: a superseded build keeps only throwaway tags and is deleted"
+@test "a superseded build keeps only throwaway tags and is deleted" {
   local fixture="$TMPDIR_BASE/stale.json" output deleted
   write_fixture "$fixture"
   output=$(plan "$fixture")
@@ -119,8 +107,7 @@ test_superseded_build_is_deleted() {
 }
 
 # --- Test 3: referrer artifacts follow their subject ---
-test_referrers_follow_their_subject() {
-  echo "Test: cosign artifacts are kept or deleted with their subject"
+@test "cosign artifacts are kept or deleted with their subject" {
   local fixture="$TMPDIR_BASE/referrer.json" output
   write_fixture "$fixture"
   output=$(plan "$fixture")
@@ -134,8 +121,7 @@ test_referrers_follow_their_subject() {
 }
 
 # --- Test 4: the age guard protects in-flight CI runs ---
-test_min_age_protects_recent_versions() {
-  echo "Test: versions younger than --min-age-hours are left alone"
+@test "versions younger than --min-age-hours are left alone" {
   local fixture="$TMPDIR_BASE/age.json" output
   write_fixture "$fixture"
 
@@ -152,8 +138,7 @@ test_min_age_protects_recent_versions() {
 }
 
 # --- Test 5: --only-tag-pattern narrows the candidate set ---
-test_only_tag_pattern_narrows_candidates() {
-  echo "Test: --only-tag-pattern restricts deletion to matching tag sets"
+@test "--only-tag-pattern restricts deletion to matching tag sets" {
   local fixture="$TMPDIR_BASE/only.json" output deleted
   write_fixture "$fixture"
   output=$(plan "$fixture" --min-age-hours 0 --only-tag-pattern '^e2e-')
@@ -167,8 +152,7 @@ test_only_tag_pattern_narrows_candidates() {
 }
 
 # --- Test 6: --only-sha-tags covers every SHA shape the repo publishes ---
-test_only_sha_tags_matches_all_publishing_paths() {
-  echo "Test: --only-sha-tags matches short, long, sha- and release-SHA tags"
+@test "--only-sha-tags matches short, long, sha- and release-SHA tags" {
   local fixture="$TMPDIR_BASE/sha.json" output deleted
   cat > "$fixture" <<EOF
 {
@@ -202,8 +186,7 @@ EOF
 }
 
 # --- Test 7: a package with no keeper tag is not swept blank ---
-test_empty_keep_set_aborts_full_sweep() {
-  echo "Test: a full sweep refuses to run when nothing carries a keeper tag"
+@test "a full sweep refuses to run when nothing carries a keeper tag" {
   local fixture="$TMPDIR_BASE/nokeep.json" exit_code=0 output
   cat > "$fixture" <<EOF
 {
@@ -226,8 +209,7 @@ EOF
 }
 
 # --- Test 8: the deletion cap is reported, not silent ---
-test_deletion_cap_is_reported() {
-  echo "Test: --max-deletions truncates and says how much is left"
+@test "--max-deletions truncates and says how much is left" {
   local fixture="$TMPDIR_BASE/cap.json" output
   write_fixture "$fixture"
   output=$(plan "$fixture" --max-deletions 1)
@@ -253,8 +235,7 @@ sys.exit(prune.main(["--org", "demo-org", "--repo", "demo-org/demo", "--package"
 PYEOF
 }
 
-test_missing_package_is_fatal_only_for_a_full_sweep() {
-  echo "Test: an unpublished package ends a narrowed run cleanly and fails a full sweep"
+@test "an unpublished package ends a narrowed run cleanly and fails a full sweep" {
   local exit_code=0 output
 
   output=$(run_against_missing_package --only-tag-pattern '^e2e-42-' --min-age-hours 0 2>&1) || exit_code=$?
@@ -300,8 +281,7 @@ write_hvo_fixture() {
 EOF
 }
 
-test_upstream_pin_tag_is_a_keeper() {
-  echo "Test: an upstream-<commit> tag keeps its manifest without latest"
+@test "an upstream-<commit> tag keeps its manifest without latest" {
   local fixture="$TMPDIR_BASE/hvo-keep.json" output mode
   write_hvo_fixture "$fixture"
 
@@ -311,15 +291,14 @@ test_upstream_pin_tag_is_a_keeper() {
     else
       output=$(plan "$fixture" "$mode")
     fi
-    assert_contains "the old pin is kept ($mode)" \
+    soft assert_contains "the old pin is kept ($mode)" \
       "$(echo "$output" | jq -c '.keep')" "$HVO_OLD_PIN"
-    assert_not_contains "the old pin is not deleted ($mode)" \
+    soft assert_not_contains "the old pin is not deleted ($mode)" \
       "$(echo "$output" | jq -c '[.delete[].digest]')" "$HVO_OLD_PIN"
   done
 }
 
-test_composite_only_hvo_build_is_deleted() {
-  echo "Test: a build with only sha-<commit>-<sha> is deleted by the full sweep"
+@test "a build with only sha-<commit>-<sha> is deleted by the full sweep" {
   local fixture="$TMPDIR_BASE/hvo-composite.json" output deleted
   write_hvo_fixture "$fixture"
   output=$(plan "$fixture")
@@ -348,8 +327,7 @@ LIBVIRT_DEBIAN_UNDOTTED=$(digest 3)
 SHA_E=$(printf '%.0se' {1..40})
 SHA_F=$(printf '%.0sf' {1..40})
 
-test_libvirt_keeper_tag_keeps_the_pinned_build() {
-  echo "Test: a <libvirt-version>-r<N> tag keeps its manifest without latest"
+@test "a <libvirt-version>-r<N> tag keeps its manifest without latest" {
   local fixture="$TMPDIR_BASE/libvirt.json" output mode pinned_tag
   pinned_tag="$(grep -hoE 'image: ghcr\.io/c5c3/libvirt:[^@[:space:]]+' \
     "$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor/libvirt-daemonset.yaml" | head -1 | sed 's/.*libvirt://' || true)"
@@ -381,19 +359,19 @@ EOF
     else
       output=$(plan "$fixture" "$mode")
     fi
-    assert_contains "the current build is kept ($mode)" \
+    soft assert_contains "the current build is kept ($mode)" \
       "$(echo "$output" | jq -c '.keep')" "$LIBVIRT_CURRENT"
-    assert_not_contains "the current build is not deleted ($mode)" \
+    soft assert_not_contains "the current build is not deleted ($mode)" \
       "$(echo "$output" | jq -c '[.delete[].digest]')" "$LIBVIRT_CURRENT"
-    assert_contains "the pinned build is kept ($mode)" \
+    soft assert_contains "the pinned build is kept ($mode)" \
       "$(echo "$output" | jq -c '.keep')" "$LIBVIRT_PINNED"
-    assert_not_contains "the pinned build is not deleted ($mode)" \
+    soft assert_not_contains "the pinned build is not deleted ($mode)" \
       "$(echo "$output" | jq -c '[.delete[].digest]')" "$LIBVIRT_PINNED"
-    assert_contains "the Docker-built keeper is kept ($mode)" \
+    soft assert_contains "the Docker-built keeper is kept ($mode)" \
       "$(echo "$output" | jq -c '.keep')" "$LIBVIRT_DEBIAN"
-    assert_contains "the Docker-built keeper with an undotted Ubuntu revision is kept ($mode)" \
+    soft assert_contains "the Docker-built keeper with an undotted Ubuntu revision is kept ($mode)" \
       "$(echo "$output" | jq -c '.keep')" "$LIBVIRT_DEBIAN_UNDOTTED"
-    assert_contains "the superseded build is deleted ($mode)" \
+    soft assert_contains "the superseded build is deleted ($mode)" \
       "$(echo "$output" | jq -c '[.delete[].digest]')" "$LIBVIRT_SUPERSEDED"
   done
 
@@ -447,8 +425,7 @@ except urllib.error.HTTPError as exc:
 PYEOF
 }
 
-test_unreadable_kept_manifest_stops_the_sweep() {
-  echo "Test: a kept index whose manifest read fails with a 401 stops the sweep before any deletion"
+@test "a kept index whose manifest read fails with a 401 stops the sweep before any deletion" {
   local exit_code=0 output
 
   output=$(run_against_unreadable_manifest 2>&1) || exit_code=$?
@@ -457,9 +434,6 @@ test_unreadable_kept_manifest_stops_the_sweep() {
   assert_not_contains "and deletes no version" "$output" "DELETE"
 }
 
-# --- Run all tests ---
-echo "=== ghcr-prune-stale-versions.py tests ==="
-echo ""
 # --- Test 14: a version an unfinished run tagged survives its age ---
 # The incident of PR #1566: the operator's Nix build is reproducible, so run
 # 40838695567 pushed the digest an earlier run had pushed weeks before and
@@ -481,8 +455,7 @@ write_shared_digest_fixture() {
 EOF
 }
 
-test_unfinished_run_keeps_its_version() {
-  echo "Test: a version whose e2e tag names an unfinished run is kept, whatever its age"
+@test "a version whose e2e tag names an unfinished run is kept, whatever its age" {
   local fixture="$TMPDIR_BASE/shared.json" output
   write_shared_digest_fixture "$fixture" '"40838695567"'
 
@@ -551,8 +524,7 @@ sys.exit(prune.main(["--org", "demo-org", "--repo", "demo-org/demo", "--package"
 PYEOF
 }
 
-test_live_mode_asks_for_unfinished_runs() {
-  echo "Test: the API path lists the unfinished runs of the repository and keeps what they tagged"
+@test "the API path lists the unfinished runs of the repository and keeps what they tagged" {
   local output
   output=$(run_against_runs_api 555 --only-tag-pattern '^e2e-' --own-run-id 1 2>&1)
   assert_contains "it lists the runs of the repository by status" "$output" \
@@ -574,37 +546,3 @@ test_live_mode_asks_for_unfinished_runs() {
   assert_eq "without --repo the API path refuses to start" "2" "$rc"
   assert_contains "naming the option" "$output" "--repo is required (or set GITHUB_REPOSITORY)"
 }
-
-test_keeper_tag_protects_manifest_and_children
-echo ""
-test_superseded_build_is_deleted
-echo ""
-test_referrers_follow_their_subject
-echo ""
-test_min_age_protects_recent_versions
-echo ""
-test_only_tag_pattern_narrows_candidates
-echo ""
-test_only_sha_tags_matches_all_publishing_paths
-echo ""
-test_empty_keep_set_aborts_full_sweep
-echo ""
-test_deletion_cap_is_reported
-echo ""
-test_missing_package_is_fatal_only_for_a_full_sweep
-echo ""
-test_upstream_pin_tag_is_a_keeper
-echo ""
-test_composite_only_hvo_build_is_deleted
-echo ""
-test_libvirt_keeper_tag_keeps_the_pinned_build
-echo ""
-test_unreadable_kept_manifest_stops_the_sweep
-test_unfinished_run_keeps_its_version
-test_live_mode_asks_for_unfinished_runs
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
