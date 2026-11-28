@@ -20,12 +20,17 @@
 # its command, then takes the newest rule whose shell pattern matches them
 # and whose --times is not used up. Without such a rule it prints
 # "stub <command>: no rule matches: <arguments>" to stderr and exits 99.
+# Before it answers or fails, it appends its command and its arguments to
+# calls.log, the log of the calls to every fake in their order. A --no-log
+# rule or fake writes no such line; its body can append one of its own.
 # docs/contributing/shell-unit-tests.md describes every option.
 #
 # STUB_DIR is $BATS_TEST_TMPDIR/stubs, created on first use and exported. It
 # holds bin/ with the fakes, state/ for what an --exec body keeps between
-# calls, rules/<command>/<n>/ with one directory per rule, and calls/ with
-# one call log per command.
+# calls, rules/<command>/ with the files <n>.pattern, <n>.rc and so on of
+# each rule, calls/ with one call log per command, and calls.log, empty
+# until the first call. The files of a rule lie side by side, because a
+# directory per rule would start a mkdir for each.
 #
 # A fake uses shell builtins only, because a test may fake sed, sleep or git
 # too, and it holds the absolute path of its STUB_DIR, so it also answers
@@ -34,12 +39,14 @@
 # Runs under Bash 3.2, like every native test file.
 
 # _stubs_init
-# Sets and exports STUB_DIR and creates its directories.
+# Sets and exports STUB_DIR and creates its directories and calls.log.
 _stubs_init() {
   STUB_DIR="${BATS_TEST_TMPDIR:?stubs.bash works inside a test only}/stubs"
   export STUB_DIR
-  [ -d "$STUB_DIR/bin" ] ||
+  if [ ! -d "$STUB_DIR/bin" ]; then
     mkdir -p "$STUB_DIR/bin" "$STUB_DIR/state" "$STUB_DIR/rules" "$STUB_DIR/calls"
+    : >"$STUB_DIR/calls.log"
+  fi
 }
 
 # _stubs_name_ok <caller> <command>
@@ -54,14 +61,16 @@ _stubs_name_ok() {
 }
 
 # _stubs_header <command>
-# Prints the start of a fake: the shebang, STUB_DIR, and the line that logs
-# the call.
+# Prints the start of a fake: the shebang, STUB_DIR, the line that logs the
+# call to the log of the command, and _stub_log, which logs it to calls.log.
 _stubs_header() {
   printf '#!/bin/bash\n'
   printf 'STUB_DIR=%q\n' "$STUB_DIR"
   printf 'export STUB_DIR\n'
+  printf '_stub_name=%q\n' "$1"
   printf '_stub_ifs="$IFS"; IFS=" "; _stub_args="$*"; IFS="$_stub_ifs"\n'
-  printf 'printf "%%s\\n" "$_stub_args" >>"$STUB_DIR/calls/%s"\n' "$1"
+  printf 'printf "%%s\\n" "$_stub_args" >>"$STUB_DIR/calls/$_stub_name"\n'
+  printf '_stub_log() { printf "%%s %%s\\n" "$_stub_name" "$_stub_args" >>"$STUB_DIR/calls.log"; }\n'
 }
 
 # _stubs_write_dispatcher <command>
@@ -69,9 +78,8 @@ _stubs_header() {
 _stubs_write_dispatcher() {
   {
     _stubs_header "$1"
-    printf '_stub_rules="$STUB_DIR/rules/%s"\n' "$1"
-    printf '_stub_name=%q\n' "$1"
     cat <<'DISPATCH'
+_stub_rules="$STUB_DIR/rules/$_stub_name"
 _stub_read() {
   _stub_value=
   IFS= read -r -d '' _stub_value <"$1"
@@ -82,22 +90,22 @@ _stub_n="${_stub_value%
 while [ "$_stub_n" -gt 0 ]; do
   _stub_rule="$_stub_rules/$_stub_n"
   _stub_n=$((_stub_n - 1))
-  _stub_read "$_stub_rule/pattern"
+  _stub_read "$_stub_rule.pattern"
   # shellcheck disable=SC2254
   case "$_stub_args" in
     $_stub_value) ;;
     *) continue ;;
   esac
-  if [ -f "$_stub_rule/times" ]; then
-    _stub_read "$_stub_rule/times"
+  if [ -f "$_stub_rule.times" ]; then
+    _stub_read "$_stub_rule.times"
     _stub_left="${_stub_value%
 }"
     _stub_claimed=
     _stub_k=1
-    # A use is claimed by creating used.<k> with noclobber, so two calls at
-    # once never take the same use.
+    # A use is claimed by creating <n>.used.<k> with noclobber, so two calls
+    # at once never take the same use.
     while [ "$_stub_k" -le "$_stub_left" ]; do
-      if (set -C && : >"$_stub_rule/used.$_stub_k") 2>/dev/null; then
+      if (set -C && : >"$_stub_rule.used.$_stub_k") 2>/dev/null; then
         _stub_claimed=1
         break
       fi
@@ -105,22 +113,24 @@ while [ "$_stub_n" -gt 0 ]; do
     done
     [ -n "$_stub_claimed" ] || continue
   fi
-  if [ -f "$_stub_rule/exec" ]; then
-    . "$_stub_rule/exec"
+  [ -f "$_stub_rule.no-log" ] || _stub_log
+  if [ -f "$_stub_rule.exec" ]; then
+    . "$_stub_rule.exec"
     exit
   fi
-  if [ -f "$_stub_rule/out" ]; then
-    _stub_read "$_stub_rule/out"
+  if [ -f "$_stub_rule.out" ]; then
+    _stub_read "$_stub_rule.out"
     printf '%s' "$_stub_value"
   fi
-  if [ -f "$_stub_rule/err" ]; then
-    _stub_read "$_stub_rule/err"
+  if [ -f "$_stub_rule.err" ]; then
+    _stub_read "$_stub_rule.err"
     printf '%s' "$_stub_value" >&2
   fi
-  _stub_read "$_stub_rule/rc"
+  _stub_read "$_stub_rule.rc"
   exit "${_stub_value%
 }"
 done
+_stub_log
 printf 'stub %s: no rule matches: %s\n' "$_stub_name" "$_stub_args" >&2
 exit 99
 DISPATCH
@@ -144,16 +154,38 @@ DISPATCH
 #   --exec <body>      source the body in the fake, with the arguments of the
 #                      call as "$@", and take its status; no other answer
 #                      option goes with it
+#   --no-log           write no line to calls.log for a call this rule
+#                      answers; takes no value
+#
+# bats runs its DEBUG trap before every command of a test and of the
+# functions it calls, which makes a rule cost more than twice as much. The
+# rule is therefore written in a subshell without the trap. STUB_DIR is set
+# outside it, because the test reads it.
 stub_on() {
+  _stubs_init
+  (
+    trap - DEBUG
+    _stubs_add_rule "$@"
+  )
+}
+
+# _stubs_add_rule <command> <pattern> [<option>...]
+# Checks the arguments of stub_on and writes its rule.
+_stubs_add_rule() {
   if [ "$#" -lt 2 ]; then
     echo 'stub_on: usage: stub_on <command> <pattern> [options]' >&2
     return 1
   fi
   local name="$1" pattern="$2" out='' out_set='' err='' err_set='' rc=0 rc_set='' times=''
-  local exec_body='' exec_set=''
+  local exec_body='' exec_set='' no_log=''
   shift 2
   _stubs_name_ok stub_on "$name" || return 1
   while [ "$#" -gt 0 ]; do
+    if [ "$1" = --no-log ]; then
+      no_log=1
+      shift
+      continue
+    fi
     case "$1" in
       --out | --out-raw | --out-file | --err | --rc | --times | --exec)
         if [ "$#" -lt 2 ]; then
@@ -229,7 +261,6 @@ stub_on() {
     return 1
   fi
 
-  _stubs_init
   local rules="$STUB_DIR/rules/$name" count=0 rule
   if [ -f "$rules/count" ]; then
     read -r count <"$rules/count"
@@ -239,23 +270,28 @@ stub_on() {
   fi
   count=$((count + 1))
   rule="$rules/$count"
-  mkdir "$rule"
-  printf '%s' "$pattern" >"$rule/pattern"
-  printf '%s\n' "$rc" >"$rule/rc"
-  [ -z "$times" ] || printf '%s\n' "$times" >"$rule/times"
-  [ -z "$out_set" ] || printf '%s' "$out" >"$rule/out"
-  [ -z "$err_set" ] || printf '%s' "$err" >"$rule/err"
-  [ -z "$exec_set" ] || printf '%s\n' "$exec_body" >"$rule/exec"
+  printf '%s' "$pattern" >"$rule.pattern"
+  printf '%s\n' "$rc" >"$rule.rc"
+  [ -z "$times" ] || printf '%s\n' "$times" >"$rule.times"
+  [ -z "$out_set" ] || printf '%s' "$out" >"$rule.out"
+  [ -z "$err_set" ] || printf '%s' "$err" >"$rule.err"
+  [ -z "$exec_set" ] || printf '%s\n' "$exec_body" >"$rule.exec"
+  [ -z "$no_log" ] || : >"$rule.no-log"
   # The count moves last, so a call never sees a rule half written.
   printf '%s\n' "$count" >"$rules/count"
 }
 
-# stub_script <command>
+# stub_script [--no-log] <command>
 # Reads a body from stdin and writes it as bin/<command>, behind the shebang
-# and the line that logs the call; the body sees the arguments as "$@" and
-# STUB_DIR. For a fake whose logic fits no rule.
+# and the lines that log the call; the body sees the arguments as "$@" and
+# STUB_DIR. For a fake whose logic fits no rule. With --no-log, the fake
+# writes no line to calls.log.
 stub_script() {
-  local body=
+  local body='' no_log=''
+  if [ "${1:-}" = --no-log ]; then
+    no_log=1
+    shift
+  fi
   if [ "$#" -lt 1 ] || [ -z "$1" ]; then
     echo 'stub_script: usage: stub_script <command>, body on stdin' >&2
     return 1
@@ -269,17 +305,52 @@ stub_script() {
   _stubs_init
   {
     _stubs_header "$1"
+    [ -n "$no_log" ] || printf '_stub_log\n'
     printf '%s' "$body"
   } >"$STUB_DIR/bin/$1"
   chmod +x "$STUB_DIR/bin/$1"
 }
 
-# stub_calls <command>
-# Prints the call log of <command>, one line per call; nothing, with status
-# 0, for a command that was never called or never declared.
+# stub_calls [<command>]
+# Prints the call log of <command>, the arguments of one call per line;
+# nothing, with status 0, for a command that was never called or never
+# declared. Without an argument it prints calls.log, "<command> <arguments>"
+# per call to any fake, in the order of the calls; nothing, with status 0,
+# before the first call.
 stub_calls() {
   _stubs_init
-  [ ! -f "$STUB_DIR/calls/$1" ] || cat "$STUB_DIR/calls/$1"
+  if [ "$#" -eq 0 ]; then
+    cat "$STUB_DIR/calls.log"
+  else
+    [ ! -f "$STUB_DIR/calls/$1" ] || cat "$STUB_DIR/calls/$1"
+  fi
+}
+
+# stub_calls_matching <extended regular expression>
+# Prints the lines of calls.log that grep -E selects; nothing, with status 0,
+# when it selects none.
+stub_calls_matching() {
+  if [ "$#" -eq 0 ]; then
+    echo 'stub_calls_matching: usage: stub_calls_matching <extended regular expression>' >&2
+    return 1
+  fi
+  _stubs_init
+  local rc=0
+  grep -E -- "$1" "$STUB_DIR/calls.log" 2>/dev/null || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "stub_calls_matching: '$1' is not a valid extended regular expression" >&2
+    return 1
+  fi
+}
+
+# stub_calls_clear
+# Empties calls.log and removes the call log of every command. The rules stay
+# as they are, and a use of a --times rule stays used.
+stub_calls_clear() {
+  _stubs_init
+  : >"$STUB_DIR/calls.log"
+  rm -rf "$STUB_DIR/calls"
+  mkdir "$STUB_DIR/calls"
 }
 
 # with_stubs <command> [<argument>...]
