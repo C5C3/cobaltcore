@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,20 +17,11 @@
 # pin must fail without reaching the network, and the accepted pin is proven by
 # reaching a LATER gate (the image-tag drift guard) rather than by cloning.
 #
-# Usage: bash tests/unit/hack/ci_deploy_korc_commit_pin_test.sh
+# Usage: bin/bats tests/unit/hack/ci_deploy_korc_commit_pin.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_KORC_SH="$PROJECT_ROOT/hack/ci-deploy-korc.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # A syntactically valid 40-char SHA and the per-commit image tag upstream derives
 # from it, so fixtures that mean to pass the commit gate also pass the drift guard.
@@ -48,7 +39,7 @@ run_with_pin() {
   local commit="$1"
   local tag="${2:-$VALID_TAG}"
   local tmp
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/pin.XXXXXX")"
 
   cat >"$tmp/source.yaml" <<EOF
 apiVersion: source.toolkit.fluxcd.io/v1
@@ -78,26 +69,20 @@ EOF
     export KORC_SOURCE KORC_RELEASE
     bash "$DEPLOY_KORC_SH"
   ) 2>&1
-  local rc=$?
-  rm -rf "$tmp"
-  return $rc
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: a mutable ref in place of a commit SHA is rejected
 # ---------------------------------------------------------------------------
-test_rejects_mutable_refs() {
-  echo "Test: ci-deploy-korc.sh rejects a branch/tag/short-SHA where a commit SHA belongs"
-
-  local ref output exit_code
+@test "ci-deploy-korc.sh rejects a branch/tag/short-SHA where a commit SHA belongs" {
+  local ref
   for ref in "main" "v2.6.0" "0123456" "not-a-sha-at-all"; do
-    output="$(run_with_pin "$ref")"
-    exit_code=$?
+    run run_with_pin "$ref"
 
-    assert_nonzero_exit "commit '$ref' is rejected" "$exit_code"
-    assert_contains "rejection of '$ref' explains the full-SHA requirement" \
+    soft assert_nonzero_exit "commit '$ref' is rejected" "$status"
+    soft assert_contains "rejection of '$ref' explains the full-SHA requirement" \
       "$output" "MUST be pinned by a full commit SHA"
-    assert_not_contains "commit '$ref' is rejected before the clone" \
+    soft assert_not_contains "commit '$ref' is rejected before the clone" \
       "$output" "Cloning K-ORC"
   done
 }
@@ -105,14 +90,10 @@ test_rejects_mutable_refs() {
 # ---------------------------------------------------------------------------
 # Test 2: an uppercase SHA is rejected (the per-commit tag derives lowercase)
 # ---------------------------------------------------------------------------
-test_rejects_uppercase_sha() {
-  echo "Test: ci-deploy-korc.sh rejects an upper-case SHA"
+@test "ci-deploy-korc.sh rejects an upper-case SHA" {
+  run run_with_pin "0123456789ABCDEF0123456789ABCDEF01234567"
 
-  local output exit_code
-  output="$(run_with_pin "0123456789ABCDEF0123456789ABCDEF01234567")"
-  exit_code=$?
-
-  assert_nonzero_exit "an upper-case SHA is rejected" "$exit_code"
+  assert_nonzero_exit "an upper-case SHA is rejected" "$status"
   assert_contains "the rejection explains the full-SHA requirement" \
     "$output" "MUST be pinned by a full commit SHA"
 }
@@ -120,14 +101,10 @@ test_rejects_uppercase_sha() {
 # ---------------------------------------------------------------------------
 # Test 3: an absent commit is still reported
 # ---------------------------------------------------------------------------
-test_rejects_absent_commit() {
-  echo "Test: ci-deploy-korc.sh still reports an absent commit"
+@test "ci-deploy-korc.sh still reports an absent commit" {
+  run run_with_pin ""
 
-  local output exit_code
-  output="$(run_with_pin "")"
-  exit_code=$?
-
-  assert_nonzero_exit "an absent commit is rejected" "$exit_code"
+  assert_nonzero_exit "an absent commit is rejected" "$status"
   assert_contains "the rejection names the parse failure" \
     "$output" "Could not parse a 'commit: <40 hex>' value"
 }
@@ -135,34 +112,15 @@ test_rejects_absent_commit() {
 # ---------------------------------------------------------------------------
 # Test 4: a valid 40-char SHA passes the commit gate
 # ---------------------------------------------------------------------------
-test_accepts_full_sha() {
-  echo "Test: ci-deploy-korc.sh accepts a full 40-char commit SHA"
-
+@test "ci-deploy-korc.sh accepts a full 40-char commit SHA" {
   # Mismatch the image tag on purpose: reaching the DRIFT guard proves the commit
   # gate let the valid SHA through, and stops the run before the clone so the test
   # stays offline.
-  local output exit_code
-  output="$(run_with_pin "$VALID_COMMIT" "commit-deadbee")"
-  exit_code=$?
+  run run_with_pin "$VALID_COMMIT" "commit-deadbee"
 
-  assert_nonzero_exit "the mismatched tag still fails the run" "$exit_code"
+  assert_nonzero_exit "the mismatched tag still fails the run" "$status"
   assert_not_contains "a full SHA is not rejected as a bad commit pin" \
     "$output" "MUST be pinned by a full commit SHA"
   assert_contains "the run proceeds to the image-tag drift guard" \
     "$output" "does not match the pinned commit"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_rejects_mutable_refs
-test_rejects_uppercase_sha
-test_rejects_absent_commit
-test_accepts_full_sha
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

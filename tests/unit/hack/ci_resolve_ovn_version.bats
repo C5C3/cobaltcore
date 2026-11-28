@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -11,26 +11,18 @@
 #     and a PATH without jq each exit 1 with an ::error:: annotation that
 #     names the fault and print nothing on stdout.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh).
-#
-# Usage: bash tests/unit/hack/ci_resolve_ovn_version_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_ovn_version.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/pin_resolvers'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 RESOLVE_SH="$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh"
 PIN="$PROJECT_ROOT/images/ovn/source.json"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  require_tool jq
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -50,28 +42,10 @@ run_resolve() {
   STDERR="$(cat "$TMP_DIR/stderr")"
 }
 
-# fixture <name> <content> writes <content> to a file under TMP_DIR and
-# prints its path.
-fixture() {
-  printf '%s\n' "$2" >"$TMP_DIR/$1"
-  echo "$TMP_DIR/$1"
-}
-
-# assert_fails <description> <expected ::error:: line>
-# Asserts the last run exited 1, printed <expected> on stderr and nothing on
-# stdout.
-assert_fails() {
-  assert_eq "$1 exits 1" "1" "$RC"
-  assert_eq "$1 prints the annotation" "$2" "$STDERR"
-  assert_eq "$1 prints nothing on stdout" "" "$STDOUT"
-}
-
 # ---------------------------------------------------------------------------
 # Test 1: the committed pin resolves
 # ---------------------------------------------------------------------------
-test_committed_pin() {
-  echo "Test: the committed pin resolves to an X.Y.Z version"
-
+@test "the committed pin resolves to an X.Y.Z version" {
   run_resolve -
   assert_eq "resolver exits 0 on the committed pin" "0" "$RC"
   assert_eq "resolver prints the pinned value" "$(jq -r '.version' "$PIN" | sed 's/^v//')" "$STDOUT"
@@ -85,9 +59,7 @@ test_committed_pin() {
 # ---------------------------------------------------------------------------
 # Test 2: a well-formed fixture prints its value
 # ---------------------------------------------------------------------------
-test_valid_fixture() {
-  echo "Test: a well-formed pin prints the tag without its leading v"
-
+@test "a well-formed pin prints the tag without its leading v" {
   run_resolve "$(fixture valid.json '{"version": "v26.03.2", "rev": "3facc3b5e99ba2c863ec5f47f37466397f735802"}')"
   assert_eq "resolver exits 0 on a valid pin" "0" "$RC"
   assert_eq "resolver prints the tag without its leading v" "26.03.2" "$STDOUT"
@@ -97,9 +69,7 @@ test_valid_fixture() {
 # ---------------------------------------------------------------------------
 # Test 3: a missing file fails and names the path
 # ---------------------------------------------------------------------------
-test_missing_file() {
-  echo "Test: a missing pin file exits 1 and names the path"
-
+@test "a missing pin file exits 1 and names the path" {
   run_resolve "$TMP_DIR/missing.json"
   assert_fails "a missing file" "::error::OVN pin not found: $TMP_DIR/missing.json"
 }
@@ -107,9 +77,7 @@ test_missing_file() {
 # ---------------------------------------------------------------------------
 # Test 4: invalid JSON fails
 # ---------------------------------------------------------------------------
-test_invalid_json() {
-  echo "Test: a pin that is not valid JSON exits 1"
-
+@test "a pin that is not valid JSON exits 1" {
   local pin
   pin="$(fixture invalid.json '{')"
   run_resolve "$pin"
@@ -119,9 +87,7 @@ test_invalid_json() {
 # ---------------------------------------------------------------------------
 # Test 5: a pin without the key fails
 # ---------------------------------------------------------------------------
-test_missing_key() {
-  echo "Test: a pin without \"version\" exits 1"
-
+@test "a pin without \"version\" exits 1" {
   local pin
   pin="$(fixture nokey.json '{"rev": "3facc3b5e99ba2c863ec5f47f37466397f735802"}')"
   run_resolve "$pin"
@@ -131,9 +97,7 @@ test_missing_key() {
 # ---------------------------------------------------------------------------
 # Test 6: a malformed value fails and names it
 # ---------------------------------------------------------------------------
-test_malformed_value() {
-  echo "Test: a version without its leading v exits 1 and names the value"
-
+@test "a version without its leading v exits 1 and names the value" {
   local pin
   pin="$(fixture malformed.json '{"version": "26.03.2"}')"
   run_resolve "$pin"
@@ -144,9 +108,7 @@ test_malformed_value() {
 # ---------------------------------------------------------------------------
 # Test 7: a PATH without jq fails and names jq
 # ---------------------------------------------------------------------------
-test_missing_jq() {
-  echo "Test: a PATH without jq exits 1 and names jq"
-
+@test "a PATH without jq exits 1 and names jq" {
   local stubs bash_bin
   stubs="$(mktemp -d "$TMP_DIR/stubs.XXXXXX")"
   ln -s "$(command -v dirname)" "$stubs/dirname"
@@ -156,26 +118,3 @@ test_missing_jq() {
   STDERR="$(cat "$TMP_DIR/stderr")"
   assert_fails "a PATH without jq" "::error::jq not found on PATH"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1; then
-  echo "  SKIP: jq not installed (7 tests skipped)"
-  SKIP=$((SKIP + 7))
-else
-  test_committed_pin
-  test_valid_fixture
-  test_missing_file
-  test_invalid_json
-  test_missing_key
-  test_malformed_value
-  test_missing_jq
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

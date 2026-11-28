@@ -5,7 +5,7 @@
 
 # Verify the committed main-line source and image keep immutable pin shapes.
 # The installer separately verifies their agreement through build provenance;
-# ci_deploy_korc_main_image_test.sh checks a source-only Renovate bump fails.
+# ci_deploy_korc_main_image.bats checks a source-only Renovate bump fails.
 #
 # Usage: bash tests/unit/deploy/korc_pin_lockstep_test.sh
 
