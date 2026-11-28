@@ -27,7 +27,7 @@
 # Role for that account. hack/ci-deploy-operator.sh applies the grant from
 # BARBICAN_SECRET_STORE_GRANTS, so a deploy step without the line installs an
 # operator whose suites wait out their timeouts on a store that never turns
-# Ready. tests/unit/hack/ci_deploy_operator_secret_store_grants_test.sh pins the
+# Ready. tests/unit/hack/ci_deploy_operator_secret_store_grants.bats pins the
 # script side; this file pins the steps that hand the value over. The
 # ControlPlane leg deploys barbican without the grant: its store hangs off the
 # instance the ControlPlane creates, and the ControlPlane projects the matching

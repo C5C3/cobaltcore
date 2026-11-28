@@ -21,7 +21,7 @@
 # The three jobs run on a push only, so no pull request run shows a dropped
 # permission or a sign step that names an empty output before the artifacts
 # are public. hack/ci-cosign-sign.sh itself is covered by
-# tests/unit/hack/ci_cosign_sign_test.sh.
+# tests/unit/hack/ci_cosign_sign.bats.
 #
 # Usage: bin/bats tests/unit/ci/publish_signing.bats
 
