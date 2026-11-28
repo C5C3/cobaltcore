@@ -173,21 +173,35 @@ steady state does not degrade gracefully: the last processes to start fail their
 pool with MySQL error 1226 and crash-loop their pod.
 
 ```text
-(apiPods + 1) x uwsgiProcesses x (5 + uwsgiThreads - 1)
-  + 5 x (schedulerReplicas + 1 + volumeDeployments + 1)
+(apiPods + 2) x uwsgiProcesses x (5 + uwsgiThreads - 1)
+  + 5 x (schedulerReplicas + 2 + volumeDeployments + 1)
   + 2
 ```
 
-`apiPods` is the autoscaling ceiling when an HPA owns the count, and the `+ 1`
-beside it is the rolling-update surge. Each process pools up to five
-connections, oslo.db's `max_pool_size`, which the rendered `[database]` section
-leaves at its default, and an API process holds one more for every uWSGI thread
-beyond the first. The second line is the single-writer services, each with a
-pool of its own: every scheduler pod plus the surge pod of its rolling update,
+`apiPods` is the autoscaling ceiling when an HPA owns the count, and the `+ 2`
+beside it is the rolling-update surge pod plus one old pod that is still
+Terminating. Each process pools up to five connections, oslo.db's
+`max_pool_size`, which the rendered `[database]` section leaves at its default,
+and an API process holds one more for every uWSGI thread beyond the first. The
+second line is the single-writer services, each with a pool of its own: every
+scheduler pod plus the surge pod and the Terminating pod of its rolling update,
 every `cinder-volume` Deployment, and the one backup service (the last `+ 1`).
-The `cinder-volume` and backup Deployments use the Recreate strategy, so they
-have no surge pod. The trailing `+ 2` is headroom for a migration Job
-overlapping the fleet. The default topology comes to 57.
+The `cinder-volume` and backup Deployments use the Recreate strategy, where the
+old pod is gone before the new one starts, so they have no surge or Terminating
+pod. The trailing `+ 2` is headroom for a migration Job overlapping the fleet.
+The default topology comes to 72.
+
+The cap rises in the pass that sizes it. It is lowered only once the API and
+scheduler Deployments carry the new sizing in their
+`cobaltcore.c5c3.io/sql-connection-cap` annotation, have finished their
+rollout, run no more pods than the formula counts, and report no Terminating
+pod; until then the operator keeps the higher live value on the `User` and logs
+`holding the SQL user's connection cap until the fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 A scheduler that reconnects after a broker outage drains the casts queued while
 it was gone, and every `create_volume` opens a session of its own. Sized at two

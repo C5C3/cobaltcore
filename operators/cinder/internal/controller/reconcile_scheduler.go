@@ -70,9 +70,9 @@ func schedulerName(cinder *cinderv1alpha1.Cinder) string {
 // rollout has converged, so the contract phase cannot run against a scheduler
 // still on the old image.
 func (r *CinderReconciler) reconcileScheduler(ctx context.Context, children client.Client,
-	cinder *cinderv1alpha1.Cinder, art configArtifacts, digests workloadDigests, egressPort int32,
+	cinder *cinderv1alpha1.Cinder, art configArtifacts, digests workloadDigests, egressPort, volumeDeployments int32,
 ) (ctrl.Result, error) {
-	deploy := buildSchedulerDeployment(cinder, art, digests, egressPort)
+	deploy := buildSchedulerDeployment(cinder, art, digests, egressPort, volumeDeployments)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, cinder, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring scheduler Deployment: %w", err)
@@ -114,9 +114,10 @@ func (r *CinderReconciler) reconcileScheduler(ctx context.Context, children clie
 // buildSchedulerDeployment constructs the desired cinder-scheduler Deployment.
 // It carries the workload volumes every process shares plus the scheduler
 // overlay, and it takes its work off the message bus rather than off HTTP: no
-// ports, no Service, no PodDisruptionBudget and no autoscaling.
+// ports, no Service, no PodDisruptionBudget and no autoscaling. The Deployment
+// records the connection cap sizing computed with volumeDeployments.
 func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
-	digests workloadDigests, egressPort int32,
+	digests workloadDigests, egressPort, volumeDeployments int32,
 ) *appsv1.Deployment {
 	volumes, mounts := cinderWorkloadVolumes(cinder, art)
 	volumes = append(volumes, corev1.Volume{
@@ -141,6 +142,7 @@ func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts
 		Name:           schedulerName(cinder),
 		Labels:         componentLabels(cinder, componentScheduler),
 		SelectorLabels: componentSelectorLabels(cinder, componentScheduler),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: cinderConnectionCapSizing(cinder, volumeDeployments)},
 		PodAnnotations: cinderRPCPodAnnotations(cinder, digests),
 		Deployment:     &cinder.Spec.Scheduler.Deployment,
 		// No HorizontalPodAutoscaler targets the scheduler: it has no request rate

@@ -160,10 +160,12 @@ func effectiveInstalledRelease(cinder *cinderv1alpha1.Cinder) string {
 //
 // art names the rendered config ConfigMap and its keys; the pods mount every key
 // but scheduler.conf, which carries the scheduler's own host identity.
+// volumeDeployments is the cinder-volume Deployment count the connection cap
+// sizing the Deployment records is computed with.
 func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children client.Client,
-	cinder *cinderv1alpha1.Cinder, art configArtifacts, digests workloadDigests,
+	cinder *cinderv1alpha1.Cinder, art configArtifacts, digests workloadDigests, volumeDeployments int32,
 ) (ctrl.Result, error) {
-	deploy := buildCinderDeployment(cinder, art, digests)
+	deploy := buildCinderDeployment(cinder, art, digests, volumeDeployments)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, cinder, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -274,9 +276,10 @@ func desiredReplicas(deploy *appsv1.Deployment) int32 {
 
 // buildCinderDeployment constructs the desired Cinder API Deployment: the WSGI
 // application under uWSGI, reading the rendered config and holding no state of
-// its own beyond the scratch directories every process needs.
+// its own beyond the scratch directories every process needs. The Deployment
+// records the connection cap sizing computed with volumeDeployments.
 func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
-	digests workloadDigests,
+	digests workloadDigests, volumeDeployments int32,
 ) *appsv1.Deployment {
 	volumes, mounts := cinderWorkloadVolumes(cinder, art)
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI)
@@ -285,6 +288,7 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 		Name:           cinder.Name,
 		Labels:         componentLabels(cinder, naming.ComponentAPI),
 		SelectorLabels: apiSelectorLabels(cinder),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: cinderConnectionCapSizing(cinder, volumeDeployments)},
 		PodAnnotations: cinderPodAnnotations(digests),
 		Deployment:     &cinder.Spec.API.Deployment,
 		Autoscaling:    cinder.Spec.Autoscaling,

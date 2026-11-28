@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -92,7 +93,7 @@ func markDeploymentRolledOut(deploy *appsv1.Deployment) *appsv1.Deployment {
 // readyCinderDeployment returns the API Deployment the step builds, with the
 // status of a completed rollout.
 func readyCinderDeployment(cinder *cinderv1alpha1.Cinder) *appsv1.Deployment {
-	return markDeploymentRolledOut(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}))
+	return markDeploymentRolledOut(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0))
 }
 
 // failingApplyReconciler builds a reconciler whose apply of the named kind and
@@ -120,6 +121,25 @@ func rollingUpdateCinder() *cinderv1alpha1.Cinder {
 	return defaulted(upgradingCinder(commonv1.UpgradePhaseRollingUpdate))
 }
 
+// The API Deployment records the cap sizing its spec and the attached backends
+// compute, on the object and not the pod template. The Recreate fleets
+// (cinder-volume and backup) hold no rollout reserve and are not counted, so
+// they record none.
+func TestBuildCinderDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := workloadCinder()
+
+	api := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 2)
+	g.Expect(api.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+	g.Expect(api.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+
+	volume := buildVolumeDeployment(cinder, testBackendProjection("nfs"), workloadArtifacts(), workloadDigests{}, testEgressPort)
+	g.Expect(volume.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+	backup := buildBackupDeployment(cinder, testBackupProjection(), []backendProjection{testBackendProjection("nfs")},
+		workloadArtifacts(), workloadDigests{}, testEgressPort)
+	g.Expect(backup.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+}
+
 // TestTopologySpreadSelectorsMatchTheDeployments feeds the pod selector of every
 // Deployment the operator builds back into the validating webhook as a
 // topologySpreadConstraints selector. The webhook demands exact equality with
@@ -137,8 +157,8 @@ func TestTopologySpreadSelectorsMatchTheDeployments(t *testing.T) {
 	cinder := workloadCinder()
 	art := workloadArtifacts()
 
-	api := buildCinderDeployment(cinder, art, workloadDigests{})
-	scheduler := buildSchedulerDeployment(cinder, art, workloadDigests{}, testEgressPort)
+	api := buildCinderDeployment(cinder, art, workloadDigests{}, 0)
+	scheduler := buildSchedulerDeployment(cinder, art, workloadDigests{}, testEgressPort, 0)
 	volume := buildVolumeDeployment(cinder, testBackendProjection("nfs"), art, workloadDigests{}, testEgressPort)
 	backup := buildBackupDeployment(cinder, testBackupProjection(), nil, art, workloadDigests{}, testEgressPort)
 
@@ -195,7 +215,7 @@ func TestReconcileDeployment_CreatesWorkloadAndWaitsForRollout(t *testing.T) {
 	cinder := workloadCinder()
 	r := newCinderTestReconciler(cinder)
 
-	res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadTestDigests())
+	res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadTestDigests(), 0)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -219,7 +239,7 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 	r := newCinderTestReconciler(cinder, readyCinderDeployment(cinder))
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, cinder,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, 0)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -240,7 +260,7 @@ func TestReconcileDeployment_ApplyFailureWrapsTheError(t *testing.T) {
 	r := failingApplyReconciler(boom, "Deployment", cinder.Name, cinder)
 
 	_, err := r.reconcileDeployment(context.Background(), r.Client, cinder,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, 0)
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring Deployment:")))
@@ -262,7 +282,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilTheImageIsDrained(t *testing
 		surging.Status.Replicas++
 		r := newCinderTestReconciler(cinder, surging)
 
-		res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadDigests{}, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -278,7 +298,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilTheImageIsDrained(t *testing
 		cinder := rollingUpdateCinder()
 		r := newCinderTestReconciler(cinder, readyCinderDeployment(cinder))
 
-		res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileDeployment(ctx, r.Client, cinder, workloadArtifacts(), workloadDigests{}, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueNextPass))
@@ -434,7 +454,7 @@ func TestCinderRPCPodAnnotations(t *testing.T) {
 // startup probe carries a budget that outlasts it.
 func TestAPIContainerCarriesAStartupProbe(t *testing.T) {
 	g := NewGomegaWithT(t)
-	deploy := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{})
+	deploy := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, 0)
 
 	probe := deploy.Spec.Template.Spec.Containers[0].StartupProbe
 	g.Expect(probe).NotTo(BeNil())
@@ -454,7 +474,7 @@ func TestAPIContainerCarriesAStartupProbe(t *testing.T) {
 // period so probes never overlap.
 func TestAPIContainerLivenessDoesNotWaitOnAWorker(t *testing.T) {
 	g := NewGomegaWithT(t)
-	deploy := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{})
+	deploy := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, 0)
 
 	container := deploy.Spec.Template.Spec.Containers[0]
 	probe := container.LivenessProbe
@@ -477,7 +497,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds the API database sockets", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}).
+		env := buildCinderDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, 0).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(BeEmpty())
@@ -494,7 +514,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}).
+		env := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(ContainElement(HaveField("Name", "OS_DATABASE__CONNECTION_PARAMETERS")))
@@ -534,7 +554,7 @@ func TestBuildCinderService_And_PDB(t *testing.T) {
 	g.Expect(pdb.Spec.Selector.MatchExpressions).To(Equal(naming.ExcludeJobPods()),
 		"Job pods carry no readiness probe, so counting them would raise disruptionsAllowed")
 
-	deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{})
+	deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0)
 	g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(want),
 		"the four Deployments of one CR must not adopt each other's pods")
 }
@@ -607,7 +627,7 @@ func TestBuildCinderDeployment_RendersResourceDefaults(t *testing.T) {
 				cinder.Spec.API.UWSGI = tc.uwsgi
 			}
 
-			deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{})
+			deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -672,8 +692,8 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 func TestCinderWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *cinderv1alpha1.Cinder) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"api":            buildCinderDeployment(o, workloadArtifacts(), workloadDigests{}).Spec.Template.Spec,
-			"scheduler":      buildSchedulerDeployment(o, workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
+			"api":            buildCinderDeployment(o, workloadArtifacts(), workloadDigests{}, 0).Spec.Template.Spec,
+			"scheduler":      buildSchedulerDeployment(o, workloadArtifacts(), workloadDigests{}, testEgressPort, 0).Spec.Template.Spec,
 			"volume":         buildVolumeDeployment(o, testBackendProjection("nfs"), workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
 			"service-remove": buildServiceRemoveJob(o, "nfs", workloadArtifacts()).Spec.Template.Spec,
 			"backup":         buildBackupDeployment(o, testBackupProjection(), nil, workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,

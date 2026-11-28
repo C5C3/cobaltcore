@@ -21,6 +21,8 @@ import (
 )
 
 const pinCinderDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "72"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -204,6 +206,8 @@ status: {}
 `
 
 const pinCinderDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "92"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -390,6 +394,8 @@ status: {}
 `
 
 const pinCinderDeploymentTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "72"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -668,7 +674,7 @@ func TestPinCinderDeployment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			got, err := yaml.Marshal(buildCinderDeployment(tc.cinder(), workloadArtifacts(), tc.digests))
+			got, err := yaml.Marshal(buildCinderDeployment(tc.cinder(), workloadArtifacts(), tc.digests, 0))
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

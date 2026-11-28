@@ -16,6 +16,8 @@ import (
 )
 
 const pinSchedulerDeploymentGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "72"
   labels:
     app.kubernetes.io/component: scheduler
     app.kubernetes.io/instance: cinder
@@ -180,7 +182,7 @@ func TestPinSchedulerDeployment(t *testing.T) {
 	g := NewWithT(t)
 
 	got, err := yaml.Marshal(buildSchedulerDeployment(workloadCinder(), workloadArtifacts(),
-		workloadTestDigests(), testEgressPort))
+		workloadTestDigests(), testEgressPort, 0))
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(string(got)).To(Equal(pinSchedulerDeploymentGolden),

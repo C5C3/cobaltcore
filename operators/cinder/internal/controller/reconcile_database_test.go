@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -25,9 +28,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
@@ -76,26 +81,26 @@ func TestCinderMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name: "the default topology",
-			want: 57,
-			because: "4 surge-inclusive API pods × 2 processes × a pool of 5, plus 5 each for " +
-				"the scheduler, its surge pod and the backup service, plus 2 for the Jobs",
+			want: 72,
+			because: "3 API pods plus a surge and a Terminating pod × 2 processes × a pool of 5, plus 5 each for " +
+				"the scheduler, its surge and Terminating pods and the backup service, plus 2 for the Jobs",
 		},
 		{
 			name:              "one cinder-volume per attached backend",
 			volumeDeployments: 2,
-			want:              67,
+			want:              82,
 			because:           "each volume Deployment adds a pool of its own",
 		},
 		{
 			name:    "an HPA owns the replica count",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.Autoscaling = &cinderv1alpha1.AutoscalingSpec{MaxReplicas: 10} },
-			want:    127,
+			want:    142,
 			because: "the cap has to cover the ceiling the HPA may scale to, not today's replica count",
 		},
 		{
 			name:    "raised scheduler replicas",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.Scheduler.Deployment.Replicas = 3 },
-			want:    67,
+			want:    82,
 			because: "schedulers are peers, and each one holds a pool of its own",
 		},
 		{
@@ -103,7 +108,7 @@ func TestCinderMaxUserConnections(t *testing.T) {
 			mutate: func(c *cinderv1alpha1.Cinder) {
 				c.Spec.API.UWSGI = &cinderv1alpha1.UWSGISpec{Processes: 4, Threads: 2}
 			},
-			want:    113,
+			want:    142,
 			because: "the API floor scales with processes, and each thread beyond the first adds one",
 		},
 		{
@@ -112,14 +117,14 @@ func TestCinderMaxUserConnections(t *testing.T) {
 				c.Spec.API.Deployment.Replicas = 1
 			},
 			volumeDeployments: 1,
-			want:              42,
+			want:              57,
 			because: "a scheduler draining the casts of a broker outage opens a session per cast; " +
 				"at two connections per process the cap was 16, and create_volume failed with error 1226",
 		},
 		{
 			name:    "a CR that bypassed the defaulting webhook",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.API.Deployment.Replicas = 0 },
-			want:    57,
+			want:    72,
 			because: "an unset replica count resolves to the shared default, never to zero pods",
 		},
 	}
@@ -133,6 +138,133 @@ func TestCinderMaxUserConnections(t *testing.T) {
 			g.Expect(cinderMaxUserConnections(cinder, tc.volumeDeployments)).To(Equal(tc.want), tc.because)
 		})
 	}
+}
+
+// The cinder-volume Deployments and the backup service run the Recreate
+// strategy, where the old pod is gone before the new one starts, so a volume
+// Deployment adds its pool and no rollout reserve.
+func TestCinderMaxUserConnections_VolumeDeploymentAddsOnePool(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := validCinder()
+	for n := int32(0); n < 3; n++ {
+		g.Expect(cinderMaxUserConnections(cinder, n+1) - cinderMaxUserConnections(cinder, n)).
+			To(Equal(cinderProcessPoolConnections))
+	}
+}
+
+// managedCinderWithLiveCap returns a Cinder in managed database mode plus a
+// ready MariaDB cluster and Database and the User an earlier pass left with
+// liveCap, so a pass of reconcileDatabase reaches the User apply.
+func managedCinderWithLiveCap(liveCap int32) (*cinderv1alpha1.Cinder, []client.Object) {
+	cinder := validCinder()
+	cinder.Spec.Database = commonv1.DatabaseSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "mariadb"},
+		Database:   "cinder",
+		SecretRef:  commonv1.SecretRefSpec{Name: "cinder-db"},
+	}
+	cluster := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: testNamespace}}
+	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Running"})
+	db := &mariadbv1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: testCinderName, Namespace: testNamespace}}
+	meta.SetStatusCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Created"})
+	user := &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: testCinderName, Namespace: testNamespace},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+	return cinder, []client.Object{cinder, cluster, db, user}
+}
+
+// cinderCapPass runs one reconcileDatabase pass with volumeDeployments and
+// returns the cap the User carries afterwards.
+func cinderCapPass(g Gomega, r *CinderReconciler, cinder *cinderv1alpha1.Cinder, volumeDeployments int32) int32 {
+	_, err := r.reconcileDatabase(context.Background(), r.Client, cinder, testConfigMapName, volumeDeployments)
+	g.Expect(err).WithOffset(1).NotTo(HaveOccurred())
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testCinderName}, user)).WithOffset(1).To(Succeed())
+	return user.Spec.MaxUserConnections
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the scheduler Deployment reports no Terminating
+// pod, even with the API Deployment settled.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cinder, objs := managedCinderWithLiveCap(82)
+	api := testutil.SettledDeployment(testNamespace, cinder.Name, "72", 3)
+	scheduler := testutil.SettledDeployment(testNamespace, schedulerName(cinder), "72", 1)
+	scheduler.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newCinderTestReconciler(append(objs, api, scheduler)...)
+
+	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(82)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(scheduler), scheduler)).To(Succeed())
+	scheduler.Status.TerminatingReplicas = nil
+	g.Expect(r.Status().Update(ctx, scheduler)).To(Succeed())
+	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(72)))
+}
+
+// The attached backends size the cap, so the Scheduler and the Deployment step
+// must stamp the sizing of the backend count the Database step sizes from. A
+// stamp of any other count never matches, and a lowered cap never reaches the
+// User.
+func TestPipelineSteps_StampTheSizingTheDatabaseStepLowersTo(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cinder, objs := managedCinderWithLiveCap(82)
+	defaulted(cinder) // admission resolves the scheduler block to its one replica
+	r := newCinderTestReconciler(objs...)
+	state := &pipelineState{
+		art:        workloadArtifacts(),
+		egressPort: testEgressPort,
+		backends:   []backendProjection{testBackendProjection("nfs")},
+	}
+	steps := map[string]commonreconcile.Step{}
+	for _, step := range r.pipelineSteps(r.Client, cinder, state) {
+		steps[step.Name] = step
+	}
+
+	for _, name := range []string{"Scheduler", "Deployment"} {
+		_, err := steps[name].Fn(ctx)
+		g.Expect(err).NotTo(HaveOccurred(), name)
+	}
+	for _, name := range []string{cinder.Name, schedulerName(cinder)} {
+		deploy := &appsv1.Deployment{}
+		g.Expect(r.Get(ctx, objectKey(name), deploy)).To(Succeed())
+		g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "77"),
+			"%s: the backend's cinder-volume pool comes on top of the default 72", name)
+		g.Expect(r.Status().Update(ctx, markDeploymentRolledOut(deploy))).To(Succeed())
+	}
+
+	_, err := steps["Database"].Fn(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(ctx, objectKey(testCinderName), user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(77)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder, objs := managedCinderWithLiveCap(82)
+	boom := errors.New("apiserver unavailable")
+	r := newCinderTestReconciler()
+	r.Client = cinderFakeClientBuilder(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, cinder, testConfigMapName, 0)
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testCinderName}, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(82)), "no User was applied")
 }
 
 // TestReconcileDatabase_NoConfigWaits covers the pass before the config step has

@@ -264,7 +264,7 @@ func TestDBPurgePodsNotSelectedByAPIService(t *testing.T) {
 
 	selector := labels.SelectorFromSet(buildCinderService(cinder).Spec.Selector)
 
-	apiPodLabels := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}).Spec.Template.Labels
+	apiPodLabels := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"the API pod template must satisfy the API Service selector")
 

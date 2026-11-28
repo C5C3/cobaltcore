@@ -588,7 +588,8 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		// after Database so the process only starts once the schema it queries
 		// exists.
 		{Name: "Scheduler", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileScheduler(ctx, children, cinder, state.art, state.digests(), state.egressPort)
+			return r.reconcileScheduler(ctx, children, cinder, state.art, state.digests(), state.egressPort,
+				volumeDeploymentCount(state.backends))
 		}},
 		// reconcileVolumeServices projects one cinder-volume Deployment per
 		// projected backend and drives the detach of the backends that left.
@@ -606,7 +607,8 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		// reconcileDeployment projects the API Deployment, its Service and the
 		// PodDisruptionBudget, and stamps status.endpoint.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, cinder, state.art, state.digests())
+			return r.reconcileDeployment(ctx, children, cinder, state.art, state.digests(),
+				volumeDeploymentCount(state.backends))
 		}},
 		// reconcileDBPurge projects the recurring purge CronJob. It runs BEFORE the
 		// parallel group rather than inside it because the group runs behind the

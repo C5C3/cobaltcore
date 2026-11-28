@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -23,7 +24,18 @@ import (
 // with the status of a completed rollout.
 func readySchedulerDeployment(cinder *cinderv1alpha1.Cinder) *appsv1.Deployment {
 	return markDeploymentRolledOut(
-		buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort))
+		buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0))
+}
+
+// The scheduler pools connections under the API's SQL user and rolls like the
+// API, so it records the same cap sizing on the object, where it rolls no pod.
+func TestBuildSchedulerDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	deploy := buildSchedulerDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, testEgressPort, 2)
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
 // TestBuildSchedulerDeployment covers what separates the scheduler from the API:
@@ -34,7 +46,7 @@ func TestBuildSchedulerDeployment(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := workloadCinder()
 
-	deploy := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort)
+	deploy := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 	container := deploy.Spec.Template.Spec.Containers[0]
 
 	g.Expect(deploy.Name).To(Equal("cinder-scheduler"))
@@ -76,7 +88,7 @@ func TestBuildSchedulerDeployment_KeepsItsOwnReplicaCount(t *testing.T) {
 	cinder := workloadCinder()
 	cinder.Spec.Autoscaling = &cinderv1alpha1.AutoscalingSpec{MaxReplicas: 5}
 
-	deploy := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort)
+	deploy := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 
 	g.Expect(deploy.Spec.Replicas).NotTo(BeNil())
 	g.Expect(*deploy.Spec.Replicas).To(Equal(int32(1)))
@@ -92,11 +104,11 @@ func TestBuildSchedulerDeployment_StampsTheInstalledRelease(t *testing.T) {
 	cinder.Spec.OpenStackRelease = "2026.2"
 	cinder.Spec.Image.Tag = "2026.2"
 
-	fresh := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort)
+	fresh := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 	g.Expect(fresh.Spec.Template.Annotations).To(HaveKeyWithValue(installedReleaseAnnotation, "2026.2"))
 
 	cinder.Status.InstalledRelease = "2026.1"
-	installed := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort)
+	installed := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 	g.Expect(installed.Spec.Template.Annotations).To(HaveKeyWithValue(installedReleaseAnnotation, "2026.1"))
 }
 
@@ -113,7 +125,7 @@ func TestReconcileScheduler_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		r := newCinderTestReconciler(cinder)
 
 		res, err := r.reconcileScheduler(ctx, r.Client, cinder, workloadArtifacts(),
-			workloadTestDigests(), testEgressPort)
+			workloadTestDigests(), testEgressPort, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -129,7 +141,7 @@ func TestReconcileScheduler_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		r := newCinderTestReconciler(cinder, readySchedulerDeployment(cinder))
 
 		res, err := r.reconcileScheduler(ctx, r.Client, cinder, workloadArtifacts(),
-			workloadDigests{}, testEgressPort)
+			workloadDigests{}, testEgressPort, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -153,7 +165,7 @@ func TestReconcileScheduler_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		r := newCinderTestReconciler(cinder, surging)
 
 		res, err := r.reconcileScheduler(ctx, r.Client, cinder, workloadArtifacts(),
-			workloadDigests{}, testEgressPort)
+			workloadDigests{}, testEgressPort, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -168,7 +180,7 @@ func TestReconcileScheduler_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		r := newCinderTestReconciler(cinder, readySchedulerDeployment(cinder))
 
 		res, err := r.reconcileScheduler(ctx, r.Client, cinder, workloadArtifacts(),
-			workloadDigests{}, testEgressPort)
+			workloadDigests{}, testEgressPort, 0)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -186,7 +198,7 @@ func TestReconcileScheduler_ApplyFailureWrapsTheError(t *testing.T) {
 	r := failingApplyReconciler(boom, "Deployment", schedulerName(cinder), cinder)
 
 	_, err := r.reconcileScheduler(context.Background(), r.Client, cinder, workloadArtifacts(),
-		workloadDigests{}, testEgressPort)
+		workloadDigests{}, testEgressPort, 0)
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring scheduler Deployment:")))
@@ -198,7 +210,7 @@ func TestReconcileScheduler_ApplyFailureWrapsTheError(t *testing.T) {
 func TestBuildSchedulerDeployment_RendersResourceDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildSchedulerDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, testEgressPort)
+	deploy := buildSchedulerDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 
 	g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("368Mi")))
 }
