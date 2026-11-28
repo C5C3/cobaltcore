@@ -727,7 +727,7 @@ lf_main() {
 }
 
 # Run lf_main only when executed directly so the unit test
-# (tests/unit/hack/lab_failover_test.sh) can source this script and drive it.
+# (tests/unit/hack/lab_failover.bats) can source this script and drive it.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   lf_main "$@"
 fi

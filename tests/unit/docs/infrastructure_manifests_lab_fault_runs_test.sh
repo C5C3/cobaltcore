@@ -40,7 +40,7 @@
 #      NovaCompute and OVNChassis
 #
 # The helpers recovered and probes_ok moved into the runner with the block;
-# tests/unit/hack/lab_chaos_test.sh pins them.
+# tests/unit/hack/lab_chaos.bats pins them.
 #
 # Subsections run from their heading to the next heading of any level, fenced
 # code included. INFRA_MANIFESTS_DOC overrides the page.
@@ -218,7 +218,7 @@ test_runner_section() {
   assert_contains "then the remaining faults are skipped" "$RUNNER" '`SKIP: <f> (gate failed after the reboot)`'
   assert_contains "the virsh console check of F1 stays a hand step" "$RUNNER" 'virsh console <instance name>'
   assert_contains "the hand actions go to hand-actions.txt" "$RUNNER" '`hand-actions.txt`'
-  assert_contains "the subsection points at the unit test" "$RUNNER" 'tests/unit/hack/lab_chaos_test.sh'
+  assert_contains "the subsection points at the unit test" "$RUNNER" 'tests/unit/hack/lab_chaos.bats'
 }
 
 # --- Test 7: before or after the session, never both ---
