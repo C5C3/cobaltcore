@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -47,33 +47,78 @@
 # from running) with a stub kubectl and a no-op sleep first on PATH;
 # SOAK_OUTPUT_DIR is pointed at a temporary directory after sourcing.
 #
-# Usage: bash tests/unit/hack/dizzy_soak_sh_test.sh
+# Usage: bin/bats tests/unit/hack/dizzy_soak_sh.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SOAK_SH="$PROJECT_ROOT/hack/dizzy-soak.sh"
 DIZZY_SH="$PROJECT_ROOT/hack/dizzy.sh"
 OVERLAY="$PROJECT_ROOT/deploy/overlays/metal-stack"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
 # The kubectl calls that change the cluster.
 MUTATING='^kubectl (apply|create|delete|patch|replace|exec|cp|run|label|annotate|wait) '
+
+setup() {
+  require_tool jq
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir>
-# A kubectl stub that appends its argv to $CALL_LOG, captures what it is
-# given into $CAPTURE_DIR, and answers from the environment:
+# rule <pattern> [--out|--out-raw|--exec <value>] — A kubectl rule. $noise
+# goes to stderr before the answer, so with it every answer becomes a body.
+rule() {
+  local pattern="$1"
+  shift
+  if [ -z "$noise" ]; then
+    stub_on kubectl "$pattern" "$@"
+    return
+  fi
+  case "${1:-}" in
+    --out) set -- --exec "echo $(printf '%q' "$2")" ;;
+    --out-raw) set -- --exec "printf %s $(printf '%q' "$2")" ;;
+  esac
+  stub_on kubectl "$pattern" --exec "echo \"$noise\" >&2"$'\n'"${2:-}"
+}
+
+# refuse <pattern> <message> — A kubectl rule that fails with the message,
+# behind $noise.
+refuse() {
+  stub_on kubectl "$1" --rc 1 --err "${noise:+$noise$nl}$2"
+}
+
+# job_state, job_json and pods_json run in the stub, as parts of an --exec
+# body that sets $job, the Job's state until the runner gets TERM,
+# $stop_result, its state after that, and $pod_phase.
+job_state() {
+  if [ -f "$STUB_DIR/state/stopped" ]; then echo "$stop_result"; else echo "$job"; fi
+}
+job_json() {
+  case "$(job_state)" in
+    active | pending) echo '{"status":{"active":1,"startTime":"2026-10-12T08:15:00Z"}}' ;;
+    terminating) echo '{"status":{"active":0,"terminating":1,"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"FailureTarget","status":"True"}]}}' ;;
+    complete) echo '{"status":{"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"Complete","status":"True"}]}}' ;;
+    failed) echo '{"status":{"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"Failed","status":"True"}]}}' ;;
+  esac
+}
+pods_json() {
+  case "$(job_state)" in
+    active | terminating) phase=Running ;;
+    *) phase="$pod_phase" ;;
+  esac
+  if [ -n "$phase" ]; then
+    printf '{"items":[{"metadata":{"name":"dizzy-soak-abcde"},"status":{"phase":"%s"}}]}\n' "$phase"
+  else
+    echo '{"items":[]}'
+  fi
+}
+
+# kubectl_rules [env_var=value...]
+# Declares a kubectl stub that captures what it is given into $CAPTURE_DIR.
+# It drops the rules of an earlier call and declares new ones for the
+# KUBECTL_* arguments of this call:
 #   KUBECTL_VERSION_RC     non-empty: `version` fails
 #   KUBECTL_NO_NAMESPACE   non-empty: the namespace dizzy is NotFound
 #   KUBECTL_CP             ready (default), notready, none or absent (no CRD)
@@ -100,97 +145,61 @@ MUTATING='^kubectl (apply|create|delete|patch|replace|exec|cp|run|label|annotate
 #   KUBECTL_STDERR_NOISE   non-empty: every call prints a discovery error to
 #                          stderr, and succeeds as before
 # The soak's Running pod exists while the Job is active or terminating.
-make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-dir="$(dirname "$0")"
-cap="$CAPTURE_DIR"
-echo "kubectl $*" >>"$CALL_LOG"
-if [ -n "${KUBECTL_STDERR_NOISE:-}" ]; then
-  echo 'E1012 08:15:00.000000   4242 memcache.go:265] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1: the server is currently unable to handle the request' >&2
-fi
-if [ -n "${KUBECTL_PODS_RC:-}" ] && [ "$1 $2" = "get pods" ]; then
-  echo 'Error from server (InternalError): an error on the server ("") has prevented the request from succeeding (get pods)' >&2
-  exit 1
-fi
-job_state() {
-  if [ -f "$dir/stopped" ]; then echo "${KUBECTL_STOP_RESULT:-complete}"; else echo "${KUBECTL_JOB:-none}"; fi
-}
-case "$*" in
-  "version --request-timeout=2s")
-    if [ -n "${KUBECTL_VERSION_RC:-}" ]; then
-      echo 'The connection to the server api.lab.example:443 was refused - did you specify the right host or port?' >&2
-      exit 1
+# shellcheck disable=SC2016 # the bodies expand in the stub
+kubectl_rules() {
+  local assignment noise="" nl=$'\n' pods="get pods -n dizzy -l batch.kubernetes.io/job-name=dizzy-soak" \
+    job_body available=True kind report
+  # Without KUBECTL_PASSWORD: Bash 3.2 sets a local without a value to "".
+  local KUBECTL_VERSION_RC KUBECTL_NO_NAMESPACE KUBECTL_CP KUBECTL_NO_KORC_SECRET KUBECTL_FIXTURES KUBECTL_JOB \
+    KUBECTL_STOP_RESULT KUBECTL_PASSWORD_SECRET KUBECTL_WAIT_RC KUBECTL_CREATE_FAIL KUBECTL_POD_PHASE \
+    KUBECTL_PODS_RC KUBECTL_RUNS="20261012T081500Z 20261013T081500Z" KUBECTL_CP_RC KUBECTL_CP_NO_VERDICT \
+    KUBECTL_STDERR_NOISE
+  for assignment in "$@"; do
+    case "$assignment" in KUBECTL_*) local "${assignment?}" ;; esac
+  done
+  rm -rf "$BATS_TEST_TMPDIR/stubs/rules/kubectl"
+  if [ -n "${KUBECTL_STDERR_NOISE:-}" ]; then
+    noise="E1012 08:15:00.000000   4242 memcache.go:265] couldn't get resource list for metrics.k8s.io/v1beta1: the server is currently unable to handle the request"
+  fi
+  job_body="$(declare -f job_state job_json pods_json)
+job='${KUBECTL_JOB:-none}' stop_result='${KUBECTL_STOP_RESULT:-complete}' pod_phase='${KUBECTL_POD_PHASE:-}'
+"
+
+  rule '*'
+  report='
+    dest="${!#}"
+    mkdir -p "$dest"
+    echo "# dizzy soak" >"$dest/report.md"
+'
+  if [ -z "${KUBECTL_CP_NO_VERDICT:-}" ]; then
+    report+='    echo "{\"verdict\":\"FAIL\",\"checks\":[]}" >"$dest/verdict.json"'
+  fi
+  rule 'cp *' --exec "$report"
+  if [ -n "${KUBECTL_CP_RC:-}" ]; then
+    refuse 'cp *' 'error: tar: /reports/x: No such file or directory'
+  fi
+  # shellcheck disable=SC2086 # a word per run
+  rule 'exec * -- ls -1 /reports' \
+    --out "$(printf '%s\n' $KUBECTL_RUNS lost+found)"
+  rule 'exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1' --exec 'touch "$STUB_DIR/state/stopped"'
+  rule 'logs *' --out 'runner: last log line'
+  rule "$pods -o json" --exec "${job_body}pods_json"
+  rule "$pods"' --field-selector=status.phase=Running -o jsonpath={.items\[0\].metadata.name}' --exec "$job_body"'
+    case "$(job_state)" in active | terminating) printf dizzy-soak-abcde ;; esac
+'
+  rule "$pods"' -o jsonpath={.items\[0\].metadata.name} {.items\[0\].status.phase}' \
+    --out-raw "dizzy-soak-abcde ${KUBECTL_POD_PHASE:-Running}"
+  rule 'create -f -' --exec '
+    stdin="$(cat)"
+    if grep -q "^kind: Job" <<<"$stdin"; then
+      printf "%s\n" "$stdin" >"$CAPTURE_DIR/job.yaml"
+    else
+      printf "%s\n" "$stdin" >"$CAPTURE_DIR/reader-pod.json"
     fi
-    echo 'Client Version: v1.35.0'
-    ;;
-  "get namespace dizzy -o name")
-    if [ -n "${KUBECTL_NO_NAMESPACE:-}" ]; then
-      echo 'Error from server (NotFound): namespaces "dizzy" not found' >&2
-      exit 1
-    fi
-    echo namespace/dizzy
-    ;;
-  "get controlplanes.c5c3.io -n openstack -o json")
-    case "${KUBECTL_CP:-ready}" in
-      absent) echo 'error: the server doesn'"'"'t have a resource type "controlplanes"' >&2; exit 1 ;;
-      none) echo '{"items":[]}' ;;
-      notready) echo '{"items":[{"metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}' ;;
-      *) echo '{"items":[{"metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
-    esac
-    ;;
-  "get secret k-orc-clouds-yaml -n openstack -o name")
-    if [ -n "${KUBECTL_NO_KORC_SECRET:-}" ]; then
-      echo 'Error from server (NotFound): secrets "k-orc-clouds-yaml" not found' >&2
-      exit 1
-    fi
-    echo secret/k-orc-clouds-yaml
-    ;;
-  "get images.openstack.k-orc.cloud/hvo-cirros-kvm flavors.openstack.k-orc.cloud/hvo-smoke-test-flavor -n openstack -o json")
-    case "${KUBECTL_FIXTURES:-available}" in
-      missing) echo 'Error from server (NotFound): images.openstack.k-orc.cloud "hvo-cirros-kvm" not found' >&2; exit 1 ;;
-      unavailable) status=False ;;
-      *) status=True ;;
-    esac
-    printf '{"items":[{"status":{"conditions":[{"type":"Available","status":"True"}]}},{"status":{"conditions":[{"type":"Available","status":"%s"}]}}]}\n' "$status"
-    ;;
-  "get job dizzy-soak -n dizzy -o json --ignore-not-found")
-    case "$(job_state)" in
-      active | pending) echo '{"status":{"active":1,"startTime":"2026-10-12T08:15:00Z"}}' ;;
-      terminating) echo '{"status":{"active":0,"terminating":1,"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"FailureTarget","status":"True"}]}}' ;;
-      complete) echo '{"status":{"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"Complete","status":"True"}]}}' ;;
-      failed) echo '{"status":{"startTime":"2026-10-12T08:15:00Z","conditions":[{"type":"Failed","status":"True"}]}}' ;;
-    esac
-    ;;
-  "get secret dizzy-soak-user-password -n openstack --ignore-not-found -o name")
-    if [ -n "${KUBECTL_PASSWORD_SECRET:-}" ] || [ -f "$dir/password" ]; then echo secret/dizzy-soak-user-password; fi
-    ;;
-  "create secret generic dizzy-soak-user-password "*)
-    cat >"$dir/password"
-    ;;
-  "wait -f "*)
-    if [ -n "${KUBECTL_WAIT_RC:-}" ]; then
-      echo 'error: timed out waiting for the condition on users/dizzy-soak' >&2
-      exit 1
-    fi
-    ;;
-  "get -f "*)
-    echo 'NAME                                     READY   STATUS'
-    echo 'user.openstack.k-orc.cloud/dizzy-soak     False   Waiting for Project/dizzy-soak to be ready'
-    ;;
-  "get secret dizzy-soak-user-password -n openstack -o jsonpath={.data.password}")
-    if [ -n "${KUBECTL_PASSWORD+x}" ]; then printf '%s' "$KUBECTL_PASSWORD"
-    elif [ -f "$dir/password" ]; then cat "$dir/password"
-    else printf 's3cr3t'; fi | base64 | tr -d '\n'
-    ;;
-  "create "*"--dry-run=client -o yaml")
+'
+  rule 'apply -f -' --exec 'cat >>"$CAPTURE_DIR/applied.yaml"'
+  rule 'create *--dry-run=client -o yaml' --exec 'cap="$CAPTURE_DIR"
     if [ "$1 $2" = "create secret" ]; then name="$4"; else name="$3"; fi
-    if [ "$name" = "${KUBECTL_CREATE_FAIL:-}" ]; then
-      echo "error: failed to create $name" >&2
-      exit 1
-    fi
     for arg in "$@"; do
       case "$arg" in
         --from-file=*)
@@ -202,72 +211,91 @@ case "$*" in
         --from-literal=*) echo "${arg#--from-literal=}" >>"$cap/$name.literals" ;;
       esac
     done
-    printf 'metadata:\n  name: %s\n' "$name"
-    ;;
-  "apply -f -")
-    cat >>"$cap/applied.yaml"
-    ;;
-  "create -f -")
-    stdin="$(cat)"
-    if grep -q '^kind: Job' <<<"$stdin"; then
-      printf '%s\n' "$stdin" >"$cap/job.yaml"
-    else
-      printf '%s\n' "$stdin" >"$cap/reader-pod.json"
-    fi
-    ;;
-  "get pods -n dizzy -l batch.kubernetes.io/job-name=dizzy-soak -o jsonpath={.items[0].metadata.name} {.items[0].status.phase}")
-    printf 'dizzy-soak-abcde %s' "${KUBECTL_POD_PHASE:-Running}"
-    ;;
-  "get pods -n dizzy -l batch.kubernetes.io/job-name=dizzy-soak --field-selector=status.phase=Running -o jsonpath={.items[0].metadata.name}")
-    case "$(job_state)" in active | terminating) printf 'dizzy-soak-abcde' ;; esac
-    ;;
-  "get pods -n dizzy -l batch.kubernetes.io/job-name=dizzy-soak -o json")
-    case "$(job_state)" in
-      active | terminating) phase=Running ;;
-      *) phase="${KUBECTL_POD_PHASE:-}" ;;
-    esac
-    if [ -n "$phase" ]; then
-      printf '{"items":[{"metadata":{"name":"dizzy-soak-abcde"},"status":{"phase":"%s"}}]}\n' "$phase"
-    else
-      echo '{"items":[]}'
-    fi
-    ;;
-  "logs "*)
-    echo 'runner: last log line'
-    ;;
-  "exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1")
-    touch "$dir/stopped"
-    ;;
-  "exec "*" -- ls -1 /reports")
-    for run in ${KUBECTL_RUNS-20261012T081500Z 20261013T081500Z}; do echo "$run"; done
-    echo lost+found
-    ;;
-  "cp "*)
-    if [ -n "${KUBECTL_CP_RC:-}" ]; then
-      echo 'error: tar: /reports/x: No such file or directory' >&2
-      exit 1
-    fi
-    dest="${!#}"
-    mkdir -p "$dest"
-    echo '# dizzy soak' >"$dest/report.md"
-    if [ -z "${KUBECTL_CP_NO_VERDICT:-}" ]; then echo '{"verdict":"FAIL","checks":[]}' >"$dest/verdict.json"; fi
-    ;;
-esac
-exit 0
-STUB
-  # shellcheck disable=SC2016 # $* and $CALL_LOG expand when the stub runs
-  printf '#!/bin/bash\necho "sleep $*" >>"$CALL_LOG"\n' >"$dir/sleep"
-  chmod +x "$dir/kubectl" "$dir/sleep"
+    printf "metadata:\n  name: %s\n" "$name"
+'
+  if [ -n "${KUBECTL_CREATE_FAIL:-}" ]; then
+    for kind in "secret generic" configmap; do
+      refuse "create $kind $KUBECTL_CREATE_FAIL *--dry-run=client -o yaml" "error: failed to create $KUBECTL_CREATE_FAIL"
+    done
+  fi
+  if [ -n "${KUBECTL_PASSWORD+x}" ]; then
+    rule 'get secret dizzy-soak-user-password -n openstack -o jsonpath={.data.password}' \
+      --out-raw "$(printf '%s' "$KUBECTL_PASSWORD" | base64 | tr -d '\n')"
+  else
+    rule 'get secret dizzy-soak-user-password -n openstack -o jsonpath={.data.password}' --exec '
+    if [ -f "$STUB_DIR/state/password" ]; then cat "$STUB_DIR/state/password"
+    else printf s3cr3t; fi | base64 | tr -d "\n"
+'
+  fi
+  rule 'get -f *' --out 'NAME                                     READY   STATUS
+user.openstack.k-orc.cloud/dizzy-soak     False   Waiting for Project/dizzy-soak to be ready'
+  if [ -n "${KUBECTL_WAIT_RC:-}" ]; then
+    refuse 'wait -f *' 'error: timed out waiting for the condition on users/dizzy-soak'
+  fi
+  rule 'create secret generic dizzy-soak-user-password *' --exec 'cat >"$STUB_DIR/state/password"'
+  if [ -n "${KUBECTL_PASSWORD_SECRET:-}" ]; then
+    rule 'get secret dizzy-soak-user-password -n openstack --ignore-not-found -o name' \
+      --out secret/dizzy-soak-user-password
+  else
+    rule 'get secret dizzy-soak-user-password -n openstack --ignore-not-found -o name' --exec '
+    if [ -f "$STUB_DIR/state/password" ]; then echo secret/dizzy-soak-user-password; fi
+'
+  fi
+  rule 'get job dizzy-soak -n dizzy -o json --ignore-not-found' --exec "${job_body}job_json"
+  if [ "${KUBECTL_FIXTURES:-available}" = unavailable ]; then available=False; fi
+  rule 'get images.openstack.k-orc.cloud/hvo-cirros-kvm flavors.openstack.k-orc.cloud/hvo-smoke-test-flavor -n openstack -o json' \
+    --out "$(printf '{"items":[{"status":{"conditions":[{"type":"Available","status":"True"}]}},{"status":{"conditions":[{"type":"Available","status":"%s"}]}}]}\n' "$available")"
+  if [ "${KUBECTL_FIXTURES:-available}" = missing ]; then
+    refuse 'get images.openstack.k-orc.cloud/hvo-cirros-kvm flavors.openstack.k-orc.cloud/hvo-smoke-test-flavor -n openstack -o json' \
+      'Error from server (NotFound): images.openstack.k-orc.cloud "hvo-cirros-kvm" not found'
+  fi
+  rule 'get secret k-orc-clouds-yaml -n openstack -o name' --out secret/k-orc-clouds-yaml
+  if [ -n "${KUBECTL_NO_KORC_SECRET:-}" ]; then
+    refuse 'get secret k-orc-clouds-yaml -n openstack -o name' \
+      'Error from server (NotFound): secrets "k-orc-clouds-yaml" not found'
+  fi
+  case "${KUBECTL_CP:-ready}" in
+    absent)
+      refuse 'get controlplanes.c5c3.io -n openstack -o json' "error: the server doesn't have a resource type \"controlplanes\""
+      ;;
+    none) rule 'get controlplanes.c5c3.io -n openstack -o json' --out '{"items":[]}' ;;
+    notready)
+      rule 'get controlplanes.c5c3.io -n openstack -o json' \
+        --out '{"items":[{"metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}'
+      ;;
+    *)
+      rule 'get controlplanes.c5c3.io -n openstack -o json' \
+        --out '{"items":[{"metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}'
+      ;;
+  esac
+  rule 'get namespace dizzy -o name' --out namespace/dizzy
+  if [ -n "${KUBECTL_NO_NAMESPACE:-}" ]; then
+    refuse 'get namespace dizzy -o name' 'Error from server (NotFound): namespaces "dizzy" not found'
+  fi
+  rule 'version --request-timeout=2s' --out 'Client Version: v1.35.0'
+  if [ -n "${KUBECTL_VERSION_RC:-}" ]; then
+    refuse 'version --request-timeout=2s' \
+      'The connection to the server api.lab.example:443 was refused - did you specify the right host or port?'
+  fi
+  # The last rule, because it beats every answer to a get pods.
+  if [ -n "${KUBECTL_PODS_RC:-}" ]; then
+    refuse 'get pods *' \
+      'Error from server (InternalError): an error on the server ("") has prevented the request from succeeding (get pods)'
+  fi
 }
 
-# new_case <tmp> — A fresh stub directory, capture directory and logs.
+# make_stubs — A sleep stub that does nothing; run_soak declares kubectl.
+make_stubs() {
+  stub_on sleep '*'
+}
+
+# new_case <tmp> — Fresh stubs, a fresh capture directory and fresh logs.
 new_case() {
   local tmp="$1"
-  rm -rf "${tmp:?}/bin" "$tmp/capture" "$tmp/tmpdir" "$tmp/out"
+  rm -rf "$BATS_TEST_TMPDIR/stubs" "$tmp/capture" "$tmp/tmpdir" "$tmp/out"
   mkdir -p "$tmp/capture" "$tmp/tmpdir" "$tmp/out"
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log" CAPTURE_DIR="$tmp/capture"
-  : >"$CALL_LOG"
+  make_stubs
+  export CAPTURE_DIR="$tmp/capture"
 }
 
 # run_soak <tmp> <subcommand...> [-- env_var=value...] — Source the script
@@ -282,6 +310,7 @@ run_soak() {
     shift
   done
   [[ $# -gt 0 ]] && shift
+  kubectl_rules "$@"
   (
     unset DIZZY_SOAK_SERVICE DIZZY_SOAK_DURATION DIZZY_SCENARIO DIZZY_ARGS DIZZY_VERSION DIZZY_AUTH_URL \
       DIZZY_CP_NAME DIZZY_CP_NAMESPACE EXTERNAL_OVERLAY DIZZY_SOAK_NAMESPACES DIZZY_SOAK_SAMPLE_INTERVAL \
@@ -289,9 +318,9 @@ run_soak() {
       DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB \
       DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES EXTERNAL_CLUSTER
     for assignment in "$@"; do
-      export "${assignment?}"
+      [[ "$assignment" == KUBECTL_* ]] || export "${assignment?}"
     done
-    PATH="$tmp/bin:$PATH"
+    PATH="$STUB_DIR/bin:$PATH"
     TMPDIR="$tmp/tmpdir"
     export PATH TMPDIR
     # shellcheck source=/dev/null
@@ -302,11 +331,6 @@ run_soak() {
   ) >"$tmp/stdout" 2>"$tmp/stderr"
   rc=$?
   return "$rc"
-}
-
-# mutations — The mutating kubectl calls of $CALL_LOG.
-mutations() {
-  grep -E "$MUTATING" "$CALL_LOG" || true
 }
 
 # errors <tmp> — The ERROR lines of a run's stdout, without the timestamp.
@@ -323,35 +347,31 @@ pinned_version() {
 # ---------------------------------------------------------------------------
 # Test 1: usage
 # ---------------------------------------------------------------------------
-test_usage() {
-  echo "Test: without a subcommand and with an unknown one the usage goes to stderr with exit 1"
-
-  local tmp rc sub setting
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "without a subcommand and with an unknown one the usage goes to stderr with exit 1" {
+  local tmp sub setting
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   for sub in "" "restart"; do
     new_case "$tmp"
-    if [[ -z "$sub" ]]; then run_soak "$tmp"; else run_soak "$tmp" "$sub"; fi
-    rc=$?
-    assert_eq "'${sub:-<none>}' exits 1" "1" "$rc"
-    assert_eq "'${sub:-<none>}' prints nothing to stdout" "" "$(cat "$tmp/stdout")"
-    assert_eq "'${sub:-<none>}' calls no kubectl" "" "$(cat "$CALL_LOG")"
+    if [[ -z "$sub" ]]; then run run_soak "$tmp"; else run run_soak "$tmp" "$sub"; fi
+    soft assert_eq "'${sub:-<none>}' exits 1" "1" "$status"
+    soft assert_eq "'${sub:-<none>}' prints nothing to stdout" "" "$(cat "$tmp/stdout")"
+    soft assert_eq "'${sub:-<none>}' calls no kubectl" "" "$(stub_calls)"
   done
   local usage
   usage="$(cat "$tmp/stderr")"
   for sub in start status stop "report [run]"; do
-    assert_contains "the usage names '$sub'" "$usage" "  $sub "
+    soft assert_contains "the usage names '$sub'" "$usage" "  $sub "
   done
   for setting in DIZZY_SOAK_SERVICE DIZZY_SOAK_DURATION DIZZY_SCENARIO DIZZY_ARGS DIZZY_VERSION DIZZY_AUTH_URL \
     DIZZY_CP_NAME DIZZY_CP_NAMESPACE EXTERNAL_OVERLAY DIZZY_SOAK_NAMESPACES DIZZY_SOAK_SAMPLE_INTERVAL \
     DIZZY_SOAK_MAX_ERROR_RATE DIZZY_SOAK_MAX_P95_SECONDS DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB \
     DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB \
     DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES; do
-    assert_contains "the usage names $setting" "$usage" "  $setting "
+    soft assert_contains "the usage names $setting" "$usage" "  $setting "
   done
 
   for sub in start status stop report; do
-    assert_eq "make -n dizzy-soak-$sub calls hack/dizzy-soak.sh $sub" "hack/dizzy-soak.sh $sub" \
+    soft assert_eq "make -n dizzy-soak-$sub calls hack/dizzy-soak.sh $sub" "hack/dizzy-soak.sh $sub" \
       "$(make -s -n -C "$PROJECT_ROOT" "dizzy-soak-$sub" 2>/dev/null)"
   done
 }
@@ -362,22 +382,18 @@ test_usage() {
 # preflight_fails <tmp> <description> <message> [env_var=value...] — start
 # exits 1 with that ERROR line alone and makes no mutating call.
 preflight_fails() {
-  local tmp="$1" description="$2" message="$3" rc
+  local tmp="$1" description="$2" message="$3"
   shift 3
   new_case "$tmp"
-  run_soak "$tmp" start -- "$@"
-  rc=$?
-  assert_eq "$description: start exits 1" "1" "$rc"
-  assert_eq "$description: the one error names it" "ERROR: $message" "$(errors "$tmp" | head -n 1)"
-  assert_eq "$description: no mutating kubectl call" "" "$(mutations)"
+  run run_soak "$tmp" start -- "$@"
+  soft assert_eq "$description: start exits 1" "1" "$status"
+  soft assert_eq "$description: the one error names it" "ERROR: $message" "$(errors "$tmp" | head -n 1)"
+  soft assert_eq "$description: no mutating kubectl call" "" "$(stub_calls_matching "$MUTATING")"
 }
 
-test_preflights() {
-  echo "Test: each preflight of start stops it with its own message before any change"
-
+@test "each preflight of start stops it with its own message before any change" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   mkdir -p "$tmp/no-soak"
 
   preflight_fails "$tmp" "(a) no cluster" "kubectl is not configured or no cluster is reachable" KUBECTL_VERSION_RC=1
@@ -401,24 +417,20 @@ test_preflights() {
     "the lab fixtures image/hvo-cirros-kvm and flavor/hvo-smoke-test-flavor are missing or not Available in openstack; apply $OVERLAY/hypervisor-fixtures or name a scenario with DIZZY_SCENARIO" \
     KUBECTL_FIXTURES=missing
   preflight_fails "$tmp" "(g) no scenario file" "scenario file not found: $tmp/gone.yaml" DIZZY_SCENARIO="$tmp/gone.yaml"
-  assert_eq "(g) with DIZZY_SCENARIO set the fixtures are not read" "" "$(grep 'images.openstack.k-orc.cloud' "$CALL_LOG" || true)"
+  assert_eq "(g) with DIZZY_SCENARIO set the fixtures are not read" "" "$(stub_calls_matching 'images.openstack.k-orc.cloud')"
   preflight_fails "$tmp" "(h) a bad duration" "DIZZY_SOAK_DURATION must be 0 or a duration such as 6h" DIZZY_SOAK_DURATION=six
   preflight_fails "$tmp" "(i) a soak runs" "a soak is already running; stop it with make dizzy-soak-stop" KUBECTL_JOB=active
   preflight_fails "$tmp" "(i) a soak's pod terminates" "a soak is already running; stop it with make dizzy-soak-stop" \
     KUBECTL_JOB=terminating
 }
 
-test_settings() {
-  echo "Test: start accepts the durations 6h, 90m, 1h30m and 0 and refuses malformed settings"
-
-  local tmp value rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "start accepts the durations 6h, 90m, 1h30m and 0 and refuses malformed settings" {
+  local tmp value
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   for value in 6h 90m 1h30m 0; do
     new_case "$tmp"
-    run_soak "$tmp" start -- DIZZY_SOAK_DURATION="$value"
-    rc=$?
-    assert_eq "DIZZY_SOAK_DURATION=$value starts the soak" "0" "$rc"
+    run run_soak "$tmp" start -- DIZZY_SOAK_DURATION="$value"
+    soft assert_eq "DIZZY_SOAK_DURATION=$value starts the soak" "0" "$status"
     assert_contains "and reaches the runner" "$(cat "$tmp/capture/dizzy-soak-config.literals")" "DIZZY_SOAK_DURATION=$value"
   done
   for value in 6 six -1h 0h ""; do
@@ -442,26 +454,24 @@ test_settings() {
     DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB; do
     for value in 0 -1 abc ""; do
       preflight_fails "$tmp" "$setting='$value'" "$setting must be a positive number" "$setting=$value"
-      assert_eq "$setting='$value': refused before any kubectl call" "" "$(cat "$CALL_LOG")"
+      soft assert_eq "$setting='$value': refused before any kubectl call" "" "$(stub_calls)"
     done
   done
   preflight_fails "$tmp" "DIZZY_VERSION with a slash" \
     "DIZZY_VERSION must be an image tag of letters, digits, '.', '_' and '-'" DIZZY_VERSION="v1/evil"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- DIZZY_SOAK_MAX_ERROR_RATE=0 DIZZY_SOAK_MAX_P95_SECONDS=0.5 DIZZY_SOAK_SAMPLE_INTERVAL=30 \
+  run run_soak "$tmp" start -- DIZZY_SOAK_MAX_ERROR_RATE=0 DIZZY_SOAK_MAX_P95_SECONDS=0.5 DIZZY_SOAK_SAMPLE_INTERVAL=30 \
     DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT=2.5 DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB=8 \
     DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH=25 DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT=7.5 DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB=32
-  rc=$?
-  assert_eq "an error rate of 0, a p95 of 0.5, an interval of 30, leak bounds of 2.5, 8 and 25 and memory bounds of 7.5 and 32 start the soak" "0" "$rc"
+  assert_eq "an error rate of 0, a p95 of 0.5, an interval of 30, leak bounds of 2.5, 8 and 25 and memory bounds of 7.5 and 32 start the soak" "0" "$status"
   assert_contains "the leak and memory bounds reach the runner" "$(cat "$tmp/capture/dizzy-soak-config.literals")" \
     "$(printf '%s\n' DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT=2.5 DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB=8 \
       DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH=25 DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT=7.5 DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB=32)"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=
-  rc=$?
-  assert_eq "an empty DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES starts the soak" "0" "$rc"
+  run run_soak "$tmp" start -- DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=
+  assert_eq "an empty DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES starts the soak" "0" "$status"
   assert_eq "and reaches the runner empty, so memory-growth skips no namespace" \
     "DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=" \
     "$(grep '^DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=' "$tmp/capture/dizzy-soak-config.literals")"
@@ -470,29 +480,23 @@ test_settings() {
 # ---------------------------------------------------------------------------
 # Test 3: what start does
 # ---------------------------------------------------------------------------
-test_start() {
-  echo "Test: start applies the overlay and the soak's objects, creates the Job and waits for its pod"
-
-  local tmp rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "start applies the overlay and the soak's objects, creates the Job and waits for its pod" {
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   new_case "$tmp"
-  run_soak "$tmp" start
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "start exits 0" "0" "$rc"
+  run run_soak "$tmp" start
+  calls="$(stub_calls)"
+  assert_eq "start exits 0" "0" "$status"
   assert_eq "there is no Job to delete" "" "$(grep '^kubectl delete job' <<<"$calls" || true)"
   assert_contains "a reader pod left behind is deleted" "$calls" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found"
   assert_contains "the absent password Secret is created from stdin" "$calls" \
     "kubectl create secret generic dizzy-soak-user-password -n openstack --from-file=password=/dev/stdin"
   local password
-  password="$(cat "$tmp/bin/password")"
+  password="$(cat "$STUB_DIR/state/password")"
   if [[ "$password" =~ ^[A-Za-z0-9]{32}$ ]]; then
-    echo "  PASS: the password is 32 characters of [A-Za-z0-9]"
-    PASS=$((PASS + 1))
+    check_passed "the password is 32 characters of [A-Za-z0-9]"
   else
-    echo "  FAIL: the password '$password' is not 32 characters of [A-Za-z0-9]"
-    FAIL=$((FAIL + 1))
+    fail "the password '$password' is not 32 characters of [A-Za-z0-9]"
   fi
   assert_not_contains "and never in an argument" "$calls" "$password"
   assert_contains "the overlay is applied" "$calls" "kubectl apply -k $OVERLAY/dizzy-soak"
@@ -500,9 +504,9 @@ test_start() {
     "kubectl wait -f $OVERLAY/dizzy-soak/identity.yaml --for=condition=Available --timeout=300s"
   assert_eq "the password, the four objects and the Job are created in this order" \
     "create secret generic dizzy-soak-user-password|apply -k|wait -f|create secret generic dizzy-soak-clouds|create configmap dizzy-soak-runner|create configmap dizzy-soak-scenario|create configmap dizzy-soak-config|create -f -" \
-    "$(grep -oE '^kubectl (create secret generic [a-z-]+|create configmap [a-z-]+|apply -k|wait -f|create -f -)' "$CALL_LOG" |
+    "$(grep -oE '^kubectl (create secret generic [a-z-]+|create configmap [a-z-]+|apply -k|wait -f|create -f -)' "$STUB_DIR/calls.log" |
       sed 's/^kubectl //' | paste -sd '|' -)"
-  assert_eq "each object goes through kubectl apply" "4" "$(grep -c '^kubectl apply -f -$' "$CALL_LOG")"
+  assert_eq "each object goes through kubectl apply" "4" "$(grep -c '^kubectl apply -f -$' "$STUB_DIR/calls.log")"
 
   # The clouds.yaml.
   local clouds
@@ -548,32 +552,28 @@ test_start() {
   assert_contains "with the pod" "$(cat "$tmp/stdout")" "The soak runs in the pod dizzy/dizzy-soak-abcde."
 }
 
-test_start_variants() {
-  echo "Test: start's variants: DIZZY_VERSION, DIZZY_SCENARIO, DIZZY_AUTH_URL, a quote, a finished Job, a second start"
-
-  local tmp rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "start's variants: DIZZY_VERSION, DIZZY_SCENARIO, DIZZY_AUTH_URL, a quote, a finished Job, a second start" {
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- DIZZY_VERSION=v9.9.9
+  run run_soak "$tmp" start -- DIZZY_VERSION=v9.9.9
   assert_contains "DIZZY_VERSION=v9.9.9 sets the init container's image" "$(cat "$tmp/capture/job.yaml")" \
     "image: ghcr.io/b42labs/dizzy:v9.9.9"
   assert_contains "and the runner's setting" "$(cat "$tmp/capture/dizzy-soak-config.literals")" "DIZZY_VERSION=v9.9.9"
 
   new_case "$tmp"
   printf 'name: other\n' >"$tmp/other.yaml"
-  run_soak "$tmp" start -- DIZZY_SCENARIO="$tmp/other.yaml" DIZZY_ARGS="--set resources.servers=10"
-  rc=$?
-  assert_eq "a named scenario starts the soak" "0" "$rc"
+  run run_soak "$tmp" start -- DIZZY_SCENARIO="$tmp/other.yaml" DIZZY_ARGS="--set resources.servers=10"
+  assert_eq "a named scenario starts the soak" "0" "$status"
   assert_eq "the scenario ConfigMap holds the named file" "name: other" "$(cat "$tmp/capture/dizzy-soak-scenario.scenario.yaml")"
-  assert_eq "the fixtures are not read" "" "$(grep 'images.openstack.k-orc.cloud' "$CALL_LOG" || true)"
+  assert_eq "the fixtures are not read" "" "$(stub_calls_matching 'images.openstack.k-orc.cloud')"
   assert_contains "DIZZY_ARGS reaches the runner" "$(cat "$tmp/capture/dizzy-soak-config.literals")" \
     "DIZZY_ARGS=--set resources.servers=10"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- DIZZY_AUTH_URL=http://keystone.example:5000/v3 KUBECTL_PASSWORD="it's" KUBECTL_PASSWORD_SECRET=1
-  calls="$(cat "$CALL_LOG")"
+  run run_soak "$tmp" start -- DIZZY_AUTH_URL=http://keystone.example:5000/v3 KUBECTL_PASSWORD="it's" KUBECTL_PASSWORD_SECRET=1
+  calls="$(stub_calls)"
   assert_contains "DIZZY_AUTH_URL wins" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml")" \
     "      auth_url: http://keystone.example:5000/v3"
   assert_contains "a quote in the password is doubled" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml")" \
@@ -581,194 +581,167 @@ test_start_variants() {
   assert_not_contains "a password Secret that exists is not created again" "$calls" "create secret generic dizzy-soak-user-password"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- DIZZY_CP_NAME=cp2 DIZZY_CP_NAMESPACE=openstack
+  run run_soak "$tmp" start -- DIZZY_CP_NAME=cp2 DIZZY_CP_NAMESPACE=openstack
   assert_contains "DIZZY_CP_NAME names the Keystone Service" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml")" \
     "      auth_url: http://cp2-keystone.openstack.svc:5000/v3"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_JOB=complete
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a finished Job does not stop start" "0" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_JOB=complete
+  calls="$(stub_calls)"
+  assert_eq "a finished Job does not stop start" "0" "$status"
   assert_contains "it is deleted, its pods first" "$calls" \
     "kubectl delete job dizzy-soak -n dizzy --cascade=foreground --wait --timeout=300s"
   assert_contains "and the new Job is created" "$calls" "kubectl create -f -"
 
   # A second start: the Secret the first created exists.
-  run_soak "$tmp" start -- KUBECTL_JOB=failed
+  run run_soak "$tmp" start -- KUBECTL_JOB=failed
   assert_eq "a second start creates the password Secret no second time" "1" \
-    "$(grep -c 'create secret generic dizzy-soak-user-password' "$CALL_LOG")"
+    "$(grep -c 'create secret generic dizzy-soak-user-password' "$STUB_DIR/calls.log")"
 }
 
-test_start_failures() {
-  echo "Test: start stops on an identity K-ORC does not make Available and on a pod that does not run"
-
-  local tmp rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "start stops on an identity K-ORC does not make Available and on a pod that does not run" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_WAIT_RC=1
-  rc=$?
-  assert_eq "a wait that times out exits 1" "1" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_WAIT_RC=1
+  assert_eq "a wait that times out exits 1" "1" "$status"
   assert_eq "with the message" "ERROR: the soak identity did not become Available within 300s:" "$(errors "$tmp")"
   assert_contains "and kubectl's line" "$(cat "$tmp/stdout")" "timed out waiting for the condition on users/dizzy-soak"
   assert_contains "then the identity's state" "$(cat "$tmp/stdout")" "user.openstack.k-orc.cloud/dizzy-soak     False"
-  assert_contains "from kubectl get -f" "$(cat "$CALL_LOG")" "kubectl get -f $OVERLAY/dizzy-soak/identity.yaml"
-  assert_not_contains "no Job is created" "$(cat "$CALL_LOG")" "create -f -"
+  assert_contains "from kubectl get -f" "$(stub_calls)" "kubectl get -f $OVERLAY/dizzy-soak/identity.yaml"
+  assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_CREATE_FAIL=dizzy-soak-runner
-  rc=$?
-  assert_eq "a ConfigMap that cannot be applied exits 1" "1" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_CREATE_FAIL=dizzy-soak-runner
+  assert_eq "a ConfigMap that cannot be applied exits 1" "1" "$status"
   assert_eq "with its message" "ERROR: cannot apply the ConfigMap dizzy-soak-runner in dizzy (kubectl's error is above)" \
     "$(errors "$tmp")"
   assert_eq "the clouds.yaml was written" "true" "$([[ -s "$tmp/capture/dizzy-soak-clouds.clouds.yaml" ]] && echo true || echo false)"
   assert_eq "and is gone after the failed start" "" "$(ls "$tmp/tmpdir")"
-  assert_not_contains "no Job is created" "$(cat "$CALL_LOG")" "create -f -"
+  assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_POD_PHASE=Pending
-  rc=$?
-  assert_eq "a pod that stays Pending exits 1" "1" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_POD_PHASE=Pending
+  assert_eq "a pod that stays Pending exits 1" "1" "$status"
   assert_contains "after 300s" "$(errors "$tmp")" "ERROR: the soak pod did not start within 300s"
-  assert_eq "polling every 5s" "61" "$(grep -c '^sleep 5$' "$CALL_LOG")"
+  assert_eq "polling every 5s" "61" "$(grep -c '^sleep 5$' "$STUB_DIR/calls.log")"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_POD_PHASE=Failed
-  rc=$?
-  assert_eq "a pod that fails exits 1" "1" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_POD_PHASE=Failed
+  assert_eq "a pod that fails exits 1" "1" "$status"
   assert_contains "with its last log lines" "$(cat "$tmp/stdout")" "runner: last log line"
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: status, stop and report
 # ---------------------------------------------------------------------------
-test_status() {
-  echo "Test: status prints none, running, complete or failed and exits 1 only for none"
-
-  local tmp rc state expected
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "status prints none, running, complete or failed and exits 1 only for none" {
+  local tmp state expected
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   for state in none active terminating complete failed; do
     new_case "$tmp"
-    run_soak "$tmp" status -- KUBECTL_JOB="$state"
-    rc=$?
+    run run_soak "$tmp" status -- KUBECTL_JOB="$state"
     case "$state" in
       none) expected="soak: none 1" ;;
       active | terminating) expected="soak: running 0" ;;
       *) expected="soak: $state 0" ;;
     esac
-    assert_eq "a Job $state" "$expected" "$(head -n 1 "$tmp/stdout") $rc"
-    assert_eq "status makes no mutating call" "" "$(mutations)"
+    soft assert_eq "a Job $state" "$expected" "$(head -n 1 "$tmp/stdout") $status"
+    assert_eq "status makes no mutating call" "" "$(stub_calls_matching "$MUTATING")"
   done
   new_case "$tmp"
-  run_soak "$tmp" status -- KUBECTL_JOB=active
+  run run_soak "$tmp" status -- KUBECTL_JOB=active
   assert_eq "it names the pod, its phase, the start and the last log lines" "$(printf '%s\n' \
     'soak: running' 'pod: dizzy-soak-abcde (Running)' 'started: 2026-10-12T08:15:00Z' 'last log lines:' 'runner: last log line')" \
     "$(cat "$tmp/stdout")"
-  assert_contains "ten of them, from the runner" "$(cat "$CALL_LOG")" "kubectl logs dizzy-soak-abcde -n dizzy -c runner --tail=10"
+  assert_contains "ten of them, from the runner" "$(stub_calls)" "kubectl logs dizzy-soak-abcde -n dizzy -c runner --tail=10"
 }
 
-test_stop() {
-  echo "Test: stop sends TERM to the runner, waits for the Job, fetches the report and exits by the Job"
-
-  local tmp rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "stop sends TERM to the runner, waits for the Job, fetches the report and exits by the Job" {
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   new_case "$tmp"
-  run_soak "$tmp" stop
-  rc=$?
-  assert_eq "without a Job stop exits 1" "1" "$rc"
+  run run_soak "$tmp" stop
+  assert_eq "without a Job stop exits 1" "1" "$status"
   assert_eq "with its message" "ERROR: no soak is running" "$(errors "$tmp")"
-  assert_eq "and makes no mutating call" "" "$(mutations)"
+  assert_eq "and makes no mutating call" "" "$(stub_calls_matching "$MUTATING")"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=complete
+  run run_soak "$tmp" stop -- KUBECTL_JOB=complete
   assert_eq "a finished Job is not running" "ERROR: no soak is running" "$(errors "$tmp")"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=complete
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "a soak that ends Complete exits 0" "0" "$rc"
+  run run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=complete
+  calls="$(stub_calls)"
+  assert_eq "a soak that ends Complete exits 0" "0" "$status"
   assert_contains "TERM goes to PID 1 of the runner" "$calls" "kubectl exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1"
-  assert_eq "it polls every 5s" "sleep 5" "$(grep '^sleep ' "$CALL_LOG" | sort -u)"
+  assert_eq "it polls every 5s" "sleep 5" "$(grep '^sleep ' "$STUB_DIR/calls.log" | sort -u)"
   assert_contains "then fetches the report through a reader" "$calls" "kubectl cp -n dizzy -c reader dizzy-soak-reader:/reports/20261013T081500Z $tmp/out/20261013T081500Z"
   assert_eq "the report is local" "true" "$([[ -f "$tmp/out/20261013T081500Z/report.md" ]] && echo true || echo false)"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=terminating KUBECTL_STOP_RESULT=failed
-  rc=$?
-  assert_contains "a soak whose pod terminates is stopped too" "$(cat "$CALL_LOG")" \
+  run run_soak "$tmp" stop -- KUBECTL_JOB=terminating KUBECTL_STOP_RESULT=failed
+  assert_contains "a soak whose pod terminates is stopped too" "$(stub_calls)" \
     "kubectl exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1"
-  assert_eq "and stop exits by its result" "1" "$rc"
+  assert_eq "and stop exits by its result" "1" "$status"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=pending KUBECTL_POD_PHASE=Pending
-  rc=$?
+  run run_soak "$tmp" stop -- KUBECTL_JOB=pending KUBECTL_POD_PHASE=Pending
   assert_eq "a soak whose pod never ran is stopped by deleting its Job" \
-    "kubectl delete job dizzy-soak -n dizzy --cascade=foreground --wait --timeout=300s" "$(mutations)"
-  assert_eq "then stop exits 1" "1" "$rc"
+    "kubectl delete job dizzy-soak -n dizzy --cascade=foreground --wait --timeout=300s" "$(stub_calls_matching "$MUTATING")"
+  assert_eq "then stop exits 1" "1" "$status"
   assert_eq "and names the next start" \
     "ERROR: the soak's pod never ran, so there is no report; make dizzy-soak-start starts a soak again" \
     "$(errors "$tmp")"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=pending KUBECTL_POD_PHASE=Succeeded
-  assert_eq "a Job whose pod has run is not deleted" "" "$(mutations)"
+  run run_soak "$tmp" stop -- KUBECTL_JOB=pending KUBECTL_POD_PHASE=Succeeded
+  assert_eq "a Job whose pod has run is not deleted" "" "$(stub_calls_matching "$MUTATING")"
   assert_eq "it is not running" "ERROR: no soak is running" "$(errors "$tmp")"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=pending
+  run run_soak "$tmp" stop -- KUBECTL_JOB=pending
   assert_eq "a Job whose pod was never created is deleted" \
-    "kubectl delete job dizzy-soak -n dizzy --cascade=foreground --wait --timeout=300s" "$(mutations)"
+    "kubectl delete job dizzy-soak -n dizzy --cascade=foreground --wait --timeout=300s" "$(stub_calls_matching "$MUTATING")"
 
   local state
   for state in active pending; do
     new_case "$tmp"
-    run_soak "$tmp" stop -- KUBECTL_JOB="$state" KUBECTL_POD_PHASE=Pending KUBECTL_PODS_RC=1
-    rc=$?
-    assert_eq "a $state soak whose pods cannot be read exits 1" "1" "$rc"
-    assert_eq "and stop makes no mutating call" "" "$(mutations)"
+    run run_soak "$tmp" stop -- KUBECTL_JOB="$state" KUBECTL_POD_PHASE=Pending KUBECTL_PODS_RC=1
+    soft assert_eq "a $state soak whose pods cannot be read exits 1" "1" "$status"
+    assert_eq "and stop makes no mutating call" "" "$(stub_calls_matching "$MUTATING")"
     assert_eq "with its message" "ERROR: cannot read the pods of the Job dizzy/dizzy-soak" "$(errors "$tmp")"
     assert_contains "and kubectl's error" "$(cat "$tmp/stdout")" "Error from server (InternalError)"
   done
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=failed
-  rc=$?
-  assert_eq "a soak that ends Failed exits 1" "1" "$rc"
-  assert_contains "after fetching the report" "$(cat "$CALL_LOG")" "kubectl cp "
+  run run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=failed
+  assert_eq "a soak that ends Failed exits 1" "1" "$status"
+  assert_contains "after fetching the report" "$(stub_calls)" "kubectl cp "
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=active
-  rc=$?
-  assert_eq "a soak that does not finish exits 1" "1" "$rc"
+  run run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_STOP_RESULT=active
+  assert_eq "a soak that does not finish exits 1" "1" "$status"
   assert_eq "after 600s" "ERROR: the soak did not finish within 600s; see make dizzy-soak-status" "$(errors "$tmp")"
-  assert_eq "which is 120 polls" "120" "$(grep -c '^sleep 5$' "$CALL_LOG")"
-  assert_not_contains "and fetches nothing" "$(cat "$CALL_LOG")" "kubectl cp "
+  assert_eq "which is 120 polls" "120" "$(grep -c '^sleep 5$' "$STUB_DIR/calls.log")"
+  assert_not_contains "and fetches nothing" "$(stub_calls)" "kubectl cp "
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_CP_RC=1
-  rc=$?
-  assert_eq "a report that cannot be fetched exits 1" "1" "$rc"
+  run run_soak "$tmp" stop -- KUBECTL_JOB=active KUBECTL_CP_RC=1
+  assert_eq "a report that cannot be fetched exits 1" "1" "$status"
   assert_contains "and says so" "$(errors "$tmp")" "ERROR: the soak finished complete, but its report could not be fetched"
 }
 
-test_report() {
-  echo "Test: report copies a run from the soak pod or a reader pod and names what the claim holds"
-
-  local tmp rc calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "report copies a run from the soak pod or a reader pod and names what the claim holds" {
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   new_case "$tmp"
-  run_soak "$tmp" report -- KUBECTL_JOB=active KUBECTL_CP_NO_VERDICT=1
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "report from a running soak exits 0" "0" "$rc"
+  run run_soak "$tmp" report -- KUBECTL_JOB=active KUBECTL_CP_NO_VERDICT=1
+  calls="$(stub_calls)"
+  assert_eq "report from a running soak exits 0" "0" "$status"
   assert_contains "it lists the runs in the soak pod" "$calls" "kubectl exec dizzy-soak-abcde -n dizzy -c runner -- ls -1 /reports"
   assert_contains "and copies the newest" "$calls" \
     "kubectl cp -n dizzy -c runner dizzy-soak-abcde:/reports/20261013T081500Z $tmp/out/20261013T081500Z"
@@ -776,14 +749,13 @@ test_report() {
   assert_contains "a run still going has no verdict yet" "$(cat "$tmp/stdout")" "the run is still going"
 
   new_case "$tmp"
-  run_soak "$tmp" report -- KUBECTL_JOB=complete
-  rc=$?
-  calls="$(cat "$CALL_LOG")"
-  assert_eq "report after the soak exits 0" "0" "$rc"
+  run run_soak "$tmp" report -- KUBECTL_JOB=complete
+  calls="$(stub_calls)"
+  assert_eq "report after the soak exits 0" "0" "$status"
   assert_contains "it creates the reader pod" "$calls" "kubectl create -f -"
   assert_contains "copies the newest run from it" "$calls" \
     "kubectl cp -n dizzy -c reader dizzy-soak-reader:/reports/20261013T081500Z $tmp/out/20261013T081500Z"
-  assert_eq "and deletes it afterwards" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$CALL_LOG")"
+  assert_eq "and deletes it afterwards" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$STUB_DIR/calls.log")"
   assert_contains "it prints the report and the verdict" "$(cat "$tmp/stdout")" "Report: $tmp/out/20261013T081500Z/report.md"
   assert_contains "the verdict" "$(cat "$tmp/stdout")" "Verdict: FAIL"
   local pod="$tmp/capture/reader-pod.json"
@@ -796,31 +768,28 @@ test_report() {
   assert_eq "without a ServiceAccount token" "false" "$(jq -r '.spec.automountServiceAccountToken' "$pod")"
 
   new_case "$tmp"
-  run_soak "$tmp" report 20261012T081500Z -- KUBECTL_JOB=complete
-  assert_contains "a named run is copied" "$(cat "$CALL_LOG")" "dizzy-soak-reader:/reports/20261012T081500Z $tmp/out/20261012T081500Z"
+  run run_soak "$tmp" report 20261012T081500Z -- KUBECTL_JOB=complete
+  assert_contains "a named run is copied" "$(stub_calls)" "dizzy-soak-reader:/reports/20261012T081500Z $tmp/out/20261012T081500Z"
 
   new_case "$tmp"
-  run_soak "$tmp" report -- KUBECTL_JOB=complete KUBECTL_CP_RC=1
-  rc=$?
-  assert_eq "a kubectl cp that fails exits 1" "1" "$rc"
-  assert_eq "the reader is still deleted" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$CALL_LOG")"
+  run run_soak "$tmp" report -- KUBECTL_JOB=complete KUBECTL_CP_RC=1
+  assert_eq "a kubectl cp that fails exits 1" "1" "$status"
+  assert_eq "the reader is still deleted" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$STUB_DIR/calls.log")"
 
   new_case "$tmp"
-  run_soak "$tmp" report -- KUBECTL_RUNS=""
-  rc=$?
-  assert_eq "an empty claim exits 1" "1" "$rc"
+  run run_soak "$tmp" report -- KUBECTL_RUNS=""
+  assert_eq "an empty claim exits 1" "1" "$status"
   assert_eq "with its message" "ERROR: no soak report on the claim dizzy-soak-reports" "$(errors "$tmp")"
-  assert_eq "and deletes the reader" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$CALL_LOG")"
+  assert_eq "and deletes the reader" "kubectl delete pod dizzy-soak-reader -n dizzy --ignore-not-found" "$(tail -n 1 "$STUB_DIR/calls.log")"
 
   local run
   for run in 20990101T000000Z ../x; do
     new_case "$tmp"
-    run_soak "$tmp" report "$run"
-    rc=$?
-    assert_eq "the run '$run' exits 1" "1" "$rc"
+    run run_soak "$tmp" report "$run"
+    soft assert_eq "the run '$run' exits 1" "1" "$status"
     assert_eq "naming the run and the claim" "ERROR: no soak report $run on the claim dizzy-soak-reports; the claim holds:" "$(errors "$tmp")"
     assert_contains "and listing its runs" "$(cat "$tmp/stdout")" "         20261012T081500Z"
-    assert_not_contains "and copying nothing" "$(cat "$CALL_LOG")" "kubectl cp "
+    assert_not_contains "and copying nothing" "$(stub_calls)" "kubectl cp "
   done
 }
 
@@ -828,9 +797,7 @@ test_report() {
 # Test 5: what the script never does
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016 # the script's literal text, not expanded here
-test_no_workstation_plumbing() {
-  echo "Test: the script calls no docker, opens no port-forward and does not read EXTERNAL_CLUSTER"
-
+@test "the script calls no docker, opens no port-forward and does not read EXTERNAL_CLUSTER" {
   local code
   code="$(grep -vE '^[[:space:]]*#' "$SOAK_SH")"
   assert_not_contains "no docker" "$code" "docker"
@@ -842,59 +809,24 @@ test_no_workstation_plumbing() {
 # ---------------------------------------------------------------------------
 # Test 6: kubectl's stderr beside a read that succeeds
 # ---------------------------------------------------------------------------
-test_kubectl_stderr_noise() {
-  echo "Test: what kubectl prints to stderr beside a successful read reaches neither jq nor the password"
-
-  local tmp rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "what kubectl prints to stderr beside a successful read reaches neither jq nor the password" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   new_case "$tmp"
-  run_soak "$tmp" start -- KUBECTL_STDERR_NOISE=1
-  rc=$?
-  assert_eq "start exits 0" "0" "$rc"
+  run run_soak "$tmp" start -- KUBECTL_STDERR_NOISE=1
+  assert_eq "start exits 0" "0" "$status"
   assert_contains "the clouds.yaml holds the password of the Secret" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml")" \
-    "      password: '$(cat "$tmp/bin/password")'"
+    "      password: '$(cat "$STUB_DIR/state/password")'"
   assert_contains "kubectl's message still reaches the terminal" "$(cat "$tmp/stderr")" "memcache.go:265]"
   assert_eq "no temporary file is left" "" "$(ls "$tmp/tmpdir")"
 
   new_case "$tmp"
-  run_soak "$tmp" status -- KUBECTL_STDERR_NOISE=1 KUBECTL_JOB=active
-  rc=$?
-  assert_eq "status reads the running soak" "soak: running 0" "$(head -n 1 "$tmp/stdout") $rc"
+  run run_soak "$tmp" status -- KUBECTL_STDERR_NOISE=1 KUBECTL_JOB=active
+  assert_eq "status reads the running soak" "soak: running 0" "$(head -n 1 "$tmp/stdout") $status"
 
   new_case "$tmp"
-  run_soak "$tmp" stop -- KUBECTL_STDERR_NOISE=1 KUBECTL_JOB=active
-  rc=$?
-  assert_eq "stop stops it" "0" "$rc"
-  assert_contains "with TERM to the runner" "$(cat "$CALL_LOG")" "kubectl exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1"
+  run run_soak "$tmp" stop -- KUBECTL_STDERR_NOISE=1 KUBECTL_JOB=active
+  assert_eq "stop stops it" "0" "$status"
+  assert_contains "with TERM to the runner" "$(stub_calls)" "kubectl exec dizzy-soak-abcde -n dizzy -c runner -- kill -TERM 1"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1; then
-  echo "SKIP: jq not installed (every check of this file skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-test_usage
-test_preflights
-test_settings
-test_start
-test_start_variants
-test_start_failures
-test_status
-test_stop
-test_report
-test_no_workstation_plumbing
-test_kubectl_stderr_noise
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -51,20 +51,12 @@
 # pointed at a temporary directory after sourcing, so a developer's
 # _output/dizzy/ is never written.
 #
-# Usage: bash tests/unit/hack/dizzy_sh_test.sh
+# Usage: bin/bats tests/unit/hack/dizzy_sh.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DIZZY_SH="$PROJECT_ROOT/hack/dizzy.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 LAB_AUTH_URL="https://keystone.154-41-192-90.nip.io/v3"
 PORT_FORWARD_HINT="Open the port-forward first: kubectl -n dizzy port-forward svc/dizzy-victoria-metrics-server 8428:8428"
@@ -76,18 +68,31 @@ PORT_FORWARD_HINT="Open the port-forward first: kubectl -n dizzy port-forward sv
 LAB_CA_PEM="$(printf '%s\n' '-----BEGIN CERTIFICATE-----' 'bGFiLWNh' '-----END CERTIFICATE-----')"
 LEAF_PEM="$(printf '%s\n' '-----BEGIN CERTIFICATE-----' 'Z2F0ZXdheQ==' '-----END CERTIFICATE-----')"
 GATEWAY_CERT_FIELDS='*.154-41-192-90.nip.io openstack-gw-tls'
-GATEWAY_SECRET_JSON="$(jq -cn --arg ca "$(printf '%s\n' "$LAB_CA_PEM" | base64 | tr -d '\n')" \
-  --arg crt "$(printf '%s\n' "$LEAF_PEM" | base64 | tr -d '\n')" \
-  '{metadata: {name: "openstack-gw-tls"}, data: {"ca.crt": $ca, "tls.crt": $crt}}')"
-export GATEWAY_CERT_FIELDS GATEWAY_SECRET_JSON
+
+setup() {
+  GATEWAY_SECRET_JSON="$(jq -cn --arg ca "$(printf '%s\n' "$LAB_CA_PEM" | base64 | tr -d '\n')" \
+    --arg crt "$(printf '%s\n' "$LEAF_PEM" | base64 | tr -d '\n')" \
+    '{metadata: {name: "openstack-gw-tls"}, data: {"ca.crt": $ca, "tls.crt": $crt}}')"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir>
-# kubectl, docker and curl stubs that append their argv to $CALL_LOG and answer
-# from the environment:
+# words_rule <words> [stub_on option...]
+# A kubectl rule for the calls that hold the words at any place.
+words_rule() {
+  local words="$1" pattern
+  shift
+  for pattern in "$words" "$words *" "* $words" "* $words *"; do
+    stub_on kubectl "$pattern" "$@"
+  done
+}
+
+# make_stubs [env_var=value...]
+# Declares the kubectl, docker and curl stubs. docker and curl answer from the
+# environment. kubectl answers by rules for the KUBECTL_* and GATEWAY_*
+# arguments of this call, and its rules of an earlier call are dropped:
 #   KUBECTL_SECRET_RC  non-empty: `get secret` fails with NotFound
 #   KUBECTL_PASSWORD   the password the Secret holds, which `get secret` prints
 #                      base64-encoded (default s3cr3t; empty: prints nothing)
@@ -98,59 +103,48 @@ export GATEWAY_CERT_FIELDS GATEWAY_SECRET_JSON
 #   DOCKER_PORT_RC     exit code of `docker port` (default 0)
 #   CURL_RC            exit code of curl (default 0)
 make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-echo "kubectl $*" >>"$CALL_LOG"
-case " $* " in
-  *" get namespace dizzy "*)
-    if [ -n "${KUBECTL_NO_DIZZY_NS:-}" ]; then
-      echo 'Error from server (NotFound): namespaces "dizzy" not found' >&2
-      exit 1
-    fi
-    exit 0
-    ;;
-esac
-if [ -n "${KUBECTL_SECRET_RC:-}" ]; then
-  echo 'Error from server (NotFound): secrets "controlplane-keystone-admin-credentials" not found' >&2
-  exit 1
-fi
-case " $* " in
-  *" get certificate openstack-gw-tls -n openstack "*) printf '%s' "${GATEWAY_CERT_FIELDS:-}"; exit 0 ;;
-  *" get secret openstack-gw-tls -n openstack "*) printf '%s' "${GATEWAY_SECRET_JSON:-}"; exit 0 ;;
-esac
-printf '%s' "${KUBECTL_PASSWORD-s3cr3t}" | base64 | tr -d '\n'
-STUB
-  cat >"$dir/docker" <<'STUB'
-#!/bin/bash
-echo "docker $*" >>"$CALL_LOG"
+  local assignment KUBECTL_SECRET_RC KUBECTL_PASSWORD=s3cr3t KUBECTL_NO_DIZZY_NS
+  for assignment in "$@"; do
+    case "$assignment" in KUBECTL_* | GATEWAY_*) local "${assignment?}" ;; esac
+  done
+  rm -rf "$BATS_TEST_TMPDIR/stubs/rules/kubectl"
+  stub_on kubectl '*' --out-raw "$(printf '%s' "$KUBECTL_PASSWORD" | base64 | tr -d '\n')"
+  words_rule "get secret openstack-gw-tls -n openstack" --out-raw "${GATEWAY_SECRET_JSON:-}"
+  words_rule "get certificate openstack-gw-tls -n openstack" --out-raw "${GATEWAY_CERT_FIELDS:-}"
+  if [ -n "${KUBECTL_SECRET_RC:-}" ]; then
+    stub_on kubectl '*' --rc 1 \
+      --err 'Error from server (NotFound): secrets "controlplane-keystone-admin-credentials" not found'
+  fi
+  if [ -n "${KUBECTL_NO_DIZZY_NS:-}" ]; then
+    words_rule "get namespace dizzy" --rc 1 --err 'Error from server (NotFound): namespaces "dizzy" not found'
+  else
+    words_rule "get namespace dizzy"
+  fi
+  stub_script docker <<'STUB'
 if [ -n "${DOCKER_PORT_OUT:-}" ]; then echo "$DOCKER_PORT_OUT"; fi
 exit "${DOCKER_PORT_RC:-0}"
 STUB
-  cat >"$dir/curl" <<'STUB'
-#!/bin/bash
-echo "curl $*" >>"$CALL_LOG"
+  stub_script curl <<'STUB'
 exit "${CURL_RC:-0}"
 STUB
-  chmod +x "$dir/kubectl" "$dir/docker" "$dir/curl"
 }
 
 # run_fn <tmp> <function> [env_var=value...]
-# Sources hack/dizzy.sh with the stubs of <tmp>/bin first on the real PATH and
-# the given overrides, points CLOUDS_FILE at <tmp>/clouds.yaml and REPO_ROOT at
+# Sources hack/dizzy.sh with the stubs first on the real PATH and the given
+# overrides, points CLOUDS_FILE at <tmp>/clouds.yaml and REPO_ROOT at
 # <tmp>/repo, and runs <function>. Echoes combined output; returns its status.
 # shellcheck disable=SC2034 # the functions of the sourced script read the three
 run_fn() {
   local tmp="$1" fn="$2"
   shift 2
+  make_stubs "$@"
   (
     unset EXTERNAL_CLUSTER KIND_CLUSTER DIZZY_SECRET DIZZY_CP_NAMESPACE DIZZY_AUTH_URL DIZZY_VERSION \
       DIZZY_SCENARIO DIZZY_ARGS DIZZY_PRESSURE_LABEL
     for assignment in "$@"; do
-      export "${assignment?}"
+      case "$assignment" in KUBECTL_* | GATEWAY_*) ;; *) export "${assignment?}" ;; esac
     done
-    PATH="$tmp/bin:$PATH"
+    PATH="$STUB_DIR/bin:$PATH"
     export PATH
     # shellcheck source=/dev/null
     source "$DIZZY_SH"
@@ -171,198 +165,164 @@ auth_url() {
 # new_case <tmp> — empties the call log and removes a written clouds.yaml and
 # CA file.
 new_case() {
-  : >"$CALL_LOG"
+  stub_calls_clear
   rm -f "$1/clouds.yaml" "$1/lab-ca.pem"
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: the external auth URL
 # ---------------------------------------------------------------------------
-test_external_auth_url() {
-  echo "Test: generate_clouds_yaml under EXTERNAL_CLUSTER=true writes the URL on the Gateway's hostname without docker"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "generate_clouds_yaml under EXTERNAL_CLUSTER=true writes the URL on the Gateway's hostname without docker" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true "KUBECTL_PASSWORD=s3cr'et")"
-  rc=$?
-  assert_eq "it exits 0" "0" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true "KUBECTL_PASSWORD=s3cr'et"
+  assert_eq "it exits 0" "0" "$status"
   assert_eq "auth_url is on the Gateway's hostname" "$LAB_AUTH_URL" "$(auth_url "$tmp/clouds.yaml")"
   assert_contains "it logs the auth URL and where it comes from" "$output" \
     "Keystone auth URL: $LAB_AUTH_URL (EXTERNAL_CLUSTER=true, the Gateway's hostname)."
-  assert_not_contains "docker is not called" "$(cat "$CALL_LOG")" "docker"
+  assert_not_contains "docker is not called" "$(stub_calls)" "docker"
   assert_eq "the file is mode 600" "600" "$(stat -c '%a' "$tmp/clouds.yaml")"
   assert_file_contains_fixed "a single quote in the password is doubled" \
     "$tmp/clouds.yaml" "password: 's3cr''et'"
-  assert_contains "kubectl reads the Gateway's Certificate" "$(cat "$CALL_LOG")" \
+  assert_contains "kubectl reads the Gateway's Certificate" "$(stub_calls)" \
     "kubectl get certificate openstack-gw-tls -n openstack -o jsonpath={.spec.dnsNames[0]} {.spec.secretName}"
-  assert_contains "and the Secret it names" "$(cat "$CALL_LOG")" \
+  assert_contains "and the Secret it names" "$(stub_calls)" \
     "kubectl get secret openstack-gw-tls -n openstack -o json"
   assert_eq "lab-ca.pem holds the lab CA alone" \
     "$LAB_CA_PEM" "$(cat "$tmp/lab-ca.pem")"
   assert_file_contains_fixed "cacert points at lab-ca.pem" \
     "$tmp/clouds.yaml" "    cacert: '$tmp/lab-ca.pem'"
-  assert_file_not_contains "the file has no verify: false" "$tmp/clouds.yaml" "verify: false"
+  assert_file_not_matches "the file has no verify: false" "$tmp/clouds.yaml" "verify: false"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true DIZZY_AUTH_URL=https://example.test:9/v3)"
-  rc=$?
-  assert_eq "with DIZZY_AUTH_URL it exits 0" "0" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true DIZZY_AUTH_URL=https://example.test:9/v3
+  assert_eq "with DIZZY_AUTH_URL it exits 0" "0" "$status"
   assert_eq "a non-empty DIZZY_AUTH_URL wins" "https://example.test:9/v3" "$(auth_url "$tmp/clouds.yaml")"
-  assert_not_contains "and docker is not called" "$(cat "$CALL_LOG")" "docker"
+  assert_not_contains "and docker is not called" "$(stub_calls)" "docker"
   assert_file_contains_fixed "and cacert still points at lab-ca.pem" \
     "$tmp/clouds.yaml" "    cacert: '$tmp/lab-ca.pem'"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true DIZZY_AUTH_URL=)"
-  rc=$?
-  assert_eq "with an empty DIZZY_AUTH_URL it exits 0" "0" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true DIZZY_AUTH_URL=
+  assert_eq "with an empty DIZZY_AUTH_URL it exits 0" "0" "$status"
   assert_eq "an empty DIZZY_AUTH_URL gives the URL on the Gateway's hostname" "$LAB_AUTH_URL" \
     "$(auth_url "$tmp/clouds.yaml")"
 
   local fields
   for fields in '' 'keystone.154-41-192-90.nip.io openstack-gw-tls' '*.154-41-192-90.nip.io'; do
     new_case "$tmp"
-    output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true "GATEWAY_CERT_FIELDS=$fields")"
-    rc=$?
-    assert_eq "without a wildcard and a Secret on the Certificate it exits 1 ('$fields')" "1" "$rc"
+    run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true "GATEWAY_CERT_FIELDS=$fields"
+    soft assert_eq "without a wildcard and a Secret on the Certificate it exits 1 ('$fields')" "1" "$status"
     assert_contains "and names the Certificate" "$output" \
       "ERROR: found no Gateway certificate openstack/openstack-gw-tls with a DNS name"
     assert_eq "and writes no clouds.yaml" "false" "$([[ -e "$tmp/clouds.yaml" ]] && echo true || echo false)"
   done
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true \
-    'GATEWAY_SECRET_JSON={"metadata":{"name":"openstack-gw-tls"},"data":{"tls.crt":"Z2F0ZXdheQ=="}}')"
-  rc=$?
-  assert_eq "a Secret without ca.crt exits 1" "1" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true \
+    'GATEWAY_SECRET_JSON={"metadata":{"name":"openstack-gw-tls"},"data":{"tls.crt":"Z2F0ZXdheQ=="}}'
+  assert_eq "a Secret without ca.crt exits 1" "1" "$status"
   assert_contains "and says it sends no password unverified" "$output" \
     "dizzy sends the admin password only to a Keystone it can verify."
   assert_eq "and writes no clouds.yaml" "false" "$([[ -e "$tmp/clouds.yaml" ]] && echo true || echo false)"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 2: the kind auth URL
 # ---------------------------------------------------------------------------
-test_kind_auth_url() {
-  echo "Test: generate_clouds_yaml outside the external mode reads the Keystone host port with docker port"
-
-  local tmp output rc mode
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "generate_clouds_yaml outside the external mode reads the Keystone host port with docker port" {
+  local tmp mode
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   # Only the value true selects the external mode.
   for mode in "" EXTERNAL_CLUSTER=yes; do
     new_case "$tmp"
-    output="$(run_fn "$tmp" generate_clouds_yaml ${mode:+"$mode"} DOCKER_PORT_OUT=127.0.0.1:8443)"
-    rc=$?
-    assert_eq "${mode:-no EXTERNAL_CLUSTER}: it exits 0" "0" "$rc"
-    assert_contains "${mode:-no EXTERNAL_CLUSTER}: docker port reads the kind node's 31443 mapping" \
-      "$(cat "$CALL_LOG")" "docker port cobaltcore-control-plane 31443/tcp"
-    assert_eq "${mode:-no EXTERNAL_CLUSTER}: auth_url takes the published host port" \
+    run run_fn "$tmp" generate_clouds_yaml ${mode:+"$mode"} DOCKER_PORT_OUT=127.0.0.1:8443
+    soft assert_eq "${mode:-no EXTERNAL_CLUSTER}: it exits 0" "0" "$status"
+    soft assert_contains "${mode:-no EXTERNAL_CLUSTER}: docker port reads the kind node's 31443 mapping" \
+      "$(stub_calls)" "docker port cobaltcore-control-plane 31443/tcp"
+    soft assert_eq "${mode:-no EXTERNAL_CLUSTER}: auth_url takes the published host port" \
       "https://keystone.127-0-0-1.nip.io:8443/v3" "$(auth_url "$tmp/clouds.yaml")"
-    assert_not_contains "${mode:-no EXTERNAL_CLUSTER}: no external auth URL line" "$output" "EXTERNAL_CLUSTER=true, the Gateway"
-    assert_file_contains_fixed "${mode:-no EXTERNAL_CLUSTER}: the file keeps verify: false" \
+    soft assert_not_contains "${mode:-no EXTERNAL_CLUSTER}: no external auth URL line" "$output" "EXTERNAL_CLUSTER=true, the Gateway"
+    soft assert_file_contains_fixed "${mode:-no EXTERNAL_CLUSTER}: the file keeps verify: false" \
       "$tmp/clouds.yaml" "    verify: false"
-    assert_not_contains "${mode:-no EXTERNAL_CLUSTER}: no Certificate is read" "$(cat "$CALL_LOG")" "get certificate"
+    soft assert_not_contains "${mode:-no EXTERNAL_CLUSTER}: no Certificate is read" "$(stub_calls)" "get certificate"
 
     new_case "$tmp"
-    output="$(run_fn "$tmp" generate_clouds_yaml ${mode:+"$mode"} DOCKER_PORT_RC=1)"
-    rc=$?
-    assert_eq "${mode:-no EXTERNAL_CLUSTER}: a failing docker port exits 0" "0" "$rc"
-    assert_eq "${mode:-no EXTERNAL_CLUSTER}: auth_url falls back to :443" \
+    run run_fn "$tmp" generate_clouds_yaml ${mode:+"$mode"} DOCKER_PORT_RC=1
+    soft assert_eq "${mode:-no EXTERNAL_CLUSTER}: a failing docker port exits 0" "0" "$status"
+    soft assert_eq "${mode:-no EXTERNAL_CLUSTER}: auth_url falls back to :443" \
       "https://keystone.127-0-0-1.nip.io:443/v3" "$(auth_url "$tmp/clouds.yaml")"
-    assert_contains "${mode:-no EXTERNAL_CLUSTER}: the fallback is logged" "$output" \
+    soft assert_contains "${mode:-no EXTERNAL_CLUSTER}: the fallback is logged" "$output" \
       "docker port probe for the Keystone host port failed; falling back to :443."
   done
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: the Secret
 # ---------------------------------------------------------------------------
-test_secret_errors() {
-  echo "Test: generate_clouds_yaml exits 1 without a readable password and writes no file"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "generate_clouds_yaml exits 1 without a readable password and writes no file" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true KUBECTL_SECRET_RC=1)"
-  rc=$?
-  assert_eq "a Secret that cannot be read exits 1" "1" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true KUBECTL_SECRET_RC=1
+  assert_eq "a Secret that cannot be read exits 1" "1" "$status"
   assert_contains "and names the Secret and its namespace" "$output" \
     "ERROR: could not read admin Secret 'controlplane-keystone-admin-credentials' in namespace 'openstack'."
   assert_eq "no clouds.yaml is written" "false" "$([[ -e "$tmp/clouds.yaml" ]] && echo true || echo false)"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true KUBECTL_PASSWORD=)"
-  rc=$?
-  assert_eq "a Secret with an empty password exits 1" "1" "$rc"
+  run run_fn "$tmp" generate_clouds_yaml EXTERNAL_CLUSTER=true KUBECTL_PASSWORD=
+  assert_eq "a Secret with an empty password exits 1" "1" "$status"
   assert_contains "and says so" "$output" "has an empty password key"
   assert_eq "no clouds.yaml is written" "false" "$([[ -e "$tmp/clouds.yaml" ]] && echo true || echo false)"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: the ingest probe
 # ---------------------------------------------------------------------------
-test_probe_ingest() {
-  echo "Test: probe_ingest asks docker only in kind mode and names the port-forward in external mode"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "probe_ingest asks docker only in kind mode and names the port-forward in external mode" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" probe_ingest EXTERNAL_CLUSTER=true)"
-  rc=$?
-  assert_eq "external mode with VictoriaMetrics answering returns 0" "0" "$rc"
+  run run_fn "$tmp" probe_ingest EXTERNAL_CLUSTER=true
+  assert_eq "external mode with VictoriaMetrics answering returns 0" "0" "$status"
   assert_eq "and prints nothing" "" "$output"
-  assert_contains "curl probes localhost:8428/health" "$(cat "$CALL_LOG")" "curl -fsS http://localhost:8428/health"
-  assert_not_contains "docker is not called" "$(cat "$CALL_LOG")" "docker"
+  assert_contains "curl probes localhost:8428/health" "$(stub_calls)" "curl -fsS http://localhost:8428/health"
+  assert_not_contains "docker is not called" "$(stub_calls)" "docker"
 
   # curl's exit code for a refused connection.
   new_case "$tmp"
-  output="$(run_fn "$tmp" probe_ingest EXTERNAL_CLUSTER=true CURL_RC=7)"
-  rc=$?
-  assert_eq "external mode without VictoriaMetrics still returns 0" "0" "$rc"
+  run run_fn "$tmp" probe_ingest EXTERNAL_CLUSTER=true CURL_RC=7
+  assert_eq "external mode without VictoriaMetrics still returns 0" "0" "$status"
   assert_contains "it warns that nothing answers" "$output" \
     "WARNING: no VictoriaMetrics at http://localhost:8428/health"
   assert_contains "and names the port-forward to open" "$output" "$PORT_FORWARD_HINT"
   assert_not_contains "it prints no 30428 warning" "$output" "30428 host-port mapping"
-  assert_not_contains "docker is not called" "$(cat "$CALL_LOG")" "docker"
+  assert_not_contains "docker is not called" "$(stub_calls)" "docker"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" probe_ingest CURL_RC=7)"
-  rc=$?
-  assert_eq "kind mode without a mapping returns 0" "0" "$rc"
-  assert_contains "docker port reads the kind node's 30428 mapping" "$(cat "$CALL_LOG")" \
+  run run_fn "$tmp" probe_ingest CURL_RC=7
+  assert_eq "kind mode without a mapping returns 0" "0" "$status"
+  assert_contains "docker port reads the kind node's 30428 mapping" "$(stub_calls)" \
     "docker port cobaltcore-control-plane 30428/tcp"
   assert_contains "an empty answer gives the 30428 warning" "$output" \
     "WARNING: kind cluster 'cobaltcore' has no 30428 host-port mapping;"
   assert_not_contains "the kind mode names no port-forward" "$output" "Open the port-forward first"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: the Certificate the two scripts share
 # ---------------------------------------------------------------------------
-test_gateway_certificate_matches_the_template() {
-  echo "Test: EXTERNAL_GATEWAY_CERTIFICATE names the Certificate hack/deploy-infra.sh issues"
-
+@test "EXTERNAL_GATEWAY_CERTIFICATE names the Certificate hack/deploy-infra.sh issues" {
   local dizzy_cert template_cert
   # shellcheck source=/dev/null
   dizzy_cert="$(unset EXTERNAL_CLUSTER; source "$DIZZY_SH"; printf '%s' "$EXTERNAL_GATEWAY_CERTIFICATE")"
@@ -375,13 +335,9 @@ test_gateway_certificate_matches_the_template() {
 # ---------------------------------------------------------------------------
 # Test 6: the usage
 # ---------------------------------------------------------------------------
-test_usage() {
-  echo "Test: hack/dizzy.sh without a subcommand prints a usage that names EXTERNAL_CLUSTER"
-
-  local output rc
-  output="$(bash "$DIZZY_SH" 2>&1)"
-  rc=$?
-  assert_eq "it exits 1" "1" "$rc"
+@test "hack/dizzy.sh without a subcommand prints a usage that names EXTERNAL_CLUSTER" {
+  run bash "$DIZZY_SH"
+  assert_eq "it exits 1" "1" "$status"
   assert_contains "it prints the usage" "$output" "Usage: hack/dizzy.sh <subcommand>"
   assert_contains "which names EXTERNAL_CLUSTER" "$output" "EXTERNAL_CLUSTER"
 }
@@ -389,27 +345,21 @@ test_usage() {
 # ---------------------------------------------------------------------------
 # Test 7: a failed download
 # ---------------------------------------------------------------------------
-test_stage_dashboards_download_fails() {
-  echo "Test: stage_dashboards exits 1 when the release tarball cannot be fetched"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "stage_dashboards exits 1 when the release tarball cannot be fetched" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   # curl's exit code for an HTTP error with -f.
   new_case "$tmp"
-  output="$(run_fn "$tmp" stage_dashboards DIZZY_VERSION=v0.0.0 CURL_RC=22)"
-  rc=$?
-  assert_eq "a failed download exits 1" "1" "$rc"
+  run run_fn "$tmp" stage_dashboards DIZZY_VERSION=v0.0.0 CURL_RC=22
+  assert_eq "a failed download exits 1" "1" "$status"
   assert_contains "and names the URL" "$output" \
     "ERROR: failed to download dizzy sources from https://github.com/B42Labs/dizzy/archive/refs/tags/v0.0.0.tar.gz"
   assert_eq "no dashboard is staged" "false" \
     "$([[ -e "$tmp/repo/deploy/bases/dizzy/dashboards" ]] && echo true || echo false)"
   assert_eq "no cache directory is left" "false" \
     "$([[ -e "$tmp/repo/_output/dizzy/v0.0.0" ]] && echo true || echo false)"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
@@ -421,44 +371,36 @@ chaos_keystone() {
   run_chaos keystone
 }
 
-test_chaos_ignores_os_cacert() {
-  echo "Test: run_chaos under EXTERNAL_CLUSTER=true has dizzy verify against lab-ca.pem despite an exported OS_CACERT"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
-  export CALL_LOG="$tmp/calls.log"
+@test "run_chaos under EXTERNAL_CLUSTER=true has dizzy verify against lab-ca.pem despite an exported OS_CACERT" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
 
   # go reports the pinned version, so ensure_binary installs nothing, and the
   # cache directory exists, so ensure_cache fetches nothing. dizzy picks its CA
   # file as gophercloud v2.12.0 does: a non-empty OS_CACERT first, the cacert of
   # the clouds.yaml in OS_CLIENT_CONFIG_FILE otherwise.
-  cat >"$tmp/bin/go" <<'STUB'
-#!/bin/bash
-echo "go $*" >>"$CALL_LOG"
+  stub_script go <<'STUB'
 echo "dizzy ${DIZZY_VERSION}"
 STUB
   mkdir -p "$tmp/repo/bin" "$tmp/repo/_output/dizzy/v0.0.0"
   cat >"$tmp/repo/bin/dizzy" <<'STUB'
 #!/bin/bash
 ca="${OS_CACERT:-$(sed -n "s/^ *cacert: '\(.*\)'\$/\1/p" "$OS_CLIENT_CONFIG_FILE")}"
-echo "dizzy $* (CA file: $ca)" >>"$CALL_LOG"
+echo "dizzy $* (CA file: $ca)" >>"$STUB_DIR/calls.log"
 STUB
-  chmod +x "$tmp/bin/go" "$tmp/repo/bin/dizzy"
+  chmod +x "$tmp/repo/bin/dizzy"
 
   # What Step 7 of docs/quick-start-metal-stack.md leaves exported, naming a
   # file the teardown deleted.
   new_case "$tmp"
-  output="$(run_fn "$tmp" chaos_keystone EXTERNAL_CLUSTER=true DIZZY_VERSION=v0.0.0 \
-    OS_CACERT=/gone/lab-ca.pem)"
-  rc=$?
-  assert_eq "it exits 0" "0" "$rc"
-  assert_contains "dizzy runs the keystone soak" "$(cat "$CALL_LOG")" \
+  run run_fn "$tmp" chaos_keystone EXTERNAL_CLUSTER=true DIZZY_VERSION=v0.0.0 \
+    OS_CACERT=/gone/lab-ca.pem
+  assert_eq "it exits 0" "0" "$status"
+  assert_contains "dizzy runs the keystone soak" "$(stub_calls)" \
     "dizzy keystone chaos --os-cloud devstack-c5c3"
-  assert_contains "and verifies against lab-ca.pem, not OS_CACERT" "$(cat "$CALL_LOG")" \
+  assert_contains "and verifies against lab-ca.pem, not OS_CACERT" "$(stub_calls)" \
     "(CA file: $tmp/lab-ca.pem)"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
@@ -467,23 +409,22 @@ STUB
 
 # make_dizzy_stubs <tmp> — a go that reports the pinned version, so
 # ensure_binary installs nothing, and a bin/dizzy that logs its working
-# directory and arguments to $CALL_LOG.
+# directory and arguments to calls.log.
 make_dizzy_stubs() {
   local tmp="$1"
-  cat >"$tmp/bin/go" <<'STUB'
-#!/bin/bash
+  stub_script go <<'STUB'
 echo "dizzy ${DIZZY_VERSION}"
 STUB
   mkdir -p "$tmp/repo/bin"
   cat >"$tmp/repo/bin/dizzy" <<'STUB'
 #!/bin/bash
-echo "dizzy in $(pwd): $*" >>"$CALL_LOG"
+echo "dizzy in $(pwd): $*" >>"$STUB_DIR/calls.log"
 case " $* " in
   *" --format html "*) echo "<html>comparison</html>" ;;
   *" --compare "*) echo "Comparison table" ;;
 esac
 STUB
-  chmod +x "$tmp/bin/go" "$tmp/repo/bin/dizzy"
+  chmod +x "$tmp/repo/bin/dizzy"
 }
 
 # The wrappers run_fn calls, since it passes its function no args.
@@ -492,66 +433,55 @@ pressure_missing() { run_pressure no-such-profile; }
 pressure_bad_name() { run_pressure ../warm-cache; }
 pressure_no_profile() { run_pressure; }
 
-test_pressure_run() {
-  echo "Test: run_pressure runs dizzy keystone pressure from the run record's directory"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
+@test "run_pressure runs dizzy keystone pressure from the run record's directory" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
   make_dizzy_stubs "$tmp"
   mkdir -p "$tmp/repo/tests/load/keystone-pressure"
   : >"$tmp/repo/tests/load/keystone-pressure/warm-cache.yaml"
   : >"$tmp/repo/tests/load/keystone-pressure/revocation-lookup.yaml"
-  export CALL_LOG="$tmp/calls.log"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 DIZZY_PRESSURE_LABEL=base \
-    "DIZZY_ARGS=--duration 2m --seed 7")"
-  rc=$?
-  assert_eq "it exits 0" "0" "$rc"
-  assert_contains "dizzy runs the profile's file from the label's run directory" "$(cat "$CALL_LOG")" \
+  run run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 DIZZY_PRESSURE_LABEL=base \
+    "DIZZY_ARGS=--duration 2m --seed 7"
+  assert_eq "it exits 0" "0" "$status"
+  assert_contains "dizzy runs the profile's file from the label's run directory" "$(stub_calls)" \
     "dizzy in $tmp/repo/_output/dizzy/pressure/base/warm-cache: keystone pressure --os-cloud devstack-c5c3 --scenario $tmp/repo/tests/load/keystone-pressure/warm-cache.yaml --otel --duration 2m --seed 7"
   assert_file_contains_fixed "with the generated clouds.yaml" "$tmp/clouds.yaml" "devstack-c5c3:"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 KUBECTL_NO_DIZZY_NS=1)"
-  rc=$?
-  assert_eq "without the dizzy stack it exits 0" "0" "$rc"
+  run run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 KUBECTL_NO_DIZZY_NS=1
+  assert_eq "without the dizzy stack it exits 0" "0" "$status"
   assert_contains "and says it exports nothing" "$output" \
     "No dizzy stack (namespace dizzy); the run exports no metrics."
-  assert_contains "the default label is run" "$(cat "$CALL_LOG")" \
+  assert_contains "the default label is run" "$(stub_calls)" \
     "dizzy in $tmp/repo/_output/dizzy/pressure/run/warm-cache: keystone pressure"
-  assert_not_contains "and dizzy runs without --otel" "$(cat "$CALL_LOG")" "--otel"
+  assert_not_contains "and dizzy runs without --otel" "$(stub_calls)" "--otel"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_missing DIZZY_VERSION=v0.0.0)"
-  rc=$?
-  assert_eq "a missing profile exits 1" "1" "$rc"
+  run run_fn "$tmp" pressure_missing DIZZY_VERSION=v0.0.0
+  assert_eq "a missing profile exits 1" "1" "$status"
   assert_contains "and names the file it looked for" "$output" \
     "ERROR: no pressure scenario at $tmp/repo/tests/load/keystone-pressure/no-such-profile.yaml; the profiles are:"
   assert_contains "and lists the profiles" "$output" "revocation-lookup"
-  assert_not_contains "dizzy is not called" "$(cat "$CALL_LOG")" "dizzy in"
+  assert_not_contains "dizzy is not called" "$(stub_calls)" "dizzy in"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_bad_name DIZZY_VERSION=v0.0.0)"
-  rc=$?
-  assert_eq "a malformed profile name exits 1" "1" "$rc"
+  run run_fn "$tmp" pressure_bad_name DIZZY_VERSION=v0.0.0
+  assert_eq "a malformed profile name exits 1" "1" "$status"
   assert_contains "and says what a name looks like" "$output" "must be a name such as warm-cache"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 DIZZY_PRESSURE_LABEL=../x)"
-  rc=$?
-  assert_eq "a malformed label exits 1" "1" "$rc"
+  run run_fn "$tmp" pressure_warm_cache DIZZY_VERSION=v0.0.0 DIZZY_PRESSURE_LABEL=../x
+  assert_eq "a malformed label exits 1" "1" "$status"
   assert_contains "and names the variable" "$output" "DIZZY_PRESSURE_LABEL '../x' must start with"
-  assert_not_contains "dizzy is not called" "$(cat "$CALL_LOG")" "dizzy in"
+  assert_not_contains "dizzy is not called" "$(stub_calls)" "dizzy in"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" pressure_no_profile DIZZY_VERSION=v0.0.0)"
-  rc=$?
-  assert_eq "no profile exits 1" "1" "$rc"
+  run run_fn "$tmp" pressure_no_profile DIZZY_VERSION=v0.0.0
+  assert_eq "no profile exits 1" "1" "$status"
   assert_contains "with the usage" "$output" "Usage: hack/dizzy.sh <subcommand>"
-  unset CALL_LOG
 }
 
 # ---------------------------------------------------------------------------
@@ -560,15 +490,11 @@ test_pressure_run() {
 
 compare_dirs() { run_compare "$COMPARE_BASE" "$COMPARE_OTHER"; }
 
-test_compare() {
-  echo "Test: run_compare compares the newest records of two directories, or two files"
-
-  local tmp output rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_stubs "$tmp/bin"
+@test "run_compare compares the newest records of two directories, or two files" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stubs
   make_dizzy_stubs "$tmp"
-  export CALL_LOG="$tmp/calls.log"
 
   mkdir -p "$tmp/base" "$tmp/patched" "$tmp/empty"
   : >"$tmp/base/run-old.json"
@@ -578,11 +504,10 @@ test_compare() {
   : >"$tmp/patched/run-p.json"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/base" \
-    "COMPARE_OTHER=$tmp/patched" DIZZY_ARGS=--allow-mismatch)"
-  rc=$?
-  assert_eq "it exits 0" "0" "$rc"
-  assert_contains "the newest record of each directory is compared" "$(cat "$CALL_LOG")" \
+  run run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/base" \
+    "COMPARE_OTHER=$tmp/patched" DIZZY_ARGS=--allow-mismatch
+  assert_eq "it exits 0" "0" "$status"
+  assert_contains "the newest record of each directory is compared" "$(stub_calls)" \
     "keystone report --run $tmp/base/run-new.json --compare $tmp/patched/run-p.json --allow-mismatch"
   assert_contains "the table goes to stdout" "$output" "Comparison table"
   assert_file_contains_fixed "and is kept as text" \
@@ -591,40 +516,16 @@ test_compare() {
     "$tmp/repo/_output/dizzy/pressure/compare/run-new-vs-run-p.html" "<html>comparison</html>"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/base/run-old.json" \
-    "COMPARE_OTHER=$tmp/patched/run-p.json")"
-  rc=$?
-  assert_eq "two files exit 0" "0" "$rc"
-  assert_contains "and are compared as given" "$(cat "$CALL_LOG")" \
+  run run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/base/run-old.json" \
+    "COMPARE_OTHER=$tmp/patched/run-p.json"
+  assert_eq "two files exit 0" "0" "$status"
+  assert_contains "and are compared as given" "$(stub_calls)" \
     "keystone report --run $tmp/base/run-old.json --compare $tmp/patched/run-p.json"
 
   new_case "$tmp"
-  output="$(run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/empty" \
-    "COMPARE_OTHER=$tmp/patched")"
-  rc=$?
-  assert_eq "a directory without a record exits 1" "1" "$rc"
+  run run_fn "$tmp" compare_dirs DIZZY_VERSION=v0.0.0 "COMPARE_BASE=$tmp/empty" \
+    "COMPARE_OTHER=$tmp/patched"
+  assert_eq "a directory without a record exits 1" "1" "$status"
   assert_contains "and says so" "$output" "ERROR: no run-*.json in $tmp/empty."
-  assert_not_contains "dizzy is not called" "$(cat "$CALL_LOG")" "dizzy in"
-  unset CALL_LOG
+  assert_not_contains "dizzy is not called" "$(stub_calls)" "dizzy in"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_external_auth_url
-test_kind_auth_url
-test_secret_errors
-test_probe_ingest
-test_gateway_certificate_matches_the_template
-test_usage
-test_stage_dashboards_download_fails
-test_chaos_ignores_os_cacert
-test_pressure_run
-test_compare
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

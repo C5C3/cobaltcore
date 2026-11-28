@@ -57,7 +57,7 @@ EXTERNAL_CLUSTER="${EXTERNAL_CLUSTER:-false}"
 # hack/deploy-infra.sh issues in Step 5 from
 # deploy/overlays/metal-stack/infrastructure/gateway-certificate.yaml. Its first DNS
 # name, *.<suffix>, names the Gateway's hostnames, and the ca.crt of its Secret
-# is the lab CA that signed it. tests/unit/hack/dizzy_sh_test.sh holds the
+# is the lab CA that signed it. tests/unit/hack/dizzy_sh.bats holds the
 # name equal to the template's.
 EXTERNAL_GATEWAY_CERTIFICATE="openstack/openstack-gw-tls"
 

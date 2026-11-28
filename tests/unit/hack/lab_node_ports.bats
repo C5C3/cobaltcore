@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -34,21 +34,13 @@
 # The script runs against a recording kubectl stub first on PATH and the real
 # jq, which the script requires.
 #
-# Usage: bash tests/unit/hack/lab_node_ports_test.sh
+# Usage: bin/bats tests/unit/hack/lab_node_ports.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PORTS_SH="$PROJECT_ROOT/hack/lab-node-ports.sh"
 PROBE_MANIFEST="$PROJECT_ROOT/deploy/overlays/metal-stack/probe/node-probe.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 CLEANUP_CALL="kubectl delete pod -n default -l app.kubernetes.io/name=lab-node-ports --ignore-not-found --timeout=60s"
 
@@ -88,135 +80,129 @@ client_log() {
   done
 }
 
-# make_stub <dir>
-# kubectl records its argv in $CALL_LOG and answers:
-#   get nodes              → $NODES_FILE; exit 1 under KUBECTL_NODES_RC
+# make_stub <dir> [env_var=value...]
+# Drops the kubectl rules of an earlier call and declares new ones, for the
+# KUBECTL_* and LISTENER_* arguments of this call:
+#   get nodes              → <dir>/nodes.json; exit 1 under KUBECTL_NODES_RC
 #   delete                 → exit 1 under KUBECTL_DELETE_RC; otherwise removes
-#                            <dir>/leftover, the Pods of an earlier run
-#   create -f -            → stdin saved as <dir>/manifest.<n>; AlreadyExists
-#                            while <dir>/leftover exists, exit 1 under
+#                            leftover, the Pods of an earlier run
+#   create -f -            → stdin saved as manifest.<n>; AlreadyExists
+#                            while leftover exists, exit 1 under
 #                            KUBECTL_CREATE_RC
 #   wait                   → exit $KUBECTL_WAIT_RC (default 0)
 #   get pod … phase        → $KUBECTL_POD_PHASE (default Succeeded)
 #   logs <listener>        → the lines of $LISTENER_LOG_FILE, then `listening`
 #                            unless LISTENER_SILENT is set
-#   logs <client>          → <dir>/leftover while it exists, else
-#                            $CLIENT_LOG_FILE
+#   logs <client>          → leftover while it exists, else <dir>/client.log
+# leftover and the manifests are files in $STUB_DIR/state.
+# shellcheck disable=SC2016 # the bodies expand in the stub
 make_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-dir="$(dirname "$0")"
-echo "kubectl $*" >>"$CALL_LOG"
-case "$1" in
-  get)
-    case "$2" in
-      nodes)
-        if [ -n "${KUBECTL_NODES_RC:-}" ]; then
-          echo "error: You must be logged in to the server (Unauthorized)" >&2
-          exit 1
-        fi
-        cat "$NODES_FILE"
-        ;;
-      pod) echo "${KUBECTL_POD_PHASE:-Succeeded}" ;;
-    esac
-    ;;
-  delete)
-    if [ -n "${KUBECTL_DELETE_RC:-}" ]; then
-      echo "Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout" >&2
-      exit 1
-    fi
-    rm -f "$dir/leftover"
-    ;;
-  create)
+  local dir="$1" assignment listener_log="" KUBECTL_NODES_RC KUBECTL_DELETE_RC KUBECTL_CREATE_RC \
+    KUBECTL_WAIT_RC KUBECTL_POD_PHASE LISTENER_LOG_FILE LISTENER_SILENT
+  shift
+  for assignment in "$@"; do
+    case "$assignment" in KUBECTL_* | LISTENER_*) local "${assignment?}" ;; esac
+  done
+  rm -rf "$BATS_TEST_TMPDIR/stubs/rules/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'logs lab-node-ports-client-*' --exec "client_log='$dir/client.log'"'
+        dir="$STUB_DIR/state"
+        if [ -f "$dir/leftover" ]; then cat "$dir/leftover"; else cat "$client_log"; fi
+'
+  if [ -n "${LISTENER_LOG_FILE:-}" ]; then listener_log="$(cat "$LISTENER_LOG_FILE")"$'\n'; fi
+  if [ -z "${LISTENER_SILENT:-}" ]; then listener_log+=$'listening\n'; fi
+  stub_on kubectl 'logs lab-node-ports-listen-*' --out-raw "$listener_log"
+  if [ "${KUBECTL_WAIT_RC:-0}" != "0" ]; then
+    stub_on kubectl 'wait*' --rc "${KUBECTL_WAIT_RC}" \
+      --err "error: timed out waiting for the condition on pods/lab-node-ports-listen-worker-a"
+  fi
+  stub_on kubectl 'create*' --exec "KUBECTL_CREATE_RC='${KUBECTL_CREATE_RC:-}'"'
+    dir="$STUB_DIR/state"
     if [ -f "$dir/leftover" ]; then
-      echo 'Error from server (AlreadyExists): pods "lab-node-ports-listen-worker-a" already exists' >&2
+      echo "Error from server (AlreadyExists): pods \"lab-node-ports-listen-worker-a\" already exists" >&2
       exit 1
     fi
     if [ -n "${KUBECTL_CREATE_RC:-}" ]; then
-      echo 'Error from server (Forbidden): pods is forbidden: violates PodSecurity "restricted:latest"' >&2
+      echo "Error from server (Forbidden): pods is forbidden: violates PodSecurity \"restricted:latest\"" >&2
       exit 1
     fi
-    n="$(ls "$dir" | grep -c '^manifest\.')"
+    n="$(ls "$dir" | grep -c "^manifest\.")"
     cat >"$dir/manifest.$((n + 1))"
-    ;;
-  wait)
-    if [ "${KUBECTL_WAIT_RC:-0}" != "0" ]; then
-      echo "error: timed out waiting for the condition on pods/lab-node-ports-listen-worker-a" >&2
-      exit "${KUBECTL_WAIT_RC}"
-    fi
-    ;;
-  logs)
-    case "$2" in
-      lab-node-ports-listen-*)
-        if [ -n "${LISTENER_LOG_FILE:-}" ]; then cat "$LISTENER_LOG_FILE"; fi
-        if [ -z "${LISTENER_SILENT:-}" ]; then echo "listening"; fi
-        ;;
-      lab-node-ports-client-*)
-        if [ -f "$dir/leftover" ]; then cat "$dir/leftover"; else cat "$CLIENT_LOG_FILE"; fi
-        ;;
-    esac
-    ;;
-esac
-exit 0
-STUB
-  chmod +x "$dir/kubectl"
+'
+  if [ -n "${KUBECTL_DELETE_RC:-}" ]; then
+    stub_on kubectl 'delete*' --rc 1 \
+      --err "Unable to connect to the server: dial tcp 10.128.0.1:443: i/o timeout"
+  else
+    stub_on kubectl 'delete*' --exec 'rm -f "$STUB_DIR/state/leftover"'
+  fi
+  stub_on kubectl 'get pod *' --out "${KUBECTL_POD_PHASE:-Succeeded}"
+  if [ -n "${KUBECTL_NODES_RC:-}" ]; then
+    stub_on kubectl 'get nodes *' --rc 1 --err "error: You must be logged in to the server (Unauthorized)"
+  else
+    stub_on kubectl 'get nodes *' --out-file "$dir/nodes.json"
+  fi
 }
 
 # run_check <dir> [env_var=value...]
-# Runs hack/lab-node-ports.sh against the stub in <dir>/bin. Echoes combined
-# output; returns the script's exit status.
+# Runs hack/lab-node-ports.sh against the stub that make_stub declares for the
+# same arguments. Echoes combined output; returns the script's exit status.
 run_check() {
   local dir="$1"
   shift
+  make_stub "$dir" "$@"
   (
     unset NODE_PORTS_TCP NODE_PORTS_NAMESPACE NODE_PORTS_IMAGE NODE_PORTS_NODE_SELECTOR \
-      NODE_PORTS_CONNECT_TIMEOUT NODE_PORTS_BIND_TIMEOUT NODE_PORTS_POD_TIMEOUT LISTENER_LOG_FILE LISTENER_SILENT \
-      KUBECTL_NODES_RC KUBECTL_DELETE_RC KUBECTL_CREATE_RC KUBECTL_WAIT_RC KUBECTL_POD_PHASE
+      NODE_PORTS_CONNECT_TIMEOUT NODE_PORTS_BIND_TIMEOUT NODE_PORTS_POD_TIMEOUT
     for assignment in "$@"; do
-      export "${assignment?}"
+      case "$assignment" in NODE_PORTS_*) export "${assignment?}" ;; esac
     done
-    export CALL_LOG="$dir/calls.log" NODES_FILE="$dir/nodes.json" CLIENT_LOG_FILE="$dir/client.log"
-    PATH="$dir/bin:$PATH"
+    PATH="$STUB_DIR/bin:$PATH"
     export PATH
     bash "$PORTS_SH"
   ) 2>&1
 }
 
-# setup <dir> <client log state> <name>:<ip>...
 setup() {
-  local dir="$1" state="$2"
-  shift 2
-  make_stub "$dir/bin"
-  : >"$dir/calls.log"
-  nodes_json "$@" >"$dir/nodes.json"
-  client_log "$state" >"$dir/client.log"
+  holder="" listener=""
+  require_tool jq
 }
 
-# manifests <dir> <role> — the saved manifests of <role>, one JSON per line.
+# Ends the processes of test 8 also after a failed check.
+teardown() {
+  # shellcheck disable=SC2086 # an empty one is no argument
+  kill ${holder:-} ${listener:-} 2>/dev/null || true
+  common_teardown
+}
+
+# setup_case <dir> <client log state> <name>:<ip>...
+setup_case() {
+  local dir="$1" state="$2"
+  shift 2
+  nodes_json "$@" >"$dir/nodes.json"
+  client_log "$state" >"$dir/client.log"
+  make_stub "$dir"
+}
+
+# manifests <role> — the saved manifests of <role>, one JSON per line.
 manifests() {
   local f
-  for f in "$1"/bin/manifest.*; do
+  for f in "$STUB_DIR"/state/manifest.*; do
     [ -f "$f" ] || continue
-    jq -c --arg role "$2" 'select(.metadata.labels["lab-node-ports/role"] == $role)' "$f"
+    jq -c --arg role "$1" 'select(.metadata.labels["lab-node-ports/role"] == $role)' "$f"
   done
 }
 
 assert_last_call_is_cleanup() {
   assert_eq "$1: the last kubectl call deletes the labelled Pods" \
-    "$CLEANUP_CALL" "$(tail -n1 "$2/calls.log")"
+    "$CLEANUP_CALL" "$(stub_calls | tail -n1)"
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: the defaults
 # ---------------------------------------------------------------------------
-test_defaults() {
-  echo "Test: default ports and image"
-
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "default ports and image" {
+  local tmp out
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   out="$(bash -c 'source "$1"; expand_ports "16514 49152-49215"' _ "$PORTS_SH")"
   assert_eq "the default spec expands to 65 ports" "65" "$(wc -w <<<"$out" | tr -d ' ')"
@@ -225,24 +211,19 @@ test_defaults() {
   assert_eq "the default spec is 16514 49152-49215" "16514 49152-49215" \
     "$(unset NODE_PORTS_TCP; bash -c 'source "$1"; printf "%s" "$NODE_PORTS_TCP"' _ "$PORTS_SH")"
 
-  out="$(bash -c 'source "$1"; expand_ports "16514 49215-49152"' _ "$PORTS_SH" 2>&1)"
-  rc=$?
-  assert_eq "a backwards range exits 2" "2" "$rc"
-  assert_contains "and names the entry" "$out" "'49215-49152'"
-  out="$(bash -c 'source "$1"; expand_ports "libvirt"' _ "$PORTS_SH" 2>&1)"
-  rc=$?
-  assert_eq "a non-numeric entry exits 2" "2" "$rc"
-  out="$(bash -c 'source "$1"; expand_ports "0"' _ "$PORTS_SH" 2>&1)"
-  rc=$?
-  assert_eq "port 0 exits 2" "2" "$rc"
-  assert_contains "port 0 is outside the port range" "$out" "'0' is outside 1-65535"
-  out="$(bash -c 'source "$1"; expand_ports "65000-65536"' _ "$PORTS_SH" 2>&1)"
-  rc=$?
-  assert_eq "a range ending at 65536 exits 2" "2" "$rc"
-  out="$(bash -c 'source "$1"; expand_ports ""' _ "$PORTS_SH" 2>&1)"
-  rc=$?
-  assert_eq "an empty spec exits 2" "2" "$rc"
-  assert_contains "says it names no port" "$out" "NODE_PORTS_TCP names no port"
+  run bash -c 'source "$1"; expand_ports "16514 49215-49152"' _ "$PORTS_SH"
+  assert_eq "a backwards range exits 2" "2" "$status"
+  assert_contains "and names the entry" "$output" "'49215-49152'"
+  run bash -c 'source "$1"; expand_ports "libvirt"' _ "$PORTS_SH"
+  assert_eq "a non-numeric entry exits 2" "2" "$status"
+  run bash -c 'source "$1"; expand_ports "0"' _ "$PORTS_SH"
+  assert_eq "port 0 exits 2" "2" "$status"
+  assert_contains "port 0 is outside the port range" "$output" "'0' is outside 1-65535"
+  run bash -c 'source "$1"; expand_ports "65000-65536"' _ "$PORTS_SH"
+  assert_eq "a range ending at 65536 exits 2" "2" "$status"
+  run bash -c 'source "$1"; expand_ports ""' _ "$PORTS_SH"
+  assert_eq "an empty spec exits 2" "2" "$status"
+  assert_contains "says it names no port" "$output" "NODE_PORTS_TCP names no port"
 
   local pinned
   pinned="$(grep -oE 'image: [^ ]+' "$PROBE_MANIFEST" | head -n1 | cut -d' ' -f2)"
@@ -252,35 +233,30 @@ test_defaults() {
   assert_eq "NODE_PORTS_IMAGE overrides the pin" "example.org/tools:1" \
     "$(NODE_PORTS_IMAGE=example.org/tools:1 bash -c 'source "$1"; resolve_image' _ "$PORTS_SH")"
 
-  out="$(unset NODE_PORTS_IMAGE; bash -c 'source "$1"; REPO_ROOT="$2"; resolve_image' _ "$PORTS_SH" "$tmp" 2>&1)"
-  rc=$?
-  assert_eq "an unset image without the probe manifest exits 2" "2" "$rc"
-  assert_contains "the error names both" "$out" \
+  run env -u NODE_PORTS_IMAGE bash -c 'source "$1"; REPO_ROOT="$2"; resolve_image' _ "$PORTS_SH" "$tmp"
+  assert_eq "an unset image without the probe manifest exits 2" "2" "$status"
+  assert_contains "the error names both" "$output" \
     "NODE_PORTS_IMAGE is unset and deploy/overlays/metal-stack/probe/node-probe.yaml is missing"
 }
 
 # ---------------------------------------------------------------------------
 # Test 2: two nodes, every port open
 # ---------------------------------------------------------------------------
-test_two_nodes_all_open() {
-  echo "Test: two nodes with every port open"
+@test "two nodes with every port open" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
 
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
-
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "exits 0 when every port is open" "0" "$rc"
-  assert_contains "prints the a -> b line" "$out" \
+  run run_check "$tmp"
+  assert_eq "exits 0 when every port is open" "0" "$status"
+  assert_contains "prints the a -> b line" "$output" \
     "worker-a (10.128.44.10) -> worker-b (10.128.44.11): 65/65 open"
-  assert_contains "prints the b -> a line" "$out" \
+  assert_contains "prints the b -> a line" "$output" \
     "worker-b (10.128.44.11) -> worker-a (10.128.44.10): 65/65 open"
 
   local listeners clients
-  listeners="$(manifests "$tmp" listener)"
-  clients="$(manifests "$tmp" client)"
+  listeners="$(manifests listener)"
+  clients="$(manifests client)"
   assert_eq "one listener per node" "2" "$(grep -c . <<<"$listeners")"
   assert_eq "one client per ordered pair" "2" "$(grep -c . <<<"$clients")"
   assert_eq "every Pod is host-networked" "true true true true" \
@@ -306,296 +282,257 @@ test_two_nodes_all_open() {
   assert_eq "the a -> b client runs on a" "worker-a" "$(jq -r '.spec.nodeName' <<<"$a_to_b")"
   assert_contains "the a -> b client connects to b's InternalIP" \
     "$(jq -r '.spec.containers[0].command[2]' <<<"$a_to_b")" "/dev/tcp/10.128.44.11/"
-  assert_last_call_is_cleanup "all open" "$tmp"
+  assert_last_call_is_cleanup "all open"
 
-  rm -f "$tmp"/bin/manifest.*
-  run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=3 >/dev/null
+  rm -f "$STUB_DIR"/state/manifest.*
+  run run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=3
   assert_eq "NODE_PORTS_BIND_TIMEOUT sets the listener's retry timeout" "3" \
-    "$(manifests "$tmp" listener | jq -r '.spec.containers[0].command[4]' | sort -u)"
+    "$(manifests listener | jq -r '.spec.containers[0].command[4]' | sort -u)"
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: three nodes
 # ---------------------------------------------------------------------------
-test_three_nodes() {
-  echo "Test: three nodes make six ordered pairs"
+@test "three nodes make six ordered pairs" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11 worker-c:10.128.44.12
 
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11 worker-c:10.128.44.12
-
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "exits 0" "0" "$rc"
-  assert_eq "three listeners" "3" "$(manifests "$tmp" listener | grep -c .)"
-  assert_eq "six clients" "6" "$(manifests "$tmp" client | grep -c .)"
-  assert_eq "six result lines" "6" "$(grep -c ': 65/65 open$' <<<"$out")"
+  run run_check "$tmp"
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "three listeners" "3" "$(manifests listener | grep -c .)"
+  assert_eq "six clients" "6" "$(manifests client | grep -c .)"
+  assert_eq "six result lines" "6" "$(grep -c ': 65/65 open$' <<<"$output")"
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: a closed port, an empty log and an unbound port fail the run
 # ---------------------------------------------------------------------------
-test_failing_ports() {
-  echo "Test: a closed port, an empty client log and an unbound port exit 1"
-
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
+@test "a closed port, an empty client log and an unbound port exit 1" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
 
   client_log open 16514 closed >"$tmp/client.log"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "a closed port exits 1" "1" "$rc"
-  assert_contains "the line names the closed port" "$out" \
+  run run_check "$tmp"
+  assert_eq "a closed port exits 1" "1" "$status"
+  assert_contains "the line names the closed port" "$output" \
     "worker-a (10.128.44.10) -> worker-b (10.128.44.11): 64/65 open, closed: 16514"
-  assert_not_contains "a closed port prints no NOTE: about an untested port" "$out" "NOTE:"
-  assert_last_call_is_cleanup "closed port" "$tmp"
+  assert_not_contains "a closed port prints no NOTE: about an untested port" "$output" "NOTE:"
+  assert_last_call_is_cleanup "closed port"
 
-  : >"$tmp/calls.log"
+  stub_calls_clear
   : >"$tmp/client.log"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "an empty client log exits 1" "1" "$rc"
-  assert_contains "every port counts as no result" "$out" "0/65 open, no result: 16514 49152"
+  run run_check "$tmp"
+  assert_eq "an empty client log exits 1" "1" "$status"
+  assert_contains "every port counts as no result" "$output" "0/65 open, no result: 16514 49152"
 
-  : >"$tmp/calls.log"
+  stub_calls_clear
   client_log open 49160 closed >"$tmp/client.log"
   printf 'bind failed 49160\n' >"$tmp/listener.log"
-  out="$(run_check "$tmp" LISTENER_LOG_FILE="$tmp/listener.log")"
-  rc=$?
-  assert_eq "a port the listener could not bind exits 1" "1" "$rc"
-  assert_contains "it is reported as unbound, not closed" "$out" "64/65 open, listener bind failed: 49160"
-  assert_contains "a NOTE: says the port was not tested and names the retry timeout and the restart" "$out" \
+  run run_check "$tmp" LISTENER_LOG_FILE="$tmp/listener.log"
+  assert_eq "a port the listener could not bind exits 1" "1" "$status"
+  assert_contains "it is reported as unbound, not closed" "$output" "64/65 open, listener bind failed: 49160"
+  assert_contains "a NOTE: says the port was not tested and names the retry timeout and the restart" "$output" \
     "NOTE: a port reported as 'listener bind failed' was held by another socket on its node for 10s and was not tested; set NODE_PORTS_BIND_TIMEOUT to wait longer, or restart the process that holds the port (Node port check in docs/reference/infrastructure/infrastructure-manifests.md says how to find it)."
 }
 
 # ---------------------------------------------------------------------------
 # Test 4b: a port the listener bound on a retry passes
 # ---------------------------------------------------------------------------
-test_bind_retry() {
-  echo "Test: a port the listener bound on a retry is tested like any other"
-
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
+@test "a port the listener bound on a retry is tested like any other" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
 
   printf 'bind retry 49160\n' >"$tmp/listener.log"
-  out="$(run_check "$tmp" LISTENER_LOG_FILE="$tmp/listener.log")"
-  rc=$?
-  assert_eq "a port bound on a retry exits 0" "0" "$rc"
-  assert_contains "the a -> b line counts it open" "$out" \
+  run run_check "$tmp" LISTENER_LOG_FILE="$tmp/listener.log"
+  assert_eq "a port bound on a retry exits 0" "0" "$status"
+  assert_contains "the a -> b line counts it open" "$output" \
     "worker-a (10.128.44.10) -> worker-b (10.128.44.11): 65/65 open"
-  assert_contains "the b -> a line counts it open" "$out" \
+  assert_contains "the b -> a line counts it open" "$output" \
     "worker-b (10.128.44.11) -> worker-a (10.128.44.10): 65/65 open"
-  assert_not_contains "a 'bind retry' line is not read as a failed bind" "$out" "listener bind failed"
-  assert_not_contains "and prints no NOTE:" "$out" "NOTE:"
+  assert_not_contains "a 'bind retry' line is not read as a failed bind" "$output" "listener bind failed"
+  assert_not_contains "and prints no NOTE:" "$output" "NOTE:"
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: cluster errors exit 2
 # ---------------------------------------------------------------------------
-test_cluster_errors() {
-  echo "Test: one node, an unreadable node list, a bad InternalIP and unready listeners exit 2"
+@test "one node, an unreadable node list, a bad InternalIP and unready listeners exit 2" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  setup_case "$tmp" open worker-a:10.128.44.10
+  run run_check "$tmp"
+  assert_eq "one node exits 2" "2" "$status"
+  assert_contains "says it needs two" "$output" "the check needs at least two nodes, found 1"
+  assert_eq "no Pod is created" "" "$(manifests listener)"
+  assert_last_call_is_cleanup "one node"
 
-  setup "$tmp" open worker-a:10.128.44.10
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "one node exits 2" "2" "$rc"
-  assert_contains "says it needs two" "$out" "the check needs at least two nodes, found 1"
-  assert_eq "no Pod is created" "" "$(manifests "$tmp" listener)"
-  assert_last_call_is_cleanup "one node" "$tmp"
-
-  : >"$tmp/calls.log"
+  stub_calls_clear
   nodes_json worker-a:10.128.44.10 worker-b: >"$tmp/nodes.json"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "a node without an InternalIP exits 2" "2" "$rc"
-  assert_contains "names the node" "$out" "node worker-b reports no InternalIP"
-  assert_last_call_is_cleanup "no InternalIP" "$tmp"
+  run run_check "$tmp"
+  assert_eq "a node without an InternalIP exits 2" "2" "$status"
+  assert_contains "names the node" "$output" "node worker-b reports no InternalIP"
+  assert_last_call_is_cleanup "no InternalIP"
 
-  : >"$tmp/calls.log"
-  out="$(run_check "$tmp" KUBECTL_NODES_RC=1)"
-  rc=$?
-  assert_eq "an unreadable node list exits 2" "2" "$rc"
-  assert_contains "says the nodes cannot be listed" "$out" "cannot list the nodes"
+  stub_calls_clear
+  run run_check "$tmp" KUBECTL_NODES_RC=1
+  assert_eq "an unreadable node list exits 2" "2" "$status"
+  assert_contains "says the nodes cannot be listed" "$output" "cannot list the nodes"
 
   # A node writes its own status, and the address is spliced into the client's
   # shell command.
-  : >"$tmp/calls.log"
+  stub_calls_clear
   jq -n '{items: [
     {metadata: {name: "worker-a"}, status: {addresses: [{type: "InternalIP", address: "10.128.44.10"}]}},
     {metadata: {name: "worker-b"}, status: {addresses: [{type: "InternalIP", address: "10.128.44.11\"; touch /tmp/owned; \""}]}}
   ]}' >"$tmp/nodes.json"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "an InternalIP that is not an address exits 2" "2" "$rc"
-  assert_contains "names the node" "$out" "node worker-b reports an InternalIP that is not an address"
-  assert_eq "no Pod is created for it" "" "$(manifests "$tmp" client)"
-  assert_last_call_is_cleanup "not an address" "$tmp"
+  run run_check "$tmp"
+  assert_eq "an InternalIP that is not an address exits 2" "2" "$status"
+  assert_contains "names the node" "$output" "node worker-b reports an InternalIP that is not an address"
+  assert_eq "no Pod is created for it" "" "$(manifests client)"
+  assert_last_call_is_cleanup "not an address"
 
   # The listener binds 0.0.0.0, so an IPv6 address would report every port
   # closed.
-  : >"$tmp/calls.log"
+  stub_calls_clear
   nodes_json worker-a:fd00::a worker-b:fd00::b >"$tmp/nodes.json"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "IPv6-only nodes exit 2" "2" "$rc"
-  assert_contains "names the node and the listener's family" "$out" \
+  run run_check "$tmp"
+  assert_eq "IPv6-only nodes exit 2" "2" "$status"
+  assert_contains "names the node and the listener's family" "$output" \
     "node worker-a's first InternalIP is IPv6; live migration targets it (status.hostIP) and the listener binds IPv4 only"
-  assert_eq "no Pod is created for them" "" "$(manifests "$tmp" listener)"
-  assert_last_call_is_cleanup "IPv6 only" "$tmp"
+  assert_eq "no Pod is created for them" "" "$(manifests listener)"
+  assert_last_call_is_cleanup "IPv6 only"
 
   # Live migration dials status.hostIP, the node's first InternalIP of either
   # family: an IPv4 address behind it would pass on a path migration never
   # takes.
-  : >"$tmp/calls.log"
+  stub_calls_clear
   jq -n '{items: [
     {metadata: {name: "worker-a"}, status: {addresses: [{type: "InternalIP", address: "fd00::a"}, {type: "InternalIP", address: "10.128.44.10"}]}},
     {metadata: {name: "worker-b"}, status: {addresses: [{type: "InternalIP", address: "fd00::b"}, {type: "InternalIP", address: "10.128.44.11"}]}}
   ]}' >"$tmp/nodes.json"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "dual-stack nodes listing IPv6 first exit 2" "2" "$rc"
-  assert_contains "names the node and the address migration dials" "$out" \
+  run run_check "$tmp"
+  assert_eq "dual-stack nodes listing IPv6 first exit 2" "2" "$status"
+  assert_contains "names the node and the address migration dials" "$output" \
     "node worker-a's first InternalIP is IPv6; live migration targets it (status.hostIP)"
-  assert_eq "no Pod is created for them" "" "$(manifests "$tmp" listener)"
-  assert_last_call_is_cleanup "dual-stack IPv6 first" "$tmp"
+  assert_eq "no Pod is created for them" "" "$(manifests listener)"
+  assert_last_call_is_cleanup "dual-stack IPv6 first"
 
-  : >"$tmp/calls.log"
+  stub_calls_clear
   jq -n '{items: [
     {metadata: {name: "worker-a"}, status: {addresses: [{type: "InternalIP", address: "10.128.44.10"}, {type: "InternalIP", address: "fd00::a"}]}},
     {metadata: {name: "worker-b"}, status: {addresses: [{type: "InternalIP", address: "10.128.44.11"}, {type: "InternalIP", address: "fd00::b"}]}}
   ]}' >"$tmp/nodes.json"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "dual-stack nodes listing IPv4 first exit 0" "0" "$rc"
-  assert_contains "and are checked on their IPv4 InternalIPs" "$out" \
+  run run_check "$tmp"
+  assert_eq "dual-stack nodes listing IPv4 first exit 0" "0" "$status"
+  assert_contains "and are checked on their IPv4 InternalIPs" "$output" \
     "worker-a (10.128.44.10) -> worker-b (10.128.44.11): 65/65 open"
   assert_contains "the client connects to the IPv4 address" \
-    "$(manifests "$tmp" client | jq -r 'select(.metadata.name == "lab-node-ports-client-worker-a-worker-b") | .spec.containers[0].command[2]')" \
+    "$(manifests client | jq -r 'select(.metadata.name == "lab-node-ports-client-worker-a-worker-b") | .spec.containers[0].command[2]')" \
     "/dev/tcp/10.128.44.11/"
 
-  : >"$tmp/calls.log"
-  rm -f "$tmp"/bin/manifest.*
+  stub_calls_clear
+  rm -f "$STUB_DIR"/state/manifest.*
   nodes_json worker-a:10.128.44.10 worker-b:10.128.44.11 >"$tmp/nodes.json"
-  out="$(run_check "$tmp" KUBECTL_WAIT_RC=1)"
-  rc=$?
-  assert_eq "listeners that never become Ready exit 2" "2" "$rc"
-  assert_contains "quotes the wait's error" "$out" "timed out waiting for the condition"
-  assert_last_call_is_cleanup "unready listeners" "$tmp"
+  run run_check "$tmp" KUBECTL_WAIT_RC=1
+  assert_eq "listeners that never become Ready exit 2" "2" "$status"
+  assert_contains "quotes the wait's error" "$output" "timed out waiting for the condition"
+  assert_last_call_is_cleanup "unready listeners"
 
-  : >"$tmp/calls.log"
-  out="$(run_check "$tmp" NODE_PORTS_NODE_SELECTOR=lab/role=hypervisor)"
+  stub_calls_clear
+  run run_check "$tmp" NODE_PORTS_NODE_SELECTOR=lab/role=hypervisor
   assert_contains "NODE_PORTS_NODE_SELECTOR is passed to the node list" \
-    "$(cat "$tmp/calls.log")" "kubectl get nodes -l lab/role=hypervisor -o json"
+    "$(stub_calls)" "kubectl get nodes -l lab/role=hypervisor -o json"
 
-  out="$(run_check "$tmp" NODE_PORTS_CONNECT_TIMEOUT=0)"
-  rc=$?
-  assert_eq "a zero connect timeout exits 2" "2" "$rc"
+  run run_check "$tmp" NODE_PORTS_CONNECT_TIMEOUT=0
+  assert_eq "a zero connect timeout exits 2" "2" "$status"
 
-  out="$(run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=0)"
-  rc=$?
-  assert_eq "a zero bind retry timeout exits 2" "2" "$rc"
-  assert_contains "says it is not a number of seconds" "$out" \
+  run run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=0
+  assert_eq "a zero bind retry timeout exits 2" "2" "$status"
+  assert_contains "says it is not a number of seconds" "$output" \
     "NODE_PORTS_BIND_TIMEOUT='0' is not a positive number of seconds"
-  out="$(run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=abc)"
-  rc=$?
-  assert_eq "a non-numeric bind retry timeout exits 2" "2" "$rc"
-  assert_contains "says it is not a number of seconds" "$out" \
+  run run_check "$tmp" NODE_PORTS_BIND_TIMEOUT=abc
+  assert_eq "a non-numeric bind retry timeout exits 2" "2" "$status"
+  assert_contains "says it is not a number of seconds" "$output" \
     "NODE_PORTS_BIND_TIMEOUT='abc' is not a positive number of seconds"
 }
 
 # ---------------------------------------------------------------------------
 # Test 6: a silent listener and a client that never finishes
 # ---------------------------------------------------------------------------
-test_timeouts() {
-  echo "Test: a silent listener exits 2, a client that never finishes has no result"
-
-  local tmp out rc started
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
+@test "a silent listener exits 2, a client that never finishes has no result" {
+  local tmp started
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
 
   started=$SECONDS
-  out="$(run_check "$tmp" LISTENER_SILENT=1 NODE_PORTS_POD_TIMEOUT=1 NODE_PORTS_BIND_TIMEOUT=3)"
-  rc=$?
-  assert_eq "a listener that never reports 'listening' exits 2" "2" "$rc"
-  assert_contains "names the listener" "$out" \
+  run run_check "$tmp" LISTENER_SILENT=1 NODE_PORTS_POD_TIMEOUT=1 NODE_PORTS_BIND_TIMEOUT=3
+  assert_eq "a listener that never reports 'listening' exits 2" "2" "$status"
+  assert_contains "names the listener" "$output" \
     "listener lab-node-ports-listen-worker-a never reported 'listening'"
   assert_gte "the listener wait is the Pod timeout plus the bind retry timeout" \
     "$((SECONDS - started))" 4
-  assert_eq "no client is created" "" "$(manifests "$tmp" client)"
-  assert_last_call_is_cleanup "silent listener" "$tmp"
+  assert_eq "no client is created" "" "$(manifests client)"
+  assert_last_call_is_cleanup "silent listener"
 
   # Two ports at one second each on top of the one-second Pod timeout: a client
   # that drops every packet needs the whole scan before it can finish.
-  : >"$tmp/calls.log"
+  stub_calls_clear
   : >"$tmp/client.log"
-  out="$(run_check "$tmp" KUBECTL_POD_PHASE=Pending NODE_PORTS_TCP="16514 16515" \
-    NODE_PORTS_POD_TIMEOUT=1 NODE_PORTS_CONNECT_TIMEOUT=1)"
-  rc=$?
-  assert_eq "a client that never finishes exits 1" "1" "$rc"
-  assert_contains "the client wait is the Pod timeout plus a connect timeout per port" "$out" \
+  run run_check "$tmp" KUBECTL_POD_PHASE=Pending NODE_PORTS_TCP="16514 16515" \
+    NODE_PORTS_POD_TIMEOUT=1 NODE_PORTS_CONNECT_TIMEOUT=1
+  assert_eq "a client that never finishes exits 1" "1" "$status"
+  assert_contains "the client wait is the Pod timeout plus a connect timeout per port" "$output" \
     "WARNING: Pod lab-node-ports-client-worker-a-worker-b did not finish within 3s (phase 'Pending')."
-  assert_contains "its ports have no result" "$out" "0/2 open, no result: 16514 16515"
-  assert_last_call_is_cleanup "unfinished client" "$tmp"
+  assert_contains "its ports have no result" "$output" "0/2 open, no result: 16514 16515"
+  assert_last_call_is_cleanup "unfinished client"
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: the Pods of an earlier run
 # ---------------------------------------------------------------------------
-test_earlier_run() {
-  echo "Test: an earlier run's Pods are deleted first and never read"
-
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
+@test "an earlier run's Pods are deleted first and never read" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  setup_case "$tmp" open worker-a:10.128.44.10 worker-b:10.128.44.11
 
   # The earlier run found every port open; the network has changed since.
-  client_log open >"$tmp/bin/leftover"
+  client_log open >"$STUB_DIR/state/leftover"
   client_log open 16514 closed >"$tmp/client.log"
-  out="$(run_check "$tmp")"
-  rc=$?
-  assert_eq "this run's closed port fails the run" "1" "$rc"
-  assert_contains "the line reports this run's result" "$out" \
+  run run_check "$tmp"
+  assert_eq "this run's closed port fails the run" "1" "$status"
+  assert_contains "the line reports this run's result" "$output" \
     "worker-a (10.128.44.10) -> worker-b (10.128.44.11): 64/65 open, closed: 16514"
   assert_eq "the first kubectl delete waits for the earlier Pods, before any create" \
     "kubectl delete pod -n default -l app.kubernetes.io/name=lab-node-ports --ignore-not-found --wait --timeout=120s" \
-    "$(grep -E '^kubectl (delete|create) ' "$tmp/calls.log" | head -n1)"
-  assert_last_call_is_cleanup "earlier run" "$tmp"
+    "$(stub_calls_matching '^kubectl (delete|create) ' | head -n1)"
+  assert_last_call_is_cleanup "earlier run"
 
-  : >"$tmp/calls.log"
-  rm -f "$tmp"/bin/manifest.*
-  out="$(run_check "$tmp" KUBECTL_DELETE_RC=1)"
-  rc=$?
-  assert_eq "an earlier run's Pods that cannot be deleted exit 2" "2" "$rc"
-  assert_contains "says so" "$out" "cannot remove the Pods of an earlier run"
-  assert_eq "no Pod is created" "" "$(manifests "$tmp" listener)"
+  stub_calls_clear
+  rm -f "$STUB_DIR"/state/manifest.*
+  run run_check "$tmp" KUBECTL_DELETE_RC=1
+  assert_eq "an earlier run's Pods that cannot be deleted exit 2" "2" "$status"
+  assert_contains "says so" "$output" "cannot remove the Pods of an earlier run"
+  assert_eq "no Pod is created" "" "$(manifests listener)"
 
-  : >"$tmp/calls.log"
-  out="$(run_check "$tmp" KUBECTL_CREATE_RC=1)"
-  rc=$?
-  assert_eq "Pods that cannot be created exit 2" "2" "$rc"
-  assert_contains "names the listener create" "$out" "cannot create the listener Pods"
-  assert_last_call_is_cleanup "create refused" "$tmp"
+  stub_calls_clear
+  run run_check "$tmp" KUBECTL_CREATE_RC=1
+  assert_eq "Pods that cannot be created exit 2" "2" "$status"
+  assert_contains "names the listener create" "$output" "cannot create the listener Pods"
+  assert_last_call_is_cleanup "create refused"
 }
 
 # ---------------------------------------------------------------------------
 # Test 8: the rendered programs run
 # ---------------------------------------------------------------------------
 
-# command_of <dir> <role> — the container command of the first <role> manifest,
+# command_of <role> — the container command of the first <role> manifest,
 # one argument per NUL-terminated record.
 command_of() {
-  manifests "$1" "$2" | head -n1 | jq -j '.spec.containers[0].command[] | . + "\u0000"'
+  manifests "$1" | head -n1 | jq -j '.spec.containers[0].command[] | . + "\u0000"'
 }
 
 # wait_for_line <file> <line> — up to ten seconds for <line> to appear in <file>.
@@ -610,18 +547,12 @@ wait_for_line() {
   return 1
 }
 
-test_programs_run() {
-  echo "Test: the rendered listener and client run and print what the parser reads"
+@test "the rendered listener and client run and print what the parser reads" {
+  require_tool perl timeout
 
-  if ! command -v perl >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
-    echo "  SKIP: perl or timeout not installed (13 checks skipped)"
-    SKIP=$((SKIP + 13))
-    return
-  fi
-
-  local tmp out rc p1 p2 p3 p4 holder="" listener="" arg lcmd=() ccmd=()
-  tmp="$(mktemp -d)"
-  trap 'kill ${holder:-} ${listener:-} 2>/dev/null; rm -rf "$tmp"' RETURN
+  # holder and listener are no locals, because teardown reads them.
+  local tmp p1 p2 p3 p4 arg lcmd=() ccmd=()
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   # Two ports free right now; p2 is then held by another socket, so the
   # listener's bind of it fails the way a port an outgoing connection holds does.
@@ -631,17 +562,17 @@ test_programs_run() {
   perl -MIO::Socket::INET -e '
     my $s = IO::Socket::INET->new(LocalAddr => "0.0.0.0", LocalPort => $ARGV[0], Proto => "tcp", Listen => 1)
       or die "hold: $!";
-    $| = 1; print "held\n"; sleep 60' "$p2" >"$tmp/holder.log" 2>&1 &
+    $| = 1; print "held\n"; sleep 60' "$p2" >"$tmp/holder.log" 2>&1 3>&- &
   holder=$!
   wait_for_line "$tmp/holder.log" held
 
   # p2 stays held, and wait_for_line allows ten seconds for `listening`.
-  setup "$tmp" open worker-a:127.0.0.1 worker-b:127.0.0.1
-  run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" NODE_PORTS_BIND_TIMEOUT=1 >/dev/null
-  while IFS= read -r -d '' arg; do lcmd+=("$arg"); done < <(command_of "$tmp" listener)
-  while IFS= read -r -d '' arg; do ccmd+=("$arg"); done < <(command_of "$tmp" client)
+  setup_case "$tmp" open worker-a:127.0.0.1 worker-b:127.0.0.1
+  run run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" NODE_PORTS_BIND_TIMEOUT=1
+  while IFS= read -r -d '' arg; do lcmd+=("$arg"); done < <(command_of listener)
+  while IFS= read -r -d '' arg; do ccmd+=("$arg"); done < <(command_of client)
 
-  "${lcmd[@]}" >"$tmp/listener.log" 2>&1 &
+  "${lcmd[@]}" >"$tmp/listener.log" 2>&1 3>&- &
   listener=$!
   wait_for_line "$tmp/listener.log" listening
   assert_eq "the listener prints 'listening' once every bind was tried" "listening" \
@@ -654,22 +585,20 @@ test_programs_run() {
   "${ccmd[@]}" >"$tmp/client.log" 2>&1
   assert_eq "the client prints '<port> open' for a listening port" "$p1 open" \
     "$(grep -x "$p1 open" "$tmp/client.log")"
-  out="$(run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" LISTENER_LOG_FILE="$tmp/listener.log")"
-  rc=$?
-  assert_eq "the parser reads the programs' output as all open" "0" "$rc"
-  assert_contains "and reports both ports" "$out" "worker-a (127.0.0.1) -> worker-b (127.0.0.1): 2/2 open"
+  run run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" LISTENER_LOG_FILE="$tmp/listener.log"
+  assert_eq "the parser reads the programs' output as all open" "0" "$status"
+  assert_contains "and reports both ports" "$output" "worker-a (127.0.0.1) -> worker-b (127.0.0.1): 2/2 open"
 
   kill "$listener" "$holder" 2>/dev/null
-  wait "$listener" "$holder" 2>/dev/null
+  wait "$listener" "$holder" 2>/dev/null || true
   listener=""
   holder=""
   "${ccmd[@]}" >"$tmp/client.log" 2>&1
   assert_eq "the client prints '<port> closed' once nothing listens" "$p1 closed" \
     "$(grep -x "$p1 closed" "$tmp/client.log")"
-  out="$(run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" LISTENER_LOG_FILE="$tmp/listener.log")"
-  rc=$?
-  assert_eq "the parser fails the run on the closed ports" "1" "$rc"
-  assert_contains "and tells the closed port from the unbound one" "$out" \
+  run run_check "$tmp" NODE_PORTS_TCP="$p1 $p2" LISTENER_LOG_FILE="$tmp/listener.log"
+  assert_eq "the parser fails the run on the closed ports" "1" "$status"
+  assert_contains "and tells the closed port from the unbound one" "$output" \
     "0/2 open, closed: $p1, listener bind failed: $p2"
 
   # Two more free ports; p4 is held while the listener starts and released
@@ -680,22 +609,22 @@ test_programs_run() {
   perl -MIO::Socket::INET -e '
     my $s = IO::Socket::INET->new(LocalAddr => "0.0.0.0", LocalPort => $ARGV[0], Proto => "tcp", Listen => 1)
       or die "hold: $!";
-    $| = 1; print "held\n"; sleep 60' "$p4" >"$tmp/holder-retry.log" 2>&1 &
+    $| = 1; print "held\n"; sleep 60' "$p4" >"$tmp/holder-retry.log" 2>&1 3>&- &
   holder=$!
   wait_for_line "$tmp/holder-retry.log" held
 
-  rm -f "$tmp"/bin/manifest.*
-  run_check "$tmp" NODE_PORTS_TCP="$p3 $p4" NODE_PORTS_BIND_TIMEOUT=10 >/dev/null
+  rm -f "$STUB_DIR"/state/manifest.*
+  run run_check "$tmp" NODE_PORTS_TCP="$p3 $p4" NODE_PORTS_BIND_TIMEOUT=10
   lcmd=()
   ccmd=()
-  while IFS= read -r -d '' arg; do lcmd+=("$arg"); done < <(command_of "$tmp" listener)
-  while IFS= read -r -d '' arg; do ccmd+=("$arg"); done < <(command_of "$tmp" client)
+  while IFS= read -r -d '' arg; do lcmd+=("$arg"); done < <(command_of listener)
+  while IFS= read -r -d '' arg; do ccmd+=("$arg"); done < <(command_of client)
 
-  "${lcmd[@]}" >"$tmp/listener-retry.log" 2>&1 &
+  "${lcmd[@]}" >"$tmp/listener-retry.log" 2>&1 3>&- &
   listener=$!
   wait_for_line "$tmp/listener-retry.log" "bind retry $p4"
-  kill "$holder" 2>/dev/null
-  wait "$holder" 2>/dev/null
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
   holder=""
   wait_for_line "$tmp/listener-retry.log" listening
   assert_eq "the listener retries a port another socket holds" "bind retry $p4" \
@@ -708,30 +637,3 @@ test_programs_run() {
   assert_eq "the client finds the retried port open" "$p4 open" \
     "$(grep -x "$p4 open" "$tmp/client-retry.log")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1; then
-  echo "SKIP: jq not installed (hack/lab-node-ports.sh requires it)"
-  echo ""
-  echo "Results: $PASS passed, $FAIL failed, 1 skipped"
-  exit 0
-fi
-
-test_defaults
-test_two_nodes_all_open
-test_three_nodes
-test_failing_ports
-test_bind_retry
-test_cluster_errors
-test_timeouts
-test_earlier_run
-test_programs_run
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
