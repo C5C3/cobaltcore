@@ -274,6 +274,7 @@ func buildBarbicanDeployment(
 		Name:           subResourceName(barbican),
 		Labels:         componentLabels(barbican, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(barbican),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: barbicanConnectionCapSizing(barbican)},
 		PodAnnotations: barbicanPodAnnotations(dsnDigest, authtokenDigest, projection.secretIDDigest),
 		Deployment:     &barbican.Spec.Deployment,
 		Autoscaling:    barbican.Spec.Autoscaling,

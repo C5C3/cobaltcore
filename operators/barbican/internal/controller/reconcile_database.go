@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -28,28 +29,31 @@ import (
 // connection once its app has loaded (each worker syncs the secret-store table
 // at start-up and the pool keeps that connection open), so the floor is pods ×
 // processes × threads — pods being the autoscaling ceiling when an HPA owns the
-// replica count. On top of the floor: one surge pod, because the rollout
-// strategy (maxSurge=1, maxUnavailable=0) runs a full extra pod's workers
-// alongside the fleet during an update, and two transient job connections
-// (a migration Job, db-sync or db-index, which run one after the other, and
+// replica count. On top of the floor: two extra pods, because the rollout
+// strategy (maxSurge=1, maxUnavailable=0) runs a full surge pod's workers
+// alongside the fleet during an update, and the old pod the surge replaces is
+// Terminating and keeps its connections at least through its preStop sleep
+// while the next surge pod starts; and two transient job connections (a
+// migration Job, db-sync or db-index, which run one after the other, and
 // db-clean). Left unsized, the mariadb-operator CRD default of 10
 // applies, which a raised spec.apiServer.uwsgi.processes exceeds before a
 // single request is served: 3 replicas × 4 processes are 12 pooled
 // connections, the last workers fail their start-up store sync with MySQL
 // error 1226, and --need-app crash-loops their pod indefinitely. The default
-// topology (3 replicas × 2 processes × 1 thread) sizes to (3+1)×2+2 = 10, the
-// same cap the CRD default granted it.
+// topology (3 replicas × 2 processes × 1 thread) sizes to (3+2)×2+2 = 12.
 func barbicanMaxUserConnections(barbican *barbicanv1alpha1.Barbican) int32 {
-	pods := deployment.EffectiveReplicas(&barbican.Spec.Deployment)
-	if barbican.Spec.Autoscaling != nil {
-		pods = barbican.Spec.Autoscaling.MaxReplicas
-	}
 	var uwsgi *barbicanv1alpha1.UWSGISpec
 	if barbican.Spec.APIServer != nil {
 		uwsgi = barbican.Spec.APIServer.UWSGI
 	}
 	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
-	return (pods+1)*processes*threads + 2
+	return (deployment.EffectiveMaxReplicas(&barbican.Spec.Deployment, barbican.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*threads + 2
+}
+
+// barbicanConnectionCapSizing is the sizing string the API Deployment carries
+// in deployment.SQLConnectionCapAnnotation: the cap the spec sizes, in decimal.
+func barbicanConnectionCapSizing(barbican *barbicanv1alpha1.Barbican) string {
+	return strconv.Itoa(int(barbicanMaxUserConnections(barbican)))
 }
 
 // conditionReasonImageReleaseMismatch flags the operator error where the
@@ -104,21 +108,30 @@ var barbicanDBSyncCommand = []string{"barbican-manage", "db", "upgrade"}
 //
 // configSecretName names the rendered config Secret the migration Job mounts.
 func (r *BarbicanReconciler) reconcileDatabase(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican, configSecretName string) (ctrl.Result, error) {
+	// A lower cap reaches the SQL user only once the API Deployment runs the
+	// fleet it was sized for; until then the flow keeps the higher live value.
+	settled, err := deployment.FleetSettled(ctx, children, barbican.Namespace, barbicanConnectionCapSizing(barbican),
+		[]deployment.FleetMember{{Name: subResourceName(barbican), Pods: deployment.EffectiveMaxReplicas(&barbican.Spec.Deployment, barbican.Spec.Autoscaling)}})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              barbican,
-		InstanceName:       barbican.Name,
-		Namespace:          barbican.Namespace,
-		Database:           &barbican.Spec.Database,
-		Conditions:         &barbican.Status.Conditions,
-		Generation:         barbican.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: barbicanMaxUserConnections(barbican),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               barbican,
+		InstanceName:        barbican.Name,
+		Namespace:           barbican.Namespace,
+		Database:            &barbican.Spec.Database,
+		Conditions:          &barbican.Status.Conditions,
+		Generation:          barbican.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  barbicanMaxUserConnections(barbican),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err
