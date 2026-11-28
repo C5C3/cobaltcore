@@ -6,12 +6,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,11 +23,13 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -103,16 +109,16 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name: "default topology",
-			want: 82,
-			because: "3 API pods plus one surge run 2 uWSGI processes each pooling five connections, the two " +
-				"worker Deployments run 3 replicas plus a surge each pooling five, and two Jobs may overlap",
+			want: 102,
+			because: "3 API pods plus a surge and a Terminating pod run 2 uWSGI processes each pooling five connections, " +
+				"the two worker Deployments run 3 replicas plus a surge and a Terminating pod each pooling five, and two Jobs may overlap",
 		},
 		{
 			name: "autoscaling raises the pod ceiling",
 			mutate: func(n *neutronv1alpha1.Neutron) {
 				n.Spec.Autoscaling = &neutronv1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    102,
+			want:    122,
 			because: "an HPA owns the replica count, so the cap is sized for its ceiling rather than for spec.deployment.replicas",
 		},
 		{
@@ -122,13 +128,13 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 					UWSGI: &commonv1.UWSGISpec{Processes: 4, Threads: 2},
 				}
 			},
-			want:    138,
+			want:    172,
 			because: "every uWSGI thread beyond the first adds one connection to the five a process pools",
 		},
 		{
 			name:    "worker replicas count twice",
 			mutate:  func(n *neutronv1alpha1.Neutron) { n.Spec.Workers.Deployment.Replicas = 1 },
-			want:    62,
+			want:    82,
 			because: "the periodic workers and the ovn-maintenance worker each run the configured replica count",
 		},
 		{
@@ -142,8 +148,8 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 				n.Spec.Deployment.Replicas = 5
 				n.Spec.Workers.Deployment.Replicas = 1
 			},
-			want:    82,
-			because: "the cap must cover every API process's pool across the whole fleet, plus the surge pod",
+			want:    102,
+			because: "the cap must cover every API process's pool across the whole fleet, plus the surge and the Terminating pod",
 		},
 		{
 			// The nova Tempest legs' Neutron. Sized with two connections per API process
@@ -158,7 +164,7 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 				}
 				n.Spec.Workers.Deployment.Replicas = 1
 			},
-			want:    82,
+			want:    112,
 			because: "eight API processes and two workers can hold 50 connections before a surge pod or a Job is counted",
 		},
 	}
@@ -173,6 +179,106 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 			g.Expect(neutronMaxUserConnections(neutron)).To(Equal(tc.want), tc.because)
 		})
 	}
+}
+
+// managedNeutronWithLiveCap returns a Neutron in managed database mode plus a
+// ready MariaDB cluster and Database and the User an earlier pass left with
+// liveCap, so a pass of reconcileDatabase reaches the User apply.
+func managedNeutronWithLiveCap(liveCap int32) (*neutronv1alpha1.Neutron, []client.Object) {
+	neutron := validNeutron()
+	neutron.Spec.Database = commonv1.DatabaseSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "mariadb"},
+		Database:   "neutron",
+		SecretRef:  commonv1.SecretRefSpec{Name: "neutron-db"},
+	}
+	cluster := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: testNamespace}}
+	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Running"})
+	db := &mariadbv1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: testNeutronName, Namespace: testNamespace}}
+	meta.SetStatusCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Created"})
+	user := &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: testNeutronName, Namespace: testNamespace},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+	return neutron, []client.Object{neutron, cluster, db, user}
+}
+
+// settledNeutronFleet returns the API and both worker Deployments, each settled
+// for the default topology's sizing of 102.
+func settledNeutronFleet(neutron *neutronv1alpha1.Neutron) (api, periodic, maintenance *appsv1.Deployment) {
+	return testutil.SettledDeployment(testNamespace, neutron.Name, "102", 3),
+		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentPeriodicWorkers), "102", 3),
+		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentOVNMaintenanceWorker), "102", 3)
+}
+
+// neutronCapPass runs one reconcileDatabase pass and returns the cap the User
+// carries afterwards.
+func neutronCapPass(g Gomega, r *NeutronReconciler, neutron *neutronv1alpha1.Neutron) int32 {
+	_, err := r.reconcileDatabase(context.Background(), r.Client, neutron, dbConfigMapName)
+	g.Expect(err).WithOffset(1).NotTo(HaveOccurred())
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testNeutronName}, user)).WithOffset(1).To(Succeed())
+	return user.Spec.MaxUserConnections
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the API Deployment reports no Terminating pod.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron, objs := managedNeutronWithLiveCap(122)
+	api, periodic, maintenance := settledNeutronFleet(neutron)
+	api.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newNeutronTestReconciler(append(objs, api, periodic, maintenance)...)
+
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(122)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
+	api.Status.TerminatingReplicas = nil
+	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(102)))
+}
+
+// The worker Deployments pool connections under the same SQL user, so a worker
+// still rolling holds the cap even while the API Deployment has settled.
+func TestReconcileDatabase_AnUnsettledWorkerHoldsTheCap(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron, objs := managedNeutronWithLiveCap(122)
+	api, periodic, maintenance := settledNeutronFleet(neutron)
+	periodic.Status.UpdatedReplicas = 1
+	r := newNeutronTestReconciler(append(objs, api, periodic, maintenance)...)
+
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(122)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(periodic), periodic)).To(Succeed())
+	periodic.Status.UpdatedReplicas = 3
+	g.Expect(r.Status().Update(ctx, periodic)).To(Succeed())
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(102)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron, objs := managedNeutronWithLiveCap(122)
+	boom := errors.New("apiserver unavailable")
+	r := newNeutronTestReconciler()
+	r.Client = neutronFakeClientBuilder(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, neutron, dbConfigMapName)
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: testNeutronName}, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(122)), "no User was applied")
 }
 
 // TestReconcileDatabase_WaitsWithoutARenderedConfig covers the gate: the

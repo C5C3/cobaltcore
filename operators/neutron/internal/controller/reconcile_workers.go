@@ -162,6 +162,7 @@ func buildWorkerDeployment(neutron *neutronv1alpha1.Neutron, component string, c
 		Name:           workerDeploymentName(neutron, component),
 		Labels:         componentLabels(neutron, component),
 		SelectorLabels: workerSelectorLabels(neutron, component),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: neutronConnectionCapSizing(neutron)},
 		PodAnnotations: neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest),
 		Deployment:     &neutron.Spec.Workers.Deployment,
 		// The worker replica count is spec.workers.deployment.replicas alone: no

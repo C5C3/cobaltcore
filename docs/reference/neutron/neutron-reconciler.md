@@ -451,6 +451,18 @@ neutron process pools up to five connections (oslo.db's `max_pool_size` default)
 and a cap below the fleet's demand crash-loops the last pods to start or, under
 load, turns into HTTP 500 responses.
 
+The cap rises in the pass that sizes it. It is lowered only once the API
+Deployment and both worker Deployments carry the new sizing in their
+`cobaltcore.c5c3.io/sql-connection-cap` annotation, have finished their
+rollout, run no more pods than the formula counts, and report no Terminating
+pod; until then the operator keeps the higher live value on the `User` and logs
+`holding the SQL user's connection cap until the fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
+
 **The `WaitingForConfig` gate.** An empty ConfigMap name means the OVN endpoints
 are still unresolved and nothing has been rendered. The migration Jobs mount that
 ConfigMap as their whole `/etc/neutron`, so an empty name would render a volume

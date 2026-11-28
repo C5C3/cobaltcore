@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -84,15 +85,18 @@ const neutronProcessPoolConnections int32 = 5
 // one for every uWSGI thread beyond the first: one process peaked at 8
 // connections with 4 threads and at 10 with 8, the overflow closing again after
 // the load. The API floor is pods × processes × that figure, with pods being the
-// autoscaling ceiling when an HPA owns the replica count. On top of it comes one
-// surge pod, because the rollout strategy (maxSurge=1, maxUnavailable=0) runs a
-// full extra pod's workers alongside the fleet during an update.
+// autoscaling ceiling when an HPA owns the replica count. On top of it come two
+// extra pods, because the rollout strategy (maxSurge=1, maxUnavailable=0) runs a
+// full surge pod's workers alongside the fleet during an update, and the old pod
+// the surge replaces is Terminating and keeps its connections at least through
+// its preStop sleep while the next surge pod starts.
 //
 // The two worker Deployments come next. Each runs
-// spec.workers.deployment.replicas pods plus one surge pod of its own, and each
-// worker process pools up to neutronProcessPoolConnections, which is the
-// 2×(replicas+1)×5 term. Last, two transient job connections (db-sync and the
-// ovn-db-sync run that may overlap it).
+// spec.workers.deployment.replicas pods plus a surge pod and a Terminating pod
+// of its own, and each worker process pools up to
+// neutronProcessPoolConnections, which is the 2×(replicas+2)×5 term. Last, two
+// transient job connections (db-sync and the ovn-db-sync run that may overlap
+// it).
 //
 // A cap below the fleet's demand does not degrade. At start-up the last
 // processes fail their pool with MySQL error 1226 and --need-app crash-loops
@@ -103,18 +107,30 @@ const neutronProcessPoolConnections int32 = 5
 // per API process and one per worker, two API pods of four processes were capped
 // at 30 while able to hold 50, and the nova Tempest leg ran into it.
 func neutronMaxUserConnections(neutron *neutronv1alpha1.Neutron) int32 {
-	pods := deployment.EffectiveReplicas(&neutron.Spec.Deployment)
-	if neutron.Spec.Autoscaling != nil {
-		pods = neutron.Spec.Autoscaling.MaxReplicas
-	}
 	var uwsgi *neutronv1alpha1.UWSGISpec
 	if neutron.Spec.APIServer != nil {
 		uwsgi = neutron.Spec.APIServer.UWSGI
 	}
 	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
-	workers := deployment.EffectiveReplicas(&neutron.Spec.Workers.Deployment)
-	return (pods+1)*processes*(neutronProcessPoolConnections+threads-1) +
-		2*(workers+1)*neutronProcessPoolConnections + 2
+	return (deployment.EffectiveMaxReplicas(&neutron.Spec.Deployment, neutron.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(neutronProcessPoolConnections+threads-1) +
+		2*(deployment.EffectiveReplicas(&neutron.Spec.Workers.Deployment)+deployment.RollingUpdateReserve)*neutronProcessPoolConnections + 2
+}
+
+// neutronConnectionCapSizing is the sizing string the API and worker
+// Deployments carry in deployment.SQLConnectionCapAnnotation: the cap the spec
+// sizes, in decimal.
+func neutronConnectionCapSizing(neutron *neutronv1alpha1.Neutron) string {
+	return strconv.Itoa(int(neutronMaxUserConnections(neutron)))
+}
+
+// neutronCapFleet lists the Deployments neutronMaxUserConnections counts: the
+// API and every worker Deployment.
+func neutronCapFleet(neutron *neutronv1alpha1.Neutron) []deployment.FleetMember {
+	members := []deployment.FleetMember{{Name: neutron.Name, Pods: deployment.EffectiveMaxReplicas(&neutron.Spec.Deployment, neutron.Spec.Autoscaling)}}
+	for _, w := range neutronWorkers {
+		members = append(members, deployment.FleetMember{Name: workerDeploymentName(neutron, w.component), Pods: deployment.EffectiveReplicas(&neutron.Spec.Workers.Deployment)})
+	}
+	return members
 }
 
 // reconcileDatabase provisions and migrates the Neutron database schema and
@@ -138,21 +154,30 @@ func neutronMaxUserConnections(neutron *neutronv1alpha1.Neutron) int32 {
 func (r *NeutronReconciler) reconcileDatabase(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron, configMapName string,
 ) (ctrl.Result, error) {
+	// A lower cap reaches the SQL user only once the API and worker Deployments
+	// run the fleet it was sized for; until then the flow keeps the higher live
+	// value.
+	settled, err := deployment.FleetSettled(ctx, children, neutron.Namespace, neutronConnectionCapSizing(neutron), neutronCapFleet(neutron))
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              neutron,
-		InstanceName:       neutron.Name,
-		Namespace:          neutron.Namespace,
-		Database:           &neutron.Spec.Database,
-		Conditions:         &neutron.Status.Conditions,
-		Generation:         neutron.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: neutronMaxUserConnections(neutron),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               neutron,
+		InstanceName:        neutron.Name,
+		Namespace:           neutron.Namespace,
+		Database:            &neutron.Spec.Database,
+		Conditions:          &neutron.Status.Conditions,
+		Generation:          neutron.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  neutronMaxUserConnections(neutron),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

@@ -25,6 +25,8 @@ import (
 // fixture: uWSGI on the API port, the five environment variables, and the
 // three volumes every workload of a TLS-free Neutron carries.
 const pinNeutronDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -204,6 +206,8 @@ status: {}
 // .spec.replicas: writing it would make the operator and the HPA fight over
 // the field on every pass.
 const pinNeutronDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "122"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -381,6 +385,8 @@ status: {}
 // all four content digests. Each one is what rolls the pods when the value
 // behind it rotates, so the annotation block is part of the contract.
 const pinNeutronDeploymentDigestsGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -565,6 +571,8 @@ status: {}
 // keypair onto the one mount point the DSN's ssl_ca/ssl_cert/ssl_key paths are
 // derived from.
 const pinNeutronDeploymentDBTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -762,6 +770,8 @@ status: {}
 // its broker against a private CA. Whatever key the CR names is projected as
 // ca.crt, which is the file [oslo_messaging_rabbit] ssl_ca_file points at.
 const pinNeutronDeploymentRabbitmqCAGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
