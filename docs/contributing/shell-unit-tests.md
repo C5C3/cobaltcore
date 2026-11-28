@@ -209,6 +209,7 @@ with `stub <command>: no rule matches: <arguments>` on stderr.
 | `--rc <n>` | exits with status n, 0 by default |
 | `--times <n>` | answers n calls, then the older rules answer again |
 | `--exec <body>` | sources the body with the arguments of the call as `"$@"`; no other answer option goes with it |
+| `--no-log` | takes no value; writes no line to `calls.log` (see below) for the calls this rule answers |
 
 A sequence is a lasting rule followed by a `--times` rule. Here the first read of the
 events answers with an empty list and every later one with an event:
@@ -223,8 +224,14 @@ assert_eq "the script read the events twice" 2 "$(stub_calls kubectl | grep -c '
 
 The fakes live in `$STUB_DIR/bin`, with `STUB_DIR` set to `$BATS_TEST_TMPDIR/stubs`.
 `with_stubs <command>` runs a command with that directory first on `PATH`, and leaves
-the `PATH` of the test as it was. `stub_calls <command>` prints one line per call. An
-`--exec` body keeps what it needs between calls under `$STUB_DIR/state`. A fake whose
+the `PATH` of the test as it was. A command that must not find the tools of the host
+runs with a restricted `PATH` that names `$STUB_DIR/bin`:
+
+```bash
+run env PATH="$STUB_DIR/bin:/usr/bin:/bin" bash "$SCRIPT"
+```
+
+An `--exec` body keeps what it needs between calls under `$STUB_DIR/state`. A fake whose
 logic fits no rule keeps a body of its own:
 
 ```bash
@@ -233,6 +240,27 @@ case "$1" in
   image) echo '[{"Id":"sha256:0"}]' ;;
   *) exit 1 ;;
 esac
+BODY
+```
+
+Every call is logged twice. The log of its command holds the arguments alone.
+`$STUB_DIR/calls.log` holds the calls to all fakes in the order they were made, each as
+the command and its arguments, so a test can check that one command ran before another:
+
+| Helper | Prints or does |
+| --- | --- |
+| `stub_calls <command>` | prints the arguments of each call to the command |
+| `stub_calls` | prints `calls.log` |
+| `stub_calls_matching <expression>` | prints the lines of `calls.log` that match the extended regular expression, nothing when none does |
+| `stub_calls_clear` | empties all logs between two cases of one test; the rules stay, and a used-up `--times` rule stays used up |
+
+A fake that logs a line in a format of its own is declared with `--no-log`, and its body
+appends that line to `"$STUB_DIR/calls.log"`. `stub_script` takes the option before the
+name:
+
+```bash
+stub_script --no-log docker <<'BODY'
+echo "docker load <<< $(cat)" >>"$STUB_DIR/calls.log"
 BODY
 ```
 
