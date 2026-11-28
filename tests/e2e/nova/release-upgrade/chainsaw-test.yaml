@@ -291,28 +291,28 @@ spec:
           }
 
           # cell_revisions prints the alembic revision of the cell schema and
-          # of cell0. The cell block's SQL user is named after the instance
-          # and holds the grant on cell0 too; its password is the one
-          # database.secretRef points at. The password goes over stdin as
-          # MYSQL_PWD, as in tests/e2e-autoscaling/mariadb-sql.sh, so it is on
-          # no command line. `kubectl` calls fail transiently under
-          # `parallel: 4`, and an exec dial can connect and then stall (see
-          # ../../glance/gateway-large-upload), so each attempt re-reads the
-          # password and runs the exec under `timeout`. The retries stop at
-          # DEADLINE, so a late read cannot carry the loop past the step
-          # budget. A schema whose reads all fail prints an empty revision,
-          # which the check below reports.
+          # of cell0. The read runs as root in the mariadb container, with the
+          # password from the container's own MARIADB_ROOT_PASSWORD, so it
+          # takes no connection from the nova-upgrade user's
+          # max_user_connections cap and the password is on no command line.
+          # `kubectl` calls fail transiently under `parallel: 4`, and an exec
+          # dial can connect and then stall (see
+          # ../../glance/gateway-large-upload), so the read runs up to three
+          # times, each under `timeout`. The retries stop at DEADLINE, so a
+          # late read cannot carry the loop past the step budget. A schema
+          # whose reads all fail prints an empty revision, which the check
+          # below reports.
           cell_revisions() {
-            local pw schema rev attempt
+            local schema rev attempt
             for schema in nova_upgrade nova_upgrade_cell0; do
               for attempt in 1 2 3; do
-                pw="$(kubectl get secret nova-db -n "$NAMESPACE" -o jsonpath='{.data.password}' | base64 -d)" || pw=""
-                if [ -n "$pw" ] && rev="$(printf '%s' "$pw" | timeout 20 kubectl exec -i -n "$NAMESPACE" openstack-db-0 -c mariadb -- \
-                    sh -c 'export MYSQL_PWD; MYSQL_PWD="$(cat)"; exec mariadb -unova-upgrade -N "$1" -e "SELECT version_num FROM alembic_version"' sh "$schema")"; then
+                # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+                if rev="$(timeout 20 kubectl exec -n "$NAMESPACE" openstack-db-0 -c mariadb -- sh -c \
+                    'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ "$schema" \
+                    "SELECT version_num FROM alembic_version")"; then
                   break
                 fi
                 rev=""
-                [ -n "$pw" ] || echo "nova-db password read for $schema attempt $attempt returned nothing" >&2
                 echo "alembic read of $schema attempt $attempt failed" >&2
                 [ "$(date +%s)" -lt "$DEADLINE" ] || break
                 sleep 4
