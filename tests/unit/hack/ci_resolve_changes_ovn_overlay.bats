@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,12 +21,10 @@
 # Modelled on the sibling tests/unit/ci/e2e_multicluster_output.bats, with the
 # shared resolve-script scaffolding in tests/lib/ci_resolve.sh.
 #
-# Usage: bash tests/unit/hack/ci_resolve_changes_ovn_overlay_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_changes_ovn_overlay.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
@@ -34,12 +32,6 @@ MAKEFILE="$PROJECT_ROOT/Makefile"
 # must be in the list for the operator-change scenario to assert anything.
 ALL_OPERATORS_FIXTURE="keystone ovn"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
 
@@ -62,18 +54,14 @@ run_resolve() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_own_filter_is_honoured() {
-  echo "Test: on a branch the job follows its own filter"
-
+@test "on a branch the job follows its own filter" {
   assert_eq "a changed suite is signalled" \
     "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main true)"
   assert_eq "an untouched suite is not signalled" \
     "e2e-ovn-overlay=false" "$(run_resolve refs/heads/main false)"
 }
 
-test_only_its_own_inputs_schedule_the_job() {
-  echo "Test: only the suite, the operator, the daemon image and ci:full schedule it"
-
+@test "only the suite, the operator, the daemon image and ci:full schedule it" {
   # What the job proves is a packet crossing a Geneve tunnel between two kind
   # workers, and what builds that datapath is the ovn-operator plus the OVS/OVN
   # daemons of images/ovn. Those three are its inputs.
@@ -97,9 +85,7 @@ test_only_its_own_inputs_schedule_the_job() {
     "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main false PR_LABELS='["ci:full"]')"
 }
 
-test_unset_filter_defaults_to_false() {
-  echo "Test: an unwired filter defaults to false rather than tripping set -u"
-
+@test "an unwired filter defaults to false rather than tripping set -u" {
   # The script runs under `set -u`, so the `:-false` default is the only thing
   # between a filter that ci.yaml does not pass in and an aborted changes job.
   assert_eq "the output is emitted even with no FILTER_ env var" \
@@ -107,9 +93,7 @@ test_unset_filter_defaults_to_false() {
     "$(resolve_output e2e-ovn-overlay refs/heads/main "$ALL_OPERATORS_FIXTURE")"
 }
 
-test_noop_run_still_emits_the_output() {
-  echo "Test: the labeled no-op path emits an explicit false"
-
+@test "the labeled no-op path emits an explicit false" {
   # An output the no-op path forgets resolves to the empty string in the
   # consuming job, which is neither 'true' nor a failure — just a silent skip.
   assert_eq "the no-op path emits the output" \
@@ -117,16 +101,12 @@ test_noop_run_still_emits_the_output() {
     "$(run_resolve refs/heads/main true EVENT_ACTION=labeled EVENT_LABEL=bug)"
 }
 
-test_tag_push_forces_the_job() {
-  echo "Test: a v* tag runs the job whatever the filter says"
-
+@test "a v* tag runs the job whatever the filter says" {
   assert_eq "the release pipeline forces the job on" \
     "e2e-ovn-overlay=true" "$(run_resolve refs/tags/v1.2.3 false)"
 }
 
-test_the_signal_reaches_the_image_build() {
-  echo "Test: scheduling the job also schedules the images it loads"
-
+@test "scheduling the job also schedules the images it loads" {
   # The job gates on `needs.build-e2e-images.result == 'success'`, so a suite
   # edit that switches the overlay on without switching the build on leaves it
   # skipped on a dependency that never ran.
@@ -136,15 +116,11 @@ test_the_signal_reaches_the_image_build() {
     "build-e2e-images=true"
 }
 
-test_ci_yaml_wires_the_signal() {
-  echo "Test: ci.yaml declares the filter, passes it in and exports the output"
-
+@test "ci.yaml declares the filter, passes it in and exports the output" {
   assert_filter_is_wired tests_ovn_overlay e2e-ovn-overlay
 }
 
-test_filter_names_the_suite_and_its_overlay() {
-  echo "Test: the filter lists the overlay suites and the frr-k8s overlay only"
-
+@test "the filter lists the overlay suites and the frr-k8s overlay only" {
   # The filter block ends at the next filter key at the same indent.
   local block
   block=$(awk '
@@ -171,9 +147,7 @@ test_filter_names_the_suite_and_its_overlay() {
     "$block" "deploy/**"
 }
 
-test_the_signal_reaches_its_consumers() {
-  echo "Test: the job gates on the output and runs the Makefile target"
-
+@test "the job gates on the output and runs the Makefile target" {
   # The job body ends at the next 2-space line, which is the comment header of
   # the job after it.
   local job
@@ -191,34 +165,14 @@ test_the_signal_reaches_its_consumers() {
   assert_contains "the job deploys the frr-k8s overlay the fabric suite needs" "$job" \
     'WITH_FRR_K8S: "true"'
 
-  assert_file_contains "the Makefile declares the target" "$MAKEFILE" \
+  assert_file_matches "the Makefile declares the target" "$MAKEFILE" \
     "^e2e-ovn-overlay:$"
-  assert_file_contains "the target is phony" "$MAKEFILE" \
+  assert_file_matches "the target is phony" "$MAKEFILE" \
     "^\\.PHONY: e2e-ovn-overlay$"
   # The preflight message is the whole local-reproduction story: it names the
   # kind config a developer has to pass to get a second schedulable node.
-  assert_file_contains "the preflight names the multi-node config" "$MAKEFILE" \
+  assert_file_matches "the preflight names the multi-node config" "$MAKEFILE" \
     "the overlay suite needs a multi-node cluster; run KIND_CONFIG=hack/kind-config-multinode.yaml make deploy-infra first"
-  assert_file_contains "the preflight names the frr-k8s deploy" "$MAKEFILE" \
+  assert_file_matches "the preflight names the frr-k8s deploy" "$MAKEFILE" \
     "frr-k8s is not deployed; the fabric suite needs it: run KIND_CONFIG=hack/kind-config-multinode.yaml WITH_OVN_KERNEL_MODULES=true WITH_FRR_K8S=true make deploy-infra first"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_own_filter_is_honoured
-test_only_its_own_inputs_schedule_the_job
-test_unset_filter_defaults_to_false
-test_noop_run_still_emits_the_output
-test_tag_push_forces_the_job
-test_the_signal_reaches_the_image_build
-test_ci_yaml_wires_the_signal
-test_filter_names_the_suite_and_its_overlay
-test_the_signal_reaches_its_consumers
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

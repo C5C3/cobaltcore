@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,28 +19,16 @@
 # Every mistake here is silent in CI: an output that resolves to false leaves a
 # job skipped on every pull request while the pipeline stays green.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh),
-# mirroring tests/unit/hack/ci_generate_cleanup_matrix_test.sh.
-#
-# Usage: bash tests/unit/hack/ci_resolve_image_changes_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_image_changes.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 RESOLVER="$PROJECT_ROOT/hack/ci-resolve-image-changes.sh"
 
 # The real list from the changes job of .github/workflows/build-images.yaml.
 # tests/unit/ci/build_images_services_lockstep.bats pins it to the keys of
 # releases/*/source-refs.yaml.
 ALL="keystone horizon glance placement barbican neutron"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -67,23 +55,21 @@ assert_output() {
 assert_all_flags() {
   local description="$1" expected="$2" flag
   for flag in build-tempest build-ovn build-proxy build-shifter build-libvirt build-hvo build-kna; do
-    assert_output "$description ($flag)" "$flag" "$expected"
+    soft assert_output "$description ($flag)" "$flag" "$expected"
   done
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: everything that is not a pull request builds everything
 # ---------------------------------------------------------------------------
-test_non_pull_request_builds_everything() {
-  echo "Test: push and workflow_dispatch resolve to every service and every image"
-
+@test "push and workflow_dispatch resolve to every service and every image" {
   local event
   for event in push workflow_dispatch; do
     run_resolver EVENT_NAME="$event" ALL_SERVICES="$ALL"
 
-    assert_eq "resolver exits 0 on $event" "0" "$RC"
-    assert_output "$event builds every service" services "all"
-    assert_output "$event has services" has-services "true"
+    soft assert_eq "resolver exits 0 on $event" "0" "$RC"
+    soft assert_output "$event builds every service" services "all"
+    soft assert_output "$event has services" has-services "true"
     assert_all_flags "$event builds every image" "true"
   done
 }
@@ -91,9 +77,7 @@ test_non_pull_request_builds_everything() {
 # ---------------------------------------------------------------------------
 # Test 2: a plumbing change builds everything too
 # ---------------------------------------------------------------------------
-test_plumbing_builds_everything() {
-  echo "Test: a plumbing change builds every service and every image"
-
+@test "a plumbing change builds every service and every image" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_plumbing=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -105,9 +89,7 @@ test_plumbing_builds_everything() {
 # ---------------------------------------------------------------------------
 # Test 3: a base change builds every service and Tempest, nothing else
 # ---------------------------------------------------------------------------
-test_base_builds_services_and_tempest() {
-  echo "Test: a base change builds every service and the Tempest image"
-
+@test "a base change builds every service and the Tempest image" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_base=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -125,9 +107,7 @@ test_base_builds_services_and_tempest() {
 # ---------------------------------------------------------------------------
 # Test 4: the image flags union with the base class
 # ---------------------------------------------------------------------------
-test_base_and_own_filter_union() {
-  echo "Test: an image filter adds to the base class rather than replacing it"
-
+@test "an image filter adds to the base class rather than replacing it" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" \
     FILTER_base=true FILTER_ovn=true
 
@@ -139,9 +119,7 @@ test_base_and_own_filter_union() {
 # ---------------------------------------------------------------------------
 # Test 5: a service filter builds that service alone
 # ---------------------------------------------------------------------------
-test_service_filter_selects_one_service() {
-  echo "Test: a service filter builds that service and no image"
-
+@test "a service filter builds that service and no image" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_svc_glance=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -153,9 +131,7 @@ test_service_filter_selects_one_service() {
 # ---------------------------------------------------------------------------
 # Test 6: several service filters keep ALL_SERVICES order
 # ---------------------------------------------------------------------------
-test_service_list_keeps_all_services_order() {
-  echo "Test: the service list is emitted in ALL_SERVICES order"
-
+@test "the service list is emitted in ALL_SERVICES order" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" \
     FILTER_svc_glance=true FILTER_svc_keystone=true
 
@@ -166,9 +142,7 @@ test_service_list_keeps_all_services_order() {
 # ---------------------------------------------------------------------------
 # Test 7: an image filter alone leaves the service list empty
 # ---------------------------------------------------------------------------
-test_image_filter_leaves_services_empty() {
-  echo "Test: an OVN change builds OVN with an empty service list"
-
+@test "an OVN change builds OVN with an empty service list" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_ovn=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -181,9 +155,7 @@ test_image_filter_leaves_services_empty() {
 # ---------------------------------------------------------------------------
 # Test 7b: the libvirt filter builds the libvirt image and nothing else
 # ---------------------------------------------------------------------------
-test_libvirt_filter_builds_libvirt_alone() {
-  echo "Test: a libvirt change builds the libvirt image alone"
-
+@test "a libvirt change builds the libvirt image alone" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_libvirt=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -201,9 +173,7 @@ test_libvirt_filter_builds_libvirt_alone() {
 # ---------------------------------------------------------------------------
 # Test 7c: the hvo filter builds the openstack-hypervisor-operator image alone
 # ---------------------------------------------------------------------------
-test_hvo_filter_builds_hvo_alone() {
-  echo "Test: an openstack-hypervisor-operator change builds that image alone"
-
+@test "an openstack-hypervisor-operator change builds that image alone" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_hvo=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -221,9 +191,7 @@ test_hvo_filter_builds_hvo_alone() {
 # ---------------------------------------------------------------------------
 # Test 7d: the kna filter builds the kvm-node-agent image alone
 # ---------------------------------------------------------------------------
-test_kna_filter_builds_kna_alone() {
-  echo "Test: a kvm-node-agent change builds that image alone"
-
+@test "a kvm-node-agent change builds that image alone" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_kna=true
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -241,9 +209,7 @@ test_kna_filter_builds_kna_alone() {
 # ---------------------------------------------------------------------------
 # Test 8: no filter at all resolves to nothing, successfully
 # ---------------------------------------------------------------------------
-test_no_filter_resolves_to_nothing() {
-  echo "Test: a pull request matching no filter builds nothing and exits 0"
-
+@test "a pull request matching no filter builds nothing and exits 0" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL"
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -255,9 +221,7 @@ test_no_filter_resolves_to_nothing() {
 # ---------------------------------------------------------------------------
 # Test 9: a filter that is set but empty counts as false
 # ---------------------------------------------------------------------------
-test_empty_filter_counts_as_false() {
-  echo "Test: an empty filter value is false, as the skipped filter step yields"
-
+@test "an empty filter value is false, as the skipped filter step yields" {
   run_resolver EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_svc_glance=
 
   assert_eq "resolver exits 0" "0" "$RC"
@@ -283,9 +247,7 @@ test_empty_filter_counts_as_false() {
 # ---------------------------------------------------------------------------
 # Test 10: a missing required env var fails loudly
 # ---------------------------------------------------------------------------
-test_missing_env_vars_fail() {
-  echo "Test: a missing required env var exits 1 with an ::error:: annotation"
-
+@test "a missing required env var exits 1 with an ::error:: annotation" {
   run_resolver EVENT_NAME=pull_request
   assert_eq "resolver exits 1 without ALL_SERVICES" "1" "$RC"
   assert_contains "the annotation names ALL_SERVICES" \
@@ -300,47 +262,17 @@ test_missing_env_vars_fail() {
 # ---------------------------------------------------------------------------
 # Test 11: GITHUB_OUTPUT receives the same lines stdout does
 # ---------------------------------------------------------------------------
-test_github_output_receives_every_line() {
-  echo "Test: every output line is appended to GITHUB_OUTPUT and echoed"
-
+@test "every output line is appended to GITHUB_OUTPUT and echoed" {
   local out
-  out="$(mktemp)"
+  out="$(mktemp "$BATS_TEST_TMPDIR/out.XXXXXX")"
 
-  OUTPUT="$(env -u EVENT_NAME -u ALL_SERVICES \
+  run env -u EVENT_NAME -u ALL_SERVICES \
     EVENT_NAME=pull_request ALL_SERVICES="$ALL" FILTER_svc_glance=true \
-    GITHUB_OUTPUT="$out" bash "$RESOLVER" 2>&1)"
-  RC=$?
+    GITHUB_OUTPUT="$out" bash "$RESOLVER"
 
-  assert_eq "resolver exits 0" "0" "$RC"
+  assert_eq "resolver exits 0" "0" "$status"
   assert_eq "GITHUB_OUTPUT holds the same lines stdout does" \
-    "$OUTPUT" "$(cat "$out")"
+    "$output" "$(cat "$out")"
   assert_contains "GITHUB_OUTPUT carries the service list" \
     "$(cat "$out")" "services=glance"
-
-  rm -f "$out"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_non_pull_request_builds_everything
-test_plumbing_builds_everything
-test_base_builds_services_and_tempest
-test_base_and_own_filter_union
-test_service_filter_selects_one_service
-test_service_list_keeps_all_services_order
-test_image_filter_leaves_services_empty
-test_libvirt_filter_builds_libvirt_alone
-test_hvo_filter_builds_hvo_alone
-test_kna_filter_builds_kna_alone
-test_no_filter_resolves_to_nothing
-test_empty_filter_counts_as_false
-test_missing_env_vars_fail
-test_github_output_receives_every_line
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

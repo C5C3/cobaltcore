@@ -1721,7 +1721,7 @@ this path have no entry in `source-refs.yaml` or `extra-packages.yaml`, and
   `FILTER_<name>` env line on the resolve step and a `build-<name>` output; the
   flag in `hack/ci-resolve-image-changes.sh` (the header, both branches and the
   `emit` lines) and in `assert_all_flags` of
-  `tests/unit/hack/ci_resolve_image_changes_test.sh`; and
+  `tests/unit/hack/ci_resolve_image_changes.bats`; and
   `if: needs.changes.outputs.build-<name> == 'true'` on the build job. GitHub
   resolves an unknown output to the empty string, so a missing link leaves the
   image unbuilt on every pull request without an error.

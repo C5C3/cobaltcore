@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,15 +18,13 @@
 # guest suite's faults rely on, and the Makefile target that job calls, which
 # is also how a developer reproduces the job locally.
 #
-# Modelled on the sibling ci_resolve_changes_ovn_overlay_test.sh, with the
+# Modelled on the sibling ci_resolve_changes_ovn_overlay.bats, with the
 # shared scaffolding in tests/lib/ci_resolve.sh and tests/lib/ci_yaml.sh.
 #
-# Usage: bash tests/unit/hack/ci_resolve_changes_nova_libvirt_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_changes_nova_libvirt.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck disable=SC2034 # read by tests/lib/ci_resolve.sh and tests/lib/ci_yaml.sh
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 MAKEFILE="$PROJECT_ROOT/Makefile"
@@ -36,12 +34,6 @@ MAKEFILE="$PROJECT_ROOT/Makefile"
 # cinder and neutron for the scenarios that keep them off the job.
 ALL_OPERATORS_FIXTURE="keystone nova cinder neutron"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
 # shellcheck source=tests/lib/ci_yaml.sh
@@ -66,9 +58,7 @@ run_resolve() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_each_input_schedules_the_job() {
-  echo "Test: the suites, the nova-operator, the Nova, libvirt and tempest images each schedule the job"
-
+@test "the suites, the nova-operator, the Nova, libvirt and tempest images each schedule the job" {
   assert_eq "a changed suite schedules the job" \
     "e2e-nova-libvirt=true" "$(run_resolve refs/heads/main true)"
   assert_eq "a nova-operator change schedules the job" \
@@ -90,9 +80,7 @@ test_each_input_schedules_the_job() {
     "$(resolve_output changed-libvirt refs/heads/main "$ALL_OPERATORS_FIXTURE" FILTER_image_nova=true)"
 }
 
-test_other_changes_do_not_schedule_the_job() {
-  echo "Test: nothing else schedules the job"
-
+@test "nothing else schedules the job" {
   assert_eq "an untouched suite is not signalled" \
     "e2e-nova-libvirt=false" "$(run_resolve refs/heads/main false)"
   # The job brings up a full Nova stack alone on a self-hosted runner, so it
@@ -121,9 +109,7 @@ test_other_changes_do_not_schedule_the_job() {
     "e2e-nova-libvirt=false" "$(run_resolve refs/heads/main false FILTER_tests_e2e_nova=true)"
 }
 
-test_unset_filter_defaults_to_false() {
-  echo "Test: an unwired filter defaults to false rather than tripping set -u"
-
+@test "an unwired filter defaults to false rather than tripping set -u" {
   # The script runs under `set -u`, so the `:-false` default of filter_on is
   # the only thing between a filter that ci.yaml does not pass in and an
   # aborted changes job. resolve_output prints the exit status instead of the
@@ -133,9 +119,7 @@ test_unset_filter_defaults_to_false() {
     "$(resolve_output e2e-nova-libvirt refs/heads/main "$ALL_OPERATORS_FIXTURE")"
 }
 
-test_noop_run_still_emits_the_output() {
-  echo "Test: the labeled no-op path emits an explicit false"
-
+@test "the labeled no-op path emits an explicit false" {
   # An output the no-op path forgets resolves to the empty string in the
   # consuming job, which is neither 'true' nor a failure, only a silent skip.
   assert_eq "the no-op path emits the output" \
@@ -143,20 +127,16 @@ test_noop_run_still_emits_the_output() {
     "$(run_resolve refs/heads/main true EVENT_ACTION=labeled EVENT_LABEL=bug)"
 }
 
-test_forced_runs_schedule_the_job() {
-  echo "Test: ci:full and a v* tag set the output whatever the filters say"
-
+@test "ci:full and a v* tag set the output whatever the filters say" {
   assert_eq "ci:full schedules the job" \
     "e2e-nova-libvirt=true" "$(run_resolve refs/heads/main false PR_LABELS='["ci:full"]')"
   # The output has no consumer on a tag: the job runs on pull requests only,
-  # which test_the_job_reads_the_signal asserts.
+  # which "the job gates on the output and runs the suite non-blocking" asserts.
   assert_eq "a v* tag sets the output" \
     "e2e-nova-libvirt=true" "$(run_resolve refs/tags/v1.2.3 false)"
 }
 
-test_the_signal_reaches_the_image_build() {
-  echo "Test: scheduling the job also schedules the images it loads"
-
+@test "scheduling the job also schedules the images it loads" {
   # The job gates on `needs.build-e2e-images.result == 'success'`, so a suite
   # edit that switches the job on without switching the build on leaves it
   # skipped on a dependency that never ran. No operator is changed here, so
@@ -167,16 +147,12 @@ test_the_signal_reaches_the_image_build() {
     "build-e2e-images=true"
 }
 
-test_ci_yaml_wires_the_signal() {
-  echo "Test: ci.yaml declares the filter, passes it in and exports the output"
-
+@test "ci.yaml declares the filter, passes it in and exports the output" {
   assert_filter_is_wired tests_nova_libvirt e2e-nova-libvirt
   assert_filter_is_wired image_libvirt changed-libvirt
 }
 
-test_filter_names_the_suite_and_its_fixtures() {
-  echo "Test: the filter lists the suite and the pool fixtures it applies"
-
+@test "the filter lists the suite and the pool fixtures it applies" {
   local block
   block=$(filter_block tests_nova_libvirt)
 
@@ -203,13 +179,11 @@ test_filter_names_the_suite_and_its_fixtures() {
   libvirt_block=$(filter_block image_libvirt)
   for glob in 'images/libvirt/**' 'nix/pkgs/libvirt.nix' 'flake.nix' 'flake.lock' 'nix/lib/**' \
     'hack/ci-nix-build-e2e-images.sh'; do
-    assert_contains "the image_libvirt filter lists $glob" "$libvirt_block" "$glob"
+    soft assert_contains "the image_libvirt filter lists $glob" "$libvirt_block" "$glob"
   done
 }
 
-test_the_job_reads_the_signal() {
-  echo "Test: the job gates on the output and runs the suite non-blocking"
-
+@test "the job gates on the output and runs the suite non-blocking" {
   local job kind_load
   job=$(job_block e2e-nova-libvirt)
   kind_load=$(job_step e2e-nova-libvirt "Load images into kind")
@@ -263,16 +237,14 @@ test_the_job_reads_the_signal() {
     "$(job_block cleanup-e2e-tags)" "e2e-nova-libvirt"
 }
 
-test_the_job_runs_the_guest_suite() {
-  echo "Test: the job carries what the guest suite needs"
-
+@test "the job carries what the guest suite needs" {
   local job load kind_load image upload
   job=$(job_block e2e-nova-libvirt)
   load=$(job_step e2e-nova-libvirt "Load E2E images")
   kind_load=$(job_step e2e-nova-libvirt "Load images into kind")
   for image in cinder:2026.1 cinder-operator:dev; do
-    assert_contains "the job pulls $image" "$load" "\${{ env.IMAGE_PREFIX }}/$image"
-    assert_contains "the job loads $image into kind" "$kind_load" "\${{ env.IMAGE_PREFIX }}/$image"
+    soft assert_contains "the job pulls $image" "$load" "\${{ env.IMAGE_PREFIX }}/$image"
+    soft assert_contains "the job loads $image into kind" "$kind_load" "\${{ env.IMAGE_PREFIX }}/$image"
   done
   assert_contains "the job deploys the kind NFS server" "$job" 'WITH_NFS: "true"'
   assert_contains "the job deploys Chaos Mesh" "$job" 'WITH_CHAOS_MESH: "true"'
@@ -297,9 +269,7 @@ test_the_job_runs_the_guest_suite() {
     "$(yq -r '.spec.execution.failFast' "$PROJECT_ROOT/tests/e2e-nova-libvirt/chainsaw-config.yaml")"
 }
 
-test_the_libvirt_pod_lets_qemu_outlive_it() {
-  echo "Test: the libvirt DaemonSet runs in the host PID namespace and sees the NFS mounts"
-
+@test "the libvirt DaemonSet runs in the host PID namespace and sees the NFS mounts" {
   local manifest pod
   manifest="$PROJECT_ROOT/tests/e2e-nova-libvirt/server-boot/00-libvirt.yaml"
   pod='select(.kind == "DaemonSet") | .spec.template.spec'
@@ -318,12 +288,10 @@ test_the_libvirt_pod_lets_qemu_outlive_it() {
     "$(yq -r "$pod | .volumes[] | select(.name == \"$volume\") | .hostPath.path" "$manifest")"
 }
 
-test_makefile_target() {
-  echo "Test: the Makefile target exists and names each missing precondition"
-
-  assert_file_contains "the Makefile declares the target" "$MAKEFILE" \
+@test "the Makefile target exists and names each missing precondition" {
+  assert_file_matches "the Makefile declares the target" "$MAKEFILE" \
     "^e2e-nova-libvirt:$"
-  assert_file_contains "the target is phony" "$MAKEFILE" \
+  assert_file_matches "the target is phony" "$MAKEFILE" \
     "^\\.PHONY: e2e-nova-libvirt$"
   assert_file_contains_fixed "the first preflight names an unreachable cluster" \
     "$MAKEFILE" "kubectl is not configured or no cluster is reachable"
@@ -342,26 +310,3 @@ test_makefile_target() {
   assert_file_contains_fixed "a preflight names the missing tempest image" "$MAKEFILE" \
     "the guest suite runs Tempest from \$\$img; pull or build it first"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_each_input_schedules_the_job
-test_other_changes_do_not_schedule_the_job
-test_unset_filter_defaults_to_false
-test_noop_run_still_emits_the_output
-test_forced_runs_schedule_the_job
-test_the_signal_reaches_the_image_build
-test_ci_yaml_wires_the_signal
-test_filter_names_the_suite_and_its_fixtures
-test_the_job_reads_the_signal
-test_the_job_runs_the_guest_suite
-test_the_libvirt_pod_lets_qemu_outlive_it
-test_makefile_target
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

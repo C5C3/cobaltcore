@@ -330,7 +330,7 @@ each gains the new release by hand:
   (lists that span several lines), and extend the tables and lists that
   enumerate releases.
 - **Shell suites that pin counts.**
-  `tests/unit/hack/ci_resolve_e2e_images_test.sh` pins the image-map size
+  `tests/unit/hack/ci_resolve_e2e_images.bats` pins the image-map size
   and the per-service release lists, and `tests/unit/ci/nova_e2e_matrix.bats`
   the number of images the nova e2e job loads and the number of nova Tempest
   jobs.
@@ -407,9 +407,9 @@ are the record of the last retirement.
    that read `ci.yaml` or `deploy/`:
    `tests/unit/ci/{nova,cinder,neutron}_e2e_matrix.bats`,
    `tests/unit/ci/e2e_multicluster_output.bats`,
-   `tests/unit/hack/ci_resolve_changes_nova_libvirt_test.sh`,
+   `tests/unit/hack/ci_resolve_changes_nova_libvirt.bats`,
    `tests/unit/deploy/metal_stack_hypervisor_test.sh` and
-  `tests/unit/hack/ci_resolve_e2e_images_test.sh`. Gate: every e2e matrix entry is
+  `tests/unit/hack/ci_resolve_e2e_images.bats`. Gate: every e2e matrix entry is
    green, and the inventory reports the new default at every decision point.
 2. **Remove the release** in one pull request. Delete every
    `tests/tempest/<svc>-<old-slug>/` directory and its row in

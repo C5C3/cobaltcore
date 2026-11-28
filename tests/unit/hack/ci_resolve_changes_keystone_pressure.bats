@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,27 +17,19 @@
 # reads it, to the release matrix the job runs over, and to the Makefile
 # target the job calls, which is also how a developer reproduces it locally.
 #
-# Modelled on the sibling ci_resolve_changes_nova_libvirt_test.sh, with the
+# Modelled on the sibling ci_resolve_changes_nova_libvirt.bats, with the
 # shared scaffolding in tests/lib/ci_resolve.sh and tests/lib/ci_yaml.sh.
 #
-# Usage: bash tests/unit/hack/ci_resolve_changes_keystone_pressure_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_changes_keystone_pressure.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck disable=SC2034 # read by tests/lib/ci_resolve.sh and tests/lib/ci_yaml.sh
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
 ALL_OPERATORS_FIXTURE="keystone glance"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # shellcheck source=tests/lib/ci_resolve.sh
 source "$PROJECT_ROOT/tests/lib/ci_resolve.sh"
 # shellcheck source=tests/lib/ci_yaml.sh
@@ -59,9 +51,7 @@ run_resolve() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_each_input_schedules_the_job() {
-  echo "Test: the Keystone image, the harness and ci:pressure each schedule the job"
-
+@test "the Keystone image, the harness and ci:pressure each schedule the job" {
   assert_eq "a Keystone image change (a patch under patches/keystone/) schedules the job" \
     "keystone-pressure=true" "$(run_resolve refs/heads/main FILTER_image_keystone=true)"
   assert_eq "a harness change schedules the job" \
@@ -70,9 +60,7 @@ test_each_input_schedules_the_job() {
     "keystone-pressure=true" "$(run_resolve refs/heads/main PR_LABELS='["ci:pressure"]')"
 }
 
-test_other_changes_do_not_schedule_the_job() {
-  echo "Test: nothing else schedules the job"
-
+@test "nothing else schedules the job" {
   assert_eq "no input leaves the job off" \
     "keystone-pressure=false" "$(run_resolve refs/heads/main)"
   # The base images rebuild every service, but the job measures Keystone's
@@ -93,17 +81,13 @@ test_other_changes_do_not_schedule_the_job() {
     "keystone-pressure=false" "$(run_resolve refs/heads/main PR_LABELS='["ci:tempest"]')"
 }
 
-test_unset_filter_defaults_to_false() {
-  echo "Test: an unwired filter defaults to false rather than tripping set -u"
-
+@test "an unwired filter defaults to false rather than tripping set -u" {
   assert_eq "the output is emitted even with no FILTER_ env var" \
     "keystone-pressure=false" \
     "$(resolve_output keystone-pressure refs/heads/main "$ALL_OPERATORS_FIXTURE")"
 }
 
-test_noop_run_still_emits_the_output() {
-  echo "Test: the labeled no-op path emits an explicit false"
-
+@test "the labeled no-op path emits an explicit false" {
   assert_eq "the no-op path emits the output" \
     "keystone-pressure=false" \
     "$(run_resolve refs/heads/main FILTER_image_keystone=true EVENT_ACTION=labeled EVENT_LABEL=bug)"
@@ -112,18 +96,14 @@ test_noop_run_still_emits_the_output() {
     "$(run_resolve refs/heads/main EVENT_ACTION=labeled EVENT_LABEL=ci:pressure PR_LABELS='["ci:pressure"]')"
 }
 
-test_forced_runs_schedule_the_job() {
-  echo "Test: ci:full and a v* tag set the output whatever the filters say"
-
+@test "ci:full and a v* tag set the output whatever the filters say" {
   assert_eq "ci:full schedules the job" \
     "keystone-pressure=true" "$(run_resolve refs/heads/main PR_LABELS='["ci:full"]')"
   assert_eq "a v* tag sets the output" \
     "keystone-pressure=true" "$(run_resolve refs/tags/v1.2.3)"
 }
 
-test_the_signal_reaches_the_image_build() {
-  echo "Test: scheduling the job also schedules the images it loads"
-
+@test "scheduling the job also schedules the images it loads" {
   # The job gates on `needs.build-e2e-images.result == 'success'`, so a
   # harness edit or the label alone must switch the build on as well.
   assert_contains "a harness-only change still builds the E2E images" \
@@ -139,16 +119,14 @@ test_the_signal_reaches_the_image_build() {
     'changed-services=["keystone"]'
 }
 
-test_ci_yaml_wires_the_signal() {
-  echo "Test: ci.yaml declares the filter, passes it in and exports the output"
-
+@test "ci.yaml declares the filter, passes it in and exports the output" {
   assert_filter_is_wired keystone_pressure keystone-pressure
   assert_filter_is_wired image_keystone changed-services
 
   local block glob
   block=$(filter_block keystone_pressure)
   for glob in 'hack/keystone-pressure-ab.sh' 'hack/dizzy.sh' 'tests/load/keystone-pressure/**'; do
-    assert_contains "the keystone_pressure filter lists $glob" "$block" "$glob"
+    soft assert_contains "the keystone_pressure filter lists $glob" "$block" "$glob"
   done
   # The Keystone image reaches the job through image_keystone, which lists
   # the patches the job exists to measure.
@@ -156,10 +134,8 @@ test_ci_yaml_wires_the_signal() {
     "$(filter_block image_keystone)" "patches/keystone/**"
 }
 
-test_the_release_matrix() {
-  echo "Test: the changes job derives one leg per Keystone release"
-
-  assert_file_contains "the changes job exports the release matrix" "$CI_YAML" \
+@test "the changes job derives one leg per Keystone release" {
+  assert_file_matches "the changes job exports the release matrix" "$CI_YAML" \
     'keystone-pressure-releases: \${{ steps.keystone-pressure-matrix.outputs.keystone-pressure-releases }}'
   assert_file_contains_fixed "the matrix comes from the releases that ship a Keystone image" \
     "$CI_YAML" 'releases="$(OPERATOR=keystone hack/ci-service-image-releases.sh)"'
@@ -175,9 +151,7 @@ test_the_release_matrix() {
   assert_gte "Keystone ships at least one release" "${count}" 1
 }
 
-test_the_job_reads_the_signal() {
-  echo "Test: the job gates on the output and compares main's image with the pull request's"
-
+@test "the job gates on the output and compares main's image with the pull request's" {
   local job pull load run
   job=$(job_block keystone-pressure)
   pull=$(job_step keystone-pressure "Pull main's keystone image")
@@ -245,36 +219,13 @@ test_the_job_reads_the_signal() {
     "$(job_block cleanup-e2e-tags)" "keystone-pressure"
 }
 
-test_makefile_target() {
-  echo "Test: the Makefile target exists and names each missing precondition"
-
-  assert_file_contains "the Makefile declares the target" "$MAKEFILE" \
+@test "the Makefile target exists and names each missing precondition" {
+  assert_file_matches "the Makefile declares the target" "$MAKEFILE" \
     "^keystone-pressure-ab:$"
-  assert_file_contains "the target is phony" "$MAKEFILE" \
+  assert_file_matches "the target is phony" "$MAKEFILE" \
     "^\\.PHONY: keystone-pressure-ab$"
   assert_file_contains_fixed "the target runs the harness" "$MAKEFILE" \
     "	hack/keystone-pressure-ab.sh"
   assert_file_contains_fixed "the second preflight names the missing operator" "$MAKEFILE" \
     "the keystone-operator is not installed; run \`OPERATOR=keystone IMAGE_REPO=ghcr.io/c5c3/keystone-operator NAMESPACE=keystone-system hack/ci-deploy-operator.sh\` first"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_each_input_schedules_the_job
-test_other_changes_do_not_schedule_the_job
-test_unset_filter_defaults_to_false
-test_noop_run_still_emits_the_output
-test_forced_runs_schedule_the_job
-test_the_signal_reaches_the_image_build
-test_ci_yaml_wires_the_signal
-test_the_release_matrix
-test_the_job_reads_the_signal
-test_makefile_target
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
