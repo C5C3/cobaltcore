@@ -36,7 +36,7 @@ see [Target Clusters](../target-clusters.md).
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release this agent runs. It selects the option catalog `spec.extraConfig` is validated against and nothing else: the agent installs no schema and tracks no installed release. The `[12]` minor class keeps the CRD pattern, the webhook and `release.ParseRelease` in agreement, so a non-cadence minor is rejected at every layer. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
+| `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release this agent runs. It selects the option catalog `spec.extraConfig` is validated against and nothing else: the agent installs no schema and tracks no installed release. The CRD pattern accepts only bare `YYYY.1` or `YYYY.2` values; `release.ParseRelease` also accepts a suffix, so its grammar is broader than the schema. For parseable releases, the webhook rejects a value below `2026.1`, the oldest supported release, on create and when changed, and warns on an unchanged one. A schema-valid year below 2010 is currently unparseable and passes the floor check; see the validation note below. |
 | `image` | [`commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | yes | none | The Neutron container image the agent runs from. Required with no operator-resolved fallback: the agent is deployed next to an `OVNChassis` whose image this operator does not resolve, so there is no tested pairing to fall back on |
 | `chassisRef` | [`OVNChassisRef`](#ovnchassisref) | yes | none | The `OVNChassis` this agent runs alongside. It supplies the node selector, the tolerations, the client Secret its pods mount (`status.clientSecretName`) and, through that chassis's `OVNCentral`, the Southbound address. Immutable, enforced by a CEL transition rule and by the webhook |
 | `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) pointer | no | `nil` | The RabbitMQ connection. Optional, because the agent opens no RPC and no notification connection of its own. It exists so a deployment can give the agent the same bus configuration the API pods carry: `config.init` calls `n_rpc.init` unconditionally, which parses oslo.messaging's default `rabbit://` URL without dialing it. When set, the agent gets the same `OS_DEFAULT__TRANSPORT_URL` override the API pods get, and the `[oslo_messaging_rabbit]` section is rendered |
@@ -222,16 +222,16 @@ A CR that names no CPU gets a request of `230m` and no CPU limit, on the agent
 container and on the `wait-for-chassis` init container. The agent idles at 1 to
 2 millicores, also with 32 networks on its node. It works when a server boots
 there: it provisions the server's network and answers the metadata requests of
-the boot. On the metal-stack lab one boot on a new network took 11 seconds of
-CPU time, and the minute in which 31 servers booted on one node averaged
-`198m`. The request covers that minute with 15 % headroom.
+the boot. On the metal-stack lab, one boot on a new network used 11.4 seconds
+of CPU time. In the 31-server boot phase, the highest one-minute CPU reading
+was `198m`. The request covers that reading with 15 % headroom.
 [Sizing Calibration](../testing/sizing-calibration.md#metadata-agent-cpu)
 describes the session and the rule behind the figure.
 
 The request is the share the agent gets while every CPU of its node is busy.
 Without a CPU limit a burst above it is not throttled; on a busy node it takes
-longer. The minute in which 32 servers of one node were hard-rebooted together
-averaged `357m`. A node on which that many servers start at once, as
+longer. The highest one-minute CPU reading during a hard reboot of 32 servers
+was `357m`. A node on which that many servers start at once, as
 after a reboot of the host, can name a larger CPU request in `spec.resources`.
 
 Upgrading the operator changes the pod template of every agent whose CR names
@@ -240,7 +240,7 @@ a CPU request or limit keeps it.
 
 ## Defaulting and validation
 
-The mutating webhook does three things. It materializes `spec.logging` and its
+The mutating webhook does three things. It sets `spec.logging` and its
 baseline (`text` / `INFO` / `debug: false`) so no reconciler dereferences a nil
 pointer. Inside a present `spec.novaMetadata` it fills a zero `port` with 8775,
 an empty `protocol` with `http`, an empty `sharedSecretRef.key` with
@@ -277,9 +277,8 @@ carries the ordinary field markers: the `^\d{4}\.[12]$` pattern on
 ### Webhook rules
 
 The validating webhook accumulates every violation into one admission response.
-Most rules repeat a schema-layer check so the invariant survives an object that
-reached etcd through a bypass; the `extraConfig` rules have no schema
-counterpart at all.
+Most rules repeat a schema-layer check, so they also cover objects that reached
+etcd through a bypass. The `extraConfig` rules have no schema counterpart.
 
 The name bound, the chassis and the Nova metadata block:
 
@@ -325,12 +324,17 @@ Logging, through the shared logging validator:
 | `logger name must not contain a newline or carriage return: it is rendered verbatim into neutron_ovn_metadata_agent.ini, so a newline injects arbitrary config lines` | A logger name with a control character. The name renders into the `[DEFAULT] default_log_levels` CSV |
 | `level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL` | A `perLoggerLevels` value outside the set |
 
-The release floor, which has no schema counterpart. The CRD pattern admits any
-release of the `YYYY.N` cadence, and the floor moves with the operator version:
+The release floor, which has no schema counterpart. The CRD pattern admits bare
+`YYYY.1` and `YYYY.2` values, and the floor moves with the operator version:
 
 | Message | Trigger |
 | --- | --- |
-| `must be 2026.1 or later: this operator version no longer supports OpenStack releases below 2026.1` | `spec.openStackRelease` names a release below `2026.1`, the oldest this operator version supports, on create or when an update changes it. A change from one release below the floor to another is rejected too |
+| `must be 2026.1 or later: this operator version no longer supports OpenStack releases below 2026.1` | A parseable `spec.openStackRelease` names a release below `2026.1`, the oldest this operator version supports, on create or when an update changes it. A change from one parseable release below the floor to another is rejected too |
+
+`release.ParseRelease` rejects years before 2010. The floor validator treats a
+parse error as neither an error nor a warning, while the CRD pattern has no year
+lower bound; as a result, values such as `2009.1` pass both checks. The
+admission floor should reject these values too.
 
 An update that keeps a stored value below the floor is admitted with a warning,
 so an unrelated edit never blocks the resource:
@@ -409,8 +413,8 @@ Every other entry in the registry is honored and reported: `[DEFAULT]`
 `[oslo_messaging_notifications] driver`, the five
 `[oslo_messaging_rabbit]` keys, and `[oslo_concurrency] lock_path`. The broker
 keys are registered unconditionally although they render only while
-`spec.messaging` is set: the registry records that a key is not the user's to
-set, not that it is currently rendered.
+`spec.messaging` is set. The registry tracks key ownership separately from
+whether the current render includes a key.
 
 `nova_metadata_protocol` joined the registry with `spec.novaMetadata.protocol`.
 Before that `spec.extraConfig` was the only way to set it, so an agent that sets
@@ -462,14 +466,17 @@ network. While the entry is set, a rollback still renders `root_helper = env`.
 
 ### Conditions
 
-Four sub-reconcilers each own one condition type, and every one of the four is
-set on every pass: the agent runs no optional step. The aggregate `Ready` is
-`True` only when all four are. For the pipeline that sets them see
+The five-step pipeline reports four sub-condition types: `ChassisReady`,
+`SecretsReady` (also used for config errors), `DaemonSetReady` and `VPAReady`.
+`ChassisReady` is the first gate, so a failed step stops later steps and leaves
+their conditions at their previous values. The `VPAReady` step still runs when
+no workload opts in and reports `VPANotRequired`. The aggregate `Ready` is
+`True` only when all four sub-conditions are `True`. For the pipeline see
 [Reconciler Architecture](./neutron-reconciler.md).
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
-| `ChassisReady` | True | `ChassisResolved` | The `OVNChassis` resolved, its `OVNCentral` published the Southbound address for the chassis's cluster, and the Northbound one too while `spec.bgp` is set, and the chassis published the client Secret its pods mount. The message names the chassis, the central and the addresses |
+| `ChassisReady` | True | `ChassisResolved` | The `OVNChassis` resolved, its `OVNCentral` published the Southbound address for the chassis's cluster, and the Northbound one too while `spec.bgp` is set and a client Secret name is available for the pods to mount. `ChassisReady` checks the name; an absent Secret object leaves the DaemonSet unready. The message names the chassis, the central and the address |
 | `ChassisReady` | False | `ChassisNotFound` | No `OVNChassis` of that name in this CR's namespace. An agent applied before its chassis is an ordinary ordering of two objects in one manifest, so this polls |
 | `ChassisReady` | False | `ChassisReadError` | Reading the `OVNChassis` failed |
 | `ChassisReady` | False | `ChassisOnAnotherCluster` | The two CRs name different target clusters. The agent shares the chassis's nodes and mounts the Secret the chassis publishes, and neither a node nor a Secret crosses a cluster boundary. No requeue: both refs are immutable, so only deleting and reapplying one of the two can repair it |
@@ -480,7 +487,7 @@ set on every pass: the agent runs no optional step. The aggregate `Ready` is
 | `ChassisReady` | False | `CentralNotExternallyReachable` | The central projects onto another cluster than the chassis and does not set `spec.southbound.externallyReachable`, or, while `spec.bgp` is set, `spec.northbound.externallyReachable`. The message names both clusters and the field. For the Southbound field no requeue: the fix is an edit to the central. The Northbound one polls |
 | `ChassisReady` | False | `CentralNotReady` | The central has published no Southbound address for the chassis's cluster yet, or, while `spec.bgp` is set, no Northbound address: the internal one on the same cluster, the one outside its cluster otherwise |
 | `ChassisReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. This is the pipeline's first gate, so the failure lands on the condition the rest of the graph waits behind. A deleting CR waiting for its target cluster to come back reports the same reason here |
-| `SecretsReady` | True | `SecretsAvailable` | Every credential the agent needs is there. A CR that sets none of `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` and `spec.messaging` reaches this without reading anything |
+| `SecretsReady` | True | `SecretsAvailable` | Every Secret selected through `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` or `spec.messaging` is available. If none is set, no Secret lookup is needed. The chassis client Secret name is resolved through `ChassisReady`; this condition does not check that Secret object |
 | `SecretsReady` | False | `WaitingForNovaSharedSecret` | The Secret named by `spec.novaMetadata.sharedSecretRef` is missing, or carries no value under the configured key. The message distinguishes a missing ExternalSecret from one that has not synced and from a Secret missing keys |
 | `SecretsReady` | False | `WaitingForNovaMetadataCA` | The Secret named by `spec.novaMetadata.caBundleSecretRef` is missing, or carries no value under the configured key, which the message names. It is gated after the shared secret. The Config and DaemonSet steps wait, so no pod is started with a volume that never mounts |
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
@@ -509,7 +516,8 @@ Every child takes the CR name plus a component suffix. For a
 | Resource | Name | Notes |
 | --- | --- | --- |
 | DaemonSet | `{name}-metadata-agent` | The `neutron-ovn-metadata-agent` container, `neutron-ovn-agent` while `spec.bgp` is set, plus the `wait-for-chassis` init container, on the nodes the referenced `OVNChassis` selects. The suffix is also the `app.kubernetes.io/component` label value and the container name |
-| ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, plus `logging.conf` for `spec.logging.format: json`; 3 historical retained |
+| VerticalPodAutoscaler | `{name}-metadata-agent` | Targets the DaemonSet; created only when `spec.verticalAutoscaling` is set and the cluster serves the VPA API |
+| ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `neutron_ovn_metadata_agent.ini`, plus `logging.conf` for `spec.logging.format: json`; 3 historical retained |
 | Secret | `{name}-transport-url` | The derived `rabbit://` URL, written only while `spec.messaging` is set and consumed through `OS_DEFAULT__TRANSPORT_URL` |
 
 The `app.kubernetes.io/name` label on every child is `neutronmetadataagent`, the
@@ -529,7 +537,7 @@ of the referenced `OVNChassis` are copied verbatim onto the DaemonSet, so the
 agent lands on the set of nodes the chassis programs and nowhere else. Both are
 deep-copied, and `spec.chassisRef` is resolved in the CR's own namespace through
 the management-cluster client, since every CR of this control plane is written
-there whatever cluster the children land on.
+there regardless of which cluster runs the children.
 
 The figure shows the agent's pod beside the three other pods of such a node.
 Its init container is the only one that waits for the chassis to be registered
@@ -602,10 +610,10 @@ does, so a leader election does not hold it. An empty `OVN_SB_CONNECTION` is a
 rendering fault no wait repairs: the gate prints `OVN_SB_CONNECTION is not set`
 on stderr and exits 1.
 
-Both workloads select the same nodes and nothing orders the two DaemonSets, so
-the gate is per node rather than per cluster. The queries go through
-`ovsdb-client` because the neutron image ships the OVS Python client without
-the `ovs-vsctl` binary.
+Both workloads select the same nodes and nothing orders the two DaemonSets. The
+gate runs in each pod and waits for that node's registration. The queries go
+through `ovsdb-client` because the neutron image ships the OVS Python client
+without the `ovs-vsctl` binary.
 
 Readiness is the metadata proxy socket, tested with
 `test -S /var/lib/neutron/metadata_proxy` after a 5 s initial delay, every 5 s,
@@ -637,5 +645,7 @@ This is the fixture the `metadata-agent` suite applies
 (`tests/e2e/neutron/metadata-agent/03-neutronmetadataagent-cr.yaml`). It leaves
 `spec.messaging` out, which is what gives the suite's "no `transport_url` line"
 assertion something to check, and `spec.novaMetadata` too, since Nova is not
-onboarded onto this operator. Without either block the CR references no Secret
-at all, the path `SecretsReady=True` with reason `SecretsAvailable` covers.
+onboarded onto this operator. Those omissions leave no credential Secret
+references in either block; `SecretsReady=True/SecretsAvailable` reports that
+no lookup was needed. The chassis client Secret is resolved separately through
+`ChassisReady`.
