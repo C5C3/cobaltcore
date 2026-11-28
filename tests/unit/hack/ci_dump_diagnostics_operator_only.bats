@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -11,123 +11,67 @@
 # evidence the loop exists for and spends the grace window the `Delete kind
 # cluster` step needs when the job wall cancels the run.
 #
-# Usage: bash tests/unit/hack/ci_dump_diagnostics_operator_only_test.sh
+# Usage: bin/bats tests/unit/hack/ci_dump_diagnostics_operator_only.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/dump_diagnostics'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DUMP_SH="$PROJECT_ROOT/hack/ci-dump-diagnostics.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# write_kubectl_stub <dir>
+# write_kubectl_stub
 # A kubectl shim that answers every verb the dump script invokes. Each answer
 # carries a marker the assertions below look for, so a section that ran is
 # visible in stdout and a section that was skipped leaves no trace. `get jobs`
 # and `get pods -n openstack` return one object name each so the loops that
 # read them produce output.
 write_kubectl_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-case "$1" in
-  get)
-    case "$2" in
-      helmrelease) echo "STUB-HELMRELEASES"; exit 0 ;;
-      daemonsets) echo "STUB-DAEMONSETS"; exit 0 ;;
-      events) echo "STUB-EVENTS"; exit 0 ;;
-      nodes) exit 0 ;;
-      deployment) exit 0 ;;
-      pod) exit 0 ;;
-      ns) exit 1 ;;
-      cm) echo "STUB-CONFIGMAPS"; exit 0 ;;
-      jobs) echo "job/stub-job"; exit 0 ;;
-      nova) echo "STUB-CR-STATUS"; exit 0 ;;
-      pods)
-        # `get pods -n <ns> -o name` drives the all-pod-logs loop; the
-        # namespace-less form is the infrastructure summary.
-        if [ "$3" = "-n" ]; then
-          echo "pod/stub-pod"
-        else
-          echo "STUB-ALL-PODS"
-        fi
-        exit 0
-        ;;
-      --raw) exit 1 ;;
-    esac
-    ;;
-  logs)
-    # The operator's own log carries the operator namespace, the K-ORC section
-    # reads orc-system, the OpenBao section reads shared-services; the
-    # namespace-wide loops read openstack.
-    case "$3" in
-      nova-system) echo "STUB-OPERATOR-LOGS" ;;
-      orc-system) echo "STUB-KORC-LOGS" ;;
-      shared-services) echo "STUB-OPENBAO-LOGS" ;;
-      *) echo "STUB-NAMESPACE-LOGS" ;;
-    esac
-    exit 0
-    ;;
-  describe) echo "STUB-DESCRIBE"; exit 0 ;;
-  api-resources) exit 0 ;;
-esac
-echo "[kubectl-stub] unexpected invocation: $*" >&2
-exit 64
-STUB
-  chmod +x "$dir/kubectl"
+  # shellcheck disable=SC2016 # $* expands in the stub
+  stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
+  stub_on kubectl 'api-resources *'
+  stub_on kubectl 'describe *' --out "STUB-DESCRIBE"
+  # The operator's own log carries the operator namespace, the K-ORC section
+  # reads orc-system, the OpenBao section reads shared-services; the
+  # namespace-wide loops read openstack.
+  stub_on kubectl 'logs *' --out "STUB-NAMESPACE-LOGS"
+  stub_on kubectl 'logs -n shared-services *' --out "STUB-OPENBAO-LOGS"
+  stub_on kubectl 'logs -n orc-system *' --out "STUB-KORC-LOGS"
+  stub_on kubectl 'logs -n nova-system *' --out "STUB-OPERATOR-LOGS"
+  stub_on kubectl 'get --raw *' --rc 1
+  # `get pods -n <ns> -o name` drives the all-pod-logs loop; the
+  # namespace-less form is the infrastructure summary.
+  stub_on kubectl 'get pods *' --out "STUB-ALL-PODS"
+  stub_on kubectl 'get pods -n *' --out "pod/stub-pod"
+  stub_on kubectl 'get nova *' --out "STUB-CR-STATUS"
+  stub_on kubectl 'get jobs *' --out "job/stub-job"
+  stub_on kubectl 'get cm *' --out "STUB-CONFIGMAPS"
+  stub_on kubectl 'get ns *' --rc 1
+  stub_on kubectl 'get pod *'
+  stub_on kubectl 'get deployment *'
+  stub_on kubectl 'get nodes *'
+  stub_on kubectl 'get events *' --out "STUB-EVENTS"
+  stub_on kubectl 'get daemonsets *' --out "STUB-DAEMONSETS"
+  stub_on kubectl 'get helmrelease *' --out "STUB-HELMRELEASES"
 
   # Neither optional tool may pollute the stdout the assertions read.
   for tool in flux docker jq; do
-    cat >"$dir/$tool" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-    chmod +x "$dir/$tool"
+    stub_on "$tool" '*'
   done
-}
-
-# run_dump <stub_dir> <operator_only>
-# Executes the dump script for OPERATOR=nova with PATH limited to the stub dir.
-run_dump() {
-  local stub_dir="$1" operator_only="$2"
-  (
-    PATH="$stub_dir:/usr/bin:/bin"
-    export PATH
-    OPERATOR=nova
-    OPERATOR_ONLY="$operator_only"
-    export OPERATOR OPERATOR_ONLY
-    bash "$DUMP_SH"
-  ) 2>&1
 }
 
 # ---------------------------------------------------------------------------
 # Test A: unset -> every section is emitted, as every other caller expects
 # ---------------------------------------------------------------------------
-test_full_dump_without_the_switch() {
-  echo "Test: an unset OPERATOR_ONLY still dumps every section"
+@test "an unset OPERATOR_ONLY still dumps every section" {
+  write_kubectl_stub
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  run run_dump OPERATOR=nova OPERATOR_ONLY=
 
-  write_kubectl_stub "$tmp"
-
-  local output exit_code
-  output="$(run_dump "$tmp" "")"
-  exit_code=$?
-
-  assert_eq "dump script exits 0" "0" "$exit_code"
+  assert_eq "dump script exits 0" "0" "$status"
   assert_contains "the infrastructure block runs" "$output" "=== HelmReleases ==="
   assert_contains "the node-pressure block runs" "$output" \
     "=== Node capacity and allocated resources ==="
@@ -152,20 +96,12 @@ test_full_dump_without_the_switch() {
 # ---------------------------------------------------------------------------
 # Test B: set -> the three operator sections alone
 # ---------------------------------------------------------------------------
-test_operator_only_drops_the_shared_sections() {
-  echo "Test: OPERATOR_ONLY=1 keeps only the sections that differ per operator"
+@test "OPERATOR_ONLY=1 keeps only the sections that differ per operator" {
+  write_kubectl_stub
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  run run_dump OPERATOR=nova OPERATOR_ONLY=1
 
-  write_kubectl_stub "$tmp"
-
-  local output exit_code
-  output="$(run_dump "$tmp" "1")"
-  exit_code=$?
-
-  assert_eq "dump script exits 0" "0" "$exit_code"
+  assert_eq "dump script exits 0" "0" "$status"
 
   # The three sections the looping caller is after.
   assert_contains "the operator pods are still dumped" "$output" \
@@ -199,16 +135,3 @@ test_operator_only_drops_the_shared_sections() {
   assert_not_contains "the stub models every kubectl call the dump makes" "$output" \
     "[kubectl-stub] unexpected invocation"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_full_dump_without_the_switch
-test_operator_only_drops_the_shared_sections
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
