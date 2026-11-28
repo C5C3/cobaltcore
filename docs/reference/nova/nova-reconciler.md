@@ -153,7 +153,22 @@ under the bare `{name}`. Each pass gates on its MariaDB cluster, ensures the
 `Database`, `User` and `Grant` in managed mode, and sizes the SQL user's
 `max_user_connections` for the CR's own topology, because the mariadb-operator
 default of 10 is exceeded by the default topology before a single request is
-served.
+served. Every rolling fleet term counts its replicas plus the surge pod a
+rollout adds and one old pod that is still Terminating.
+
+The cap rises in the pass that sizes it. It is lowered only once every counted
+Deployment (the API, the metadata API, the scheduler, the conductor, and the
+console proxy while it is enabled) carries the new sizing in its
+`cobaltcore.c5c3.io/sql-connection-cap` annotation, has finished its rollout,
+runs no more pods than the formula counts, and reports no Terminating pod; until
+then the operator keeps the higher live value on the `User` and logs `holding
+the SQL user's connection cap until the fleet settles`. Every counted Deployment
+connects to both schemas, so one unsettled member holds the caps of both Users.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 cell0 travels as an additional schema of the cell block, not as a block of its
 own. `{database}_cell0` gets a `Database` CR and, in `Static` mode, a

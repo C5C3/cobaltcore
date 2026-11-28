@@ -114,6 +114,7 @@ func buildSchedulerDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		Name:           schedulerName(nova),
 		Labels:         componentLabels(nova, componentScheduler),
 		SelectorLabels: componentSelectorLabels(nova, componentScheduler),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: novaConnectionCapSizing(nova)},
 		PodAnnotations: novaRPCPodAnnotations(nova, digests),
 		Deployment:     &nova.Spec.Scheduler.Deployment,
 		// No HorizontalPodAutoscaler targets the scheduler: it has no request rate
