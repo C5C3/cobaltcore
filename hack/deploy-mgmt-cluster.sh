@@ -62,7 +62,7 @@ HELMRELEASE_TIMEOUT="${HELMRELEASE_TIMEOUT:-600}"
 # a script-local constant so Renovate can bump it via renovate.json custom
 # managers. hack/deploy-infra.sh carries the same pin for the target cluster;
 # the two are bumped together by one customManagers entry and
-# tests/unit/hack/deploy_mgmt_cluster_test.sh fails when they drift apart.
+# tests/unit/hack/deploy_mgmt_cluster.bats fails when they drift apart.
 FLUX_OPERATOR_VERSION="v0.61.0"
 
 # The Flux source/release pairs applied to this cluster, in dependency order.
