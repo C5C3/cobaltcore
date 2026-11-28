@@ -6,6 +6,8 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,35 +113,46 @@ const (
 // CR's own topology. An API process holds cinderProcessPoolConnections plus one
 // for every uWSGI thread beyond the first. The API floor is pods × processes ×
 // that figure, with pods being the autoscaling ceiling when an HPA owns the
-// replica count. The +1 on pods is the rolling-update surge: the strategy runs a
-// full extra pod's workers alongside the fleet during an update.
+// replica count. The deployment.RollingUpdateReserve on pods is the
+// rolling-update surge, a full extra pod's workers the strategy runs alongside
+// the fleet during an update, and the old pod the surge replaces, which is
+// Terminating and keeps its connections at least through its preStop sleep
+// while the next surge pod starts.
 //
 // The single-writer services come next, each process pooling up to
-// cinderProcessPoolConnections: every scheduler pod plus the one surge pod of
-// its rolling update, every cinder-volume Deployment (one per attached backend,
-// hence volumeDeployments) and the one backup service, the last two on the
-// Recreate strategy and so without a surge pod. Last, the trailing +2 is the
-// migration Jobs' headroom: a db-sync or a phase Job may overlap the fleet.
+// cinderProcessPoolConnections: every scheduler pod plus the surge pod and the
+// Terminating pod of its rolling update, every cinder-volume Deployment (one per
+// attached backend, hence volumeDeployments) and the one backup service, the
+// last two on the Recreate strategy, where the old pod is gone before the new
+// one starts, and so without a reserve. Last, the trailing +2 is the migration
+// Jobs' headroom: a db-sync or a phase Job may overlap the fleet.
 //
 // A cap below the fleet's steady state does not degrade gracefully: the last
 // processes to start fail their pool with MySQL error 1226 and crash-loop their
 // pod. Left unsized, the mariadb-operator CRD default of 10 applies, which the
 // default topology exceeds before a single request is served.
 func cinderMaxUserConnections(cinder *cinderv1alpha1.Cinder, volumeDeployments int32) int32 {
-	pods := deployment.EffectiveReplicas(&cinder.Spec.API.Deployment)
-	if cinder.Spec.Autoscaling != nil {
-		pods = cinder.Spec.Autoscaling.MaxReplicas
-	}
 	processes, threads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI)
-	// The schedulers are peers and may be raised; the defaulting webhook resolves
-	// an absent block to one rather than to the shared default of three, so the
-	// same fallback applies here for a CR that bypassed it.
-	schedulerReplicas := cinder.Spec.Scheduler.Deployment.Replicas
-	if schedulerReplicas == 0 {
-		schedulerReplicas = 1
+	return (deployment.EffectiveMaxReplicas(&cinder.Spec.API.Deployment, cinder.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(cinderProcessPoolConnections+threads-1) +
+		cinderProcessPoolConnections*(cinderSchedulerPods(cinder)+deployment.RollingUpdateReserve+volumeDeployments+1) + 2
+}
+
+// cinderSchedulerPods is the scheduler pod count cinderMaxUserConnections
+// counts. The schedulers are peers and may be raised; the defaulting webhook
+// resolves an absent block to one rather than to the shared default of three,
+// so the same fallback applies here for a CR that bypassed it.
+func cinderSchedulerPods(cinder *cinderv1alpha1.Cinder) int32 {
+	if replicas := cinder.Spec.Scheduler.Deployment.Replicas; replicas != 0 {
+		return replicas
 	}
-	return (pods+1)*processes*(cinderProcessPoolConnections+threads-1) +
-		cinderProcessPoolConnections*(schedulerReplicas+1+volumeDeployments+1) + 2
+	return 1
+}
+
+// cinderConnectionCapSizing is the sizing string the API and scheduler
+// Deployments carry in deployment.SQLConnectionCapAnnotation: the cap the spec
+// and the volumeDeployments count size, in decimal.
+func cinderConnectionCapSizing(cinder *cinderv1alpha1.Cinder, volumeDeployments int32) string {
+	return strconv.Itoa(int(cinderMaxUserConnections(cinder, volumeDeployments)))
 }
 
 // reconcileDatabase provisions and migrates the Cinder database schema and
@@ -156,21 +169,34 @@ func cinderMaxUserConnections(cinder *cinderv1alpha1.Cinder, volumeDeployments i
 func (r *CinderReconciler) reconcileDatabase(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder, configMapName string, volumeDeployments int32,
 ) (ctrl.Result, error) {
+	// A lower cap reaches the SQL user only once the API and scheduler
+	// Deployments run the fleet it was sized for; until then the flow keeps the
+	// higher live value. The Recreate fleets hold no reserve and are not counted.
+	settled, err := deployment.FleetSettled(ctx, children, cinder.Namespace, cinderConnectionCapSizing(cinder, volumeDeployments),
+		[]deployment.FleetMember{
+			{Name: cinder.Name, Pods: deployment.EffectiveMaxReplicas(&cinder.Spec.API.Deployment, cinder.Spec.Autoscaling)},
+			{Name: schedulerName(cinder), Pods: cinderSchedulerPods(cinder)},
+		})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              cinder,
-		InstanceName:       cinder.Name,
-		Namespace:          cinder.Namespace,
-		Database:           &cinder.Spec.Database,
-		Conditions:         &cinder.Status.Conditions,
-		Generation:         cinder.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: cinderMaxUserConnections(cinder, volumeDeployments),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               cinder,
+		InstanceName:        cinder.Name,
+		Namespace:           cinder.Namespace,
+		Database:            &cinder.Spec.Database,
+		Conditions:          &cinder.Status.Conditions,
+		Generation:          cinder.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  cinderMaxUserConnections(cinder, volumeDeployments),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

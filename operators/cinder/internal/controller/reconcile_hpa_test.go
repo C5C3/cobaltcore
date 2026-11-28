@@ -72,7 +72,7 @@ func TestReconcileHPA_EnabledCreatesHPA(t *testing.T) {
 
 	// The Deployment leaves replicas unset while the HPA owns the count, so the
 	// two controllers do not fight over it every reconcile.
-	g.Expect(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}).Spec.Replicas).To(BeNil())
+	g.Expect(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0).Spec.Replicas).To(BeNil())
 }
 
 // One Cinder owns the API, the scheduler, one volume service per backend and the
@@ -86,8 +86,8 @@ func TestBuildCinderHPA_TargetsTheAPIDeploymentAlone(t *testing.T) {
 	hpa := buildCinderHPA(cinder)
 
 	g.Expect(hpa.Spec.ScaleTargetRef.Name).
-		To(Equal(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}).Name))
-	scheduler := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort)
+		To(Equal(buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0).Name))
+	scheduler := buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{}, testEgressPort, 0)
 	g.Expect(hpa.Spec.ScaleTargetRef.Name).NotTo(Equal(scheduler.Name))
 	g.Expect(scheduler.Spec.Replicas).NotTo(BeNil(),
 		"no HPA owns the scheduler replica count, so the Deployment has to set it")
