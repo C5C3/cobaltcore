@@ -264,6 +264,31 @@ echo "docker load <<< $(cat)" >>"$STUB_DIR/calls.log"
 BODY
 ```
 
+## Helpers of one family
+
+Tests of related scripts share helpers that no other test needs. Each such family has a
+file of its own under `tests/lib/bats/`, which its tests load after `common` and `stubs`:
+
+```bash
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/dump_diagnostics'
+```
+
+| File | Functions | Reads |
+| --- | --- | --- |
+| `deploy_infra.bash` | `line_of <string>` prints the number of the first line of `hack/deploy-infra.sh` that holds the string | `DEPLOY_INFRA_SH` |
+| `pin_resolvers.bash` | `fixture <name> <content>` writes a file and prints its path; `assert_fails <description> <message>` checks that a pin resolver exited 1 with the message on stderr and an empty stdout | `RC`, `STDERR`, `STDOUT` |
+| `json.bash` | `json_field <file> <expression>` prints a value of a JSON file through `python3` | nothing |
+| `dump_diagnostics.bash` | `run_dump [<VAR=value>...]` runs `hack/ci-dump-diagnostics.sh` with the declared fakes and a restricted `PATH` | `DUMP_SH`, `STUB_DIR` |
+| `operator_chart.bash` | `make_chart <dir>` creates a chart that holds one CRD file | nothing |
+
+A helper joins one of these files, or a new one, when three or more test files need it
+with the same body. A helper that two files share, or one whose body differs, stays in
+its test file. A helper that no single family owns goes into `common.bash` or
+`stubs.bash`. Each file names its callers in its header, and
+`tests/unit/lib/bats_family_helpers.bats` tests all five.
+
 ## Fixtures
 
 A fixture that a test changes is built in `setup` under `$BATS_TEST_TMPDIR`, which bats
