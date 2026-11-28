@@ -11,9 +11,11 @@
 #   - Scale up to 5 replicas — updatedReplicas proves new pods started
 #   - Scale down to 1 replica (PDB: maxUnavailable=1)
 # Each step also asserts the MariaDB User's maxUserConnections, which the
-# operator sizes from the replica count: (replicas + 1) x 2 processes x
-# 1 thread x 2 + 2, so 18, 26 and 10. The plain value is asserted because
-# chainsaw never matches a serialized integer against a JMESPath number.
+# operator sizes from the replica count: (replicas + 2) x 2 processes x
+# 1 thread x 2 + 2, so 22, 30 and 14. The scale-down figure appears only once
+# the surplus pods are gone, because the operator keeps the higher cap until
+# the Deployment has settled. The plain value is asserted because chainsaw
+# never matches a serialized integer against a JMESPath number.
 #
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -69,7 +71,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 18
+            maxUserConnections: 22
     catch:
     - script:
         content: |
@@ -154,7 +156,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 26
+            maxUserConnections: 30
     catch:
     - script:
         content: |
@@ -215,7 +217,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 10
+            maxUserConnections: 14
     catch:
     - script:
         content: |

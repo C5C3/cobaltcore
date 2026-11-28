@@ -207,27 +207,41 @@ image the first one cannot read.
 ### Connection cap
 
 The operator sets the MariaDB `User`'s `max_user_connections` to a cap sized
-for the CR's own topology. It owns the field and applies the computed figure on
-every reconcile, so a value edited on the `User` by hand is reset; the cap
-rises only with the counts in the formula below. The mariadb-operator default
-of 10 is too small for the default fleet: three pods of two processes peak at 12
-connections under load, and at 16 during a rollout. The process that opens the
-connection past the cap gets MySQL error 1226: at start-up its pod crash-loops,
-and under load the request answers HTTP 500 and the Nova scheduling call behind
-it fails.
+for the CR's own topology. It owns the field, and once the fleet has settled it
+applies the computed figure on every reconcile, so a value edited on the `User`
+by hand is reset; while a rollout or a scale-down is in flight, a live value
+above the figure is kept. The cap rises only with the counts in the formula
+below. The mariadb-operator default of 10 is too small for the default fleet:
+three pods of two processes peak at 12 connections under load, and at 20 during
+a rollout, with a surge pod and a Terminating pod beside the fleet. The process
+that opens the connection past the cap gets MySQL error 1226: at start-up its
+pod crash-loops, and under load the request answers HTTP 500 and the Nova
+scheduling call behind it fails.
 
 ```text
-(apiPods + 1) x uwsgiProcesses x uwsgiThreads x 2 + 2
+(apiPods + 2) x uwsgiProcesses x uwsgiThreads x 2 + 2
 ```
 
-The default topology sizes to 18. `apiPods` is the autoscaling ceiling when an
-HPA owns the count, and the `+ 1` beside it is the rolling-update surge. Each
-request thread counts twice because a request can hold a second connection
-behind its first. Measured on the `ghcr.io/c5c3/placement` 2025.2 and 2026.1
-images, a single-threaded process peaked at 2 connections, a 4-thread process at
-6, and an 8-thread process at 9.
+The default topology sizes to 22. `apiPods` is the autoscaling ceiling when an
+HPA owns the count, and the `+ 2` beside it is the rolling-update surge pod
+plus one old pod that is still Terminating. Each request thread counts twice
+because a request can hold a second connection behind its first. Measured on the
+`ghcr.io/c5c3/placement` 2025.2 and 2026.1 images, a single-threaded process
+peaked at 2 connections, a 4-thread process at 6, and an 8-thread process at 9.
 The trailing `+ 2` is the `{name}-db-sync` Job, whose three commands run in
 sequence and hold up to two connections. Placement renders no CronJob.
+
+The cap rises in the pass that sizes it. It is lowered only once the API
+Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
+annotation, has finished its rollout, runs no more pods than the formula counts,
+and reports no Terminating pod; until then the operator keeps the higher live
+value on the `User` and logs `holding the SQL user's connection cap until the
+fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 ## Requeue semantics
 

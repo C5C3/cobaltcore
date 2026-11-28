@@ -173,6 +173,20 @@ func TestPlacementUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 	g.Expect(procs).To(Equal("2"))
 }
 
+// The API Deployment records the cap sizing its spec computes, on the object
+// and not the pod template, so the database step can tell whether the running
+// fleet is the one the cap was sized for without rolling a pod.
+func TestBuildPlacementDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+	placement := testPlacement()
+	placement.Spec.Deployment.Replicas = 5
+
+	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "30"))
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+}
+
 // TestBuildPlacementDeployment_EnvVars pins the four env vars the container
 // carries and nothing else. The config directory, the DSN, and the service-user
 // password are all oslo.config env overrides, so a missing one leaves placement

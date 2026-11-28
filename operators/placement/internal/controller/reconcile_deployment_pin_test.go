@@ -22,6 +22,8 @@ import (
 )
 
 const pinPlacementDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -174,6 +176,8 @@ status: {}
 `
 
 const pinPlacementDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "30"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -325,6 +329,8 @@ status: {}
 `
 
 const pinPlacementDeploymentDBTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -496,6 +502,8 @@ status: {}
 `
 
 const pinPlacementDeploymentDigestsGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
