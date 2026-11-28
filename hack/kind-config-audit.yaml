@@ -9,7 +9,7 @@
 # each operator's ServiceAccount issued against its ClusterRole.
 #
 # The node is hack/kind-config.yaml's, with the same two port mappings
-# (tests/unit/hack/kind_config_audit_test.sh keeps them equal), plus the
+# (tests/unit/hack/kind_config_audit.bats keeps them equal), plus the
 # kubeadm patch of the kind auditing guide
 # (https://kind.sigs.k8s.io/docs/user/auditing/). It is a file of its own
 # rather than an edit of hack/kind-config.yaml, so a patch that breaks cluster

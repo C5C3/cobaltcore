@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,24 +19,18 @@
 # Uses `yq` so that formatting changes do not break the test. Skipped when
 # `yq` is not installed.
 #
-# Usage: bash tests/unit/hack/kind_config_audit_test.sh
+# Usage: bin/bats tests/unit/hack/kind_config_audit.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KIND_CONFIG_FILE="$PROJECT_ROOT/hack/kind-config.yaml"
 AUDIT_CONFIG_FILE="$PROJECT_ROOT/hack/kind-config-audit.yaml"
 POLICY_FILE="$PROJECT_ROOT/hack/audit-policy.yaml"
 REPORT_SCRIPT="$PROJECT_ROOT/hack/ci-rbac-usage-report.sh"
+
+setup() {
+  require_tool yq
+}
 
 # port_mappings_equal <a> <b> — succeed when the control-plane node of both kind
 # configs carries the same extraPortMappings.
@@ -56,9 +50,7 @@ extra_arg() {
 }
 
 # --- Test 1: the port mappings of the two configs are equal ---
-test_port_mappings() {
-  echo "Test: the audit config carries hack/kind-config.yaml's port mappings"
-
+@test "the audit config carries hack/kind-config.yaml's port mappings" {
   if port_mappings_equal "$KIND_CONFIG_FILE" "$AUDIT_CONFIG_FILE"; then
     assert_eq "the extraPortMappings of both configs are equal" "equal" "equal"
   else
@@ -70,20 +62,17 @@ test_port_mappings() {
   # The comparison itself has to see a dropped mapping, or the check above
   # passes for any pair of configs.
   local tmp
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   yq 'del(.nodes[0].extraPortMappings[1])' "$AUDIT_CONFIG_FILE" >"$tmp/dropped.yaml"
   if port_mappings_equal "$KIND_CONFIG_FILE" "$tmp/dropped.yaml"; then
     assert_eq "a copy with one port mapping dropped fails the comparison" "different" "equal"
   else
     assert_eq "a copy with one port mapping dropped fails the comparison" "different" "different"
   fi
-  rm -rf "$tmp"
 }
 
 # --- Test 2: the kubeadm patch and the mount ---
-test_audit_patch() {
-  echo "Test: the kubeadm patch enables the audit log and mounts the policy"
-
+@test "the kubeadm patch enables the audit log and mounts the policy" {
   assert_eq "the patch targets the ClusterConfiguration" "ClusterConfiguration" "$(patch '.kind')"
   assert_eq "audit-log-path" "/var/log/kubernetes/kube-apiserver-audit.log" "$(extra_arg audit-log-path)"
   assert_eq "audit-policy-file" "/etc/kubernetes/policies/audit-policy.yaml" "$(extra_arg audit-policy-file)"
@@ -107,9 +96,7 @@ test_audit_patch() {
 }
 
 # --- Test 3: the policy ---
-test_policy() {
-  echo "Test: hack/audit-policy.yaml logs ServiceAccounts at Metadata and nothing else"
-
+@test "hack/audit-policy.yaml logs ServiceAccounts at Metadata and nothing else" {
   assert_eq "it is an audit.k8s.io/v1 Policy" "audit.k8s.io/v1 Policy" \
     "$(yq '[.apiVersion, .kind] | join(" ")' "$POLICY_FILE")"
   assert_eq "RequestReceived is omitted" "RequestReceived" "$(yq '.omitStages | join(",")' "$POLICY_FILE")"
@@ -123,29 +110,9 @@ test_policy() {
 }
 
 # --- Test 4: the report script reads what the config writes ---
-test_report_script() {
-  echo "Test: hack/ci-rbac-usage-report.sh matches the log path and rotation limit"
-
+@test "hack/ci-rbac-usage-report.sh matches the log path and rotation limit" {
   assert_file_contains_fixed "it reads the audit log directory" "$REPORT_SCRIPT" \
     "AUDIT_LOG_DIR=\"$(dirname "$(extra_arg audit-log-path)")\""
   assert_file_contains_fixed "it warns at the configured rotation limit" "$REPORT_SCRIPT" \
     "AUDIT_LOG_MAXBACKUP=$(extra_arg audit-log-maxbackup)"
 }
-
-# --- Run ---
-if ! command -v yq >/dev/null 2>&1; then
-  echo "SKIP: yq not installed (every check needs it)"
-  SKIP=$((SKIP + 1))
-else
-  test_port_mappings
-  test_audit_patch
-  test_policy
-  test_report_script
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
