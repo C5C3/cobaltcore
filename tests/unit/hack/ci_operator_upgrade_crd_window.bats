@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -40,20 +40,12 @@
 #     DRY_RUN_CREATE=maybe, PROBE_TIMEOUT=0, an operator without a CRD dir,
 #     a PATH without jq) exits 2 with an ::error:: line and no kubectl call.
 #
-# Usage: bash tests/unit/hack/ci_operator_upgrade_crd_window_test.sh
+# Usage: bin/bats tests/unit/hack/ci_operator_upgrade_crd_window.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WINDOW_SH="$PROJECT_ROOT/hack/ci-operator-upgrade-crd-window.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The script parses every kubectl answer with jq. The stub PATH below is
 # tightened to the stub dir plus /usr/bin and /bin, so a jq installed
@@ -71,16 +63,22 @@ SPEC='{"fernet":{"maxActiveKeys":3,"rotationSchedule":"0 0 * * 0"}}'
 PROBED_SPEC='{"fernet":{"maxActiveKeys":3,"rotationSchedule":"0 0 * * 0","suspend":true}}'
 BASE=(OPERATOR=keystone "CRS=$CR" "PROBE_PATCH=$PATCH" POLL_INTERVAL=0 PROBE_TIMEOUT=1)
 
+setup() {
+  require_tool jq
+}
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stub <dir>
+# make_stub
 # kubectl logs every argument in brackets, one invocation per line, to
-# $KUBECTL_LOG, so a test can tell one argument from two. It answers from the
-# fixtures in $STUB_STATE and keeps markers and counters in $STUB_STATE/run.
+# $ARGV_LOG, so a test can tell one argument from two. It answers from the
+# fixtures in $STUB_STATE and keeps markers and counters in $STUB_DIR/state.
 # A CR's index <i> is its position in $CRS (for a replace, the position of
-# the entry whose name matches the file's metadata.name).
+# the entry whose name matches the file's metadata.name). The switches below,
+# such as $STUB_DEPLOY_FAIL, are arguments of run_window, which declares
+# their rules through stub_switch.
 #   get deployment     deploy.json; from the second read on deploy2.json when
 #                      it exists; fails when $STUB_DEPLOY_FAIL is set.
 #   get -f <dir>       crds-before.json until the apply, then crds-after.json.
@@ -94,20 +92,76 @@ BASE=(OPERATOR=keystone "CRS=$CR" "PROBE_PATCH=$PATCH" POLL_INTERVAL=0 PROBE_TIM
 #   replace            pops one of ok, warn, conflict, invalid from
 #                      $STUB_REPLACE_RESULTS per call (ok when exhausted); ok
 #                      and warn print <i>.replaced.json, or the file given.
-#   create             copies the file to run/create.<n>.json; fails when
-#                      $STUB_CREATE_FAIL is set.
+#   create             copies the file to $STUB_DIR/state/create.<n>.json;
+#                      fails when $STUB_CREATE_FAIL is set.
 #   patch              fails when $STUB_PATCH_FAIL is set; else marks the
 #                      patch and prints <i>.probed.json, or <i>.after.json
 #                      when $STUB_PATCH_NOCHANGE is set.
+# Any other call exits 64.
 make_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-printf '[%s]' "$@" >>"$KUBECTL_LOG"
-echo >>"$KUBECTL_LOG"
+  kubectl_rule '*' <<<'unexpected "$@"'
+  kubectl_rule 'patch * -n * --type=merge -p * -o json' <<'STUB'
+    i="$(index_of "$2")" || unexpected "$@"
+    touch "$run/$i.patched"
+    emit "$i.probed.json"
+    exit 0
+STUB
+  kubectl_rule 'create --dry-run=server -f *' <<'STUB'
+    n="$(bump create)"
+    cp "$4" "$run/create.$n.json"
+    name="$(jq -r '.metadata.name' "$4")"
+    echo "keystone.keystone.openstack.c5c3.io/$name created (server dry run)"
+    exit 0
+STUB
+  kubectl_rule 'replace -f * -o json' <<<'replace_cr ok "$@"'
+  kubectl_rule 'wait --for condition=Established -f * --timeout=60s' <<'STUB'
+    echo "customresourcedefinition.apiextensions.k8s.io/keystones.keystone.openstack.c5c3.io condition met"
+    exit 0
+STUB
+  kubectl_rule 'apply --server-side --force-conflicts -f *' <<'STUB'
+    touch "$run/applied"
+    echo "customresourcedefinition.apiextensions.k8s.io/keystones.keystone.openstack.c5c3.io serverside-applied"
+    exit 0
+STUB
+  kubectl_rule 'get */* -n * -o json' <<<'get_cr "$@"'
+  kubectl_rule 'get -f * --ignore-not-found -o json' <<'STUB'
+    if [ -f "$run/applied" ]; then
+      emit crds-after.json
+    else
+      emit crds-before.json
+    fi
+    exit 0
+STUB
+  kubectl_rule 'get deployment * -n * -o json' <<'STUB'
+    if [ -f "$state/deploy2.json" ]; then
+      emit deploy2.json
+    else
+      emit deploy.json
+    fi
+    exit 0
+STUB
+  kubectl_rule 'get deployment * -n * -o json' --times 1 <<<'emit deploy.json'
+  ln -sf "$JQ_BIN" "$STUB_DIR/bin/jq"
+}
+
+# kubectl_rule <pattern> [<option>...]
+# Adds a rule for the kubectl calls that match <pattern>. Its answer is shell
+# code on stdin, which runs after the code of stub_lib.
+kubectl_rule() {
+  local pattern="$1"
+  shift
+  stub_on kubectl "$pattern" --exec "$(stub_lib; cat)" "$@"
+}
+
+# stub_lib
+# Prints the code every kubectl rule starts with: it logs the arguments, sets
+# $state and $run, and defines the functions the answers use.
+stub_lib() {
+  cat <<'STUB'
+printf '[%s]' "$@" >>"$ARGV_LOG"
+echo >>"$ARGV_LOG"
 state="$STUB_STATE"
-run="$STUB_STATE/run"
+run="$STUB_DIR/state"
 
 unexpected() {
   echo "[kubectl-stub] unexpected invocation: $*" >&2
@@ -123,7 +177,7 @@ emit() {
   cat "$state/$1"
 }
 
-# bump <counter> — increments run/<counter> and prints the new value.
+# bump <counter> — increments $run/<counter> and prints the new value.
 bump() {
   local n=0
   if [ -f "$run/$1" ]; then
@@ -160,125 +214,130 @@ index_of_name() {
   return 1
 }
 
-case "$*" in
-  "get deployment "*" -n "*" -o json")
-    if [ -n "${STUB_DEPLOY_FAIL:-}" ]; then
+# get_cr <argument>...
+# Answers the read of a CR and exits.
+get_cr() {
+  i="$(index_of "$2")" || unexpected "$@"
+  if [ ! -f "$run/applied" ]; then
+    emit "$i.before.json"
+  elif [ -f "$run/$i.patched" ]; then
+    emit "$i.probed.json"
+  elif [ -f "$run/$i.replaced" ] && [ -f "$state/$i.replaced.json" ]; then
+    emit "$i.replaced.json"
+  else
+    emit "$i.after.json"
+  fi
+  exit 0
+}
+
+# replace_cr <result> <argument>...
+# Answers a replace with <result> and exits.
+replace_cr() {
+  local result="$1"
+  shift
+  i="$(index_of_name "$(jq -r '.metadata.name' "$3")")" || unexpected "$@"
+  case "$result" in
+    ok | warn)
+      if [ "$result" = warn ]; then
+        echo "Warning: spec.fernet: Invalid value: stub-ratcheted" >&2
+      fi
+      touch "$run/$i.replaced"
+      if [ -f "$state/$i.replaced.json" ]; then
+        emit "$i.replaced.json"
+      else
+        cat "$3"
+      fi
+      exit 0
+      ;;
+    conflict)
+      echo "Error from server (Conflict): error when replacing \"$3\": Operation cannot be fulfilled on keystones.keystone.openstack.c5c3.io \"keystone-op-upgrade\": the object has been modified; please apply your changes to the latest version and try again" >&2
+      exit 1
+      ;;
+    invalid)
+      echo 'The Keystone "keystone-op-upgrade" is invalid: spec.fernet: Invalid value: stub-transition-rule' >&2
+      exit 1
+      ;;
+  esac
+  echo "[kubectl-stub] unknown STUB_REPLACE_RESULTS entry: $result" >&2
+  exit 64
+}
+STUB
+}
+
+# stub_switch <VAR=value>
+# Declares the rules of one switch of the kubectl stub (see make_stub), which
+# answer before the rules of make_stub. An empty value declares none.
+stub_switch() {
+  local results i
+  case "$1" in
+    STUB_DEPLOY_FAIL=?*)
+      kubectl_rule 'get deployment * -n * -o json' <<'STUB'
       echo "Error from server (NotFound): deployments.apps \"$3\" not found" >&2
       exit 1
-    fi
-    if [ "$(bump deploy)" -gt 1 ] && [ -f "$state/deploy2.json" ]; then
-      emit deploy2.json
-    else
-      emit deploy.json
-    fi
-    exit 0
-    ;;
-  "get -f "*" --ignore-not-found -o json")
-    if [ -f "$run/applied" ]; then
-      emit crds-after.json
-    else
-      emit crds-before.json
-    fi
-    exit 0
-    ;;
-  "get "*/*" -n "*" -o json")
-    i="$(index_of "$2")" || unexpected "$@"
-    if [ ! -f "$run/applied" ]; then
-      if [ -n "${STUB_BEFORE_FAIL:-}" ]; then
-        echo "Error from server (NotFound): ${2%%/*} \"${2#*/}\" not found" >&2
-        exit 1
-      fi
-      emit "$i.before.json"
-    elif [ -f "$run/$i.patched" ]; then
-      if [ -n "${STUB_POLL_FAIL_FIRST:-}" ] && [ "$(bump "$i.polls")" -eq 1 ]; then
+STUB
+      ;;
+    STUB_BEFORE_FAIL=?*)
+      kubectl_rule 'get */* -n * -o json' <<'STUB'
+      index_of "$2" >/dev/null || unexpected "$@"
+      [ ! -f "$run/applied" ] || get_cr "$@"
+      echo "Error from server (NotFound): ${2%%/*} \"${2#*/}\" not found" >&2
+      exit 1
+STUB
+      ;;
+    STUB_POLL_FAIL_FIRST=?*)
+      kubectl_rule 'get */* -n * -o json' <<'STUB'
+      i="$(index_of "$2")" || unexpected "$@"
+      if [ -f "$run/applied" ] && [ -f "$run/$i.patched" ] && [ "$(bump "$i.polls")" -eq 1 ]; then
         echo "Unable to connect to the server: stub-poll-timeout" >&2
         exit 1
       fi
-      emit "$i.probed.json"
-    elif [ -f "$run/$i.replaced" ] && [ -f "$state/$i.replaced.json" ]; then
-      emit "$i.replaced.json"
-    else
-      emit "$i.after.json"
-    fi
-    exit 0
-    ;;
-  "apply --server-side --force-conflicts -f "*)
-    if [ -n "${STUB_APPLY_FAIL:-}" ]; then
+      get_cr "$@"
+STUB
+      ;;
+    STUB_APPLY_FAIL=?*)
+      kubectl_rule 'apply --server-side --force-conflicts -f *' <<'STUB'
       echo 'The CustomResourceDefinition "keystones.keystone.openstack.c5c3.io" is invalid: spec.versions[0].schema: stub-apply-rejected' >&2
       exit 1
-    fi
-    touch "$run/applied"
-    echo "customresourcedefinition.apiextensions.k8s.io/keystones.keystone.openstack.c5c3.io serverside-applied"
-    exit 0
-    ;;
-  "wait --for condition=Established -f "*" --timeout=60s")
-    if [ -n "${STUB_WAIT_FAIL:-}" ]; then
+STUB
+      ;;
+    STUB_WAIT_FAIL=?*)
+      kubectl_rule 'wait --for condition=Established -f * --timeout=60s' <<'STUB'
       echo "error: timed out waiting for the condition on customresourcedefinitions/keystones.keystone.openstack.c5c3.io" >&2
       exit 1
-    fi
-    echo "customresourcedefinition.apiextensions.k8s.io/keystones.keystone.openstack.c5c3.io condition met"
-    exit 0
-    ;;
-  "replace -f "*" -o json")
-    n="$(bump replace)"
-    read -r -a results <<<"${STUB_REPLACE_RESULTS:-}"
-    result="${results[$((n - 1))]:-ok}"
-    i="$(index_of_name "$(jq -r '.metadata.name' "$3")")" || unexpected "$@"
-    case "$result" in
-      ok | warn)
-        if [ "$result" = warn ]; then
-          echo "Warning: spec.fernet: Invalid value: stub-ratcheted" >&2
-        fi
-        touch "$run/$i.replaced"
-        if [ -f "$state/$i.replaced.json" ]; then
-          emit "$i.replaced.json"
-        else
-          cat "$3"
-        fi
-        exit 0
-        ;;
-      conflict)
-        echo "Error from server (Conflict): error when replacing \"$3\": Operation cannot be fulfilled on keystones.keystone.openstack.c5c3.io \"keystone-op-upgrade\": the object has been modified; please apply your changes to the latest version and try again" >&2
-        exit 1
-        ;;
-      invalid)
-        echo 'The Keystone "keystone-op-upgrade" is invalid: spec.fernet: Invalid value: stub-transition-rule' >&2
-        exit 1
-        ;;
-    esac
-    echo "[kubectl-stub] unknown STUB_REPLACE_RESULTS entry: $result" >&2
-    exit 64
-    ;;
-  "create --dry-run=server -f "*)
-    n="$(bump create)"
-    cp "$4" "$run/create.$n.json"
-    name="$(jq -r '.metadata.name' "$4")"
-    if [ -n "${STUB_CREATE_FAIL:-}" ]; then
+STUB
+      ;;
+    STUB_REPLACE_RESULTS=*)
+      # One --times rule per result, the first result declared last.
+      read -r -a results <<<"${1#*=}"
+      for ((i = ${#results[@]} - 1; i >= 0; i--)); do
+        kubectl_rule 'replace -f * -o json' --times 1 <<<"replace_cr ${results[$i]} \"\$@\""
+      done
+      ;;
+    STUB_CREATE_FAIL=?*)
+      kubectl_rule 'create --dry-run=server -f *' <<'STUB'
+      n="$(bump create)"
+      cp "$4" "$run/create.$n.json"
+      name="$(jq -r '.metadata.name' "$4")"
       echo "The Keystone \"$name\" is invalid: spec.fernet.maxActiveKeys: Invalid value: 3: stub-create-rejected" >&2
       exit 1
-    fi
-    echo "keystone.keystone.openstack.c5c3.io/$name created (server dry run)"
-    exit 0
-    ;;
-  "patch "*" -n "*" --type=merge -p "*" -o json")
-    i="$(index_of "$2")" || unexpected "$@"
-    if [ -n "${STUB_PATCH_FAIL:-}" ]; then
+STUB
+      ;;
+    STUB_PATCH_FAIL=?*)
+      kubectl_rule 'patch * -n * --type=merge -p * -o json' <<'STUB'
+      i="$(index_of "$2")" || unexpected "$@"
       echo 'The Keystone "keystone-op-upgrade" is invalid: spec.fernet.suspend: Invalid value: stub-patch-rejected' >&2
       exit 1
-    fi
-    touch "$run/$i.patched"
-    if [ -n "${STUB_PATCH_NOCHANGE:-}" ]; then
-      emit "$i.after.json"
-    else
-      emit "$i.probed.json"
-    fi
-    exit 0
-    ;;
-esac
-unexpected "$@"
 STUB
-  chmod +x "$dir/kubectl"
-  ln -sf "$JQ_BIN" "$dir/jq"
+      ;;
+    STUB_PATCH_NOCHANGE=?*)
+      kubectl_rule 'patch * -n * --type=merge -p * -o json' <<'STUB'
+      i="$(index_of "$2")" || unexpected "$@"
+      touch "$run/$i.patched"
+      emit "$i.after.json"
+      exit 0
+STUB
+      ;;
+  esac
 }
 
 # keystone <generation> <observedGeneration> <ready> <readyGeneration> [<spec>] [<conditions>]
@@ -355,27 +414,27 @@ write_fixtures() {
 }
 
 # run_window <tmp> [VAR=value | VAR]...
-# Runs the script with the stub PATH, a fresh stub log and fresh stub
-# markers. Every variable the script and the stub read is unset first; then
-# each VAR=value is exported and each bare VAR is unset, in order, so a case
-# passes "${BASE[@]}" and overrides or removes entries after it.
+# Runs the script with the stub PATH, a fresh stub log, fresh stub markers
+# and the rules of make_stub alone. Every variable the script reads is unset
+# first; then each VAR=value is exported and each bare VAR is unset, in order,
+# so a case passes "${BASE[@]}" and overrides or removes entries after it. A
+# STUB_ switch is not exported; stub_switch declares its rules for this run.
 run_window() {
   local tmp="$1"
   shift
-  rm -rf "$tmp/state/run" "$tmp/kubectl.log"
-  mkdir -p "$tmp/state/run"
+  rm -rf "$STUB_DIR/rules" "$STUB_DIR/state" "$tmp/kubectl.log"
+  mkdir -p "$STUB_DIR/state"
+  make_stub
   (
-    PATH="$tmp/bin:/usr/bin:/bin"
+    PATH="$STUB_DIR/bin:/usr/bin:/bin"
     export PATH
-    export KUBECTL_LOG="$tmp/kubectl.log"
+    export ARGV_LOG="$tmp/kubectl.log"
     export STUB_STATE="$tmp/state"
     unset OPERATOR CRS PROBE_PATCH OPERATOR_NAMESPACE CR_NAMESPACE \
       READY_CONDITION PROBE_TIMEOUT DRY_RUN_CREATE ALLOW_SPEC_CHANGES POLL_INTERVAL
-    unset STUB_DEPLOY_FAIL STUB_BEFORE_FAIL STUB_POLL_FAIL_FIRST STUB_APPLY_FAIL \
-      STUB_WAIT_FAIL STUB_REPLACE_RESULTS STUB_CREATE_FAIL STUB_PATCH_FAIL \
-      STUB_PATCH_NOCHANGE
     for assignment in "$@"; do
       case "$assignment" in
+        STUB_*=*) stub_switch "$assignment" ;;
         *=*)
           # shellcheck disable=SC2163 # export the NAME=value word as given
           export "$assignment"
@@ -444,28 +503,26 @@ lines_starting() {
   printf '%s\n' "$1" | awk -v p="$2" 'index($0, p) == 1 {n++} END {print n + 0}'
 }
 
+# new_tmp
+# Sets tmp to a new directory with the passing fixtures and declares the
+# stub. Not for $( ), which would lose the STUB_DIR the declaration sets.
 new_tmp() {
-  local tmp
-  tmp="$(mktemp -d)"
-  make_stub "$tmp/bin"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/window.XXXXXX")"
+  make_stub
   mkdir -p "$tmp/state"
   write_fixtures "$tmp/state"
-  echo "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: an unchanged CRD set and one CR run every call in order
 # ---------------------------------------------------------------------------
-test_unchanged_crds_one_cr() {
-  echo "Test: an unchanged CRD set and one CR exit 0 with every call in order"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "an unchanged CRD set and one CR exit 0 with every call in order" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
+  run run_window "$tmp" "${BASE[@]}"
 
-  assert_eq "exit code is 0" "0" "$rc"
+  assert_eq "exit code is 0" "0" "$status"
   assert_eq "the stub log holds the calls in order" "in order" "$(log_in_order "$tmp" \
     "[get][deployment][keystone-operator][-n][keystone-system][-o][json]" \
     "[get][$CR][-n][openstack][-o][json]" \
@@ -495,17 +552,14 @@ test_unchanged_crds_one_cr() {
 # ---------------------------------------------------------------------------
 # Test 2: the CRD lines name a schema change, an unchanged CRD and a new one
 # ---------------------------------------------------------------------------
-test_crd_generations() {
-  echo "Test: the CRD lines compare generations before and after the apply"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "the CRD lines compare generations before and after the apply" {
+  local tmp
+  new_tmp
 
   crd_list "$(crd "$KS_CRD" 3)" "$(crd "$IB_CRD" 2)" >"$tmp/state/crds-before.json"
   crd_list "$(crd "$KS_CRD" 4)" "$(crd "$IB_CRD" 2)" >"$tmp/state/crds-after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "3 -> 4: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "3 -> 4: exit code is 0" "0" "$status"
   assert_contains "a moved generation is a schema change" "$output" \
     "crd/$KS_CRD: generation 3 -> 4 (schema changed)"
   assert_contains "an equal generation runs the released schema" "$output" \
@@ -513,9 +567,8 @@ test_crd_generations() {
 
   : >"$tmp/state/crds-before.json"
   crd_list "$(crd "$KS_CRD" 1)" "$(crd "$IB_CRD" 1)" >"$tmp/state/crds-after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "empty before: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "empty before: exit code is 0" "0" "$status"
   assert_contains "empty before: keystones is new" "$output" \
     "crd/$KS_CRD: new in this chart (generation 1)"
   assert_contains "empty before: keystoneidentitybackends is new" "$output" \
@@ -523,9 +576,8 @@ test_crd_generations() {
 
   crd "$KS_CRD" 3 >"$tmp/state/crds-before.json"
   crd_list "$(crd "$KS_CRD" 4)" "$(crd "$IB_CRD" 1)" >"$tmp/state/crds-after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a single object before: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a single object before: exit code is 0" "0" "$status"
   assert_contains "a single object before: its generation is read" "$output" \
     "crd/$KS_CRD: generation 3 -> 4 (schema changed)"
   assert_contains "a single object before: the other CRD is new" "$output" \
@@ -535,16 +587,13 @@ test_crd_generations() {
 # ---------------------------------------------------------------------------
 # Test 3: check (a) fails on a spec value the new CRDs lost
 # ---------------------------------------------------------------------------
-test_check_a_lost_value() {
-  echo "Test: check (a) exits 1 on a lost spec value"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "check (a) exits 1 on a lost spec value" {
+  local tmp
+  new_tmp
 
   keystone 2 2 True 2 '{"fernet":{"rotationSchedule":"0 0 * * 0"}}' >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the FAIL: line names the path and both values" "$output" \
     "FAIL: $CR spec.fernet.maxActiveKeys was 3 under the released CRDs and is absent under the new ones"
   assert_eq "one FAIL: line" "1" "$(lines_starting "$output" "FAIL:")"
@@ -554,16 +603,13 @@ test_check_a_lost_value() {
 # ---------------------------------------------------------------------------
 # Test 4: two changed paths print two FAIL: lines before the exit
 # ---------------------------------------------------------------------------
-test_check_a_two_paths() {
-  echo "Test: check (a) prints one FAIL: line per changed path"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "check (a) prints one FAIL: line per changed path" {
+  local tmp
+  new_tmp
 
   keystone 2 2 True 2 '{"fernet":{"rotationSchedule":"0 0 * * 1"}}' >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "exit code is 1" "1" "$status"
   assert_eq "two FAIL: lines" "2" "$(lines_starting "$output" "FAIL:")"
   assert_contains "the lost path" "$output" \
     "FAIL: $CR spec.fernet.maxActiveKeys was 3 under the released CRDs and is absent under the new ones"
@@ -576,18 +622,15 @@ test_check_a_two_paths() {
 # ---------------------------------------------------------------------------
 # Test 5: an extra defaulted field passes check (a)
 # ---------------------------------------------------------------------------
-test_check_a_defaulted_field() {
-  echo "Test: check (a) accepts a new default beside every old value"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "check (a) accepts a new default beside every old value" {
+  local tmp
+  new_tmp
 
   keystone 2 2 True 2 \
     '{"fernet":{"maxActiveKeys":3,"rotationSchedule":"0 0 * * 0","keyRepository":"secret"},"tokenProvider":"fernet"}' \
     >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "exit code is 0" "0" "$status"
   assert_contains "check (a) passes" "$output" "OK: $CR keeps every spec value under the new CRDs"
   assert_not_contains "no FAIL: line" "$output" "FAIL:"
 }
@@ -595,26 +638,22 @@ test_check_a_defaulted_field() {
 # ---------------------------------------------------------------------------
 # Test 6: a CR without .spec passes check (a)
 # ---------------------------------------------------------------------------
-test_check_a_no_spec() {
-  echo "Test: check (a) accepts a CR without .spec"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "check (a) accepts a CR without .spec" {
+  local tmp
+  new_tmp
 
   keystone 2 2 True 2 "" >"$tmp/state/0.before.json"
   keystone 2 2 True 2 "" >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "no spec before or after: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "no spec before or after: exit code is 0" "0" "$status"
   assert_contains "no spec before or after: check (a) passes" "$output" \
     "OK: $CR keeps every spec value under the new CRDs"
   assert_eq "no spec before or after: the dry-run copy has no spec" "false" \
-    "$(jq 'has("spec")' "$tmp/state/run/create.1.json" 2>&1)"
+    "$(jq 'has("spec")' "$STUB_DIR/state/create.1.json" 2>&1)"
 
   keystone 2 2 True 2 '{"replicas":1}' >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a defaulted spec after: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a defaulted spec after: exit code is 0" "0" "$status"
   assert_contains "a defaulted spec after: check (a) passes" "$output" \
     "OK: $CR keeps every spec value under the new CRDs"
 }
@@ -622,34 +661,29 @@ test_check_a_no_spec() {
 # ---------------------------------------------------------------------------
 # Test 6b: check (a) compares false, null, empty-container and array leaves
 # ---------------------------------------------------------------------------
-test_check_a_leaves() {
-  echo "Test: check (a) compares false, null, empty-container and array leaves"
-  local tmp output rc before
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "check (a) compares false, null, empty-container and array leaves" {
+  local tmp before
+  new_tmp
 
   before='{"fernet":{"maxActiveKeys":3,"suspend":false},"tls":null,"extraConfig":{},"tags":[],"endpoints":[{"name":"a","port":1},{"name":"b","port":2}]}'
   keystone 2 2 True 2 "$before" >"$tmp/state/0.before.json"
   cp "$tmp/state/0.before.json" "$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "every leaf kept: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "every leaf kept: exit code is 0" "0" "$status"
   assert_contains "every leaf kept: check (a) passes" "$output" \
     "OK: $CR keeps every spec value under the new CRDs"
 
   keystone 2 2 True 2 '{"fernet":{"maxActiveKeys":3},"tls":null,"extraConfig":{},"tags":[],"endpoints":[{"name":"a","port":1},{"name":"b","port":2}]}' \
     >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a pruned false: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a pruned false: exit code is 1" "1" "$status"
   assert_contains "a pruned false: the FAIL: line" "$output" \
     "FAIL: $CR spec.fernet.suspend was false under the released CRDs and is absent under the new ones"
 
   keystone 2 2 True 2 '{"fernet":{"maxActiveKeys":3,"suspend":false},"tags":[],"endpoints":[{"name":"a","port":1},{"name":"b","port":2}]}' \
     >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a pruned null and empty object: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a pruned null and empty object: exit code is 1" "1" "$status"
   assert_contains "a pruned null: the FAIL: line" "$output" \
     "FAIL: $CR spec.tls was null under the released CRDs and is absent under the new ones"
   assert_contains "a pruned empty object: the FAIL: line" "$output" \
@@ -658,26 +692,23 @@ test_check_a_leaves() {
 
   keystone 2 2 True 2 '{"fernet":{"maxActiveKeys":3,"suspend":false},"tls":null,"extraConfig":{},"tags":[],"endpoints":[{"name":"a","port":1}]}' \
     >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a dropped array element: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a dropped array element: exit code is 1" "1" "$status"
   assert_contains "a dropped array element: its name" "$output" \
     "FAIL: $CR spec.endpoints[1].name was \"b\" under the released CRDs and is absent under the new ones"
   assert_contains "a dropped array element: its port" "$output" \
     "FAIL: $CR spec.endpoints[1].port was 2 under the released CRDs and is absent under the new ones"
 
-  output="$(run_window "$tmp" "${BASE[@]}" "ALLOW_SPEC_CHANGES=spec.endpoints[1].name spec.endpoints[1].port")"
-  rc=$?
-  assert_eq "an allowed array element: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" "ALLOW_SPEC_CHANGES=spec.endpoints[1].name spec.endpoints[1].port"
+  assert_eq "an allowed array element: exit code is 0" "0" "$status"
   assert_contains "an allowed array element: the ALLOWED: line" "$output" \
     "ALLOWED: $CR spec.endpoints[1].name changed (\"b\" -> absent), listed in ALLOW_SPEC_CHANGES"
   assert_not_contains "an allowed array element: no FAIL: line" "$output" "FAIL:"
 
   keystone 2 2 True 2 '{"fernet":{"maxActiveKeys":3,"suspend":true},"tls":null,"extraConfig":{},"tags":[],"endpoints":[{"name":"a","port":1},{"name":"b","port":2}]}' \
     >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "a rewritten false: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "a rewritten false: exit code is 1" "1" "$status"
   assert_contains "a rewritten false: the FAIL: line" "$output" \
     "FAIL: $CR spec.fernet.suspend was false under the released CRDs and is true under the new ones"
 }
@@ -685,24 +716,20 @@ test_check_a_leaves() {
 # ---------------------------------------------------------------------------
 # Test 7: ALLOW_SPEC_CHANGES allows a listed change and rejects a stale entry
 # ---------------------------------------------------------------------------
-test_allow_spec_changes() {
-  echo "Test: ALLOW_SPEC_CHANGES allows a listed change and fails a stale entry"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "ALLOW_SPEC_CHANGES allows a listed change and fails a stale entry" {
+  local tmp
+  new_tmp
 
   keystone 2 2 True 2 '{"fernet":{"rotationSchedule":"0 0 * * 0"}}' >"$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}" ALLOW_SPEC_CHANGES=spec.fernet.maxActiveKeys)"
-  rc=$?
-  assert_eq "a listed change: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" ALLOW_SPEC_CHANGES=spec.fernet.maxActiveKeys
+  assert_eq "a listed change: exit code is 0" "0" "$status"
   assert_contains "a listed change: the ALLOWED: line" "$output" \
     "ALLOWED: $CR spec.fernet.maxActiveKeys changed (3 -> absent), listed in ALLOW_SPEC_CHANGES"
   assert_not_contains "a listed change: no FAIL: line" "$output" "FAIL:"
 
   cp "$tmp/state/0.before.json" "$tmp/state/0.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}" ALLOW_SPEC_CHANGES=spec.fernet.maxActiveKeys)"
-  rc=$?
-  assert_eq "a stale entry: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" ALLOW_SPEC_CHANGES=spec.fernet.maxActiveKeys
+  assert_eq "a stale entry: exit code is 1" "1" "$status"
   assert_contains "a stale entry: the FAIL: line" "$output" \
     "FAIL: ALLOW_SPEC_CHANGES names spec.fernet.maxActiveKeys, which kept its value; remove the entry"
   assert_not_contains "a stale entry: no ALLOWED: line" "$output" "ALLOWED:"
@@ -712,23 +739,19 @@ test_allow_spec_changes() {
 # ---------------------------------------------------------------------------
 # Test 8: conflicts are retried, five of them fail
 # ---------------------------------------------------------------------------
-test_replace_conflicts() {
-  echo "Test: an unchanged update retries a conflict up to five attempts"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "an unchanged update retries a conflict up to five attempts" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" "STUB_REPLACE_RESULTS=conflict conflict ok")"
-  rc=$?
-  assert_eq "two conflicts: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" "STUB_REPLACE_RESULTS=conflict conflict ok"
+  assert_eq "two conflicts: exit code is 0" "0" "$status"
   assert_eq "two conflicts: three replace calls" "3" "$(calls "$tmp" "[replace]")"
   assert_eq "two conflicts: each replace follows a fresh read" "3" "$(replaces_after_read "$tmp")"
   assert_contains "two conflicts: check (b) passes" "$output" "OK: $CR: an unchanged update is admitted"
 
-  output="$(run_window "$tmp" "${BASE[@]}" \
-    "STUB_REPLACE_RESULTS=conflict conflict conflict conflict conflict")"
-  rc=$?
-  assert_eq "five conflicts: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" \
+    "STUB_REPLACE_RESULTS=conflict conflict conflict conflict conflict"
+  assert_eq "five conflicts: exit code is 1" "1" "$status"
   assert_contains "five conflicts: the FAIL: line" "$output" \
     "FAIL: $CR: the unchanged update kept conflicting (5 attempts)"
   assert_eq "five conflicts: five replace calls" "5" "$(calls "$tmp" "[replace]")"
@@ -739,22 +762,18 @@ test_replace_conflicts() {
 # ---------------------------------------------------------------------------
 # Test 9: an invalid unchanged update fails, a warning is repeated
 # ---------------------------------------------------------------------------
-test_replace_invalid_and_warn() {
-  echo "Test: an invalid unchanged update exits 1, a warning passes"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "an invalid unchanged update exits 1, a warning passes" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_REPLACE_RESULTS=invalid)"
-  rc=$?
-  assert_eq "invalid: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_REPLACE_RESULTS=invalid
+  assert_eq "invalid: exit code is 1" "1" "$status"
   assert_contains "invalid: the FAIL: line carries the server message" "$output" \
     "FAIL: $CR: the new CRDs or the running webhooks reject an unchanged update: The Keystone \"keystone-op-upgrade\" is invalid: spec.fernet: Invalid value: stub-transition-rule"
   assert_eq "invalid: no retry" "1" "$(calls "$tmp" "[replace]")"
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_REPLACE_RESULTS=warn)"
-  rc=$?
-  assert_eq "warn: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_REPLACE_RESULTS=warn
+  assert_eq "warn: exit code is 0" "0" "$status"
   assert_contains "warn: the warning is repeated" "$output" \
     "API server warning on $CR: Warning: spec.fernet: Invalid value: stub-ratcheted"
   assert_contains "warn: check (b) passes" "$output" "OK: $CR: an unchanged update is admitted"
@@ -763,16 +782,13 @@ test_replace_invalid_and_warn() {
 # ---------------------------------------------------------------------------
 # Test 10: a replace that raises metadata.generation fails
 # ---------------------------------------------------------------------------
-test_replace_generation() {
-  echo "Test: an unchanged update that raises metadata.generation exits 1"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "an unchanged update that raises metadata.generation exits 1" {
+  local tmp
+  new_tmp
 
   keystone 3 2 True 2 >"$tmp/state/0.replaced.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the FAIL: line names both generations" "$output" \
     "FAIL: $CR: the unchanged update changed metadata.generation (2 -> 3); the running mutating webhook rewrote the spec"
   assert_eq "no create after a failed check (b)" "0" "$(calls "$tmp" "[create]")"
@@ -781,28 +797,24 @@ test_replace_generation() {
 # ---------------------------------------------------------------------------
 # Test 11: check (c) fails on a rejected create, DRY_RUN_CREATE=false skips it
 # ---------------------------------------------------------------------------
-test_dry_run_create() {
-  echo "Test: a rejected dry-run create exits 1, DRY_RUN_CREATE=false skips it"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a rejected dry-run create exits 1, DRY_RUN_CREATE=false skips it" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_CREATE_FAIL=1)"
-  rc=$?
-  assert_eq "rejected: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_CREATE_FAIL=1
+  assert_eq "rejected: exit code is 1" "1" "$status"
   assert_contains "rejected: the FAIL: line names the copy and the server message" "$output" \
     "FAIL: $CR: a create of its stored spec (dry run, as keystone-op-upgrade-w) is rejected: The Keystone \"keystone-op-upgrade-w\" is invalid: spec.fernet.maxActiveKeys: Invalid value: 3: stub-create-rejected"
   assert_eq "rejected: the create is a server-side dry run" "1" \
     "$(calls "$tmp" "[create][--dry-run=server][-f]")"
   assert_eq "rejected: the copy is named keystone-op-upgrade-w" "keystone-op-upgrade-w" \
-    "$(jq -r '.metadata.name' "$tmp/state/run/create.1.json" 2>&1)"
+    "$(jq -r '.metadata.name' "$STUB_DIR/state/create.1.json" 2>&1)"
   assert_eq "rejected: the copy carries the stored spec" "$SPEC" \
-    "$(jq -c '.spec' "$tmp/state/run/create.1.json" 2>&1)"
+    "$(jq -c '.spec' "$STUB_DIR/state/create.1.json" 2>&1)"
   assert_eq "rejected: no probe patch" "0" "$(calls "$tmp" "[patch]")"
 
-  output="$(run_window "$tmp" "${BASE[@]}" DRY_RUN_CREATE=false)"
-  rc=$?
-  assert_eq "disabled: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" DRY_RUN_CREATE=false
+  assert_eq "disabled: exit code is 0" "0" "$status"
   assert_eq "disabled: no create" "0" "$(calls "$tmp" "[create]")"
   assert_contains "disabled: the SKIP: line" "$output" \
     "SKIP: $CR: dry-run create disabled (DRY_RUN_CREATE=false)"
@@ -811,40 +823,34 @@ test_dry_run_create() {
 # ---------------------------------------------------------------------------
 # Test 12: a rejected PROBE_PATCH exits 1, one that changes nothing exits 2
 # ---------------------------------------------------------------------------
-test_probe_patch() {
-  echo "Test: a rejected PROBE_PATCH exits 1, an ineffective one exits 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a rejected PROBE_PATCH exits 1, an ineffective one exits 2" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_PATCH_FAIL=1)"
-  rc=$?
-  assert_eq "rejected: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_PATCH_FAIL=1
+  assert_eq "rejected: exit code is 1" "1" "$status"
   assert_contains "rejected: the FAIL: line carries the server message" "$output" \
     "FAIL: $CR: PROBE_PATCH was rejected under the new CRDs: The Keystone \"keystone-op-upgrade\" is invalid: spec.fernet.suspend: Invalid value: stub-patch-rejected"
 
   keystone 2 2 True 2 "$PROBED_SPEC" >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "an unchanged generation: exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "an unchanged generation: exit code is 2" "2" "$status"
   assert_contains "an unchanged generation: the ::error:: line" "$output" \
     "::error::PROBE_PATCH did not advance metadata.generation of $CR (2 -> 2)"
   assert_eq "an unchanged generation: no poll read" "0" \
     "$(calls_after "$tmp" "[patch]" "[get][$CR]")"
 
   write_fixtures "$tmp/state"
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_PATCH_NOCHANGE=1)"
-  rc=$?
-  assert_eq "a patch that changes nothing: exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_PATCH_NOCHANGE=1
+  assert_eq "a patch that changes nothing: exit code is 2" "2" "$status"
   assert_contains "a patch that changes nothing: the ::error:: line" "$output" \
     "::error::PROBE_PATCH did not advance metadata.generation of $CR (2 -> 2)"
 
   # A patch with spaces would turn into several arguments if the script let
   # the shell split it.
   local spaced='{"spec": {"fernet": {"suspend": true}}}'
-  output="$(run_window "$tmp" "${BASE[@]}" "PROBE_PATCH=$spaced")"
-  rc=$?
-  assert_eq "a patch with spaces: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" "PROBE_PATCH=$spaced"
+  assert_eq "a patch with spaces: exit code is 0" "0" "$status"
   assert_eq "a patch with spaces: one bracketed argument" "1" \
     "$(calls "$tmp" "[patch][$CR][-n][openstack][--type=merge][-p][$spaced][-o][json]")"
 }
@@ -852,15 +858,12 @@ test_probe_patch() {
 # ---------------------------------------------------------------------------
 # Test 13: a failed first poll read is skipped
 # ---------------------------------------------------------------------------
-test_poll_fail_first() {
-  echo "Test: a failed first poll read is no observation"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a failed first poll read is no observation" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_POLL_FAIL_FIRST=1 PROBE_TIMEOUT=5)"
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_POLL_FAIL_FIRST=1 PROBE_TIMEOUT=5
+  assert_eq "exit code is 0" "0" "$status"
   assert_contains "the probe passes on the next read" "$output" \
     "OK: the released controller reconciled generation 3 of $CR to Ready=True under the new CRDs"
   assert_eq "two poll reads, the failed one and the passing one" "2" \
@@ -871,47 +874,40 @@ test_poll_fail_first() {
 # ---------------------------------------------------------------------------
 # Test 14: the probe times out on a lagging or failing status
 # ---------------------------------------------------------------------------
-test_probe_timeout() {
-  echo "Test: the probe exits 1 until READY_CONDITION is True at the new generation"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "the probe exits 1 until READY_CONDITION is True at the new generation" {
+  local tmp
+  new_tmp
 
   keystone 3 2 True 3 "$PROBED_SPEC" >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1)"
-  rc=$?
-  assert_eq "a lagging observedGeneration: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1
+  assert_eq "a lagging observedGeneration: exit code is 1" "1" "$status"
   assert_contains "a lagging observedGeneration: the FAIL: line" "$output" \
     "FAIL: the released controller did not reconcile generation 3 of $CR within 1s under the new CRDs (status.observedGeneration=2, Ready=True at generation 3)"
   assert_eq "a lagging observedGeneration: no Deployment read after the probe" "1" \
     "$(calls "$tmp" "[get][deployment]")"
 
   keystone 3 3 False 3 "$PROBED_SPEC" >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1)"
-  rc=$?
-  assert_eq "Ready=False: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1
+  assert_eq "Ready=False: exit code is 1" "1" "$status"
   assert_contains "Ready=False: the FAIL: line" "$output" \
     "FAIL: the released controller did not reconcile generation 3 of $CR within 1s under the new CRDs (status.observedGeneration=3, Ready=False at generation 3)"
 
   keystone 3 3 True 2 "$PROBED_SPEC" >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1)"
-  rc=$?
-  assert_eq "Ready=True at the old generation: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" PROBE_TIMEOUT=1
+  assert_eq "Ready=True at the old generation: exit code is 1" "1" "$status"
   assert_contains "Ready=True at the old generation: the FAIL: line" "$output" \
     "did not reconcile generation 3 of $CR within 1s under the new CRDs (status.observedGeneration=3, Ready=True at generation 2)"
 
   keystone 3 3 False 3 "$PROBED_SPEC" "[$(condition InfrastructureReady True 3)]" \
     >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}" READY_CONDITION=InfrastructureReady PROBE_TIMEOUT=1)"
-  rc=$?
-  assert_eq "InfrastructureReady=True, Ready=False: exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" READY_CONDITION=InfrastructureReady PROBE_TIMEOUT=1
+  assert_eq "InfrastructureReady=True, Ready=False: exit code is 0" "0" "$status"
   assert_contains "InfrastructureReady=True, Ready=False: the probe names the condition" "$output" \
     "OK: the released controller reconciled generation 3 of $CR to InfrastructureReady=True under the new CRDs"
 
   keystone 3 3 True 3 "$PROBED_SPEC" >"$tmp/state/0.probed.json"
-  output="$(run_window "$tmp" "${BASE[@]}" READY_CONDITION=InfrastructureReady PROBE_TIMEOUT=1)"
-  rc=$?
-  assert_eq "Ready=True without InfrastructureReady: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" READY_CONDITION=InfrastructureReady PROBE_TIMEOUT=1
+  assert_eq "Ready=True without InfrastructureReady: exit code is 1" "1" "$status"
   assert_contains "Ready=True without InfrastructureReady: the FAIL: line" "$output" \
     "did not reconcile generation 3 of $CR within 1s under the new CRDs (status.observedGeneration=3, InfrastructureReady=none at generation none)"
 }
@@ -919,33 +915,28 @@ test_probe_timeout() {
 # ---------------------------------------------------------------------------
 # Test 15: the Deployment guards before and after the window
 # ---------------------------------------------------------------------------
-test_deployment_guards() {
-  echo "Test: a :dev image or a rolled Deployment exits 1"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a :dev image or a rolled Deployment exits 1" {
+  local tmp
+  new_tmp
 
   deployment ghcr.io/c5c3/keystone-operator:dev >"$tmp/state/deploy.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq ":dev: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq ":dev: exit code is 1" "1" "$status"
   assert_contains ":dev: the FAIL: line" "$output" \
     "FAIL: deployment/keystone-operator already runs ghcr.io/c5c3/keystone-operator:dev; the CRD window must run before the helm upgrade"
   assert_eq ":dev: no apply" "0" "$(calls "$tmp" "[apply]")"
 
   deployment >"$tmp/state/deploy.json"
   deployment ghcr.io/c5c3/keystone-operator:v0.4.0 >"$tmp/state/deploy2.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "another image after the window: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "another image after the window: exit code is 1" "1" "$status"
   assert_contains "another image after the window: the FAIL: line" "$output" \
     "FAIL: deployment/keystone-operator changed during the CRD window (image ghcr.io/c5c3/keystone-operator:latest -> ghcr.io/c5c3/keystone-operator:v0.4.0, generation 1 -> 1)"
   assert_eq "another image after the window: the probe ran first" "1" "$(calls "$tmp" "[patch]")"
 
   deployment "" 2 >"$tmp/state/deploy2.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "another generation after the window: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "another generation after the window: exit code is 1" "1" "$status"
   assert_contains "another generation after the window: the FAIL: line" "$output" \
     "changed during the CRD window (image ghcr.io/c5c3/keystone-operator:latest -> ghcr.io/c5c3/keystone-operator:latest, generation 1 -> 2)"
 }
@@ -953,23 +944,19 @@ test_deployment_guards() {
 # ---------------------------------------------------------------------------
 # Test 16: an unreadable Deployment or one without a manager exits 2
 # ---------------------------------------------------------------------------
-test_deployment_unreadable() {
-  echo "Test: a failing Deployment read or a missing manager container exits 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a failing Deployment read or a missing manager container exits 2" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_DEPLOY_FAIL=1)"
-  rc=$?
-  assert_eq "a failing read: exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_DEPLOY_FAIL=1
+  assert_eq "a failing read: exit code is 2" "2" "$status"
   assert_contains "a failing read: the ::error:: line carries kubectl's stderr" "$output" \
     "::error::cannot read deployment/keystone-operator in keystone-system: Error from server (NotFound): deployments.apps \"keystone-operator\" not found"
   assert_eq "a failing read: no apply" "0" "$(calls "$tmp" "[apply]")"
 
   deployment "" 1 operator >"$tmp/state/deploy.json"
-  output="$(run_window "$tmp" "${BASE[@]}")"
-  rc=$?
-  assert_eq "no manager container: exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}"
+  assert_eq "no manager container: exit code is 2" "2" "$status"
   assert_contains "no manager container: the ::error:: line" "$output" \
     "::error::deployment/keystone-operator has no manager container"
   assert_eq "no manager container: no apply" "0" "$(calls "$tmp" "[apply]")"
@@ -978,23 +965,19 @@ test_deployment_unreadable() {
 # ---------------------------------------------------------------------------
 # Test 17: a rejected apply or a CRD that is not Established exits 1
 # ---------------------------------------------------------------------------
-test_apply_and_wait() {
-  echo "Test: a rejected apply or a missing Established exits 1"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a rejected apply or a missing Established exits 1" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_APPLY_FAIL=1)"
-  rc=$?
-  assert_eq "rejected apply: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_APPLY_FAIL=1
+  assert_eq "rejected apply: exit code is 1" "1" "$status"
   assert_contains "rejected apply: the FAIL: line carries the server message" "$output" \
     "FAIL: the API server rejected the new CRDs: The CustomResourceDefinition \"keystones.keystone.openstack.c5c3.io\" is invalid: spec.versions[0].schema: stub-apply-rejected"
   assert_eq "rejected apply: no CR replace" "0" "$(calls "$tmp" "[replace]")"
   assert_eq "rejected apply: no wait" "0" "$(calls "$tmp" "[wait]")"
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_WAIT_FAIL=1)"
-  rc=$?
-  assert_eq "not Established: exit code is 1" "1" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_WAIT_FAIL=1
+  assert_eq "not Established: exit code is 1" "1" "$status"
   assert_contains "not Established: the FAIL: line" "$output" \
     "FAIL: the new CRDs are not Established within 60s: error: timed out waiting for the condition"
   assert_eq "not Established: no CR replace" "0" "$(calls "$tmp" "[replace]")"
@@ -1003,15 +986,12 @@ test_apply_and_wait() {
 # ---------------------------------------------------------------------------
 # Test 18: a CR read that fails before the apply exits 2
 # ---------------------------------------------------------------------------
-test_before_read_fails() {
-  echo "Test: a CR that cannot be read before the apply exits 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a CR that cannot be read before the apply exits 2" {
+  local tmp
+  new_tmp
 
-  output="$(run_window "$tmp" "${BASE[@]}" STUB_BEFORE_FAIL=1)"
-  rc=$?
-  assert_eq "exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}" STUB_BEFORE_FAIL=1
+  assert_eq "exit code is 2" "2" "$status"
   assert_contains "the ::error:: line carries kubectl's stderr" "$output" \
     "::error::cannot read $CR before the CRD apply: Error from server (NotFound): $KS_CRD \"keystone-op-upgrade\" not found"
   assert_eq "no apply" "0" "$(calls "$tmp" "[apply]")"
@@ -1020,27 +1000,24 @@ test_before_read_fails() {
 # ---------------------------------------------------------------------------
 # Test 19: two CRS entries are both checked, only the first is probed
 # ---------------------------------------------------------------------------
-test_two_crs() {
-  echo "Test: two CRS entries run checks (a) to (c) on both and probe the first"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "two CRS entries run checks (a) to (c) on both and probe the first" {
+  local tmp
+  new_tmp
 
   backend 1 >"$tmp/state/1.before.json"
   cp "$tmp/state/1.before.json" "$tmp/state/1.after.json"
-  output="$(run_window "$tmp" "${BASE[@]}" "CRS=$CR $CR2")"
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_window "$tmp" "${BASE[@]}" "CRS=$CR $CR2"
+  assert_eq "exit code is 0" "0" "$status"
   local cr
   for cr in "$CR" "$CR2"; do
-    assert_contains "check (a) for $cr" "$output" "OK: $cr keeps every spec value under the new CRDs"
-    assert_contains "check (b) for $cr" "$output" "OK: $cr: an unchanged update is admitted"
-    assert_contains "check (c) for $cr" "$output" "OK: $cr: the new CRDs admit its stored spec on create"
+    soft assert_contains "check (a) for $cr" "$output" "OK: $cr keeps every spec value under the new CRDs"
+    soft assert_contains "check (b) for $cr" "$output" "OK: $cr: an unchanged update is admitted"
+    soft assert_contains "check (c) for $cr" "$output" "OK: $cr: the new CRDs admit its stored spec on create"
   done
   assert_eq "two replace calls" "2" "$(calls "$tmp" "[replace]")"
   assert_eq "two dry-run creates" "2" "$(calls "$tmp" "[create][--dry-run=server]")"
   assert_eq "the second copy is named keystone-op-upgrade-ldap-w" "keystone-op-upgrade-ldap-w" \
-    "$(jq -r '.metadata.name' "$tmp/state/run/create.2.json" 2>&1)"
+    "$(jq -r '.metadata.name' "$STUB_DIR/state/create.2.json" 2>&1)"
   assert_eq "one patch" "1" "$(calls "$tmp" "[patch]")"
   assert_eq "the patch names the first CR" "1" "$(calls "$tmp" "[patch][$CR][-n][openstack]")"
   assert_eq "the second CR is not polled" "0" "$(calls_after "$tmp" "[patch]" "[get][$CR2]")"
@@ -1057,20 +1034,17 @@ test_two_crs() {
 # Runs the script with BASE and the given changes and expects exit 2, an
 # ::error::<message> line and an empty stub log.
 expect_input_error() {
-  local tmp="$1" description="$2" message="$3" output rc
+  local tmp="$1" description="$2" message="$3"
   shift 3
-  output="$(run_window "$tmp" "${BASE[@]}" "$@")"
-  rc=$?
-  assert_eq "$description: exit code is 2" "2" "$rc"
+  run run_window "$tmp" "${BASE[@]}" "$@"
+  assert_eq "$description: exit code is 2" "2" "$status"
   assert_contains "$description: the ::error:: line" "$output" "::error::$message"
   assert_eq "$description: no kubectl call" "0" "$(calls "$tmp")"
 }
 
-test_invalid_inputs() {
-  echo "Test: invalid input exits 2 with an ::error:: line and no kubectl call"
+@test "invalid input exits 2 with an ::error:: line and no kubectl call" {
   local tmp
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_tmp
 
   expect_input_error "$tmp" "missing OPERATOR" "OPERATOR must be set (e.g. keystone)" OPERATOR
   expect_input_error "$tmp" "blank OPERATOR" "OPERATOR must be set (e.g. keystone)" $'OPERATOR= \t '
@@ -1094,43 +1068,6 @@ test_invalid_inputs() {
   mkdir -p "$tmp/nojq"
   ln -s "$(command -v bash)" "$tmp/nojq/bash"
   ln -s "$(command -v dirname)" "$tmp/nojq/dirname"
-  ln -s "$tmp/bin/kubectl" "$tmp/nojq/kubectl"
+  ln -s "$STUB_DIR/bin/kubectl" "$tmp/nojq/kubectl"
   expect_input_error "$tmp" "a PATH without jq" "jq is required" "PATH=$tmp/nojq"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if [ -z "$JQ_BIN" ]; then
-  echo "SKIP: jq not installed (every case needs it)"
-  SKIP=$((SKIP + 1))
-else
-  test_unchanged_crds_one_cr
-  test_crd_generations
-  test_check_a_lost_value
-  test_check_a_two_paths
-  test_check_a_defaulted_field
-  test_check_a_no_spec
-  test_check_a_leaves
-  test_allow_spec_changes
-  test_replace_conflicts
-  test_replace_invalid_and_warn
-  test_replace_generation
-  test_dry_run_create
-  test_probe_patch
-  test_poll_fail_first
-  test_probe_timeout
-  test_deployment_guards
-  test_deployment_unreadable
-  test_apply_and_wait
-  test_before_read_fails
-  test_two_crs
-  test_invalid_inputs
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

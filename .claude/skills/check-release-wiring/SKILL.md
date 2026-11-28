@@ -199,7 +199,7 @@ confirm by hand:
    fixtures actually use — the script verifies existence, not intent
    (L3 pairs only the e2e-multicluster side). `RELEASE` in
    `hack/ci-operator-upgrade-leg.sh` needs no check by hand:
-   `tests/unit/hack/ci_operator_upgrade_leg_test.sh` fails when it
+   `tests/unit/hack/ci_operator_upgrade_leg.bats` fails when it
    differs from the pins of the operator upgrade fixtures.
 4. That the Tempest per-release `exclude-tests.txt` entries were
    re-triaged (`re-evaluate-on:` comments name the plugin version).

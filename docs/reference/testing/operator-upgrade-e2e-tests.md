@@ -418,7 +418,7 @@ for the [second pass](#suite-keystone-helm-upgrade-pod-kill) of its job, whose
 workload pod runs on the Tempest image. Every other row prints both empty.
 
 The OVN version comes from `hack/ci-resolve-ovn-version.sh`. An operator without a
-row fails the script, and `tests/unit/hack/ci_operator_upgrade_leg_test.sh` fails
+row fails the script, and `tests/unit/hack/ci_operator_upgrade_leg.bats` fails
 when a chart under `operators/*/helm/` has none.
 
 ## Running locally

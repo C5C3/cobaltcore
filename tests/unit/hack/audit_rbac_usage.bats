@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -28,22 +28,17 @@
 #   - --json writes the documented shape;
 #   - without --operator the operator comes from the chart layout.
 #
-# Usage: bash tests/unit/hack/audit_rbac_usage_test.sh
+# Usage: bin/bats tests/unit/hack/audit_rbac_usage.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AUDIT="$PROJECT_ROOT/hack/audit-rbac-usage.py"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
 DEMO_USER="system:serviceaccount:demo-system:demo-operator"
+
+setup() {
+  python3 -c 'import yaml' 2>/dev/null || skip "python3 with PyYAML is not installed"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -140,7 +135,7 @@ baseline_log() {
 }
 
 new_root() {
-  TMP="$(mktemp -d)"
+  TMP="$(mktemp -d "$BATS_TEST_TMPDIR/root.XXXXXX")"
   OUT="$TMP/out"
   ERR="$TMP/err"
   LOG="$TMP/audit.jsonl"
@@ -150,8 +145,8 @@ new_root() {
 }
 
 audit() {
-  python3 "$AUDIT" --repo-root "$TMP" --audit-log "$LOG" "$@" >"$OUT" 2>"$ERR"
-  RC=$?
+  RC=0
+  python3 "$AUDIT" --repo-root "$TMP" --audit-log "$LOG" "$@" >"$OUT" 2>"$ERR" || RC=$?
 }
 
 # result <python expression over r, the demo entry of the JSON report>
@@ -171,8 +166,7 @@ unused_verbs() {
 # ---------------------------------------------------------------------------
 # Test A: the diff on the baseline log
 # ---------------------------------------------------------------------------
-test_baseline_diff() {
-  echo "Test: the baseline log against the demo role"
+@test "the baseline log against the demo role" {
   new_root "$DEMO_ROLE"
   baseline_log >"$LOG"
   audit --operator demo --json "$TMP/report.json"
@@ -197,14 +191,12 @@ test_baseline_diff() {
   assert_contains "the row names the kind and the verb" "$(cat "$OUT")" "widgets.demo.c5c3.io: delete"
   assert_eq "the line that is not JSON is the one skipped line" "1" "$(result "r['skipped_lines']")"
   assert_eq "events counts the demo ServiceAccount's seven events" "7" "$(result "r['events']")"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test B: skipped lines
 # ---------------------------------------------------------------------------
-test_skipped_lines() {
-  echo "Test: a line that is not JSON and an event without a verb are skipped"
+@test "a line that is not JSON and an event without a verb are skipped" {
   new_root "$DEMO_ROLE"
   event "$DEMO_USER" get "" secrets >"$LOG"
   audit --operator demo --json "$TMP/report.json"
@@ -217,14 +209,12 @@ test_skipped_lines() {
   printf '{"kind":"Event","user":{"username":"%s"}}\n' "$DEMO_USER" >>"$LOG"
   audit --operator demo --json "$TMP/report.json"
   assert_eq "an event without a verb raises it by one more" "2" "$(result "r['skipped_lines']")"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test C: a patch that created the object
 # ---------------------------------------------------------------------------
-test_patch_201_uses_create() {
-  echo "Test: a patch answered 201 uses create, one answered 200 does not"
+@test "a patch answered 201 uses create, one answered 200 does not" {
   new_root "$DEMO_ROLE"
   {
     event "$DEMO_USER" list apps deployments
@@ -239,7 +229,6 @@ test_patch_201_uses_create() {
   } >"$LOG"
   audit --operator demo --json "$TMP/report.json"
   assert_eq "after a 201 patch, create is used" "" "$(unused_verbs deployments)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
@@ -252,8 +241,7 @@ watch_event() {
     "$1" "$DEMO_USER"
 }
 
-test_watch_list_uses_list() {
-  echo "Test: a watch with sendInitialEvents=true uses list, a plain watch does not"
+@test "a watch with sendInitialEvents=true uses list, a plain watch does not" {
   new_root "$DEMO_ROLE"
   {
     event "$DEMO_USER" get "" secrets
@@ -268,14 +256,12 @@ test_watch_list_uses_list() {
   } >"$LOG"
   audit --operator demo --json "$TMP/report.json"
   assert_eq "after a watch that streams the initial list, list is used" "" "$(unused_verbs secrets)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test D: get follows list
 # ---------------------------------------------------------------------------
-test_get_follows_list() {
-  echo "Test: an unexercised get is implied by list on the same kind"
+@test "an unexercised get is implied by list on the same kind" {
   new_root "$DEMO_ROLE"
   event "$DEMO_USER" list "" secrets >"$LOG"
   audit --operator demo --json "$TMP/report.json"
@@ -289,14 +275,12 @@ test_get_follows_list() {
   assert_eq "get on priorityclasses, where no list is granted, is unused" \
     "get" "$(unused_verbs priorityclasses)"
   assert_contains "the report has the GET IMPLIED BY LIST section" "$(cat "$OUT")" "GET IMPLIED BY LIST (3)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test E: exit codes
 # ---------------------------------------------------------------------------
-test_exit_codes() {
-  echo "Test: --fail-on-unused, an empty log, an unreadable log and a missing role"
+@test "--fail-on-unused, an empty log, an unreadable log and a missing role" {
   new_root "$DEMO_ROLE"
   baseline_log >"$LOG"
   audit --operator demo --fail-on-unused
@@ -308,10 +292,9 @@ test_exit_codes() {
   assert_contains "it names the operator without events" "$(cat "$ERR")" \
     "no audit event carries the username of demo-operator"
 
-  python3 "$AUDIT" --repo-root "$TMP" --audit-log "$TMP/absent.jsonl" --operator demo >"$OUT" 2>"$ERR"
-  assert_eq "an unreadable log exits 2" "2" "$?"
-  assert_contains "it names the log" "$(cat "$ERR")" "cannot read audit log $TMP/absent.jsonl"
-  rm -rf "$TMP"
+  run --separate-stderr python3 "$AUDIT" --repo-root "$TMP" --audit-log "$TMP/absent.jsonl" --operator demo
+  assert_eq "an unreadable log exits 2" "2" "$status"
+  assert_contains "it names the log" "$stderr" "cannot read audit log $TMP/absent.jsonl"
 
   new_root '---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -324,14 +307,12 @@ rules: []'
   assert_eq "a role.yaml without demo-operator exits 2" "2" "$RC"
   assert_contains "it names the missing role" "$(cat "$ERR")" \
     "operators/demo/config/rbac/role.yaml has no ClusterRole named demo-operator"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test F: the JSON shape and the default operator set
 # ---------------------------------------------------------------------------
-test_json_shape() {
-  echo "Test: --json writes the documented shape; the chart layout names the operator"
+@test "--json writes the documented shape; the chart layout names the operator" {
   new_root "$DEMO_ROLE"
   baseline_log >"$LOG"
   audit --json "$TMP/report.json"
@@ -349,28 +330,4 @@ test_json_shape() {
     "['apiGroup', 'reason', 'resource', 'verb']" "$(result "sorted(r['used_not_granted'][0])")"
   assert_eq "events and skipped_lines are counts" "True" \
     "$(result "isinstance(r['events'], int) and isinstance(r['skipped_lines'], int)")"
-  rm -rf "$TMP"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import yaml' 2>/dev/null; then
-  echo "SKIP: python3 with PyYAML not installed (every case needs it)"
-  SKIP=$((SKIP + 1))
-else
-  test_baseline_diff
-  test_skipped_lines
-  test_patch_201_uses_create
-  test_watch_list_uses_list
-  test_get_follows_list
-  test_exit_codes
-  test_json_shape
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

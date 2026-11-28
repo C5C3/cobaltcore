@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,32 +26,23 @@
 # operator selected runs the script in a staged tree whose pins are frozen
 # below their chart versions, so it does not depend on the repository's pins.
 #
-# Usage: bash tests/unit/hack/ci_operator_upgrade_main_matrix_test.sh
+# Usage: bin/bats tests/unit/hack/ci_operator_upgrade_main_matrix.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 MATRIX_SH="$PROJECT_ROOT/hack/ci-operator-upgrade-main-matrix.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 SHA=0123456789abcdef0123456789abcdef01234567
 P=ghcr.io/c5c3
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 # The stub registry. A ref's mode is the content of $MODE_DIR/<ref with / : @
 # swapped for _>, notfound when there is no such file. digest answers the JSON
 # string of sha256:<sha256 of the ref>; flaky fails with a timeout on its first
 # call and answers like digest after. Every call appends the ref to $CALLS.
-cat >"$TMP_DIR/inspect" <<'STUB'
+setup() {
+  require_tool jq
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  cat >"$TMP_DIR/inspect" <<'STUB'
 #!/bin/bash
 ref="$1"
 echo "$ref" >>"$CALLS"
@@ -72,7 +63,8 @@ case "$mode" in
   garbage) echo '"hello"' ;;
 esac
 STUB
-chmod +x "$TMP_DIR/inspect"
+  chmod +x "$TMP_DIR/inspect"
+}
 
 # digest_of <ref> — the digest the stub answers for <ref>.
 digest_of() {
@@ -131,8 +123,7 @@ calls_for() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_published_operators_form_the_matrix() {
-  echo "Test: keystone and nova published, glance not"
+@test "keystone and nova published, glance not" {
   local script
   script="$(stage_tree glance keystone nova)"
   reset_registry
@@ -170,8 +161,7 @@ test_published_operators_form_the_matrix() {
   assert_eq "every ref of the selected suites is in the map" "" "$missing"
 }
 
-test_nothing_published() {
-  echo "Test: a commit that published no operator image"
+@test "a commit that published no operator image" {
   reset_registry
 
   run_matrix
@@ -181,8 +171,7 @@ test_nothing_published() {
   assert_eq "a missing tag is asked once" "1" "$(calls_for "$P/keystone-operator:sha-$SHA")"
 }
 
-test_a_flaky_inspect_is_retried() {
-  echo "Test: an inspect that fails once is retried"
+@test "an inspect that fails once is retried" {
   local script
   script="$(stage_tree glance)"
   reset_registry
@@ -197,8 +186,7 @@ test_a_flaky_inspect_is_retried() {
     "::warning::inspect of $P/glance-operator:sha-$SHA failed (attempt 1/3)"
 }
 
-test_a_failing_inspect_fails_the_script() {
-  echo "Test: an inspect that keeps failing fails the script"
+@test "an inspect that keeps failing fails the script" {
   reset_registry
   set_mode error "$P/cinder-operator:sha-$SHA"
 
@@ -216,14 +204,12 @@ test_a_failing_inspect_fails_the_script() {
   assert_contains "it names the answer" "$OUT" "::error::unexpected digest for $P/barbican-operator:sha-$SHA: hello"
 }
 
-test_inputs_are_checked_before_any_inspect() {
-  echo "Test: a malformed HEAD_SHA or INSPECT_RETRY_DELAY fails before the first inspect"
-
+@test "a malformed HEAD_SHA or INSPECT_RETRY_DELAY fails before the first inspect" {
   local value
   for value in abc "" "$(tr '[:lower:]' '[:upper:]' <<<"$SHA")"; do
     reset_registry
     run_matrix HEAD_SHA="$value"
-    assert_eq "HEAD_SHA='$value' exits 1" "1" "$RC"
+    soft assert_eq "HEAD_SHA='$value' exits 1" "1" "$RC"
     assert_contains "it quotes the value" "$OUT" \
       "::error::HEAD_SHA must be a 40-character commit SHA (got: '$value')"
     assert_eq "no inspect ran" "" "$(cat "$TMP_DIR/calls")"
@@ -236,8 +222,7 @@ test_inputs_are_checked_before_any_inspect() {
   assert_eq "no inspect ran" "" "$(cat "$TMP_DIR/calls")"
 }
 
-test_an_unpublished_ref_drops_its_suites() {
-  echo "Test: ovn and neutron published before their OVN image"
+@test "ovn and neutron published before their OVN image" {
   local ovn_version script
   ovn_version="$(bash "$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")"
   script="$(stage_tree neutron ovn)"
@@ -282,8 +267,7 @@ pin() {
     >"$TMP_DIR/tree/tests/e2e-operator-upgrade/$1-helm-upgrade/baseline.yaml"
 }
 
-test_a_pin_main_still_publishes_is_left_out() {
-  echo "Test: a published operator pinned to its own Chart.yaml version is left out"
+@test "a published operator pinned to its own Chart.yaml version is left out" {
   local script
   script="$(stage_tree keystone nova)"
   pin keystone 0.2.0
@@ -320,8 +304,7 @@ test_a_pin_main_still_publishes_is_left_out() {
     "$P/ovn-operator@$(digest_of "$P/ovn-operator:sha-$SHA")" "$(map_value "$P/ovn-operator:dev")"
 }
 
-test_a_chart_without_a_leg_row_fails() {
-  echo "Test: a published operator without a leg row fails the script"
+@test "a published operator without a leg row fails the script" {
   local script
   script="$(stage_tree designate keystone)"
   reset_registry
@@ -334,8 +317,7 @@ test_a_chart_without_a_leg_row_fails() {
   assert_eq "nothing is written to GITHUB_OUTPUT" "" "$WRITTEN"
 }
 
-test_a_tree_without_charts_fails() {
-  echo "Test: a tree without operator charts fails before any inspect"
+@test "a tree without operator charts fails before any inspect" {
   local script
   script="$(stage_tree)"
   reset_registry
@@ -345,30 +327,3 @@ test_a_tree_without_charts_fails() {
   assert_contains "it names the glob" "$OUT" "::error::no operator chart found under operators/*/helm/"
   assert_eq "no inspect ran" "" "$(cat "$TMP_DIR/calls")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1; then
-  echo "SKIP: jq not installed (all checks skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-test_published_operators_form_the_matrix
-test_nothing_published
-test_a_flaky_inspect_is_retried
-test_a_failing_inspect_fails_the_script
-test_inputs_are_checked_before_any_inspect
-test_an_unpublished_ref_drops_its_suites
-test_a_pin_main_still_publishes_is_left_out
-test_a_chart_without_a_leg_row_fails
-test_a_tree_without_charts_fails
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
