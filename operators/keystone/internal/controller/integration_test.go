@@ -1343,14 +1343,14 @@ func TestIntegration_HPAUpdatedOnAutoscalingChange(t *testing.T) {
 	updated.Spec.Autoscaling.MaxReplicas = 20
 	g.Expect(c.Update(ctx, updated)).To(Succeed())
 
-	// Wait for the controller to reconcile and update the HPA.
-	g.Eventually(func() int32 {
+	// Wait for the controller to reconcile and update the HPA. The ceiling also
+	// sizes the SQL connection cap the Deployment records in an annotation, so
+	// its generation advances and the loop stands in for the deployment
+	// controller that observes it.
+	driveReRenderUntil(t, ctx, c, ks.Name, ns.Name, "HPA maxReplicas should be updated to 20", func() bool {
 		h := &autoscalingv2.HorizontalPodAutoscaler{}
-		if err := c.Get(ctx, hpaKey, h); err != nil {
-			return 0
-		}
-		return h.Spec.MaxReplicas
-	}, eventuallyTimeout, pollInterval).Should(Equal(int32(20)), "HPA maxReplicas should be updated to 20")
+		return c.Get(ctx, hpaKey, h) == nil && h.Spec.MaxReplicas == 20
+	}, eventuallyTimeout)
 }
 
 func TestIntegration_HPADeletedWhenAutoscalingRemoved(t *testing.T) {
