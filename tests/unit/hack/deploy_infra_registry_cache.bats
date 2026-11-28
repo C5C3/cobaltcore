@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,26 +17,18 @@
 #   - wire_node_registry_mirror writes a certs.d/<host>/hosts.toml per node/host
 #     naming the upstream `server` fallback and the mirror host.
 #
-# Same project-native bash + tests/lib/assertions.sh strategy as the sibling
-# deploy_infra_nofile_test.sh / deploy_infra_chaos_flag_test.sh: source the
+# Same strategy as the sibling
+# deploy_infra_nofile.bats / deploy_infra_chaos_flag.bats: source the
 # script (its BASH_SOURCE guard keeps main() from auto-running) and exercise the
 # functions against recording stubs for docker/kind on PATH — no real cluster or
 # Docker daemon is touched.
 #
-# Usage: bash tests/unit/hack/deploy_infra_registry_cache_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_registry_cache.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -56,8 +48,9 @@ resolve_flag() {
   )
 }
 
-# make_docker_stub <dir>
-# A recording docker/kind stub. docker appends its argv to $DOCKER_LOG and
+# make_docker_stub
+# A recording docker/kind stub. kind writes no line to calls.log, so that it
+# holds the docker calls alone: some span lines, which no filter keeps. docker
 # returns per-subcommand exit codes driven by the environment:
 #   network inspect → $DOCKER_NETWORK_EXISTS (default 0 = exists)
 #   volume inspect  → 1 (absent, so `volume create` runs)
@@ -67,12 +60,7 @@ resolve_flag() {
 #   everything else → 0
 # kind prints $KIND_NODES for `kind get nodes`.
 make_docker_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-
-  cat >"$dir/docker" <<'STUB'
-#!/bin/bash
-echo "docker $*" >> "$DOCKER_LOG"
+  stub_script docker <<'STUB'
 case "${1:-}" in
   network)
     if [ "${2:-}" = "inspect" ]; then exit "${DOCKER_NETWORK_EXISTS:-0}"; fi
@@ -95,22 +83,17 @@ case "${1:-}" in
 esac
 STUB
 
-  cat >"$dir/kind" <<'STUB'
-#!/bin/bash
+  stub_script --no-log kind <<'STUB'
 if [ "${1:-}" = "get" ] && [ "${2:-}" = "nodes" ]; then
   printf '%s\n' ${KIND_NODES:-}
 fi
 STUB
-
-  chmod +x "$dir/docker" "$dir/kind"
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: WITH_REGISTRY_CACHE default + explicit values
 # ---------------------------------------------------------------------------
-test_flag_defaults() {
-  echo "Test: WITH_REGISTRY_CACHE defaults to false and is preserved"
-
+@test "WITH_REGISTRY_CACHE defaults to false and is preserved" {
   local resolved
   resolved="$(unset WITH_REGISTRY_CACHE; resolve_flag)"
   assert_eq "WITH_REGISTRY_CACHE defaults to false" "false" "$resolved"
@@ -126,9 +109,7 @@ test_flag_defaults() {
 # Test 2: REGISTRY_CACHE_IMAGE is pinned by tag AND digest (reproducible +
 # Renovate-able)
 # ---------------------------------------------------------------------------
-test_image_pinned_by_digest() {
-  echo "Test: REGISTRY_CACHE_IMAGE is pinned by tag and sha256 digest"
-
+@test "REGISTRY_CACHE_IMAGE is pinned by tag and sha256 digest" {
   local img
   img="$(
     unset REGISTRY_CACHE_IMAGE
@@ -144,18 +125,11 @@ test_image_pinned_by_digest() {
 # ---------------------------------------------------------------------------
 # Test 3: render_kind_config injects the containerd patch only when enabled
 # ---------------------------------------------------------------------------
-test_render_kind_config_patch() {
-  echo "Test: render_kind_config injects config_path only under WITH_REGISTRY_CACHE=true"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "render_kind_config injects config_path only under WITH_REGISTRY_CACHE=true" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   # Flag ON → containerdConfigPatches present with config_path.
   (
@@ -164,9 +138,9 @@ test_render_kind_config_patch() {
     source "$DEPLOY_INFRA_SH"
     render_kind_config "$tmp/on.yaml"
   )
-  assert_file_contains "config_path is injected when enabled" \
+  assert_file_matches "config_path is injected when enabled" \
     "$tmp/on.yaml" 'config_path = "/etc/containerd/certs.d"'
-  assert_file_contains "the CRI registry table is injected when enabled" \
+  assert_file_matches "the CRI registry table is injected when enabled" \
     "$tmp/on.yaml" 'io.containerd.grpc.v1.cri'
 
   # Flag OFF (default) → verbatim copy, no patch, so CI is unchanged.
@@ -177,28 +151,20 @@ test_render_kind_config_patch() {
     WITH_REGISTRY_CACHE=false render_kind_config "$tmp/off.yaml"
   )
   if grep -q 'containerdConfigPatches' "$tmp/off.yaml"; then
-    echo "  FAIL: render_kind_config injected a patch with the flag off"
-    FAIL=$((FAIL + 1))
+    fail "render_kind_config injected a patch with the flag off"
   else
-    echo "  PASS: no containerdConfigPatches when the flag is off (CI unchanged)"
-    PASS=$((PASS + 1))
+    check_passed "no containerdConfigPatches when the flag is off (CI unchanged)"
   fi
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: start_registry_cache brings up one labelled proxy per upstream
 # ---------------------------------------------------------------------------
-test_start_registry_cache() {
-  echo "Test: start_registry_cache creates one registry proxy per upstream on the kind network"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "start_registry_cache creates one registry proxy per upstream on the kind network" {
+  make_docker_stub
 
   (
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     export DOCKER_RUNNING="false"           # nothing running → create all
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -206,11 +172,11 @@ test_start_registry_cache() {
   ) >/dev/null 2>&1
 
   local log
-  log="$(cat "$tmp/docker.log")"
+  log="$(stub_calls)"
 
   # One `docker run` per upstream, each with the pinned image + persistence + label.
   local runs
-  runs="$(grep -c 'docker run -d' "$tmp/docker.log")"
+  runs="$(grep -c 'docker run -d' "$STUB_DIR/calls.log")"
   assert_eq "one docker run per upstream (5)" "5" "$runs"
 
   assert_contains "dockerio proxy is created" "$log" "--name registry-cache-dockerio"
@@ -242,17 +208,11 @@ test_start_registry_cache() {
 # ---------------------------------------------------------------------------
 # Test 5: start_registry_cache is idempotent — a running proxy is left alone
 # ---------------------------------------------------------------------------
-test_start_registry_cache_idempotent() {
-  echo "Test: start_registry_cache does not recreate an already-running proxy"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "start_registry_cache does not recreate an already-running proxy" {
+  make_docker_stub
 
   (
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     export DOCKER_RUNNING="true"            # all four already running
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -260,49 +220,37 @@ test_start_registry_cache_idempotent() {
   ) >/dev/null 2>&1
 
   local runs
-  runs="$(grep -c 'docker run -d' "$tmp/docker.log" || true)"
+  runs="$(grep -c 'docker run -d' "$STUB_DIR/calls.log" || true)"
   assert_eq "no docker run when every proxy is already running" "0" "$runs"
   # Idempotent path re-attaches to the network instead.
-  assert_file_contains "running proxies are (re)connected to the kind network" \
-    "$tmp/docker.log" "docker network connect kind registry-cache-dockerio"
+  assert_file_matches "running proxies are (re)connected to the kind network" \
+    "$STUB_DIR/calls.log" "docker network connect kind registry-cache-dockerio"
 }
 
 # ---------------------------------------------------------------------------
 # Test 6: start_registry_cache is a no-op when the flag is off
 # ---------------------------------------------------------------------------
-test_start_registry_cache_noop_when_off() {
-  echo "Test: start_registry_cache is a no-op with WITH_REGISTRY_CACHE=false"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "start_registry_cache is a no-op with WITH_REGISTRY_CACHE=false" {
+  make_docker_stub
 
   (
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
     WITH_REGISTRY_CACHE=false start_registry_cache
   ) >/dev/null 2>&1
 
-  assert_eq "docker is never invoked when the cache is off" "" "$(cat "$tmp/docker.log")"
+  assert_eq "docker is never invoked when the cache is off" "" "$(stub_calls)"
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: wire_node_registry_mirror writes a hosts.toml per node/host
 # ---------------------------------------------------------------------------
-test_wire_node_registry_mirror() {
-  echo "Test: wire_node_registry_mirror wires every node's containerd at the caches"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "wire_node_registry_mirror wires every node's containerd at the caches" {
+  make_docker_stub
 
   (
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     export KIND_NODES=$'cobaltcore-control-plane\ncobaltcore-worker'
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -310,12 +258,12 @@ test_wire_node_registry_mirror() {
   ) >/dev/null 2>&1
 
   local log
-  log="$(cat "$tmp/docker.log")"
+  log="$(stub_calls)"
 
   # One config_path probe per node + one write exec per node per upstream:
   # 2 probes + 2 nodes × 5 upstreams = 12 docker exec calls.
   local execs
-  execs="$(grep -c 'docker exec' "$tmp/docker.log" || true)"
+  execs="$(grep -c 'docker exec' "$STUB_DIR/calls.log" || true)"
   assert_eq "one probe per node + one exec per node per upstream (2+10=12)" "12" "$execs"
 
   # Each exec passes the host/server/mirror as env so the node shell writes the
@@ -339,18 +287,12 @@ test_wire_node_registry_mirror() {
 # ---------------------------------------------------------------------------
 # Test 8: wire_node_registry_mirror warns when containerd lacks the config_path
 # ---------------------------------------------------------------------------
-test_wire_warns_without_config_path() {
-  echo "Test: wire_node_registry_mirror warns (but still writes) when config_path is absent"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "wire_node_registry_mirror warns (but still writes) when config_path is absent" {
+  make_docker_stub
 
   local output
   output="$(
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     export KIND_NODES="cobaltcore-control-plane"
     export NODE_CONFIG_PATH_EXISTS=1        # cluster created WITHOUT the flag
     # shellcheck source=/dev/null
@@ -363,25 +305,19 @@ test_wire_warns_without_config_path() {
 
   # Warn-only: the hosts.toml mirror files are still written.
   local log
-  log="$(cat "$tmp/docker.log")"
+  log="$(stub_calls)"
   assert_contains "hosts.toml writes still run despite the warning" "$log" "HOSTS_HOST=docker.io"
 }
 
 # ---------------------------------------------------------------------------
 # Test 9: no warning when containerd already carries the config_path setting
 # ---------------------------------------------------------------------------
-test_wire_no_warning_with_config_path() {
-  echo "Test: wire_node_registry_mirror stays quiet when config_path is present"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  make_docker_stub "$tmp/bin"
+@test "wire_node_registry_mirror stays quiet when config_path is present" {
+  make_docker_stub
 
   local output
   output="$(
-    PATH="$tmp/bin:$PATH"; export PATH
-    export DOCKER_LOG="$tmp/docker.log"; : >"$DOCKER_LOG"
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
     export KIND_NODES="cobaltcore-control-plane"
     export NODE_CONFIG_PATH_EXISTS=0        # cluster created WITH the flag
     # shellcheck source=/dev/null
@@ -392,16 +328,14 @@ test_wire_no_warning_with_config_path() {
   assert_not_contains "no config_path warning when the setting is present" "$output" "config_path"
 
   local log
-  log="$(cat "$tmp/docker.log")"
+  log="$(stub_calls)"
   assert_contains "hosts.toml writes still run" "$log" "HOSTS_HOST=docker.io"
 }
 
 # ---------------------------------------------------------------------------
 # Test 10: main() gates both calls behind WITH_REGISTRY_CACHE
 # ---------------------------------------------------------------------------
-test_main_gates_calls() {
-  echo "Test: main() gates start_registry_cache + wire_node_registry_mirror behind the flag"
-
+@test "main() gates start_registry_cache + wire_node_registry_mirror behind the flag" {
   # The call sites must be preceded by a WITH_REGISTRY_CACHE==true gate.
   local start_line wire_line gate_line
   start_line="$(grep -n '^[[:space:]]*start_registry_cache$' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
@@ -413,24 +347,3 @@ test_main_gates_calls() {
     | awk -F: -v t="${start_line:-0}" '$1 < t { last = $1 } END { print last }')"
   assert_not_empty "a WITH_REGISTRY_CACHE gate precedes the call sites" "$gate_line"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_flag_defaults
-test_image_pinned_by_digest
-test_render_kind_config_patch
-test_start_registry_cache
-test_start_registry_cache_idempotent
-test_start_registry_cache_noop_when_off
-test_wire_node_registry_mirror
-test_wire_warns_without_config_path
-test_wire_no_warning_with_config_path
-test_main_gates_calls
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

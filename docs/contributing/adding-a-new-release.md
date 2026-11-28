@@ -429,7 +429,7 @@ are the record of the last retirement.
    deprecation tests keyed on the old catalog; fix every Go test fixture that
    pins the old release (the one-line `[]string` lists, `release:` table rows,
    `rendered["<old>"]` anchors, the nova pin goldens); and fix the shell tests
-   that read the real tree (`tests/unit/hack/gen_option_catalog_*_test.sh`,
+   that read the real tree (`tests/unit/hack/gen_option_catalog_*.bats`,
    `tests/unit/hack/ci_build_service_image_test.sh`,
    `tests/unit/ci/{barbican,glance,horizon}_e2e_matrix.bats`). Update the
    comments in `releases/<other>/` and the surviving patch headers, drop the

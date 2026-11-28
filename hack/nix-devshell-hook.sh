@@ -37,7 +37,7 @@
 # shape (the ci.yaml env block, the `setup-envtest@` / `KUSTOMIZE_VERSION=` /
 # `helm-unittest --version` lines, and Makefile ENVTEST_K8S_VERSION). A refactor
 # that moves or reshapes those lines needs a matching change here; the unit test
-# tests/unit/hack/nix_devshell_hook_test.sh fails loudly if the coupling drifts.
+# tests/unit/hack/nix_devshell_hook.bats fails loudly if the coupling drifts.
 #
 # Usage:
 #   source hack/nix-devshell-hook.sh     # provision the devshell (flake.nix)

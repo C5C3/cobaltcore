@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,22 +13,13 @@
 # OPERATORS entry is built and tested and never scanned, and the govulncheck job
 # stays green on the modules it does reach.
 #
-# Usage: bash tests/unit/hack/govulncheck_modules_test.sh
+# Usage: bin/bats tests/unit/hack/govulncheck_modules.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 GO_WORK="$PROJECT_ROOT/go.work"
 MAKEFILE="$PROJECT_ROOT/Makefile"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,21 +69,15 @@ tree_modules() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_the_three_module_lists_agree() {
-  echo "Test: go.work, the Makefile OPERATORS default and operators/ agree"
-
+@test "go.work, the Makefile OPERATORS default and operators/ agree" {
   local gowork mk
   gowork=$(gowork_modules)
   if [ -z "$gowork" ]; then
-    echo "  FAIL: go.work declares no modules"
-    FAIL=$((FAIL + 1))
-    return
+    fail "go.work declares no modules"
   fi
   mk=$(makefile_modules)
   if [ -z "$mk" ]; then
-    echo "  FAIL: Makefile declares no OPERATORS default"
-    FAIL=$((FAIL + 1))
-    return
+    fail "Makefile declares no OPERATORS default"
   fi
 
   assert_eq "the Makefile scans every go.work module and nothing else" \
@@ -100,9 +85,7 @@ test_the_three_module_lists_agree() {
   assert_eq "go.work lists every operators/*/go.mod" "$gowork" "$(tree_modules)"
 }
 
-test_the_target_scans_the_makefile_list() {
-  echo "Test: make govulncheck scans the OPERATORS list and CI runs it"
-
+@test "make govulncheck scans the OPERATORS list and CI runs it" {
   assert_file_contains_fixed "the Makefile declares the target" "$MAKEFILE" \
     ".PHONY: govulncheck"
   assert_file_contains_fixed "the recipe scans internal/common and every OPERATORS entry" \
@@ -111,16 +94,3 @@ test_the_target_scans_the_makefile_list() {
   assert_file_contains_fixed "the govulncheck job runs the target" "$CI_YAML" \
     "run: make govulncheck"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_the_three_module_lists_agree
-test_the_target_scans_the_makefile_list
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
