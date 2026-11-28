@@ -360,6 +360,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		Name:           subResourceName(glance),
 		Labels:         labels,
 		SelectorLabels: selector,
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: glanceConnectionCapSizing(glance)},
 		PodAnnotations: glancePodAnnotations(dsnDigest, authtokenDigest),
 		Deployment:     &glance.Spec.Deployment,
 		Autoscaling:    glance.Spec.Autoscaling,

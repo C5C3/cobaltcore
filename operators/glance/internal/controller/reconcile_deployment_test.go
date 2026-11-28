@@ -186,6 +186,18 @@ func TestGlanceUWSGICommand_NilAPIServerUsesDefaults(t *testing.T) {
 	g.Expect(cmd).NotTo(ContainElement("--harakiri"))
 }
 
+// The API Deployment records the cap sizing its spec computes, on the object
+// and not the pod template, so the database step can tell whether the running
+// fleet is the one the cap was sized for without rolling a pod.
+func TestBuildGlanceDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "")
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "50"), "(2+2)*12+2")
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+}
+
 func TestBuildGlanceDeployment_Volumes(t *testing.T) {
 	g := NewGomegaWithT(t)
 
