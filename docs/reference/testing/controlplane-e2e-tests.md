@@ -1618,7 +1618,7 @@ images anonymously, and the night does the same.
 
 `up` applies the page's `# controlplane-ovn.yaml` block and its first
 `# controlplane.yaml` block, so an edit to either block changes what the next
-night applies. `tests/unit/hack/ci_quick_start_controlplane_test.sh` runs `up`
+night applies. `tests/unit/hack/ci_quick_start_controlplane.bats` runs `up`
 against the page on every pull request with a stubbed `kubectl`, and a
 structural edit fails it: a missing marker, or a CR of another kind, name or
 namespace.

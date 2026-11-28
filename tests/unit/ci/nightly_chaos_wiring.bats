@@ -31,7 +31,7 @@
 #
 # The resolver's night outputs are pinned by resolve_changes_scenarios.bats,
 # the --fail-fast line by e2e_chaos_job.bats, and the reporter by
-# tests/unit/hack/ci_report_nightly_chaos_test.sh.
+# tests/unit/hack/ci_report_nightly_chaos.bats.
 #
 # Usage: bin/bats tests/unit/ci/nightly_chaos_wiring.bats
 

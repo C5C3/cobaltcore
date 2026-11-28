@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,30 +21,23 @@
 #     comment, and a failing create or comment exits 1;
 #   - it reads every page of the open issues, and adds no label.
 #
-# Usage: bash tests/unit/hack/ci_report_red_run_test.sh
+# Usage: bin/bats tests/unit/hack/ci_report_red_run.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 REPORT_SH="$PROJECT_ROOT/hack/ci-report-red-run.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 unset REPORT_TITLE REPORT_RESULT RUN_URL REPORT_SHA SUMMARY_FILE GITHUB_WORKFLOW
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_BIN="$TMP_DIR/bin"
-GH_LOG="$TMP_DIR/gh.log"
-BODY_COPY="$TMP_DIR/body.md"
-SUMMARY="$TMP_DIR/summary.md"
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  GH_LOG="$TMP_DIR/gh.log"
+  BODY_COPY="$TMP_DIR/body.md"
+  SUMMARY="$TMP_DIR/summary.md"
+  printf '## Flux path run summary\n\nStage: `ready`\n' >"$SUMMARY"
+  make_stub
+}
 
 TITLE="Scheduled Flux path run is red"
 RUN="https://github.com/C5C3/cobaltcore/actions/runs/123"
@@ -61,9 +54,7 @@ SHA="0123456789abcdef0123456789abcdef01234567"
 #   issue create   ok; fails when $STUB_CREATE_FAIL
 #   issue comment  ok; fails when $STUB_COMMENT_FAIL
 make_stub() {
-  mkdir -p "$STUB_BIN"
-  cat >"$STUB_BIN/gh" <<'STUB'
-#!/bin/bash
+  stub_script gh <<'STUB'
 line=""
 for a in "$@"; do line="$line[$a]"; done
 echo "$line" >>"$GH_LOG"
@@ -100,21 +91,20 @@ case "$1 $2" in
     ;;
 esac
 STUB
-  chmod +x "$STUB_BIN/gh"
 }
 
 # run_report [NAME=VALUE]...
 # Run the script with the stub on PATH, the default inputs and the given
-# NAME=VALUE pairs on top. Sets OUT (stdout and stderr) and RC.
+# NAME=VALUE pairs on top. $output holds stdout and stderr, $status the exit
+# code.
 run_report() {
   : >"$GH_LOG"
   rm -f "$BODY_COPY"
-  OUT="$(env PATH="$STUB_BIN:$PATH" GH_LOG="$GH_LOG" BODY_COPY="$BODY_COPY" \
+  run with_stubs env GH_LOG="$GH_LOG" BODY_COPY="$BODY_COPY" \
     GITHUB_WORKFLOW="Flux path" STUB_ISSUES='[]' \
     REPORT_TITLE="$TITLE" REPORT_RESULT=failure RUN_URL="$RUN" \
     REPORT_SHA="$SHA" SUMMARY_FILE="$SUMMARY" \
-    "$@" bash "$REPORT_SH" 2>&1)"
-  RC=$?
+    "$@" bash "$REPORT_SH"
 }
 
 # issue <number> <title> [<login>] — One open issue of the REST listing,
@@ -132,12 +122,10 @@ writes() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_no_open_issue_creates_one() {
-  echo "Test: no open issue of the title creates exactly one"
-
-  printf '## Flux path run summary\n\nStage: `ready`\n' >"$SUMMARY"
+@test "no open issue of the title creates exactly one" {
+  require_tool jq
   run_report
-  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "the script exits 0" "0" "$status"
   assert_eq "it reads every page of the open issues" \
     "[api][--paginate][repos/{owner}/{repo}/issues?state=open&per_page=100]" "$(sed -n 1p "$GH_LOG")"
   assert_eq "one create" "1" "$(writes create)"
@@ -150,14 +138,13 @@ test_no_open_issue_creates_one() {
   assert_file_contains_fixed "the body links the run" "$BODY_COPY" "Run: $RUN"
   assert_file_contains_fixed "the body names the commit" "$BODY_COPY" "Commit: $SHA"
   assert_file_contains_fixed "the body carries the summary" "$BODY_COPY" 'Stage: `ready`'
-  assert_contains "it says what it did" "$OUT" "OK: created the tracking issue"
+  assert_contains "it says what it did" "$output" "OK: created the tracking issue"
 }
 
-test_an_open_issue_gets_a_comment() {
-  echo "Test: an open issue of exactly the title that the bot opened gets a comment"
-
+@test "an open issue of exactly the title that the bot opened gets a comment" {
+  require_tool jq
   run_report STUB_ISSUES="[$(issue 7 'Something else'),$(issue 42 "$TITLE")]"
-  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "the script exits 0" "0" "$status"
   assert_contains "it comments on #42" "$(cat "$GH_LOG")" "[issue][comment][42][--body-file]"
   assert_eq "and creates nothing" "0" "$(writes create)"
 
@@ -171,9 +158,8 @@ test_an_open_issue_gets_a_comment() {
   assert_eq "exactly one comment" "1" "$(writes comment)"
 }
 
-test_only_the_bots_issue_matches() {
-  echo "Test: an issue someone else opened, or a pull request, never gets the comment"
-
+@test "an issue someone else opened, or a pull request, never gets the comment" {
+  require_tool jq
   run_report STUB_ISSUES="[$(issue 3 "$TITLE" outsider),$(issue 42 "$TITLE")]"
   assert_contains "a lower outsider's issue loses to the bot's #42" "$(cat "$GH_LOG")" \
     "[issue][comment][42][--body-file]"
@@ -188,29 +174,27 @@ test_only_the_bots_issue_matches() {
   assert_eq "and comments on nothing" "0" "$(writes comment)"
 }
 
-test_the_body_without_a_summary() {
-  echo "Test: a missing or empty summary file gives the fallback line"
-
+@test "a missing or empty summary file gives the fallback line" {
+  require_tool jq
   run_report SUMMARY_FILE="$TMP_DIR/missing.md"
-  assert_eq "a missing file exits 0" "0" "$RC"
+  assert_eq "a missing file exits 0" "0" "$status"
   assert_file_contains_fixed "a missing file gives the fallback" "$BODY_COPY" "The job wrote no summary"
 
   : >"$TMP_DIR/empty.md"
   run_report SUMMARY_FILE="$TMP_DIR/empty.md" REPORT_SHA=
   assert_file_contains_fixed "an empty file gives the fallback" "$BODY_COPY" "The job wrote no summary"
-  assert_file_not_contains "without REPORT_SHA there is no Commit: line" "$BODY_COPY" "^Commit:"
+  assert_file_not_matches "without REPORT_SHA there is no Commit: line" "$BODY_COPY" "^Commit:"
 }
 
-test_a_long_summary_is_cut() {
-  echo "Test: a summary over 60000 bytes is cut below GitHub's body limit"
-
+@test "a summary over 60000 bytes is cut below GitHub's body limit" {
+  require_tool jq
   local long="$TMP_DIR/long.md"
   {
     printf '## Flux path run summary\n\n'
     head -c 70000 /dev/zero | tr '\0' 'x'
   } >"$long"
   run_report SUMMARY_FILE="$long"
-  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "the script exits 0" "0" "$status"
   assert_file_contains_fixed "the body starts the summary" "$BODY_COPY" "## Flux path run summary"
   assert_file_contains_fixed "and says where it was cut" "$BODY_COPY" \
     "(The summary is cut at 60000 bytes here. The run has all of it.)"
@@ -220,7 +204,7 @@ test_a_long_summary_is_cut() {
     "$([ "$size" -le 65536 ] && echo yes || echo no)"
 
   run_report
-  assert_file_not_contains "a short summary is not cut" "$BODY_COPY" "is cut at"
+  assert_file_not_matches "a short summary is not cut" "$BODY_COPY" "is cut at"
 }
 
 # rows <count> <prefix> — <count> lines of 100 bytes, each <prefix> and a run
@@ -234,9 +218,8 @@ rows() {
   done
 }
 
-test_the_cut_keeps_markdown_closed() {
-  echo "Test: the cut keeps whole lines and closes a fence it leaves open"
-
+@test "the cut keeps whole lines and closes a fence it leaves open" {
+  require_tool jq
   local file="$TMP_DIR/cut.md" at
   {
     printf '## Flux path run summary\n\n| type | status | reason | message |\n| --- | --- | --- | --- |\n'
@@ -249,7 +232,7 @@ test_the_cut_keeps_markdown_closed() {
   assert_eq "the fixture's @someone at byte $at lies before the cut, its row ends after it" "yes" \
     "$([ "$at" -lt 60000 ] && [ "$(wc -c <"$file")" -gt 60000 ] && echo yes || echo no)"
   run_report SUMMARY_FILE="$file"
-  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "the script exits 0" "0" "$status"
   assert_eq "no line holds @someone without the backtick that closes its code span" "" \
     "$(grep '@someone' "$BODY_COPY" | grep -v '@someone[^`]*`')"
   assert_file_contains_fixed "the last whole row before the cut stays" "$BODY_COPY" \
@@ -261,80 +244,51 @@ test_the_cut_keeps_markdown_closed() {
     printf '```\n'
   } >"$file"
   run_report SUMMARY_FILE="$file"
-  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "the script exits 0" "0" "$status"
   assert_eq "a fence the cut left open is closed before the note" "0" \
     "$(awk '/^```/ { n++ } /is cut at/ { print n % 2; exit }' "$BODY_COPY")"
 }
 
-test_required_inputs() {
-  echo "Test: an empty required input exits 1 before any gh call"
-
+@test "an empty required input exits 1 before any gh call" {
+  require_tool jq
   local name
   for name in REPORT_TITLE REPORT_RESULT RUN_URL; do
     run_report "$name="
-    assert_eq "an empty $name exits 1" "1" "$RC"
-    assert_contains "naming $name" "$OUT" "ERROR: $name is empty"
+    soft assert_eq "an empty $name exits 1" "1" "$status"
+    soft assert_contains "naming $name" "$output" "ERROR: $name is empty"
     assert_eq "with no gh call" "" "$(cat "$GH_LOG")"
   done
 }
 
-test_a_failing_listing_files_nothing() {
-  echo "Test: a failing or unreadable listing exits 1 and writes nothing"
-
+@test "a failing or unreadable listing exits 1 and writes nothing" {
+  require_tool jq
   run_report STUB_LIST_FAIL=1
-  assert_eq "a failing listing exits 1" "1" "$RC"
-  assert_contains "with gh's message" "$OUT" "HTTP 502"
+  assert_eq "a failing listing exits 1" "1" "$status"
+  assert_contains "with gh's message" "$output" "HTTP 502"
   assert_eq "and no create or comment" "0 0" "$(writes create) $(writes comment)"
 
   local listing
   for listing in 'not json' '' '{}'; do
     run_report STUB_ISSUES="$listing"
-    assert_eq "a listing of '$listing' exits 1" "1" "$RC"
+    soft assert_eq "a listing of '$listing' exits 1" "1" "$status"
     assert_eq "and no create or comment" "0 0" "$(writes create) $(writes comment)"
   done
 }
 
-test_a_failing_write() {
-  echo "Test: a failing create or comment exits 1"
-
+@test "a failing create or comment exits 1" {
+  require_tool jq
   run_report STUB_CREATE_FAIL=1
-  assert_eq "a failing create exits 1" "1" "$RC"
-  assert_contains "with gh's message" "$OUT" "HTTP 403"
+  assert_eq "a failing create exits 1" "1" "$status"
+  assert_contains "with gh's message" "$output" "HTTP 403"
 
   run_report STUB_COMMENT_FAIL=1 STUB_ISSUES="[$(issue 42 "$TITLE")]"
-  assert_eq "a failing comment exits 1" "1" "$RC"
+  assert_eq "a failing comment exits 1" "1" "$status"
 }
 
-test_the_script_is_executable() {
-  echo "Test: the script is executable"
-
+@test "the script is executable" {
   if [ -x "$REPORT_SH" ]; then
     assert_eq "hack/ci-report-red-run.sh is executable" "yes" "yes"
   else
     assert_eq "hack/ci-report-red-run.sh is executable" "yes" "no"
   fi
 }
-
-if command -v jq >/dev/null 2>&1; then
-  make_stub
-  test_no_open_issue_creates_one
-  test_an_open_issue_gets_a_comment
-  test_only_the_bots_issue_matches
-  test_the_body_without_a_summary
-  test_a_long_summary_is_cut
-  test_the_cut_keeps_markdown_closed
-  test_required_inputs
-  test_a_failing_listing_files_nothing
-  test_a_failing_write
-else
-  echo "  SKIP: jq not installed (the script matches the listing with it)"
-  SKIP=$((SKIP + 1))
-fi
-test_the_script_is_executable
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,23 +17,15 @@
 #     "ERROR: <path> is no JUnit report:" and print no suite, even when an
 #     earlier report holds a failure.
 #
-# Usage: bash tests/unit/hack/ci_junit_failed_suites_test.sh
+# Usage: bin/bats tests/unit/hack/ci_junit_failed_suites.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 TOOL="$PROJECT_ROOT/hack/ci-junit-failed-suites.py"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
 TAB="$(printf '\t')"
 
@@ -71,8 +63,7 @@ report() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_a_failure_prints_its_suite_and_message() {
-  echo "Test: a failed testcase prints the suite directory and its message"
+@test "a failed testcase prints the suite directory and its message" {
   report "$TMP_DIR/one.xml" \
     "$(suite placement-mariadb-outage placement-mariadb-outage)" \
     "$(suite memcached-network-partition keystone-memcached-network-partition \
@@ -85,8 +76,7 @@ test_a_failure_prints_its_suite_and_message() {
     "memcached-network-partition${TAB}exit status 1" "$OUT"
 }
 
-test_an_error_and_an_empty_message_count() {
-  echo "Test: an <error> counts, an empty or absent message prints -"
+@test "an <error> counts, an empty or absent message prints -" {
   report "$TMP_DIR/error.xml" \
     "$(suite eso-down eso-down '<error message="context deadline exceeded"></error>')" \
     "$(suite eso-pod-kill eso-pod-kill '<failure message=""></failure>')" \
@@ -102,8 +92,7 @@ mariadb-pod-kill${TAB}-
 openbao-sealed${TAB}first line" "$OUT"
 }
 
-test_a_green_report_and_no_argument_print_nothing() {
-  echo "Test: passed and skipped testcases, and no argument, print nothing"
+@test "passed and skipped testcases, and no argument, print nothing" {
   report "$TMP_DIR/green.xml" \
     "$(suite placement-mariadb-outage placement-mariadb-outage)" \
     "$(suite cinder-nfs-outage cinder-nfs-outage '<skipped message=""></skipped>')"
@@ -117,8 +106,7 @@ test_a_green_report_and_no_argument_print_nothing() {
   assert_eq "no argument prints nothing" "" "$OUT"
 }
 
-test_two_reports_print_in_argument_order() {
-  echo "Test: two reports print their failed suites in argument order"
+@test "two reports print their failed suites in argument order" {
   report "$TMP_DIR/a.xml" "$(suite nova-broker-outage nova-broker-outage '<failure message="a"></failure>')"
   report "$TMP_DIR/b.xml" "$(suite cinder-broker-outage cinder-broker-outage '<failure message="b"></failure>')"
 
@@ -127,8 +115,7 @@ test_two_reports_print_in_argument_order() {
 nova-broker-outage${TAB}a" "$OUT"
 }
 
-test_malformed_xml_exits_two() {
-  echo "Test: malformed XML and a missing file exit 2 and print no suite"
+@test "malformed XML and a missing file exit 2 and print no suite" {
   report "$TMP_DIR/red.xml" "$(suite nova-broker-outage nova-broker-outage '<failure message="a"></failure>')"
   printf '<testsuites><testsuite name="tests/e2e-chaos/x">' >"$TMP_DIR/cut.xml"
 
@@ -143,19 +130,3 @@ test_malformed_xml_exits_two() {
   assert_starts_with "it names the missing report" "$ERR" \
     "ERROR: $TMP_DIR/absent.xml is no JUnit report:"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_a_failure_prints_its_suite_and_message
-test_an_error_and_an_empty_message_count
-test_a_green_report_and_no_argument_print_nothing
-test_two_reports_print_in_argument_order
-test_malformed_xml_exits_two
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
