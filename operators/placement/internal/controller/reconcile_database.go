@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,32 +37,37 @@ import (
 const placementThreadConnections int32 = 2
 
 // placementMaxUserConnections sizes the SQL user's max_user_connections cap for
-// the CR's own topology: (pods + 1) × processes × threads ×
-// placementThreadConnections + 2. pods is the autoscaling ceiling when an HPA
-// owns the replica count. The extra pod is the rollout surge (maxSurge=1,
-// maxUnavailable=0 runs a full extra pod beside the fleet during an update).
+// the CR's own topology: (pods + deployment.RollingUpdateReserve) × processes ×
+// threads × placementThreadConnections + 2. pods is the autoscaling ceiling when
+// an HPA owns the replica count. The two extra pods are the rollout surge
+// (maxSurge=1, maxUnavailable=0 runs a full extra pod beside the fleet during an
+// update) and the old pod the surge replaces, which is Terminating and keeps its
+// connections at least through its preStop sleep while the next surge pod
+// starts.
 // The trailing 2 covers the {name}-db-sync Job, whose three commands run in
 // sequence and hold up to two connections, like one API thread; Placement
 // renders no CronJob. The default topology (3 replicas × 2 processes × 1
-// thread) sizes to (3+1)×2×1×2+2 = 18.
+// thread) sizes to (3+2)×2×1×2+2 = 22.
 //
 // Left unsized, the mariadb-operator CRD default of 10 applies, which the
-// default fleet already crosses under load (12 connections, 16 during a
-// rollout). The process that opens the connection past the cap gets MySQL
-// error 1226: at start-up --need-app crash-loops its pod, and under load the
-// request answers HTTP 500, which for Placement is a failed Nova scheduling
-// call.
+// default fleet already crosses under load (12 connections, 20 during a
+// rollout, with a surge pod and a Terminating pod beside it). The process that
+// opens the connection past the cap gets MySQL error 1226: at start-up
+// --need-app crash-loops its pod, and under load the request answers HTTP 500,
+// which for Placement is a failed Nova scheduling call.
 func placementMaxUserConnections(placement *placementv1alpha1.Placement) int32 {
-	pods := deployment.EffectiveReplicas(&placement.Spec.Deployment)
-	if placement.Spec.Autoscaling != nil {
-		pods = placement.Spec.Autoscaling.MaxReplicas
-	}
 	var uwsgi *placementv1alpha1.UWSGISpec
 	if placement.Spec.APIServer != nil {
 		uwsgi = placement.Spec.APIServer.UWSGI
 	}
 	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
-	return (pods+1)*processes*threads*placementThreadConnections + 2
+	return (deployment.EffectiveMaxReplicas(&placement.Spec.Deployment, placement.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*threads*placementThreadConnections + 2
+}
+
+// placementConnectionCapSizing is the sizing string the API Deployment carries
+// in deployment.SQLConnectionCapAnnotation: the cap the spec sizes, in decimal.
+func placementConnectionCapSizing(placement *placementv1alpha1.Placement) string {
+	return strconv.Itoa(int(placementMaxUserConnections(placement)))
 }
 
 // conditionReasonImageReleaseMismatch flags the operator error where the
@@ -109,21 +115,30 @@ const placementDBSyncScript = "placement-manage --config-file " + placementConfF
 // multi-release jumps — are enforced by gateReleaseTransition instead, so an
 // unsupported transition is rejected before any Job runs.
 func (r *PlacementReconciler) reconcileDatabase(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName string) (ctrl.Result, error) {
+	// A lower cap reaches the SQL user only once the API Deployment runs the
+	// fleet it was sized for; until then the flow keeps the higher live value.
+	settled, err := deployment.FleetSettled(ctx, children, placement.Namespace, placementConnectionCapSizing(placement),
+		[]deployment.FleetMember{{Name: subResourceName(placement), Pods: deployment.EffectiveMaxReplicas(&placement.Spec.Deployment, placement.Spec.Autoscaling)}})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              placement,
-		InstanceName:       placement.Name,
-		Namespace:          placement.Namespace,
-		Database:           &placement.Spec.Database,
-		Conditions:         &placement.Status.Conditions,
-		Generation:         placement.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: placementMaxUserConnections(placement),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               placement,
+		InstanceName:        placement.Name,
+		Namespace:           placement.Namespace,
+		Database:            &placement.Spec.Database,
+		Conditions:          &placement.Status.Conditions,
+		Generation:          placement.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  placementMaxUserConnections(placement),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

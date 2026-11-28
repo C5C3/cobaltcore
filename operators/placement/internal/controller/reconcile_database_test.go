@@ -12,6 +12,7 @@ import (
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 	placementmetrics "github.com/c5c3/cobaltcore/operators/placement/internal/metrics"
@@ -267,8 +269,8 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name:    "default topology",
-			want:    18,
-			because: "3 API pods plus one surge run 2 single-threaded processes at two connections each, plus the db-sync Job",
+			want:    22,
+			because: "3 API pods plus a surge and a Terminating pod run 2 single-threaded processes at two connections each, plus the db-sync Job",
 		},
 		{
 			name: "autoscaling raises the pod ceiling",
@@ -276,13 +278,13 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 				p.Spec.Deployment.Replicas = 3
 				p.Spec.Autoscaling = &placementv1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    26,
+			want:    30,
 			because: "an HPA owns the replica count, so the cap is sized for its ceiling rather than for spec.deployment.replicas",
 		},
 		{
 			name:    "raised replica count",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 5 },
-			want:    26,
+			want:    30,
 			because: "each added pod brings two processes at two connections each",
 		},
 		{
@@ -292,19 +294,19 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 4, Threads: 2},
 				}
 			},
-			want:    66,
-			because: "every thread of every process counts twice: (3+1)*4*2*2+2",
+			want:    82,
+			because: "every thread of every process counts twice: (3+2)*4*2*2+2",
 		},
 		{
 			name:    "single replica",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 1 },
-			want:    10,
-			because: "the surge pod doubles a single-replica fleet during a rollout",
+			want:    14,
+			because: "the surge pod and a Terminating pod add two pods to a single-replica fleet during a rollout",
 		},
 		{
 			name:    "zero replicas fall back to the default",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 0 },
-			want:    18,
+			want:    22,
 			because: "an unset replica count is the default of 3, never a fleet of zero",
 		},
 		{
@@ -314,13 +316,13 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 0, Threads: 0},
 				}
 			},
-			want:    18,
+			want:    22,
 			because: "the command renders 2 processes and 1 thread for non-positive counts, and the cap follows it",
 		},
 		{
 			name:    "nil apiServer uses the uWSGI defaults",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.APIServer = nil },
-			want:    18,
+			want:    22,
 			because: "an absent apiServer block runs the default 2 processes of 1 thread",
 		},
 		{
@@ -328,7 +330,7 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 			mutate: func(p *placementv1alpha1.Placement) {
 				p.Spec.APIServer = &placementv1alpha1.APIServerSpec{UWSGI: nil}
 			},
-			want:    18,
+			want:    22,
 			because: "an absent uwsgi block runs the default 2 processes of 1 thread",
 		},
 	}
@@ -355,7 +357,7 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 		mutate func(*placementv1alpha1.Placement)
 		want   int32
 	}{
-		{name: "default topology", want: 18},
+		{name: "default topology", want: 22},
 		{
 			name: "four processes",
 			mutate: func(p *placementv1alpha1.Placement) {
@@ -363,7 +365,7 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			want: (3+1)*4*1*2 + 2,
+			want: (3+2)*4*1*2 + 2,
 		},
 	}
 
@@ -384,6 +386,65 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 			g.Expect(user.Spec.MaxUserConnections).To(Equal(tc.want))
 		})
 	}
+}
+
+// livePlacementUser is the Placement's User CR as an earlier pass left it,
+// carrying liveCap as its connection cap.
+func livePlacementUser(liveCap int32) *mariadbv1alpha1.User {
+	return &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-placement", Namespace: "default"},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the API Deployment reports no Terminating pod.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	placement := managedPlacement()
+	api := testutil.SettledDeployment("default", subResourceName(placement), "22", 3)
+	api.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newPlacementTestReconciler(placement, readyMariaDBCluster(), readyPlacementDatabase(), livePlacementUser(30), api)
+
+	pass := func() int32 {
+		_, err := r.reconcileDatabase(ctx, r.Client, placement, dbConfigMapName)
+		g.Expect(err).NotTo(HaveOccurred())
+		user := &mariadbv1alpha1.User{}
+		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-placement"}, user)).To(Succeed())
+		return user.Spec.MaxUserConnections
+	}
+	g.Expect(pass()).To(Equal(int32(30)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
+	api.Status.TerminatingReplicas = nil
+	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
+	g.Expect(pass()).To(Equal(int32(22)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	placement := managedPlacement()
+	boom := errors.New("apiserver unavailable")
+	r := newPlacementTestReconciler()
+	r.Client = placementFakeClientBuilder(placement, readyMariaDBCluster(), readyPlacementDatabase(), livePlacementUser(30)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, placement, dbConfigMapName)
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-placement"}, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(30)), "no User was applied")
 }
 
 // TestReconcileDatabase_UserApplyErrorPropagates verifies that a failed apply of

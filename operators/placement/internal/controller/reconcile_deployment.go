@@ -234,6 +234,7 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 		Name:           subResourceName(placement),
 		Labels:         componentLabels(placement, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(placement),
+		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: placementConnectionCapSizing(placement)},
 		PodAnnotations: placementPodAnnotations(dsnDigest, authtokenDigest),
 		Deployment:     &placement.Spec.Deployment,
 		Autoscaling:    placement.Spec.Autoscaling,
