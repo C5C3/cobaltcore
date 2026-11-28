@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -12,18 +12,12 @@
 # three install gates; the other two strict comparisons are the external-mode
 # preflight refusal and the CSIDriver check of check_external_cluster. The
 # external mode's preflight, that check and its nfs-client-modules gate are
-# pinned in tests/unit/hack/deploy_infra_external_cluster_test.sh.
+# pinned in tests/unit/hack/deploy_infra_external_cluster.bats.
 #
 # It also pins the loader half: load_nfs_kernel_modules delegates to the shared
 # load_host_kernel_modules with the two module names, and that loader keeps
 # its best-effort posture (it warns and returns 0 on every host condition), so
 # the rollout wait is what actually fails a broken install.
-#
-# Implementation: bash + tests/lib/assertions.sh, matching the sibling
-# tests/unit/hack/deploy_infra_chaos_flag_test.sh and
-# tests/unit/hack/deploy_infra_ovn_kernel_modules_flag_test.sh. The repo has
-# zero .bats files and no bats binary on CI, so introducing one would add an
-# undeclared dependency.
 #
 # Strategy: hybrid. Source the script in a subshell (the
 # `BASH_SOURCE[0] == ${0}` guard at the bottom of deploy-infra.sh keeps main()
@@ -32,25 +26,16 @@
 # modprobe and apt-get; grep the script source for the five strict gates, the
 # gate-before-action order, and the delegation line.
 #
-# Usage: bash tests/unit/hack/deploy_infra_nfs_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_nfs_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 SETUP_ACTION="$PROJECT_ROOT/.github/actions/setup-e2e-infra/action.yaml"
 
 # The purpose string load_nfs_kernel_modules hands the shared loader. Kept in
 # one place so the delegation-line assertion and the loader drives agree.
 NFS_PURPOSE='NFS client (nfs and nfsv4 for the csi-driver-nfs node plugin)'
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -88,29 +73,12 @@ run_loader() {
   ) 2>&1
 }
 
-# assert_file_contains_literal DESCRIPTION FILE LITERAL
-# Same contract as assert_file_contains, but matches with grep -F so the `${}`
-# and `()` in the pinned lines need no escaping.
-assert_file_contains_literal() {
-  local description="$1" file="$2" literal="$3"
-  if grep -qF -- "$literal" "$file"; then
-    echo "  PASS: $description"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $description (literal not found in $file)"
-    echo "    expected line: $literal"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
 # ---------------------------------------------------------------------------
 # Test 1: WITH_NFS defaults to false
 # The Quick Start must install neither the server nor the mounter, and must
 # not modprobe anything on a developer's host.
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_NFS defaults to false"
-
+@test "WITH_NFS defaults to false" {
   local resolved
   resolved="$(unset WITH_NFS; resolve_with_nfs)"
   assert_eq "WITH_NFS defaults to false" "false" "$resolved"
@@ -119,9 +87,7 @@ test_default_is_false() {
 # ---------------------------------------------------------------------------
 # Test 2: explicit WITH_NFS=true
 # ---------------------------------------------------------------------------
-test_explicit_true() {
-  echo "Test: WITH_NFS=true is preserved"
-
+@test "WITH_NFS=true is preserved" {
   local resolved
   resolved="$(resolve_with_nfs WITH_NFS=true)"
   assert_eq "WITH_NFS=true is preserved" "true" "$resolved"
@@ -130,9 +96,7 @@ test_explicit_true() {
 # ---------------------------------------------------------------------------
 # Test 3: explicit WITH_NFS=false
 # ---------------------------------------------------------------------------
-test_explicit_false() {
-  echo "Test: WITH_NFS=false is preserved"
-
+@test "WITH_NFS=false is preserved" {
   local resolved
   resolved="$(resolve_with_nfs WITH_NFS=false)"
   assert_eq "WITH_NFS=false is preserved" "false" "$resolved"
@@ -144,9 +108,7 @@ test_explicit_false() {
 # uses the strict `== "true"` comparison. Assert the value passes through
 # verbatim AND that all five gate sites are exact-match.
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_NFS=yes passes through but does not trigger install"
-
+@test "WITH_NFS=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_nfs WITH_NFS=yes)"
   assert_eq "WITH_NFS=yes is preserved verbatim" "yes" "$resolved"
@@ -160,13 +122,11 @@ test_non_true_value_does_not_trigger_install() {
 # Test 5: the configuration banner reports the flag
 # The banner is the one place an operator sees which opt-ins a run resolved to.
 # ---------------------------------------------------------------------------
-test_banner_includes_nfs_line() {
-  echo "Test: the configuration banner reports WITH_NFS"
-
-  assert_file_contains "the banner has an NFS storage stack line" \
+@test "the configuration banner reports WITH_NFS" {
+  assert_file_matches "the banner has an NFS storage stack line" \
     "$DEPLOY_INFRA_SH" 'NFS storage stack'
 
-  assert_file_contains "the banner names the variable that turns it on" \
+  assert_file_matches "the banner names the variable that turns it on" \
     "$DEPLOY_INFRA_SH" 'set WITH_NFS=true'
 }
 
@@ -175,9 +135,7 @@ test_banner_includes_nfs_line() {
 # load_nfs_kernel_modules must only run when WITH_NFS=true, so the default
 # Quick Start needs neither sudo nor modprobe access.
 # ---------------------------------------------------------------------------
-test_kernel_module_call_is_gated() {
-  echo "Test: load_nfs_kernel_modules call is gated by WITH_NFS"
-
+@test "load_nfs_kernel_modules call is gated by WITH_NFS" {
   # Match the call site, not the function definition: the call carries no
   # arguments and is indented inside main().
   local call_line gate_line
@@ -194,9 +152,7 @@ test_kernel_module_call_is_gated() {
 # and the overlay's nfs/ under EXTERNAL_CLUSTER=true, must live inside the
 # WITH_NFS gate.
 # ---------------------------------------------------------------------------
-test_nfs_kustomize_is_gated() {
-  echo "Test: the NFS overlay apply (deploy/overlays/kind/nfs, or the overlay's nfs/ under EXTERNAL_CLUSTER=true) is gated by WITH_NFS"
-
+@test "the NFS overlay apply (deploy/overlays/kind/nfs, or the overlay's nfs/ under EXTERNAL_CLUSTER=true) is gated by WITH_NFS" {
   local apply_line gate_line
   apply_line="$(grep -n 'kubectl apply -k "${OVERLAY_ROOT}/nfs"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   gate_line="$(grep -n '"${WITH_NFS}" == "true"' "$DEPLOY_INFRA_SH" | awk -F: -v target="${apply_line:-0}" '$1 < target { last = $1 } END { print last }')"
@@ -211,9 +167,7 @@ test_nfs_kustomize_is_gated() {
 # Applying the overlay and walking on would hand the Cinder suites a share
 # nothing serves, so the wait aborts deploy-infra.
 # ---------------------------------------------------------------------------
-test_rollout_guard_follows_the_apply() {
-  echo "Test: the nfs-server rollout wait follows the overlay apply"
-
+@test "the nfs-server rollout wait follows the overlay apply" {
   local apply_line guard_line
   apply_line="$(grep -n 'kubectl apply -k "${OVERLAY_ROOT}/nfs"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   guard_line="$(grep -n 'kubectl rollout status deployment/nfs-server -n openstack' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
@@ -221,7 +175,7 @@ test_rollout_guard_follows_the_apply() {
   assert_not_empty "the rollout wait on nfs-server is found" "$guard_line"
   assert_gte "the rollout wait follows the apply" "${guard_line:-0}" "$((${apply_line:-0} + 1))"
 
-  assert_file_contains "a failed rollout is reported as an error" \
+  assert_file_matches "a failed rollout is reported as an error" \
     "$DEPLOY_INFRA_SH" 'ERROR: the NFS server did not roll out'
 }
 
@@ -241,13 +195,11 @@ test_rollout_guard_follows_the_apply() {
 # whose driver already lists Ephemeral must keep it, or every run would
 # deregister the driver the mounted suites depend on.
 # ---------------------------------------------------------------------------
-test_immutable_csidriver_is_dropped_before_the_apply() {
-  echo "Test: a CSIDriver without the Ephemeral mode is deleted before the apply"
-
-  assert_file_contains "the modes of the live CSIDriver are read" \
+@test "a CSIDriver without the Ephemeral mode is deleted before the apply" {
+  assert_file_matches "the modes of the live CSIDriver are read" \
     "$DEPLOY_INFRA_SH" 'jsonpath={.spec.volumeLifecycleModes}'
 
-  assert_file_contains_literal "the drop is guarded on the Ephemeral mode" \
+  assert_file_contains_fixed "the drop is guarded on the Ephemeral mode" \
     "$DEPLOY_INFRA_SH" 'if [[ "${nfs_lifecycle_modes}" != *Ephemeral* ]]; then'
 
   # The probe keeps kubectl's error instead of discarding it, so only a
@@ -255,19 +207,19 @@ test_immutable_csidriver_is_dropped_before_the_apply() {
   # API server settles, an RBAC denial on the cluster-scoped read or a TLS
   # handshake timeout must abort — skipping the guard there walks into the
   # rejected upgrade it exists to prevent, with nothing in the log saying so.
-  assert_file_contains_literal "the probe keeps kubectl's error text" \
+  assert_file_contains_fixed "the probe keeps kubectl's error text" \
     "$DEPLOY_INFRA_SH" "-o 'jsonpath={.spec.volumeLifecycleModes}' 2>&1)\" || nfs_probe_rc=\$?"
 
-  assert_file_contains_literal "only a NotFound is read as absence" \
+  assert_file_contains_fixed "only a NotFound is read as absence" \
     "$DEPLOY_INFRA_SH" 'elif ! grep -qi "not found" <<<"${nfs_lifecycle_modes}"; then'
 
-  assert_file_contains "an unreadable CSIDriver aborts the run" \
+  assert_file_matches "an unreadable CSIDriver aborts the run" \
     "$DEPLOY_INFRA_SH" 'ERROR: cannot read CSIDriver/nfs.csi.k8s.io'
 
   # The read and the delete are two calls. A helm-controller remediation
   # rollback dropping the object in between must not abort a run that is
   # mid-Step-3 over an object that reached the wanted state on its own.
-  assert_file_contains_literal "the drop tolerates losing the race" \
+  assert_file_contains_fixed "the drop tolerates losing the race" \
     "$DEPLOY_INFRA_SH" 'kubectl delete csidriver nfs.csi.k8s.io --ignore-not-found'
 
   local delete_line apply_line gate_line
@@ -305,10 +257,8 @@ test_immutable_csidriver_is_dropped_before_the_apply() {
 # `spec.volumeLifecycleModes`, the one field the guard is about. All of it runs
 # only when the driver is actually absent, so a fresh cluster is untouched.
 # ---------------------------------------------------------------------------
-test_dropped_csidriver_is_forced_back() {
-  echo "Test: a dropped CSIDriver is forced back before the run continues"
-
-  assert_file_contains_literal "the recreate path runs only when the driver is absent" \
+@test "a dropped CSIDriver is forced back before the run continues" {
+  assert_file_contains_fixed "the recreate path runs only when the driver is absent" \
     "$DEPLOY_INFRA_SH" 'if [[ "${nfs_csidriver_absent}" == "true" ]]; then'
 
   # forceAt re-runs a release helm considers unchanged, resetAt clears the
@@ -316,7 +266,7 @@ test_dropped_csidriver_is_forced_back() {
   # all three must be written with the same one.
   local annotation
   for annotation in requestedAt forceAt resetAt; do
-    assert_file_contains_literal "the reconcile request carries ${annotation}" \
+    soft assert_file_contains_fixed "the reconcile request carries ${annotation}" \
       "$DEPLOY_INFRA_SH" "\"reconcile.fluxcd.io/${annotation}=\${nfs_reconcile_at}\""
   done
 
@@ -332,7 +282,7 @@ test_dropped_csidriver_is_forced_back() {
   assert_gte "the existence gate follows the forced reconcile" \
     "${wait_line:-0}" "$((${annotate_line:-0} + 1))"
 
-  assert_file_contains "a driver the chart never brings back fails the run" \
+  assert_file_matches "a driver the chart never brings back fails the run" \
     "$DEPLOY_INFRA_SH" 'the cluster now has no NFS CSI driver'
 
   # `--for=create` is satisfied by any object of that name. The cluster that
@@ -350,10 +300,10 @@ test_dropped_csidriver_is_forced_back() {
   assert_gte "the mode read-back follows the existence gate" \
     "${modes_line:-0}" "$((${wait_line:-0} + 1))"
 
-  assert_file_contains "a pre-Ephemeral recreate fails the run" \
+  assert_file_matches "a pre-Ephemeral recreate fails the run" \
     "$DEPLOY_INFRA_SH" 'came back WITHOUT the Ephemeral lifecycle mode'
 
-  assert_file_contains "the success line names the mode that was verified" \
+  assert_file_matches "the success line names the mode that was verified" \
     "$DEPLOY_INFRA_SH" 'recreated by csi-driver-nfs with the Ephemeral lifecycle mode'
 }
 
@@ -372,10 +322,8 @@ test_dropped_csidriver_is_forced_back() {
 # The signal that tells the two NotFound clusters apart is the HelmRelease: a
 # fresh cluster has none yet, a driverless one already carries it.
 # ---------------------------------------------------------------------------
-test_absent_csidriver_is_healed_on_a_later_run() {
-  echo "Test: a NotFound over an installed release re-enters the recreate path"
-
-  assert_file_contains_literal "the NotFound branch probes the HelmRelease" \
+@test "a NotFound over an installed release re-enters the recreate path" {
+  assert_file_contains_fixed "the NotFound branch probes the HelmRelease" \
     "$DEPLOY_INFRA_SH" 'elif kubectl get helmrelease csi-driver-nfs -n kube-system &>/dev/null; then'
 
   # Both branches must feed the same gate, or the healing path stops at a log
@@ -384,7 +332,7 @@ test_absent_csidriver_is_healed_on_a_later_run() {
   flag_sets="$(grep -cE '^[[:space:]]+nfs_csidriver_absent=true$' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "both absence branches set the recreate flag" "2" "$flag_sets"
 
-  assert_file_contains "the healed cluster is named in the log" \
+  assert_file_matches "the healed cluster is named in the log" \
     "$DEPLOY_INFRA_SH" 'an earlier run dropped it without getting it back'
 
   # The probe belongs BEFORE the overlay apply: after it, every cluster carries
@@ -403,9 +351,7 @@ test_absent_csidriver_is_healed_on_a_later_run() {
 # names the logs of prepare-exports and of the server, and no EXTERNAL_CLUSTER
 # test sits between the rollout wait and the exit.
 # ---------------------------------------------------------------------------
-test_rollout_error_names_the_container_logs() {
-  echo "Test: a failed nfs-server rollout logs one error in both modes and exits 1"
-
+@test "a failed nfs-server rollout logs one error in both modes and exits 1" {
   local branch
   branch="$(grep -A3 'kubectl rollout status deployment/nfs-server -n openstack' "$DEPLOY_INFRA_SH" | sed 's/^[[:space:]]*//')"
   assert_eq "the rollout wait logs the one error and exits 1" \
@@ -422,20 +368,18 @@ test_rollout_error_names_the_container_logs() {
 # Waiting for it unconditionally would hang every default run, since the
 # HelmRelease only exists once the overlay is applied.
 # ---------------------------------------------------------------------------
-test_nfs_appended_dynamically() {
-  echo "Test: csi-driver-nfs is appended dynamically to the helm-release wait list"
-
-  assert_file_contains \
+@test "csi-driver-nfs is appended dynamically to the helm-release wait list" {
+  assert_file_matches \
     "helm_releases array keeps the base releases in the documented order" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases=(prometheus-operator-crds shared-services/openbao mariadb-operator-crds mariadb-operator external-secrets memcached-operator envoy-gateway garage-operator openbao-operator)'
 
-  assert_file_not_contains \
+  assert_file_not_matches \
     "the base helm_releases array does not hard-code csi-driver-nfs" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases=(prometheus-operator-crds.*csi-driver-nfs'
 
-  assert_file_contains \
+  assert_file_matches \
     "csi-driver-nfs is appended to the wait list" \
     "$DEPLOY_INFRA_SH" \
     'helm_releases+=(csi-driver-nfs)'
@@ -453,10 +397,8 @@ test_nfs_appended_dynamically() {
 # Pin the call line so a future edit cannot drop a module or re-fork the
 # implementation.
 # ---------------------------------------------------------------------------
-test_entry_point_delegates_to_the_shared_loader() {
-  echo "Test: load_nfs_kernel_modules delegates to load_host_kernel_modules"
-
-  assert_file_contains_literal \
+@test "load_nfs_kernel_modules delegates to load_host_kernel_modules" {
+  assert_file_contains_fixed \
     "load_nfs_kernel_modules asks for nfs and nfsv4 alone" \
     "$DEPLOY_INFRA_SH" \
     "load_host_kernel_modules \"${NFS_PURPOSE}\" nfs nfsv4"
@@ -466,13 +408,11 @@ test_entry_point_delegates_to_the_shared_loader() {
 # Test 10b: the external-mode refusal names what the kind overlay needs
 # Under EXTERNAL_CLUSTER=true the script loads no module on the host, and the
 # kind overlay's clients need nfs and nfsv4 on every node; its server needs
-# none. tests/unit/hack/deploy_infra_external_cluster_test.sh drives the
+# none. tests/unit/hack/deploy_infra_external_cluster.bats drives the
 # refusal itself.
 # ---------------------------------------------------------------------------
-test_external_refusal_names_the_client_modules() {
-  echo "Test: the external-mode refusal of deploy/overlays/kind/nfs names the client modules"
-
-  assert_file_contains_literal \
+@test "the external-mode refusal of deploy/overlays/kind/nfs names the client modules" {
+  assert_file_contains_fixed \
     "the refusal says the clients need nfs and nfsv4 on every node" \
     "$DEPLOY_INFRA_SH" \
     "deploy/overlays/kind/nfs is not applied to an external cluster: its clients need the nfs and nfsv4 modules on every node, which this mode does not load."
@@ -482,14 +422,10 @@ test_external_refusal_names_the_client_modules() {
 # Test 11: a non-Linux host is skipped, not failed
 # macOS developers run kind in a Linux VM whose kernel the script cannot reach.
 # ---------------------------------------------------------------------------
-test_loader_skips_non_linux() {
-  echo "Test: the NFS module load skips a non-Linux host"
+@test "the NFS module load skips a non-Linux host" {
+  run run_loader 'uname() { echo Darwin; }' "$NFS_PURPOSE" nfs nfsv4
 
-  local output rc
-  output="$(run_loader 'uname() { echo Darwin; }' "$NFS_PURPOSE" nfs nfsv4)"
-  rc=$?
-
-  assert_eq "the loader returns 0 on a non-Linux host" "0" "$rc"
+  assert_eq "the loader returns 0 on a non-Linux host" "0" "$status"
   assert_contains "the skip is logged" "$output" "Non-Linux host"
   assert_not_contains "no module load is attempted" "$output" "Loading kernel modules"
 }
@@ -499,14 +435,10 @@ test_loader_skips_non_linux() {
 # deploy-infra runs the loader under `set -e`, so a return of 1 here would
 # abort a run that the rollout wait is meant to judge.
 # ---------------------------------------------------------------------------
-test_loader_warns_without_sudo() {
-  echo "Test: the NFS module load warns when it cannot become root"
+@test "the NFS module load warns when it cannot become root" {
+  run run_loader 'uname() { echo Linux; }; id() { echo 1000; }; sudo() { return 1; }' "$NFS_PURPOSE" nfs nfsv4
 
-  local output rc
-  output="$(run_loader 'uname() { echo Linux; }; id() { echo 1000; }; sudo() { return 1; }' "$NFS_PURPOSE" nfs nfsv4)"
-  rc=$?
-
-  assert_eq "the loader returns 0 without root" "0" "$rc"
+  assert_eq "the loader returns 0 without root" "0" "$status"
   assert_contains "the missing privileges are logged" \
     "$output" "WARNING: not root and no passwordless sudo"
   assert_contains "the warning names the NFS purpose" "$output" "NFS client"
@@ -518,15 +450,11 @@ test_loader_warns_without_sudo() {
 # plenty of Linux runners, and the loader short-circuits on /sys/module/${mod},
 # so a real name would prove nothing. Test 10 pins the real names.
 # ---------------------------------------------------------------------------
-test_loader_survives_failing_modprobe() {
-  echo "Test: the NFS module load survives a failing modprobe"
+@test "the NFS module load survives a failing modprobe" {
+  run run_loader 'uname() { echo Linux; }; id() { echo 0; }; modprobe() { return 1; }; apt-get() { return 1; }' \
+    "$NFS_PURPOSE" cobaltcore_fake_nfsd cobaltcore_fake_nfsv4
 
-  local output rc
-  output="$(run_loader 'uname() { echo Linux; }; id() { echo 0; }; modprobe() { return 1; }; apt-get() { return 1; }' \
-    "$NFS_PURPOSE" cobaltcore_fake_nfsd cobaltcore_fake_nfsv4)"
-  rc=$?
-
-  assert_eq "the loader returns 0 after a failed modprobe" "0" "$rc"
+  assert_eq "the loader returns 0 after a failed modprobe" "0" "$status"
   assert_contains "the first failed module is named" "$output" "modprobe cobaltcore_fake_nfsd failed"
   assert_contains "the second failed module is named" "$output" "modprobe cobaltcore_fake_nfsv4 failed"
   assert_contains "the failure is reported as a warning" "$output" "WARNING"
@@ -551,40 +479,32 @@ test_loader_survives_failing_modprobe() {
 #
 # Either half changing must update the other.
 # ---------------------------------------------------------------------------
-test_production_caller_matches_self_contained_overlay() {
-  echo "Test: production caller and NFS overlay agree on the no-load-restrictor contract"
-
+@test "production caller and NFS overlay agree on the no-load-restrictor contract" {
   # (a) The apply line is the bare kubectl form — no pipe, no flag.
   local raw
   raw="$(grep -E 'kubectl apply -k "\$\{OVERLAY_ROOT\}/nfs"' "$DEPLOY_INFRA_SH" | head -1)"
   assert_not_empty "deploy-infra.sh has the NFS kubectl apply line" "$raw"
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
-    echo "  FAIL: deploy-infra.sh's NFS apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it; switch to a 'kustomize build | kubectl apply -f -' pipeline if you really need that flag)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh's NFS apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it; switch to a 'kustomize build | kubectl apply -f -' pipeline if you really need that flag)"
   else
-    echo "  PASS: NFS apply line uses no --load-restrictor flag"
-    PASS=$((PASS + 1))
+    check_passed "NFS apply line uses no --load-restrictor flag"
   fi
 
   # Reject the covert pipeline form too: piping `kustomize build` into
   # `kubectl apply -f -` re-introduces the standalone-kustomize dependency
   # without updating install-test-deps.
   if grep -E 'kustomize build.*\| *kubectl apply -f -' "$DEPLOY_INFRA_SH" >/dev/null 2>&1; then
-    echo "  FAIL: deploy-infra.sh pipes kustomize build into kubectl apply (introduces undeclared kustomize CLI dependency; remove or wire kustomize into install-test-deps)"
-    FAIL=$((FAIL + 1))
+    fail "deploy-infra.sh pipes kustomize build into kubectl apply (introduces undeclared kustomize CLI dependency; remove or wire kustomize into install-test-deps)"
   else
-    echo "  PASS: deploy-infra.sh does not pipe kustomize build into kubectl apply"
-    PASS=$((PASS + 1))
+    check_passed "deploy-infra.sh does not pipe kustomize build into kubectl apply"
   fi
 
   # (b) The overlay must have zero parent-directory raw-file imports while
   # directory bases remain allowed by LoadRestrictionsRootOnly.
   local kust="$PROJECT_ROOT/deploy/overlays/kind/nfs/kustomization.yaml"
   if [[ ! -f "$kust" ]]; then
-    echo "  FAIL: $kust does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$kust does not exist"
   fi
 
   local parent_refs
@@ -598,41 +518,8 @@ test_production_caller_matches_self_contained_overlay() {
 # Without the passthrough a CI job could set WITH_NFS on the job and still get
 # the false default inside the deploy step.
 # ---------------------------------------------------------------------------
-test_setup_action_threads_the_flag() {
-  echo "Test: setup-e2e-infra threads WITH_NFS into deploy-infra.sh"
-
-  assert_file_contains_literal "WITH_NFS reaches deploy-infra.sh" \
+@test "setup-e2e-infra threads WITH_NFS into deploy-infra.sh" {
+  assert_file_contains_fixed "WITH_NFS reaches deploy-infra.sh" \
     "$SETUP_ACTION" \
     'WITH_NFS: ${{ env.WITH_NFS }}'
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_explicit_true
-test_explicit_false
-test_non_true_value_does_not_trigger_install
-test_banner_includes_nfs_line
-test_kernel_module_call_is_gated
-test_nfs_kustomize_is_gated
-test_rollout_guard_follows_the_apply
-test_immutable_csidriver_is_dropped_before_the_apply
-test_dropped_csidriver_is_forced_back
-test_absent_csidriver_is_healed_on_a_later_run
-test_rollout_error_names_the_container_logs
-test_nfs_appended_dynamically
-test_entry_point_delegates_to_the_shared_loader
-test_external_refusal_names_the_client_modules
-test_loader_skips_non_linux
-test_loader_warns_without_sudo
-test_loader_survives_failing_modprobe
-test_production_caller_matches_self_contained_overlay
-test_setup_action_threads_the_flag
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
