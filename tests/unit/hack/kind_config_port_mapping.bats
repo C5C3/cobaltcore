@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -11,32 +11,16 @@
 # formatting changes (indentation, key order) do not break the test. Skipped
 # when `yq` is not installed.
 #
-# Usage: bash tests/unit/hack/kind_config_port_mapping_test.sh
+# Usage: bin/bats tests/unit/hack/kind_config_port_mapping.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KIND_CONFIG_FILE="$PROJECT_ROOT/hack/kind-config.yaml"
 
 # --- Test 2: nodes[0] has the hostPort:443 extraPortMapping with the
 #             expected shape ---
-test_port_mapping_shape() {
-  echo "Test: nodes[0].extraPortMappings[hostPort==443] is containerPort=31443 TCP"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "nodes[0].extraPortMappings[hostPort==443] is containerPort=31443 TCP" {
+  require_tool yq
 
   # Select the port mapping under nodes[0] whose hostPort is 443 and assert
   # the three fields that the kind bridge depends on plus the listenAddress
@@ -45,9 +29,7 @@ test_port_mapping_shape() {
   mapping="$(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 443)' "$KIND_CONFIG_FILE")"
 
   if [[ -z "$mapping" ]]; then
-    echo "  FAIL: no extraPortMappings entry with hostPort=443 under nodes[0]"
-    FAIL=$((FAIL + 5))
-    return
+    fail "no extraPortMappings entry with hostPort=443 under nodes[0]"
   fi
 
   assert_eq "nodes[0].extraPortMappings[hostPort=443].containerPort is 31443" \
@@ -73,13 +55,3 @@ test_port_mapping_shape() {
   role="$(yq -r '.nodes[0].role' "$KIND_CONFIG_FILE")"
   assert_eq "nodes[0].role is control-plane" "control-plane" "$role"
 }
-
-# --- Run ---
-test_port_mapping_shape
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

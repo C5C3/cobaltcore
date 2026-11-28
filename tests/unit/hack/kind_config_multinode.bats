@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,22 +16,13 @@
 # no cluster is created. The yq-dependent checks are skipped when `yq` is not
 # installed.
 #
-# Usage: bash tests/unit/hack/kind_config_multinode_test.sh
+# Usage: bin/bats tests/unit/hack/kind_config_multinode.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 MULTINODE_CONFIG="$PROJECT_ROOT/hack/kind-config-multinode.yaml"
 DEFAULT_CONFIG="$PROJECT_ROOT/hack/kind-config.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # Source deploy-infra.sh and call render_kind_config in a subshell with the
 # given KIND_CONFIG and KIND_HOST_PORT. Echoes the combined output and returns
@@ -84,14 +75,8 @@ run_warn_unused() {
 # nodes[0] must be the control plane because render_kind_config rewrites
 # nodes[0] only.
 # ---------------------------------------------------------------------------
-test_node_roles() {
-  echo "Test: kind-config-multinode.yaml is 1 control-plane + 2 workers, in that order"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "kind-config-multinode.yaml is 1 control-plane + 2 workers, in that order" {
+  require_tool yq
 
   assert_eq "three nodes" "3" "$(yq -r '.nodes | length' "$MULTINODE_CONFIG")"
   assert_eq "nodes[0].role is control-plane" "control-plane" \
@@ -107,14 +92,8 @@ test_node_roles() {
 # hack/kind-config.yaml with the same shape — 443 → 31443 (Envoy Gateway) and
 # 8428 → 30428 (dizzy VictoriaMetrics), TCP, loopback-only.
 # ---------------------------------------------------------------------------
-test_control_plane_port_mappings() {
-  echo "Test: nodes[0] carries the 443→31443 and 8428→30428 mappings"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "nodes[0] carries the 443→31443 and 8428→30428 mappings" {
+  require_tool yq
 
   local host container
   # containerPort each host port must bridge to.
@@ -126,13 +105,13 @@ test_control_plane_port_mappings() {
 
     # Exactly one entry per host port — a duplicate makes kind fail to create
     # the cluster.
-    assert_eq "exactly one hostPort=${host} entry under nodes[0]" "1" \
+    soft assert_eq "exactly one hostPort=${host} entry under nodes[0]" "1" \
       "$(yq -r "[.nodes[0].extraPortMappings[] | select(.hostPort == ${host})] | length" "$MULTINODE_CONFIG")"
-    assert_eq "hostPort=${host} bridges to containerPort ${container}" "$container" \
+    soft assert_eq "hostPort=${host} bridges to containerPort ${container}" "$container" \
       "$(yq -r ".nodes[0].extraPortMappings[] | select(.hostPort == ${host}) | .containerPort" "$MULTINODE_CONFIG")"
-    assert_eq "hostPort=${host} protocol is TCP" "TCP" \
+    soft assert_eq "hostPort=${host} protocol is TCP" "TCP" \
       "$(yq -r ".nodes[0].extraPortMappings[] | select(.hostPort == ${host}) | .protocol" "$MULTINODE_CONFIG")"
-    assert_eq "hostPort=${host} listenAddress is 127.0.0.1" "127.0.0.1" \
+    soft assert_eq "hostPort=${host} listenAddress is 127.0.0.1" "127.0.0.1" \
       "$(yq -r ".nodes[0].extraPortMappings[] | select(.hostPort == ${host}) | .listenAddress" "$MULTINODE_CONFIG")"
   done
 }
@@ -141,14 +120,8 @@ test_control_plane_port_mappings() {
 # Test 3: neither worker binds a host port. A second mapping for the same host
 # port cannot bind, so only the control-plane node carries the bridges.
 # ---------------------------------------------------------------------------
-test_workers_have_no_port_mappings() {
-  echo "Test: neither worker declares extraPortMappings"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "neither worker declares extraPortMappings" {
+  require_tool yq
 
   assert_eq "nodes[1].extraPortMappings is absent" "null" \
     "$(yq -r '.nodes[1].extraPortMappings' "$MULTINODE_CONFIG")"
@@ -160,34 +133,25 @@ test_workers_have_no_port_mappings() {
 # Test 4: KIND_CONFIG=<multinode> at the default host port copies the file
 # verbatim, the same no-yq path the single-node default takes.
 # ---------------------------------------------------------------------------
-test_render_multinode_byte_equal_copy() {
-  echo "Test: render_kind_config with KIND_CONFIG=<multinode>, KIND_HOST_PORT=443 copies verbatim"
-
+@test "render_kind_config with KIND_CONFIG=<multinode>, KIND_HOST_PORT=443 copies verbatim" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   local out="$tmp/rendered.yaml"
-  local output exit_code
-  output="$(run_render "$out" "$MULTINODE_CONFIG" "443")"
-  exit_code=$?
+  run run_render "$out" "$MULTINODE_CONFIG" "443"
 
-  assert_eq "render_kind_config exits 0" "0" "$exit_code"
+  assert_eq "render_kind_config exits 0" "0" "$status"
 
   if [[ ! -f "$out" ]]; then
-    echo "  FAIL: render_kind_config did not produce the output file"
-    FAIL=$((FAIL + 1))
-    echo "  output was: $output"
-    return
+    echo "output was: $output"
+    fail "render_kind_config did not produce the output file"
   fi
 
   if cmp -s "$out" "$MULTINODE_CONFIG"; then
-    echo "  PASS: rendered file is byte-equal to hack/kind-config-multinode.yaml"
-    PASS=$((PASS + 1))
+    check_passed "rendered file is byte-equal to hack/kind-config-multinode.yaml"
   else
-    echo "  FAIL: rendered file differs from hack/kind-config-multinode.yaml"
-    FAIL=$((FAIL + 1))
     diff "$MULTINODE_CONFIG" "$out" | head -20
+    fail "rendered file differs from hack/kind-config-multinode.yaml"
   fi
 }
 
@@ -196,31 +160,20 @@ test_render_multinode_byte_equal_copy() {
 # mapping and nothing else — the 8428 dizzy bridge and both workers survive
 # unchanged.
 # ---------------------------------------------------------------------------
-test_render_multinode_host_port_override() {
-  echo "Test: render_kind_config with KIND_CONFIG=<multinode>, KIND_HOST_PORT=8443 rewrites only the 443 mapping"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "render_kind_config with KIND_CONFIG=<multinode>, KIND_HOST_PORT=8443 rewrites only the 443 mapping" {
+  require_tool yq
 
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
   local out="$tmp/rendered.yaml"
-  local output exit_code
-  output="$(run_render "$out" "$MULTINODE_CONFIG" "8443")"
-  exit_code=$?
+  run run_render "$out" "$MULTINODE_CONFIG" "8443"
 
-  assert_eq "render_kind_config exits 0 with the override port" "0" "$exit_code"
+  assert_eq "render_kind_config exits 0 with the override port" "0" "$status"
 
   if [[ ! -f "$out" ]]; then
-    echo "  FAIL: render_kind_config did not produce the output file"
-    FAIL=$((FAIL + 1))
-    echo "  output was: $output"
-    return
+    echo "output was: $output"
+    fail "render_kind_config did not produce the output file"
   fi
 
   assert_eq "the 443 Envoy mapping mutated to 8443" "8443" \
@@ -228,22 +181,18 @@ test_render_multinode_host_port_override() {
 
   if diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$MULTINODE_CONFIG") \
           <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$out") >/dev/null; then
-    echo "  PASS: the 8428 dizzy mapping is unchanged under the override"
-    PASS=$((PASS + 1))
+    check_passed "the 8428 dizzy mapping is unchanged under the override"
   else
-    echo "  FAIL: the 8428 dizzy mapping changed under the override"
-    FAIL=$((FAIL + 1))
+    fail "the 8428 dizzy mapping changed under the override"
   fi
 
   local idx
   for idx in 1 2; do
     if diff <(yq -r ".nodes[${idx}]" "$MULTINODE_CONFIG") \
             <(yq -r ".nodes[${idx}]" "$out") >/dev/null; then
-      echo "  PASS: nodes[${idx}] is unchanged under the override"
-      PASS=$((PASS + 1))
+      check_passed "nodes[${idx}] is unchanged under the override"
     else
-      echo "  FAIL: nodes[${idx}] changed under the override"
-      FAIL=$((FAIL + 1))
+      soft fail "nodes[${idx}] changed under the override"
     fi
   done
 }
@@ -253,18 +202,13 @@ test_render_multinode_host_port_override() {
 # cluster` runs, naming the path. A typo would otherwise surface as a `cp`
 # error deep in the deploy.
 # ---------------------------------------------------------------------------
-test_missing_kind_config_rejected() {
-  echo "Test: render_kind_config rejects an unreadable KIND_CONFIG"
-
+@test "render_kind_config rejects an unreadable KIND_CONFIG" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
-  local output exit_code
-  output="$(run_render "$tmp/rendered.yaml" "/nonexistent.yaml" "443")"
-  exit_code=$?
+  run run_render "$tmp/rendered.yaml" "/nonexistent.yaml" "443"
 
-  assert_nonzero_exit "missing KIND_CONFIG exits non-zero" "$exit_code"
+  assert_nonzero_exit "missing KIND_CONFIG exits non-zero" "$status"
   assert_contains "the error names the unreadable path" \
     "$output" "does not exist or is not readable"
   assert_contains "the error surfaces the offending value" \
@@ -276,9 +220,7 @@ test_missing_kind_config_rejected() {
 # when unset and when passed empty. An empty value must not render an empty
 # path.
 # ---------------------------------------------------------------------------
-test_kind_config_default() {
-  echo "Test: KIND_CONFIG defaults to hack/kind-config.yaml when unset or empty"
-
+@test "KIND_CONFIG defaults to hack/kind-config.yaml when unset or empty" {
   local resolved
   resolved="$(
     unset KIND_CONFIG
@@ -303,18 +245,12 @@ test_kind_config_default() {
 # Test 8: the two configs bridge the same host ports.
 # hack/kind-config-multinode.yaml duplicates nodes[0] from
 # hack/kind-config.yaml because kind has no include mechanism. Test 2 pins the
-# multi-node file against literals and kind_config_port_mapping_test.sh pins
+# multi-node file against literals and kind_config_port_mapping.bats pins
 # the single-node file against the same ones, so a mapping added to one file
 # and forgotten in the other passes both. Compare them directly.
 # ---------------------------------------------------------------------------
-test_port_mappings_match_the_single_node_config() {
-  echo "Test: nodes[0].extraPortMappings matches hack/kind-config.yaml"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "nodes[0].extraPortMappings matches hack/kind-config.yaml" {
+  require_tool yq
 
   assert_eq "nodes[0].extraPortMappings is identical in both configs" \
     "$(yq -o=json -I=0 '.nodes[0].extraPortMappings' "$DEFAULT_CONFIG")" \
@@ -329,9 +265,7 @@ test_port_mappings_match_the_single_node_config() {
 # single-node cluster reads the banner as confirmation and debugs the operator
 # instead of the cluster.
 # ---------------------------------------------------------------------------
-test_unused_kind_config_is_reported() {
-  echo "Test: warn_unused_kind_config reports a non-default KIND_CONFIG"
-
+@test "warn_unused_kind_config reports a non-default KIND_CONFIG" {
   local output
   output="$(run_warn_unused "$MULTINODE_CONFIG")"
 
@@ -348,9 +282,7 @@ test_unused_kind_config_is_reported() {
 # override the variable takes one of these branches, so a warning here would be
 # noise on every CI job.
 # ---------------------------------------------------------------------------
-test_default_kind_config_is_not_reported() {
-  echo "Test: warn_unused_kind_config stays silent on the default config"
-
+@test "warn_unused_kind_config stays silent on the default config" {
   local output
   output="$(run_warn_unused "$DEFAULT_CONFIG")"
 
@@ -366,9 +298,7 @@ test_default_kind_config_is_not_reported() {
 # against the absolute default that warns about the default itself, and a
 # warning that fires on the default is the one developers learn to skip.
 # ---------------------------------------------------------------------------
-test_relative_default_kind_config_is_not_reported() {
-  echo "Test: warn_unused_kind_config stays silent on the relative default path"
-
+@test "warn_unused_kind_config stays silent on the relative default path" {
   local output
   output="$(run_warn_unused "hack/kind-config.yaml" "$PROJECT_ROOT")"
 
@@ -381,9 +311,7 @@ test_relative_default_kind_config_is_not_reported() {
 # The warning still quotes the value as it was given, not as it resolved, so it
 # matches what the developer typed.
 # ---------------------------------------------------------------------------
-test_relative_multinode_kind_config_is_reported() {
-  echo "Test: warn_unused_kind_config still reports a relative non-default KIND_CONFIG"
-
+@test "warn_unused_kind_config still reports a relative non-default KIND_CONFIG" {
   local output
   output="$(run_warn_unused "hack/kind-config-multinode.yaml" "$PROJECT_ROOT")"
 
@@ -398,18 +326,15 @@ test_relative_multinode_kind_config_is_reported() {
 # applies to — so the resolution captures two lines and compares unequal, on the
 # default config, for a developer who has `export CDPATH=...` in their profile.
 # ---------------------------------------------------------------------------
-test_default_kind_config_is_not_reported_under_cdpath() {
-  echo "Test: warn_unused_kind_config stays silent on the default config under an exported CDPATH"
-
+@test "warn_unused_kind_config stays silent on the default config under an exported CDPATH" {
   # A CDPATH entry that carries a `hack` directory of its own, which is what
   # `cd hack` would resolve to instead of the repository's.
   local cdpath_root
-  cdpath_root="$(mktemp -d)"
+  cdpath_root="$(mktemp -d "$BATS_TEST_TMPDIR/cdpath.XXXXXX")"
   mkdir -p "${cdpath_root}/hack"
 
   local output
   output="$(run_warn_unused "hack/kind-config.yaml" "$PROJECT_ROOT" "${cdpath_root}")"
-  rm -rf "${cdpath_root}"
 
   assert_not_contains "no warning for the default config under CDPATH" \
     "$output" "is ignored"
@@ -421,35 +346,8 @@ test_default_kind_config_is_not_reported_under_cdpath() {
 # and the existing one. Running main() would need a cluster, so pin the three
 # call sites in the source instead.
 # ---------------------------------------------------------------------------
-test_both_skip_branches_warn() {
-  echo "Test: every Step-1 branch that skips creation calls warn_unused_kind_config"
-
+@test "every Step-1 branch that skips creation calls warn_unused_kind_config" {
   local call_count
   call_count="$(grep -cE '^[[:space:]]+warn_unused_kind_config ' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "warn_unused_kind_config is called on all three skip branches" "3" "$call_count"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_node_roles
-test_control_plane_port_mappings
-test_workers_have_no_port_mappings
-test_render_multinode_byte_equal_copy
-test_render_multinode_host_port_override
-test_missing_kind_config_rejected
-test_kind_config_default
-test_port_mappings_match_the_single_node_config
-test_unused_kind_config_is_reported
-test_default_kind_config_is_not_reported
-test_relative_default_kind_config_is_not_reported
-test_relative_multinode_kind_config_is_reported
-test_default_kind_config_is_not_reported_under_cdpath
-test_both_skip_branches_warn
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -2956,9 +2956,9 @@ Usage in a workflow job:
 Pinned by four shell suites:
 `tests/unit/ci/create_kind_cluster_wiring.bats` asserts that no job creates a
 cluster on its own and that every job that creates one ends with the teardown,
-`tests/unit/hack/ci_reset_kind_cluster_test.sh` covers the sweep,
-`tests/unit/hack/ci_create_kind_cluster_test.sh` covers the creation and its
-retry, and `tests/unit/hack/ci_delete_kind_cluster_test.sh` covers the teardown.
+`tests/unit/hack/ci_reset_kind_cluster.bats` covers the sweep,
+`tests/unit/hack/ci_create_kind_cluster.bats` covers the creation and its
+retry, and `tests/unit/hack/ci_delete_kind_cluster.bats` covers the teardown.
 
 ## Composite Action: setup-test-deps
 

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,20 +16,12 @@
 # dropping that reset fails this test rather than surfacing a month later as a
 # job that retries twice and fails twice.
 #
-# Usage: bash tests/unit/hack/ci_create_kind_cluster_test.sh
+# Usage: bin/bats tests/unit/hack/ci_create_kind_cluster.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CREATE_SH="$PROJECT_ROOT/hack/ci-create-kind-cluster.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,27 +37,26 @@ tool_cache_arch() {
   esac
 }
 
-# write_stubs <dir> <state> <log>
-# Writes kind, docker and reset-script stubs. <state> is the host's kind node
+# write_stubs <dir> <state>
+# Declares kind and docker stubs and writes the reset-script stub into <dir>; the
+# script under test calls it by its path. <state> is the host's kind node
 # inventory, one `<id> <cluster>` line per node container; every stub appends its
-# invocation to <log>.
+# invocation to calls.log.
 #
 #   STUB_KIND_CREATE_FAILS  — how many leading create attempts fail (default 0)
 #   STUB_KIND_CREATE_SILENT — `true` exits 0 without registering the cluster
 #   STUB_RESET_EXIT         — exit code of the reset stub (default 0)
 write_stubs() {
-  local dir="$1" state="$2" log="$3"
+  local dir="$1" state="$2"
   mkdir -p "$dir"
 
-  cat >"$dir/kind" <<STUB
-#!/bin/bash
+  stub_script kind <<STUB
 # Test stub kind — \`create cluster\`, \`get clusters\`. Creation behaves like the
 # real thing: it refuses while node containers of that name exist, and a failed
 # attempt leaves a partial cluster behind. See write_stubs() in
-# tests/unit/hack/ci_create_kind_cluster_test.sh.
+# tests/unit/hack/ci_create_kind_cluster.bats.
 STATE="$state"
-ATTEMPTS="$dir/create-attempts"
-echo "kind \$*" >>"$log"
+ATTEMPTS="\$STUB_DIR/state/create-attempts"
 
 if [ "\$1" = get ] && [ "\$2" = clusters ]; then
   awk '{ print \$2 }' "\$STATE" | sort -u
@@ -102,13 +93,10 @@ fi
 echo "[kind-stub] unexpected invocation: \$*" >&2
 exit 64
 STUB
-  chmod +x "$dir/kind"
 
-  cat >"$dir/docker" <<STUB
-#!/bin/bash
+  stub_script docker <<STUB
 # Test stub docker — the diagnostic reads of the script under test.
 STATE="$state"
-echo "docker \$*" >>"$log"
 case "\$1" in
   ps)
     for arg in "\$@"; do
@@ -129,15 +117,14 @@ case "\$1" in
 esac
 exit 0
 STUB
-  chmod +x "$dir/docker"
 
   cat >"$dir/reset.sh" <<STUB
 #!/bin/bash
 # Test stub reset — drops the named cluster's node containers, the part the
 # create script depends on. The real script's own behaviour is pinned in
-# tests/unit/hack/ci_reset_kind_cluster_test.sh.
+# tests/unit/hack/ci_reset_kind_cluster.bats.
 STATE="$state"
-echo "reset \$*" >>"$log"
+echo "reset \$*" >>"$STUB_DIR/calls.log"
 if [ "\${STUB_RESET_EXIT:-0}" != 0 ]; then
   echo "::error::stub reset failed" >&2
   exit "\${STUB_RESET_EXIT}"
@@ -149,18 +136,17 @@ STUB
   chmod +x "$dir/reset.sh"
 }
 
-# new_case <state lines…> — Fresh temp dir with the given node inventory.
+# new_case <state lines…> — Fresh temp dir with the given node inventory. Sets
+# tmp of the caller to it. Called directly, not in $( ), because the stubs set
+# STUB_DIR.
 new_case() {
-  local tmp
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
   if [ "$#" -gt 0 ]; then
     printf '%s\n' "$@" >"$tmp/state"
   else
     : >"$tmp/state"
   fi
-  write_stubs "$tmp/bin" "$tmp/state" "$tmp/log"
-  : >"$tmp/log"
-  echo "$tmp"
+  write_stubs "$tmp/bin" "$tmp/state"
 }
 
 # run_create <tmp> [env assignments…] — Run the script under test with PATH
@@ -169,7 +155,7 @@ run_create() {
   local tmp="$1"
   shift
   (
-    export PATH="$tmp/bin:/usr/bin:/bin"
+    export PATH="$STUB_DIR/bin:/usr/bin:/bin"
     env -u CLUSTER_NAME -u KIND_CLUSTER -u KIND_CONFIG \
       KIND_RESET_SCRIPT="$tmp/bin/reset.sh" \
       KIND_CREATE_RETRY_DELAY=0 \
@@ -177,78 +163,62 @@ run_create() {
   ) 2>&1
 }
 
-# count_in_log <tmp> <pattern> — How many log lines match.
+# count_in_log <pattern> — How many log lines match.
 count_in_log() {
-  grep -c -- "$2" "$1/log" | tr -d ' '
+  stub_calls | grep -c -- "$1" | tr -d ' '
 }
 
 # ---------------------------------------------------------------------------
 # Test A: the ordinary path
 # ---------------------------------------------------------------------------
-test_creates_cluster() {
-  echo "Test: resets the runner, then creates the cluster"
-
+@test "resets the runner, then creates the cluster" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore
 
-  assert_eq "exits 0" "0" "$exit_code"
-  assert_eq "resets the runner once" "1" "$(count_in_log "$tmp" "reset cobaltcore")"
-  assert_eq "creates the cluster once" "1" "$(count_in_log "$tmp" "kind create cluster")"
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "resets the runner once" "1" "$(count_in_log "reset cobaltcore")"
+  assert_eq "creates the cluster once" "1" "$(count_in_log "kind create cluster")"
   assert_contains "creates it with the name and the default wait" \
-    "$(cat "$tmp/log")" "kind create cluster --name=cobaltcore --wait=60s"
+    "$(stub_calls)" "kind create cluster --name=cobaltcore --wait=60s"
   assert_not_contains "passes no kind config when none is given" \
-    "$(cat "$tmp/log")" "--config"
-  assert_file_contains "verifies kind knows the cluster" "$tmp/log" "kind get clusters"
+    "$(stub_calls)" "--config"
+  assert_file_matches "verifies kind knows the cluster" "$STUB_DIR/calls.log" "kind get clusters"
   assert_contains "reports the cluster as created" "$output" "Kind cluster 'cobaltcore' created."
 }
 
 # ---------------------------------------------------------------------------
 # Test B: the kind config reaches kind
 # ---------------------------------------------------------------------------
-test_passes_config() {
-  echo "Test: passes the kind config through to the creation"
-
+@test "passes the kind config through to the creation" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore \
-    KIND_CONFIG="$PROJECT_ROOT/hack/kind-config.yaml")"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore \
+    KIND_CONFIG="$PROJECT_ROOT/hack/kind-config.yaml"
 
-  assert_eq "exits 0" "0" "$exit_code"
+  assert_eq "exits 0" "0" "$status"
   assert_contains "hands the config file to kind" \
-    "$(cat "$tmp/log")" "--config=$PROJECT_ROOT/hack/kind-config.yaml"
+    "$(stub_calls)" "--config=$PROJECT_ROOT/hack/kind-config.yaml"
 
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG="$tmp/does-not-exist.yaml")"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG="$tmp/does-not-exist.yaml"
 
-  assert_eq "a missing config is a usage error" "2" "$exit_code"
+  assert_eq "a missing config is a usage error" "2" "$status"
   assert_contains "names the missing file" "$output" "::error::kind config '$tmp/does-not-exist.yaml' does not exist."
 }
 
 # ---------------------------------------------------------------------------
 # Test C: the leftover that broke the CI job
 # ---------------------------------------------------------------------------
-test_recovers_from_leftover_cluster() {
-  echo "Test: creates the cluster even when a cancelled job left one behind"
-
+@test "creates the cluster even when a cancelled job left one behind" {
   local tmp
-  tmp="$(new_case "stale1 cobaltcore")"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case "stale1 cobaltcore"
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore
 
-  assert_eq "exits 0 instead of failing the job" "0" "$exit_code"
-  assert_eq "needs only one attempt" "1" "$(count_in_log "$tmp" "kind create cluster")"
+  assert_eq "exits 0 instead of failing the job" "0" "$status"
+  assert_eq "needs only one attempt" "1" "$(count_in_log "kind create cluster")"
   assert_not_contains "never hits the error that broke run 34707123151" \
     "$output" "node(s) already exist"
   assert_eq "the stale node is gone" "node-1 cobaltcore" "$(cat "$tmp/state")"
@@ -257,20 +227,15 @@ test_recovers_from_leftover_cluster() {
 # ---------------------------------------------------------------------------
 # Test D: a failed creation is retried on a reset runner
 # ---------------------------------------------------------------------------
-test_retries_failed_creation() {
-  echo "Test: retries a failed creation after resetting the partial cluster"
-
+@test "retries a failed creation after resetting the partial cluster" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_KIND_CREATE_FAILS=1)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_KIND_CREATE_FAILS=1
 
-  assert_eq "exits 0 on the second attempt" "0" "$exit_code"
-  assert_eq "attempts the creation twice" "2" "$(count_in_log "$tmp" "kind create cluster")"
-  assert_eq "resets the runner before each attempt" "2" "$(count_in_log "$tmp" "reset cobaltcore")"
+  assert_eq "exits 0 on the second attempt" "0" "$status"
+  assert_eq "attempts the creation twice" "2" "$(count_in_log "kind create cluster")"
+  assert_eq "resets the runner before each attempt" "2" "$(count_in_log "reset cobaltcore")"
   assert_contains "says the first attempt failed" \
     "$output" "WARNING: creating 'cobaltcore' failed on attempt 1/2"
   assert_contains "dumps what the host looked like" \
@@ -282,41 +247,31 @@ test_retries_failed_creation() {
 # ---------------------------------------------------------------------------
 # Test E: a creation that keeps failing fails the step
 # ---------------------------------------------------------------------------
-test_fails_after_all_attempts() {
-  echo "Test: fails the step when every attempt fails"
-
+@test "fails the step when every attempt fails" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore \
-    STUB_KIND_CREATE_FAILS=9 KIND_CREATE_ATTEMPTS=3)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore \
+    STUB_KIND_CREATE_FAILS=9 KIND_CREATE_ATTEMPTS=3
 
-  assert_nonzero_exit "exits non-zero" "$exit_code"
-  assert_eq "honours KIND_CREATE_ATTEMPTS" "3" "$(count_in_log "$tmp" "kind create cluster")"
+  assert_nonzero_exit "exits non-zero" "$status"
+  assert_eq "honours KIND_CREATE_ATTEMPTS" "3" "$(count_in_log "kind create cluster")"
   assert_contains "annotates the failure for the job log" \
     "$output" "::error::kind cluster 'cobaltcore' could not be created in 3 attempt(s)."
-  assert_file_contains "dumps the node logs for the failed attempts" "$tmp/log" "docker logs --tail 30"
+  assert_file_matches "dumps the node logs for the failed attempts" "$STUB_DIR/calls.log" "docker logs --tail 30"
 }
 
 # ---------------------------------------------------------------------------
 # Test F: a runner that cannot be cleared is not built on
 # ---------------------------------------------------------------------------
-test_stops_when_reset_fails() {
-  echo "Test: does not attempt a creation the leftover would break"
-
+@test "does not attempt a creation the leftover would break" {
   local tmp
-  tmp="$(new_case "stale1 cobaltcore")"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case "stale1 cobaltcore"
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_RESET_EXIT=1)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_RESET_EXIT=1
 
-  assert_nonzero_exit "exits non-zero" "$exit_code"
-  assert_eq "never calls kind create" "0" "$(count_in_log "$tmp" "kind create cluster")"
+  assert_nonzero_exit "exits non-zero" "$status"
+  assert_eq "never calls kind create" "0" "$(count_in_log "kind create cluster")"
   assert_contains "says why it stopped" \
     "$output" "::error::the runner still carries a kind cluster that could not be removed"
 }
@@ -324,18 +279,13 @@ test_stops_when_reset_fails() {
 # ---------------------------------------------------------------------------
 # Test G: a creation that reports success without a cluster
 # ---------------------------------------------------------------------------
-test_verifies_the_cluster_exists() {
-  echo "Test: fails when kind reports success but lists no cluster"
-
+@test "fails when kind reports success but lists no cluster" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_case
 
-  local output exit_code
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_KIND_CREATE_SILENT=true)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_KIND_CREATE_SILENT=true
 
-  assert_nonzero_exit "exits non-zero" "$exit_code"
+  assert_nonzero_exit "exits non-zero" "$status"
   assert_contains "annotates the mismatch" \
     "$output" "::error::'kind create cluster' reported success but kind does not list a cluster named 'cobaltcore'."
 }
@@ -343,31 +293,23 @@ test_verifies_the_cluster_exists() {
 # ---------------------------------------------------------------------------
 # Test H: where the cluster name and the kind binary come from
 # ---------------------------------------------------------------------------
-test_inputs() {
-  echo "Test: resolves the cluster name and the kind binary"
-
+@test "resolves the cluster name and the kind binary" {
   local tmp
-  tmp="$(new_case)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  local output exit_code
+  new_case
 
   # KIND_CLUSTER is what the workflow sets; CLUSTER_NAME is the explicit form.
-  output="$(run_create "$tmp" KIND_CLUSTER=cobaltcore)"
-  exit_code=$?
-  assert_eq "falls back to KIND_CLUSTER" "0" "$exit_code"
-  assert_file_contains "creates the cluster KIND_CLUSTER names" \
-    "$tmp/log" "kind create cluster --name=cobaltcore"
+  run run_create "$tmp" KIND_CLUSTER=cobaltcore
+  assert_eq "falls back to KIND_CLUSTER" "0" "$status"
+  assert_file_matches "creates the cluster KIND_CLUSTER names" \
+    "$STUB_DIR/calls.log" "kind create cluster --name=cobaltcore"
 
-  output="$(run_create "$tmp")"
-  exit_code=$?
-  assert_eq "no cluster name is a usage error" "2" "$exit_code"
+  run run_create "$tmp"
+  assert_eq "no cluster name is a usage error" "2" "$status"
   assert_contains "says what it needs" \
     "$output" "::error::hack/ci-create-kind-cluster.sh needs CLUSTER_NAME"
 
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CREATE_ATTEMPTS=none)"
-  exit_code=$?
-  assert_eq "a non-numeric attempt count is a usage error" "2" "$exit_code"
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CREATE_ATTEMPTS=none
+  assert_eq "a non-numeric attempt count is a usage error" "2" "$status"
   assert_contains "says what a valid value looks like" \
     "$output" "::error::KIND_CREATE_ATTEMPTS must be a positive integer"
 
@@ -377,50 +319,27 @@ test_inputs() {
   local arch
   arch="$(tool_cache_arch)"
   if [ -z "$arch" ]; then
-    echo "  SKIP: unknown architecture $(uname -m) has no tool-cache mapping"
-    SKIP=$((SKIP + 1))
-    return 0
+    skip "unknown architecture $(uname -m) has no tool-cache mapping"
   fi
 
   local cache="$tmp/tool-cache/kind/v0.32.0/$arch/kind/bin"
   mkdir -p "$cache"
-  mv "$tmp/bin/kind" "$cache/kind"
+  mv "$STUB_DIR/bin/kind" "$cache/kind"
   : >"$tmp/state"
-  : >"$tmp/log"
+  stub_calls_clear
 
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore \
-    RUNNER_TOOL_CACHE="$tmp/tool-cache" KIND_VERSION=v0.32.0)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore \
+    RUNNER_TOOL_CACHE="$tmp/tool-cache" KIND_VERSION=v0.32.0
 
-  assert_eq "finds kind in the runner tool cache" "0" "$exit_code"
+  assert_eq "finds kind in the runner tool cache" "0" "$status"
   assert_contains "says which binary it used" "$output" "Kind binary  : $cache/kind"
 
   rm -rf "$tmp/tool-cache"
   : >"$tmp/state"
-  : >"$tmp/log"
+  stub_calls_clear
 
-  output="$(run_create "$tmp" CLUSTER_NAME=cobaltcore)"
-  exit_code=$?
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore
 
-  assert_eq "no kind anywhere is a usage error" "2" "$exit_code"
+  assert_eq "no kind anywhere is a usage error" "2" "$status"
   assert_contains "says kind is missing" "$output" "::error::kind is not on PATH"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_creates_cluster
-test_passes_config
-test_recovers_from_leftover_cluster
-test_retries_failed_creation
-test_fails_after_all_attempts
-test_stops_when_reset_fails
-test_verifies_the_cluster_exists
-test_inputs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

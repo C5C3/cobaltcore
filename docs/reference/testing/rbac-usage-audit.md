@@ -37,7 +37,7 @@ mounts the policy file from the repository:
 
 The port mappings are the same as in `hack/kind-config.yaml`, so the Gateway
 answers on `https://*.127-0-0-1.nip.io` as on every other kind cluster.
-`tests/unit/hack/kind_config_audit_test.sh` keeps both files in step. Only the
+`tests/unit/hack/kind_config_audit.bats` keeps both files in step. Only the
 `e2e-operator` and `e2e-controlplane` jobs create their cluster from it; the
 other jobs keep `hack/kind-config.yaml`.
 
