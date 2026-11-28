@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,36 +26,31 @@
 # revision tests run a copy of it in a throwaway git repository whose history
 # they control.
 #
-# Follows the project-native bash test pattern (tests/lib/assertions.sh),
-# mirroring tests/unit/hack/ci_generate_cleanup_matrix_test.sh.
-#
-# Usage: bash tests/unit/hack/ci_resolve_e2e_images_test.sh
+# Usage: bin/bats tests/unit/hack/ci_resolve_e2e_images.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 RESOLVE_SH="$PROJECT_ROOT/hack/ci-resolve-e2e-images.sh"
-OVN_VERSION="$("$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")"
-OVN_KEY="ghcr.io/c5c3/ovn:${OVN_VERSION}"
 LIBVIRT_KEY="ghcr.io/c5c3/libvirt:latest"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_DIR="$TMP_DIR/bin"
-INSPECT_LOG="$TMP_DIR/inspect.log"
-ENV_FILE="$TMP_DIR/github_env"
-OUT_FILE="$TMP_DIR/github_output"
-
 DIGEST_RE='^ghcr\.io/c5c3/[a-z0-9-]+@sha256:[0-9a-f]{64}$'
+
+setup_file() {
+  # The version script fails without jq, and setup then skips every test.
+  OVN_VERSION="$("$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")" || true
+  OVN_KEY="ghcr.io/c5c3/ovn:${OVN_VERSION}"
+  export OVN_VERSION OVN_KEY
+}
+
+setup() {
+  require_tool jq yq
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  INSPECT_DIR="$TMP_DIR/bin"
+  INSPECT_LOG="$TMP_DIR/inspect.log"
+  ENV_FILE="$TMP_DIR/github_env"
+  OUT_FILE="$TMP_DIR/github_output"
+  make_inspect_stub "$INSPECT_DIR"
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -131,7 +126,7 @@ run_resolve_in() {
       export "${assignment?}"
     done
     INSPECT_LOG="$INSPECT_LOG" \
-      IMAGE_INSPECT_CMD="$STUB_DIR/inspect" \
+      IMAGE_INSPECT_CMD="$INSPECT_DIR/inspect" \
       IMAGE_PREFIX="ghcr.io/c5c3" \
       RUN_TAG="e2e-test" \
       INSPECT_RETRY_DELAY=0 \
@@ -233,9 +228,7 @@ expected_keys() {
 # ---------------------------------------------------------------------------
 # Test 1: with nothing changed, every image comes from main
 # ---------------------------------------------------------------------------
-test_empty_inputs_reuse_every_image() {
-  echo "Test: unset, empty, [] and the __none__ sentinel all mean 'build nothing'"
-
+@test "unset, empty, [] and the __none__ sentinel all mean 'build nothing'" {
   # The resolver spells "none" four ways depending on which path produced it, and
   # a form read as a name would build an image called "[]".
   local form
@@ -247,17 +240,17 @@ test_empty_inputs_reuse_every_image() {
     fi
 
     local label="${form:-<empty>}"
-    assert_eq "form $label: the resolver exits 0" "0" "$RC"
-    assert_eq "form $label: no operator image is built" "" "$(env_block BUILD_OPERATORS)"
-    assert_eq "form $label: no service image is built" "" "$(env_block BUILD_SERVICE_IMAGES)"
-    assert_eq "form $label: no Tempest image is built" "" "$(env_block BUILD_TEMPEST_RELEASES)"
-    assert_eq "form $label: the proxy is not built" "false" "$(env_value BUILD_PROXY)"
-    assert_eq "form $label: the ovn image is not built" "false" "$(env_value BUILD_OVN)"
-    assert_eq "form $label: the OVN version is written" "$OVN_VERSION" "$(env_value OVN_VERSION)"
-    assert_eq "form $label: the libvirt image is not built" "false" "$(env_value BUILD_LIBVIRT)"
-    assert_eq "form $label: no Nix image is built" "false" \
+    soft assert_eq "form $label: the resolver exits 0" "0" "$RC"
+    soft assert_eq "form $label: no operator image is built" "" "$(env_block BUILD_OPERATORS)"
+    soft assert_eq "form $label: no service image is built" "" "$(env_block BUILD_SERVICE_IMAGES)"
+    soft assert_eq "form $label: no Tempest image is built" "" "$(env_block BUILD_TEMPEST_RELEASES)"
+    soft assert_eq "form $label: the proxy is not built" "false" "$(env_value BUILD_PROXY)"
+    soft assert_eq "form $label: the ovn image is not built" "false" "$(env_value BUILD_OVN)"
+    soft assert_eq "form $label: the OVN version is written" "$OVN_VERSION" "$(env_value OVN_VERSION)"
+    soft assert_eq "form $label: the libvirt image is not built" "false" "$(env_value BUILD_LIBVIRT)"
+    soft assert_eq "form $label: no Nix image is built" "false" \
       "$(env_value BUILD_NIX_IMAGES)"
-    assert_eq "form $label: every image resolves to a digest" "true" \
+    soft assert_eq "form $label: every image resolves to a digest" "true" \
       "$(jq -r --arg re "$DIGEST_RE" '[.[] | test($re)] | all' <<<"$MAP")"
   done
 }
@@ -265,9 +258,7 @@ test_empty_inputs_reuse_every_image() {
 # ---------------------------------------------------------------------------
 # Test 2: the key set is the tree's image set
 # ---------------------------------------------------------------------------
-test_the_key_set_covers_every_image_in_the_tree() {
-  echo "Test: the map has one key per image a consumer can name"
-
+@test "the map has one key per image a consumer can name" {
   run_resolve
 
   assert_eq "the map's keys are the tree's images" \
@@ -306,9 +297,7 @@ test_the_key_set_covers_every_image_in_the_tree() {
 # ---------------------------------------------------------------------------
 # Test 3: a changed operator builds one image and reuses the rest
 # ---------------------------------------------------------------------------
-test_a_changed_operator_builds_only_its_own_image() {
-  echo "Test: a changed operator builds its operator image, nothing else"
-
+@test "a changed operator builds its operator image, nothing else" {
   run_resolve CHANGED_OPERATORS='["glance"]'
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -329,9 +318,7 @@ test_a_changed_operator_builds_only_its_own_image() {
   assert_eq "the Nix step builds the operator image" "true" "$(env_value BUILD_NIX_IMAGES)"
 }
 
-test_an_operator_alone_runs_the_nix_step() {
-  echo "Test: an operator image is the only image built and the Nix step still runs"
-
+@test "an operator image is the only image built and the Nix step still runs" {
   # The fixture tree has operators and no release, so nothing but the
   # operator image can turn the Nix step on.
   local repo="$TMP_DIR/operator-alone"
@@ -351,9 +338,7 @@ test_an_operator_alone_runs_the_nix_step() {
 # ---------------------------------------------------------------------------
 # Test 4: a changed service builds every release of it
 # ---------------------------------------------------------------------------
-test_a_changed_service_builds_all_its_releases() {
-  echo "Test: a changed service image builds every release with Nix"
-
+@test "a changed service image builds every release with Nix" {
   run_resolve CHANGED_SERVICES='["glance"]'
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -373,9 +358,7 @@ test_a_changed_service_builds_all_its_releases() {
 # ---------------------------------------------------------------------------
 # Derived images: nova-compute follows nova
 # ---------------------------------------------------------------------------
-test_a_changed_nova_builds_the_compute_image() {
-  echo "Test: a changed nova builds nova-compute for every nova release"
-
+@test "a changed nova builds nova-compute for every nova release" {
   run_resolve CHANGED_SERVICES='["nova"]'
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -388,9 +371,7 @@ test_a_changed_nova_builds_the_compute_image() {
     "ghcr.io/c5c3/nova-compute:e2e-test-2026.2" "$(map_value ghcr.io/c5c3/nova-compute:2026.2)"
 }
 
-test_a_changed_nova_builds_through_nix() {
-  echo "Test: a changed nova builds nova and nova-compute through the Nix step"
-
+@test "a changed nova builds nova and nova-compute through the Nix step" {
   run_resolve CHANGED_SERVICES='["nova"]'
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -398,9 +379,7 @@ test_a_changed_nova_builds_through_nix() {
   assert_eq "the Nix images are built" "true" "$(env_value BUILD_NIX_IMAGES)"
 }
 
-test_an_unchanged_nova_reuses_the_compute_image() {
-  echo "Test: an unchanged nova pulls the published nova-compute"
-
+@test "an unchanged nova pulls the published nova-compute" {
   run_resolve CHANGED_SERVICES='["glance"]'
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -409,9 +388,7 @@ test_an_unchanged_nova_reuses_the_compute_image() {
   assert_not_contains "no nova-compute is built" "$(env_block BUILD_SERVICE_IMAGES)" "nova-compute"
 }
 
-test_an_unpublished_nova_builds_the_compute_image_too() {
-  echo "Test: a nova release main never published builds its nova-compute as well"
-
+@test "a nova release main never published builds its nova-compute as well" {
   run_resolve STUB_MISSING="ghcr.io/c5c3/nova:2026.1"
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -421,9 +398,7 @@ test_an_unpublished_nova_builds_the_compute_image_too() {
     "$(map_value ghcr.io/c5c3/nova-compute:2026.2)" "ghcr.io/c5c3/nova-compute@sha256:"
 }
 
-test_an_unpublished_nova_compute_builds_through_nix() {
-  echo "Test: an unpublished nova-compute alone builds through the Nix step"
-
+@test "an unpublished nova-compute alone builds through the Nix step" {
   run_resolve STUB_MISSING="ghcr.io/c5c3/nova-compute:2026.1"
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -435,9 +410,7 @@ test_an_unpublished_nova_compute_builds_through_nix() {
 # ---------------------------------------------------------------------------
 # Test 5 and 6: Tempest and the federation proxy
 # ---------------------------------------------------------------------------
-test_changed_tempest_builds_every_release() {
-  echo "Test: a changed Tempest source builds every release"
-
+@test "a changed Tempest source builds every release" {
   run_resolve CHANGED_TEMPEST=true
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -450,9 +423,7 @@ test_changed_tempest_builds_every_release() {
   assert_eq "the Nix images are built" "true" "$(env_value BUILD_NIX_IMAGES)"
 }
 
-test_a_changed_proxy_builds_only_the_proxy() {
-  echo "Test: a changed federation proxy builds the proxy through the Nix step"
-
+@test "a changed federation proxy builds the proxy through the Nix step" {
   run_resolve CHANGED_PROXY=true
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -466,9 +437,7 @@ test_a_changed_proxy_builds_only_the_proxy() {
   assert_eq "no operator image is built" "" "$(env_block BUILD_OPERATORS)"
 }
 
-test_a_changed_ovn_builds_the_ovn_image() {
-  echo "Test: a changed ovn source builds the ovn image through the Nix step"
-
+@test "a changed ovn source builds the ovn image through the Nix step" {
   run_resolve CHANGED_OVN=true
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -481,9 +450,7 @@ test_a_changed_ovn_builds_the_ovn_image() {
   assert_eq "no service image is built" "" "$(env_block BUILD_SERVICE_IMAGES)"
 }
 
-test_an_unchanged_ovn_reuses_the_published_image() {
-  echo "Test: an unchanged ovn source reuses the image main published, unless it is missing"
-
+@test "an unchanged ovn source reuses the image main published, unless it is missing" {
   run_resolve
   assert_eq "the resolver exits 0" "0" "$RC"
   assert_eq "the ovn image is not built" "false" "$(env_value BUILD_OVN)"
@@ -499,9 +466,7 @@ test_an_unchanged_ovn_reuses_the_published_image() {
   assert_eq "the Nix step runs for it" "true" "$(env_value BUILD_NIX_IMAGES)"
 }
 
-test_a_changed_libvirt_builds_the_libvirt_image() {
-  echo "Test: a changed libvirt source builds the libvirt image through the Nix step"
-
+@test "a changed libvirt source builds the libvirt image through the Nix step" {
   run_resolve CHANGED_LIBVIRT=true
 
   assert_eq "the resolver exits 0" "0" "$RC"
@@ -513,9 +478,7 @@ test_a_changed_libvirt_builds_the_libvirt_image() {
   assert_eq "no service image is built" "" "$(env_block BUILD_SERVICE_IMAGES)"
 }
 
-test_an_unchanged_libvirt_reuses_the_published_image() {
-  echo "Test: an unchanged libvirt source reuses the image main published, unless it is missing"
-
+@test "an unchanged libvirt source reuses the image main published, unless it is missing" {
   run_resolve CHANGED_LIBVIRT=false
   assert_eq "the resolver exits 0" "0" "$RC"
   assert_eq "the libvirt image is not built" "false" "$(env_value BUILD_LIBVIRT)"
@@ -531,9 +494,7 @@ test_an_unchanged_libvirt_reuses_the_published_image() {
   assert_eq "the Nix step runs for it" "true" "$(env_value BUILD_NIX_IMAGES)"
 }
 
-test_an_unreadable_ovn_pin_is_fatal() {
-  echo "Test: an OVN pin the resolver cannot read fails the step and writes no map"
-
+@test "an OVN pin the resolver cannot read fails the step and writes no map" {
   local pin="$TMP_DIR/ovn-source.json"
   echo '{"rev": "3facc3b5e99ba2c863ec5f47f37466397f735802"}' >"$pin"
   run_resolve OVN_SOURCE="$pin"
@@ -547,9 +508,7 @@ test_an_unreadable_ovn_pin_is_fatal() {
 # ---------------------------------------------------------------------------
 # Test 7: a source that main has never published
 # ---------------------------------------------------------------------------
-test_an_unpublished_source_is_built_instead() {
-  echo "Test: a source that is not published yet is built rather than fatal"
-
+@test "a source that is not published yet is built rather than fatal" {
   # The state of a new operator, service or release before its first merge to
   # main. Failing here would block the pull request that introduces it.
   run_resolve STUB_MISSING="ghcr.io/c5c3/glance-operator:latest"
@@ -569,9 +528,7 @@ test_an_unpublished_source_is_built_instead() {
 # ---------------------------------------------------------------------------
 # Test 8: a registry that keeps failing
 # ---------------------------------------------------------------------------
-test_a_failing_registry_is_retried_then_fatal() {
-  echo "Test: any other inspect failure is retried three times, then fails the step"
-
+@test "any other inspect failure is retried three times, then fails the step" {
   run_resolve STUB_FLAKY="ghcr.io/c5c3/keystone-operator:latest"
 
   assert_nonzero_exit "the resolver fails the step" "$RC"
@@ -586,9 +543,7 @@ test_a_failing_registry_is_retried_then_fatal() {
 # ---------------------------------------------------------------------------
 # Test 9-11: answers and inputs that are not what they claim to be
 # ---------------------------------------------------------------------------
-test_a_non_digest_answer_is_fatal() {
-  echo "Test: an answer that is not a digest fails rather than reaching a consumer"
-
+@test "an answer that is not a digest fails rather than reaching a consumer" {
   # A map value that is not a digest would fail an hour later in the consumer's
   # docker pull, with nothing pointing back here.
   run_resolve STUB_BAD_DIGEST=1
@@ -598,9 +553,7 @@ test_a_non_digest_answer_is_fatal() {
     "::error::unexpected digest for ghcr.io/c5c3/barbican-operator:latest: not-a-digest"
 }
 
-test_a_malformed_changed_list_is_fatal() {
-  echo "Test: a CHANGED_* value that is not a JSON array fails the step"
-
+@test "a CHANGED_* value that is not a JSON array fails the step" {
   # These come from the resolver, so a malformed one is a wiring bug rather than
   # user input, and silently reading it as "nothing changed" would ship a run
   # that builds none of the images it needs.
@@ -615,9 +568,7 @@ test_a_malformed_changed_list_is_fatal() {
     "::error::CHANGED_SERVICES is not a JSON array"
 }
 
-test_a_name_with_no_image_is_ignored() {
-  echo "Test: a changed name with no image of that kind is reported and skipped"
-
+@test "a changed name with no image of that kind is reported and skipped" {
   # ovn is an operator, but it ships no OpenStack service image, so it has no
   # service key to build.
   run_resolve CHANGED_SERVICES='["ovn"]'
@@ -637,13 +588,11 @@ test_a_name_with_no_image_is_ignored() {
 # ---------------------------------------------------------------------------
 # Test 12: the required environment
 # ---------------------------------------------------------------------------
-test_missing_required_env_fails_loudly() {
-  echo "Test: the resolver refuses to guess its registry, tag or output files"
-
+@test "the resolver refuses to guess its registry, tag or output files" {
   # Without RUN_TAG it would push and map an image called ":-dev".
   local rc=0
   env -u RUN_TAG \
-    IMAGE_INSPECT_CMD="$STUB_DIR/inspect" \
+    IMAGE_INSPECT_CMD="$INSPECT_DIR/inspect" \
     IMAGE_PREFIX="ghcr.io/c5c3" \
     INSPECT_LOG="$INSPECT_LOG" \
     GITHUB_ENV="$ENV_FILE" \
@@ -653,7 +602,7 @@ test_missing_required_env_fails_loudly() {
 
   rc=0
   env -u IMAGE_PREFIX \
-    IMAGE_INSPECT_CMD="$STUB_DIR/inspect" \
+    IMAGE_INSPECT_CMD="$INSPECT_DIR/inspect" \
     RUN_TAG="e2e-test" \
     INSPECT_LOG="$INSPECT_LOG" \
     GITHUB_ENV="$ENV_FILE" \
@@ -665,9 +614,7 @@ test_missing_required_env_fails_loudly() {
 # ---------------------------------------------------------------------------
 # Test 13: the shapes the workflow reads
 # ---------------------------------------------------------------------------
-test_the_outputs_have_the_shapes_the_workflow_reads() {
-  echo "Test: image-map is one line of JSON and the env blocks are heredocs"
-
+@test "image-map is one line of JSON and the env blocks are heredocs" {
   run_resolve CHANGED_OPERATORS='["glance"]' CHANGED_TEMPEST=true
 
   # A multi-line job output is truncated at the first newline, which would hand
@@ -677,18 +624,18 @@ test_the_outputs_have_the_shapes_the_workflow_reads() {
 
   local block
   for block in BUILD_OPERATORS BUILD_COVER_OPERATORS BUILD_SERVICE_IMAGES BUILD_TEMPEST_RELEASES; do
-    assert_file_contains "$block is written as a heredoc block" "$ENV_FILE" "^$block<<EOF$"
+    soft assert_file_matches "$block is written as a heredoc block" "$ENV_FILE" "^$block<<EOF$"
   done
-  assert_file_contains "BUILD_PROXY is written as a plain assignment" "$ENV_FILE" \
+  assert_file_matches "BUILD_PROXY is written as a plain assignment" "$ENV_FILE" \
     "^BUILD_PROXY=false$"
-  assert_file_contains "BUILD_OVN is written as a plain assignment" "$ENV_FILE" \
+  assert_file_matches "BUILD_OVN is written as a plain assignment" "$ENV_FILE" \
     "^BUILD_OVN=false$"
-  assert_file_contains "OVN_VERSION is written as a plain assignment" "$ENV_FILE" \
+  assert_file_matches "OVN_VERSION is written as a plain assignment" "$ENV_FILE" \
     "^OVN_VERSION=${OVN_VERSION}$"
-  assert_file_contains "BUILD_LIBVIRT is written as a plain assignment" "$ENV_FILE" \
+  assert_file_matches "BUILD_LIBVIRT is written as a plain assignment" "$ENV_FILE" \
     "^BUILD_LIBVIRT=false$"
-  assert_file_not_contains "no base-image switch is written" "$ENV_FILE" "BASE_IMAGES"
-  assert_file_contains "BUILD_NIX_IMAGES is written as a plain assignment" "$ENV_FILE" \
+  assert_file_not_matches "no base-image switch is written" "$ENV_FILE" "BASE_IMAGES"
+  assert_file_matches "BUILD_NIX_IMAGES is written as a plain assignment" "$ENV_FILE" \
     "^BUILD_NIX_IMAGES=true$"
 
   # The job log has to show every decision; a wrong image in a consumer is
@@ -713,9 +660,7 @@ tree_operators() {
   done
 }
 
-test_cover_images_build_every_operator() {
-  echo "Test: BUILD_COVER_IMAGES=true builds the cover image of every operator, changed or not"
-
+@test "BUILD_COVER_IMAGES=true builds the cover image of every operator, changed or not" {
   run_resolve BUILD_COVER_IMAGES=true
 
   local op ops=()
@@ -726,10 +671,10 @@ test_cover_images_build_every_operator() {
   assert_eq "the resolver exits 0" "0" "$RC"
   assert_eq "the tree has ten operators" "10" "${#ops[@]}"
   for op in "${ops[@]}"; do
-    assert_eq "$op: the cover image carries the run-scoped tag" \
+    soft assert_eq "$op: the cover image carries the run-scoped tag" \
       "ghcr.io/c5c3/${op}-operator:e2e-test-cover" \
       "$(map_value "ghcr.io/c5c3/${op}-operator:cover")"
-    assert_contains "$op: the dev image is still pulled by digest" \
+    soft assert_contains "$op: the dev image is still pulled by digest" \
       "$(map_value "ghcr.io/c5c3/${op}-operator:dev")" "ghcr.io/c5c3/${op}-operator@sha256:"
   done
   assert_eq "every operator is a cover build, in tree order" "${ops[*]}" \
@@ -743,9 +688,7 @@ test_cover_images_build_every_operator() {
     "$(grep -c ':cover$' "$INSPECT_LOG")"
 }
 
-test_cover_images_are_off_unless_asked() {
-  echo "Test: unset, empty, false and any other value build no cover image"
-
+@test "unset, empty, false and any other value build no cover image" {
   local form
   for form in "UNSET" "" "false" "yes"; do
     if [ "$form" = "UNSET" ]; then
@@ -755,26 +698,24 @@ test_cover_images_are_off_unless_asked() {
     fi
 
     local label="${form:-<empty>}"
-    assert_eq "form $label: the resolver exits 0" "0" "$RC"
-    assert_eq "form $label: the map has no :cover key" "0" \
+    soft assert_eq "form $label: the resolver exits 0" "0" "$RC"
+    soft assert_eq "form $label: the map has no :cover key" "0" \
       "$(jq -r '[keys[] | select(endswith(":cover"))] | length' <<<"$MAP")"
-    assert_eq "form $label: the map's keys are the tree's images" \
+    soft assert_eq "form $label: the map's keys are the tree's images" \
       "$(expected_keys | sort)" "$(jq -r 'keys[]' <<<"$MAP" | sort)"
-    assert_file_not_contains "form $label: GITHUB_ENV names no cover image" "$ENV_FILE" ":cover"
-    assert_file_contains "form $label: BUILD_COVER_OPERATORS is still written" "$ENV_FILE" \
+    soft assert_file_not_matches "form $label: GITHUB_ENV names no cover image" "$ENV_FILE" ":cover"
+    soft assert_file_matches "form $label: BUILD_COVER_OPERATORS is still written" "$ENV_FILE" \
       "^BUILD_COVER_OPERATORS<<EOF$"
-    assert_eq "form $label: BUILD_COVER_OPERATORS is empty" "" \
+    soft assert_eq "form $label: BUILD_COVER_OPERATORS is empty" "" \
       "$(env_block BUILD_COVER_OPERATORS)"
-    assert_eq "form $label: no Nix image is built" "false" "$(env_value BUILD_NIX_IMAGES)"
+    soft assert_eq "form $label: no Nix image is built" "false" "$(env_value BUILD_NIX_IMAGES)"
   done
 }
 
 # ---------------------------------------------------------------------------
 # Test 14-17: an operator image older than its sources
 # ---------------------------------------------------------------------------
-test_an_operator_image_behind_its_sources_is_built() {
-  echo "Test: an operator image whose revision lacks a commit to its sources is built"
-
+@test "an operator image whose revision lacks a commit to its sources is built" {
   # What a skipped merge-operator-images run leaves behind: :latest keeps the
   # revision of the last push that published it while the tree moves on.
   local repo="$TMP_DIR/behind-own-sources" published
@@ -806,9 +747,7 @@ test_an_operator_image_behind_its_sources_is_built() {
     "$(attempts_on ghcr.io/c5c3/c5c3-operator:latest)"
 }
 
-test_a_commit_to_shared_go_code_makes_an_older_image_stale() {
-  echo "Test: a commit to the shared Go sources or the shared Nix inputs makes an operator image before it stale"
-
+@test "a commit to the shared Go sources or the shared Nix inputs makes an operator image before it stale" {
   # The flake builds every operator from internal/common and the shared Nix
   # inputs, which is why hack/ci-resolve-changes.sh marks every operator
   # changed for go_common. The resolver reads that filter from the ci.yaml
@@ -823,12 +762,12 @@ test_a_commit_to_shared_go_code_makes_an_older_image_stale() {
 
     run_resolve_in "$repo" STUB_REVISIONS="ghcr.io/c5c3/keystone-operator:latest=${published}"
 
-    assert_eq "the resolver exits 0 after a commit to $path" "0" "$RC"
-    assert_contains "a commit to $path makes keystone stale" "$OUTPUT" \
+    soft assert_eq "the resolver exits 0 after a commit to $path" "0" "$RC"
+    soft assert_contains "a commit to $path makes keystone stale" "$OUTPUT" \
       "::notice::ghcr.io/c5c3/keystone-operator:latest is stale: revision ${published} lacks 1 commit(s) touching the keystone sources; building ghcr.io/c5c3/keystone-operator:dev"
-    assert_eq "only the image before the commit to $path is built" "keystone" \
+    soft assert_eq "only the image before the commit to $path is built" "keystone" \
       "$(env_block BUILD_OPERATORS)"
-    assert_contains "an image published after the commit to $path is pulled by digest" \
+    soft assert_contains "an image published after the commit to $path is pulled by digest" \
       "$(map_value ghcr.io/c5c3/c5c3-operator:dev)" "ghcr.io/c5c3/c5c3-operator@sha256:"
   done
 
@@ -843,9 +782,7 @@ test_a_commit_to_shared_go_code_makes_an_older_image_stale() {
     "$(map_value ghcr.io/c5c3/keystone-operator:dev)" "ghcr.io/c5c3/keystone-operator@sha256:"
 }
 
-test_an_image_whose_revision_cannot_be_checked_is_built() {
-  echo "Test: an operator image with no revision annotation, or one the checkout lacks, is built"
-
+@test "an operator image with no revision annotation, or one the checkout lacks, is built" {
   # Neither proves the image carries the tree's commits. The second is also what
   # a shallow checkout makes of every revision but its own HEAD.
   local repo="$TMP_DIR/unknown-revision"
@@ -864,9 +801,7 @@ test_an_image_whose_revision_cannot_be_checked_is_built() {
   assert_eq "both images are built" "c5c3 keystone" "$(env_block BUILD_OPERATORS)"
 }
 
-test_an_operator_without_a_change_filter_is_fatal() {
-  echo "Test: an operator with no change filter in ci.yaml fails the step"
-
+@test "an operator with no change filter in ci.yaml fails the step" {
   # Without its own filter only go_common would count against the image, and a
   # commit to the operator itself would never rebuild it.
   local repo="$TMP_DIR/unwired-operator"
@@ -879,53 +814,3 @@ test_an_operator_without_a_change_filter_is_fatal() {
   assert_contains "it names the missing filter" "$OUTPUT" \
     "::error::.github/workflows/ci.yaml has no change filter named unwired"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-  echo "SKIP: jq or yq not installed (all checks skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-make_inspect_stub "$STUB_DIR"
-
-test_empty_inputs_reuse_every_image
-test_the_key_set_covers_every_image_in_the_tree
-test_a_changed_operator_builds_only_its_own_image
-test_an_operator_alone_runs_the_nix_step
-test_a_changed_service_builds_all_its_releases
-test_a_changed_nova_builds_the_compute_image
-test_a_changed_nova_builds_through_nix
-test_an_unchanged_nova_reuses_the_compute_image
-test_an_unpublished_nova_builds_the_compute_image_too
-test_an_unpublished_nova_compute_builds_through_nix
-test_changed_tempest_builds_every_release
-test_a_changed_proxy_builds_only_the_proxy
-test_a_changed_ovn_builds_the_ovn_image
-test_an_unchanged_ovn_reuses_the_published_image
-test_a_changed_libvirt_builds_the_libvirt_image
-test_an_unchanged_libvirt_reuses_the_published_image
-test_an_unreadable_ovn_pin_is_fatal
-test_an_unpublished_source_is_built_instead
-test_a_failing_registry_is_retried_then_fatal
-test_a_non_digest_answer_is_fatal
-test_a_malformed_changed_list_is_fatal
-test_a_name_with_no_image_is_ignored
-test_missing_required_env_fails_loudly
-test_the_outputs_have_the_shapes_the_workflow_reads
-test_cover_images_build_every_operator
-test_cover_images_are_off_unless_asked
-test_an_operator_image_behind_its_sources_is_built
-test_a_commit_to_shared_go_code_makes_an_older_image_stale
-test_an_image_whose_revision_cannot_be_checked_is_built
-test_an_operator_without_a_change_filter_is_fatal
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

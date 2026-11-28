@@ -227,7 +227,7 @@ Copy `releases/<newest>/` as the template and adjust:
   (`grep -rnE --include='*_test.go' 'release:[[:space:]]+"<prev>"' operators internal`)
   and multi-line lists
   (`grep -rnE --include='*_test.go' '^[[:space:]]+"<prev>"[,}]' operators internal`)
-  need a read; `tests/unit/hack/ci_resolve_e2e_images_test.sh` and
+  need a read; `tests/unit/hack/ci_resolve_e2e_images.bats` and
   `tests/unit/ci/nova_e2e_matrix.bats` pin image and leg counts; the
   prose grep of `docs/contributing/adding-a-new-release.md` finds the
   pages that count releases.
@@ -332,7 +332,7 @@ audit for everything this skill sets up; run it as the gate on the PR.
   step 3 finds every one-line `[]string` list, and the inventory checks
   those. Neither sees a multi-line list or a `{release: "…"}` table row.
 - **Two shell suites pin counts** —
-  `tests/unit/hack/ci_resolve_e2e_images_test.sh` (image-map size,
+  `tests/unit/hack/ci_resolve_e2e_images.bats` (image-map size,
   per-service release lists) and `tests/unit/ci/nova_e2e_matrix.bats`
   (nova ref count, nova Tempest leg count) move with every release.
 - **Packages move into extras, wheels drop dependencies** — cinder

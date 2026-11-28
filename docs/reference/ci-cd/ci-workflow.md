@@ -1053,7 +1053,7 @@ persists no token for them to read. Its script gives
 ([e2e builds](./nix-image-build.md#e2e-builds)). A reused image is never tagged in the
 registry: the consumers pull it by digest, which is what keeps the run-scoped tag off
 the published version that `cleanup-e2e-tags` would then refuse to prune.
-`tests/unit/hack/ci_resolve_e2e_images_test.sh` pins the decisions against a stubbed
+`tests/unit/hack/ci_resolve_e2e_images.bats` pins the decisions against a stubbed
 registry.
 
 GH-310 replaced the previous `docker save | zstd | upload-artifact` transport with
