@@ -12,6 +12,7 @@ import (
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,7 +26,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
@@ -124,9 +127,9 @@ func expectNoIndexJob(t *testing.T, r *BarbicanReconciler) {
 // uWSGI worker holds a pooled connection once loaded, so a cap below
 // pods × processes × threads can never let the fleet become fully ready (the
 // last workers fail their start-up store sync with MySQL error 1226 and
-// --need-app crash-loops their pod). The default topology must keep sizing to
-// 10, the cap the mariadb-operator CRD default granted it before the operator
-// owned the field.
+// --need-app crash-loops their pod). Every rolling fleet counts a surge pod and
+// one Terminating pod on top of its replicas, so the default topology sizes to
+// 12.
 func TestBarbicanMaxUserConnections(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -134,9 +137,9 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 		expected int32
 	}{
 		{
-			name:     "defaults keep the historical cap of 10",
+			name:     "defaults reserve a surge and a Terminating pod",
 			mutate:   func(*barbicanv1alpha1.Barbican) {},
-			expected: (3+1)*2*1 + 2,
+			expected: (3+2)*2*1 + 2,
 		},
 		{
 			name: "raised process count raises the cap",
@@ -146,7 +149,7 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			expected: (3+1)*4*1 + 2,
+			expected: (3+2)*4*1 + 2,
 		},
 		{
 			name: "threads multiply per-worker concurrency",
@@ -155,7 +158,7 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2, Threads: 2},
 				}
 			},
-			expected: (3+1)*2*2 + 2,
+			expected: (3+2)*2*2 + 2,
 		},
 		{
 			name: "autoscaling sizes for the HPA ceiling",
@@ -165,14 +168,14 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			expected: (5+1)*4*1 + 2,
+			expected: (5+2)*4*1 + 2,
 		},
 		{
 			name: "zero-valued replicas normalize to the default",
 			mutate: func(b *barbicanv1alpha1.Barbican) {
 				b.Spec.Deployment.Replicas = 0
 			},
-			expected: (3+1)*2*1 + 2,
+			expected: (3+2)*2*1 + 2,
 		},
 	}
 	for _, tc := range cases {
@@ -215,7 +218,142 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 
 	user := &mariadbv1alpha1.User{}
 	g.Expect(r.Get(context.Background(), client.ObjectKey{Name: testBarbicanName, Namespace: testNamespace}, user)).To(Succeed())
-	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32((3+1)*4*1 + 2)))
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32((3+2)*4*1 + 2)))
+}
+
+// capHoldObjects seeds a ready MariaDB cluster and Database plus a live User
+// whose spec.maxUserConnections is liveCap, so a pass of reconcileDatabase
+// reaches the User apply with a cap to hold.
+func capHoldObjects(liveCap int32) []client.Object {
+	readyMariaDB := &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: testNamespace},
+	}
+	meta.SetStatusCondition(&readyMariaDB.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionTrue, Reason: "Running",
+	})
+	readyDatabase := &mariadbv1alpha1.Database{
+		ObjectMeta: metav1.ObjectMeta{Name: testBarbicanName, Namespace: testNamespace},
+	}
+	meta.SetStatusCondition(&readyDatabase.Status.Conditions, metav1.Condition{
+		Type: "Ready", Status: metav1.ConditionTrue, Reason: "Created",
+	})
+	liveUser := &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: testBarbicanName, Namespace: testNamespace},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+	return []client.Object{readyMariaDB, readyDatabase, liveUser}
+}
+
+// passAndReadCap runs one reconcileDatabase pass and returns the cap the User
+// carries afterwards.
+func passAndReadCap(g Gomega, r *BarbicanReconciler, barbican *barbicanv1alpha1.Barbican) int32 {
+	_, err := r.reconcileDatabase(context.Background(), r.Client, barbican, dbConfigSecretName)
+	g.Expect(err).WithOffset(1).NotTo(HaveOccurred())
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Name: testBarbicanName, Namespace: testNamespace}, user)).WithOffset(1).To(Succeed())
+	return user.Spec.MaxUserConnections
+}
+
+// updateAPIDeployment rewrites the API Deployment of the test Barbican through
+// mutate, as the operator and the deployment controller would between passes.
+// The object and its status subresource are written one after the other, each
+// from a fresh read, because each write keeps the other half as stored.
+func updateAPIDeployment(g Gomega, r *BarbicanReconciler, barbican *barbicanv1alpha1.Barbican, mutate func(*appsv1.Deployment)) {
+	ctx := context.Background()
+	key := client.ObjectKey{Name: subResourceName(barbican), Namespace: testNamespace}
+	deploy := &appsv1.Deployment{}
+	g.Expect(r.Get(ctx, key, deploy)).WithOffset(1).To(Succeed())
+	mutate(deploy)
+	g.Expect(r.Update(ctx, deploy)).WithOffset(1).To(Succeed())
+	g.Expect(r.Get(ctx, key, deploy)).WithOffset(1).To(Succeed())
+	mutate(deploy)
+	g.Expect(r.Status().Update(ctx, deploy)).WithOffset(1).To(Succeed())
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the Deployment reports no Terminating pod.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := managedBarbican()
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "12", 3)
+	api.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newBarbicanTestReconciler(append(capHoldObjects(22), barbican, api)...)
+
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)))
+
+	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) { d.Status.TerminatingReplicas = nil })
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+}
+
+// The Database step runs before the Deployment step, so a lowered process
+// count sizes the cap down while the old pods still run four workers each: the
+// cap holds until the Deployment carries the new sizing and every pod runs the
+// new template.
+func TestReconcileDatabase_HoldsTheCapForALoweredProcessCount(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := managedBarbican()
+	barbican.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{
+		UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2},
+	}
+	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("12"))
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "22", 3)
+	r := newBarbicanTestReconciler(append(capHoldObjects((3+2)*4*1+2), barbican, api)...)
+
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)), "the Deployment still carries the old sizing")
+
+	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) {
+		d.Annotations[deployment.SQLConnectionCapAnnotation] = "12"
+		d.Status.UpdatedReplicas = 1
+	})
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)), "old-template pods still run")
+
+	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 3 })
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+}
+
+// A scale-down sizes the cap for the smaller fleet at once, while the surplus
+// pod still holds its connections; the cap follows once the Deployment runs
+// the replicas the spec asks for.
+func TestReconcileDatabase_HoldsTheCapThroughAScaleDown(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := managedBarbican()
+	barbican.Spec.Deployment.Replicas = 2
+	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("10"))
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "10", 3)
+	r := newBarbicanTestReconciler(append(capHoldObjects(12), barbican, api)...)
+
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+
+	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) {
+		d.Status.Replicas = 2
+		d.Status.UpdatedReplicas = 2
+	})
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(10)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := managedBarbican()
+	boom := errors.New("apiserver unavailable")
+	r := newBarbicanTestReconciler()
+	r.Client = barbicanFakeClientBuilder(append(capHoldObjects(22), barbican)...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, barbican, dbConfigSecretName)
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Name: testBarbicanName, Namespace: testNamespace}, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(22)), "no User was applied")
 }
 
 // TestReconcileDatabase_SyncJobCommandAndMounts pins what the migration

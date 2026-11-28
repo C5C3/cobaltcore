@@ -101,7 +101,7 @@ set timeout.
 Raising `processes` raises the pooled connection count: every worker holds at
 least one connection once its app has loaded, because each one syncs the
 secret-store table at start-up. The operator sizes the SQL user's
-`max_user_connections` from the topology (`(pods + 1) × processes × threads + 2`),
+`max_user_connections` from the topology (`(pods + 2) × processes × threads + 2`),
 so a raised `processes` needs no manual grant.
 
 ### DBCleanSpec

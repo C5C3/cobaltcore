@@ -22,6 +22,8 @@ import (
 )
 
 const pinBarbicanDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "12"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -177,6 +179,8 @@ status: {}
 `
 
 const pinBarbicanDeploymentSecretStoreCAGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "12"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -342,6 +346,8 @@ status: {}
 `
 
 const pinBarbicanDeploymentDBTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "12"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -516,6 +522,8 @@ status: {}
 `
 
 const pinBarbicanDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "16"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -670,6 +678,8 @@ status: {}
 `
 
 const pinBarbicanDeploymentDigestsGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "12"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican

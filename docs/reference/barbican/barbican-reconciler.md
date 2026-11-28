@@ -218,10 +218,24 @@ The Database step runs the shared provisioning flow first: a MariaDB cluster
 gate and `Database`/`User`/`Grant` in managed mode, a no-op in brownfield, and no
 `User`/`Grant` under `credentialsMode: Dynamic`, where an external engine issues
 the credential. The SQL user's `max_user_connections` is sized from the CR's own
-topology, `(pods + 1) × processes × threads + 2`, with `pods` taken from
-`spec.autoscaling.maxReplicas` when an HPA owns the replica count. Left unsized,
-the mariadb-operator default of 10 applies, which a raised
+topology, `(pods + 2) × processes × threads + 2`, with `pods` taken from
+`spec.autoscaling.maxReplicas` when an HPA owns the replica count. The `+ 2` on
+`pods` is the surge pod a rollout adds and one old pod that is still
+Terminating, so the default topology sizes to 12. Left unsized, the
+mariadb-operator default of 10 applies, which a raised
 `spec.apiServer.uwsgi.processes` exceeds before a single request is served.
+
+The cap rises in the pass that sizes it. It is lowered only once the API
+Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
+annotation, has finished its rollout, runs no more pods than the formula counts,
+and reports no Terminating pod; until then the operator keeps the higher live
+value on the `User` and logs `holding the SQL user's connection cap until the
+fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 The migration is a single `{name}-db-sync` Job running `barbican-manage db
 upgrade`, one alembic upgrade to head that applies every pending revision in one

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -172,6 +173,22 @@ func TestReconcileDeployment_ReadyStampsTheAdvertisedEndpoint(t *testing.T) {
 				"the advertised endpoint and the rendered host_href are one value")
 		})
 	}
+}
+
+// The API Deployment records the cap sizing its spec computes, on the object
+// and not the pod template, so the database step can tell whether the running
+// fleet is the one the cap was sized for without rolling a pod.
+func TestBuildBarbicanDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := testBarbican()
+	barbican.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{
+		UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
+	}
+
+	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "22"))
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
 // The AppRole secret ID reaches the pods exclusively through the env override.
