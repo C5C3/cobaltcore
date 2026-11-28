@@ -29,7 +29,7 @@
 # DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES.
 # It parses under bash 3.2 and
 # aggregates in jq and POSIX awk, because
-# tests/unit/hack/dizzy_soak_runner_test.sh sources it under the stock macOS
+# tests/unit/hack/dizzy_soak_runner.bats sources it under the stock macOS
 # bash too.
 
 # No set -e: a read that fails ends in platform/errors.log or in the detail
