@@ -62,7 +62,7 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 
 # The release every upgrade fixture pins (spec.image.tag and
 # status.installedRelease); it moves with them, and
-# tests/unit/hack/ci_operator_upgrade_leg_test.sh fails when the two differ.
+# tests/unit/hack/ci_operator_upgrade_leg.bats fails when the two differ.
 RELEASE="2026.1"
 
 refs=""

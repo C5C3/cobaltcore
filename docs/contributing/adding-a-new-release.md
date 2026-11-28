@@ -398,7 +398,7 @@ are the record of the last retirement.
    `tests/e2e-operator-upgrade/<op>-helm-upgrade/` (the copied fixtures and
    their `installedRelease` asserts) and `RELEASE` in
    `hack/ci-operator-upgrade-leg.sh`, which
-   `tests/unit/hack/ci_operator_upgrade_leg_test.sh` holds in lockstep; and the
+   `tests/unit/hack/ci_operator_upgrade_leg.bats` holds in lockstep; and the
    metadata-agent memory phases. Re-pin the plain `basic-deployment` suites, and carry the
    release-specific assertions of the new default's `basic-deployment-<slug>`
    variants over before deleting those variants (decision D5 of #1321), with
