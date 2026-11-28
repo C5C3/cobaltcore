@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -29,21 +29,13 @@
 #     ci:measure-sizing label and start, collect and upload the measurement
 #     around their suites.
 #
-# Usage: bash tests/unit/hack/ci_vpa_recommendations_test.sh
+# Usage: bin/bats tests/unit/hack/ci_vpa_recommendations.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 VPA_SH="$PROJECT_ROOT/hack/ci-vpa-recommendations.sh"
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The script does its arithmetic in jq. The stub PATH below is tightened to
 # the stub dir plus /usr/bin and /bin, so a jq installed elsewhere (Homebrew,
@@ -52,16 +44,20 @@ JQ_BIN="$(command -v jq 2>/dev/null || true)"
 
 VPA_KIND="verticalpodautoscalers.autoscaling.k8s.io"
 
+# Every kubectl rule starts with these lines, which log the call.
+# shellcheck disable=SC2016 # they expand in the stub
+LOG_ARGS='printf "[%s]" "$@" >>"$KUBECTL_ARGS_LOG"
+echo >>"$KUBECTL_ARGS_LOG"
+'
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stub <dir>
+# make_stub
 # kubectl logs every argument in brackets, one invocation per line, to
-# $KUBECTL_LOG. It answers:
-#   api-resources         $STUB_API_RESOURCES; fails once when
-#                         $STUB_API_FAIL_ONCE names a file that does not exist
-#                         yet (and creates it)
+# $KUBECTL_ARGS_LOG. It answers:
+#   api-resources         $STUB_API_RESOURCES
 #   get deployments,...   $STUB_WORKLOADS_JSON, or fails when $STUB_LIST_FAIL
 #   apply                 appends stdin to $STUB_APPLY_FILE, or fails when
 #                         $STUB_APPLY_FAIL
@@ -73,58 +69,13 @@ VPA_KIND="verticalpodautoscalers.autoscaling.k8s.io"
 #                         Conflict when $STUB_REPLACE_FAIL
 # sleep counts its calls in $SLEEP_COUNT and, on the second call, kills the
 # watch loop that called it.
+# shellcheck disable=SC2016 # the bodies expand in the stub
 make_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-printf '[%s]' "$@" >>"$KUBECTL_LOG"
-echo >>"$KUBECTL_LOG"
-case "$1 $2" in
-  "api-resources --api-group=autoscaling.k8s.io")
-    if [ -n "${STUB_API_FAIL_ONCE:-}" ] && [ ! -e "$STUB_API_FAIL_ONCE" ]; then
-      : >"$STUB_API_FAIL_ONCE"
-      echo "error: stub discovery unavailable" >&2
-      exit 1
-    fi
-    printf '%s\n' "$STUB_API_RESOURCES"
-    exit 0
-    ;;
-  "get deployments,statefulsets,daemonsets")
-    if [ -n "${STUB_LIST_FAIL:-}" ]; then
-      echo "error: stub list forbidden" >&2
-      exit 1
-    fi
-    printf '%s\n' "$STUB_WORKLOADS_JSON"
-    exit 0
-    ;;
-  "apply -n")
-    if [ -n "${STUB_APPLY_FAIL:-}" ]; then
-      cat >/dev/null
-      echo "error: stub apply rejected" >&2
-      exit 1
-    fi
-    cat >>"$STUB_APPLY_FILE"
-    exit 0
-    ;;
-  "get verticalpodautoscalers.autoscaling.k8s.io")
-    printf '%s\n' "$STUB_VPAS_JSON"
-    exit 0
-    ;;
-  "get deployments")
-    [ -n "${STUB_RECOMMENDER_IMAGE:-}" ] || exit 1
-    printf '%s' "$STUB_RECOMMENDER_IMAGE"
-    exit 0
-    ;;
-  "get crd")
-    if [ -n "${STUB_CRD_FAIL:-}" ]; then
-      echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "mariadbs.k8s.mariadb.com" not found' >&2
-      exit 1
-    fi
-    printf '%s\n' "${STUB_CRD_JSON:-}"
-    exit 0
-    ;;
-  "replace -f")
+  stub_on kubectl '*' --exec "$LOG_ARGS"'
+echo "[kubectl-stub] unexpected invocation: $*" >&2
+exit 64
+'
+  stub_on kubectl 'replace -f *' --exec "$LOG_ARGS"'
     if [ -n "${STUB_REPLACE_FAIL:-}" ]; then
       cat >/dev/null
       echo "Error from server (Conflict): the object has been modified" >&2
@@ -132,13 +83,46 @@ case "$1 $2" in
     fi
     cat >>"$STUB_REPLACE_FILE"
     exit 0
-    ;;
-esac
-echo "[kubectl-stub] unexpected invocation: $*" >&2
-exit 64
-STUB
-  cat >"$dir/sleep" <<'STUB'
-#!/bin/bash
+'
+  stub_on kubectl 'get crd *' --exec "$LOG_ARGS"'
+    if [ -n "${STUB_CRD_FAIL:-}" ]; then
+      echo "Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"mariadbs.k8s.mariadb.com\" not found" >&2
+      exit 1
+    fi
+    printf "%s\n" "${STUB_CRD_JSON:-}"
+    exit 0
+'
+  stub_on kubectl 'get deployments *' --exec "$LOG_ARGS"'
+    [ -n "${STUB_RECOMMENDER_IMAGE:-}" ] || exit 1
+    printf "%s" "$STUB_RECOMMENDER_IMAGE"
+    exit 0
+'
+  stub_on kubectl 'get verticalpodautoscalers.autoscaling.k8s.io *' --exec "$LOG_ARGS"'
+    printf "%s\n" "$STUB_VPAS_JSON"
+    exit 0
+'
+  stub_on kubectl 'apply -n *' --exec "$LOG_ARGS"'
+    if [ -n "${STUB_APPLY_FAIL:-}" ]; then
+      cat >/dev/null
+      echo "error: stub apply rejected" >&2
+      exit 1
+    fi
+    cat >>"$STUB_APPLY_FILE"
+    exit 0
+'
+  stub_on kubectl 'get deployments,statefulsets,daemonsets *' --exec "$LOG_ARGS"'
+    if [ -n "${STUB_LIST_FAIL:-}" ]; then
+      echo "error: stub list forbidden" >&2
+      exit 1
+    fi
+    printf "%s\n" "$STUB_WORKLOADS_JSON"
+    exit 0
+'
+  stub_on kubectl 'api-resources --api-group=autoscaling.k8s.io *' --exec "$LOG_ARGS"'
+    printf "%s\n" "$STUB_API_RESOURCES"
+    exit 0
+'
+  stub_script sleep <<'STUB'
 n=$(( $(cat "$SLEEP_COUNT" 2>/dev/null || echo 0) + 1 ))
 # A count that cannot be written would loop forever; stop the watch instead.
 if ! echo "$n" >"$SLEEP_COUNT" || [ "$n" -ge 2 ]; then
@@ -147,8 +131,7 @@ if ! echo "$n" >"$SLEEP_COUNT" || [ "$n" -ge 2 ]; then
 fi
 exit 0
 STUB
-  chmod +x "$dir/kubectl" "$dir/sleep"
-  ln -sf "$JQ_BIN" "$dir/jq"
+  ln -sf "$JQ_BIN" "$STUB_DIR/bin/jq"
 }
 
 # reset_stub <tmp>
@@ -158,7 +141,7 @@ STUB
 # variable exports it, since reset_stub unsets them.
 reset_stub() {
   local tmp="$1"
-  export KUBECTL_LOG="$tmp/kubectl.log"
+  export KUBECTL_ARGS_LOG="$tmp/kubectl.log"
   export STUB_APPLY_FILE="$tmp/applied.json"
   export STUB_REPLACE_FILE="$tmp/replaced.json"
   export SLEEP_COUNT="$tmp/sleep.count"
@@ -167,20 +150,19 @@ $VPA_KIND"
   export STUB_WORKLOADS_JSON='{"apiVersion":"v1","kind":"List","items":[]}'
   export STUB_VPAS_JSON='{"apiVersion":"v1","kind":"List","items":[]}'
   export STUB_RECOMMENDER_IMAGE="registry.k8s.io/autoscaling/vpa-recommender:1.8.0"
-  unset STUB_API_FAIL_ONCE STUB_LIST_FAIL STUB_APPLY_FAIL
+  unset STUB_LIST_FAIL STUB_APPLY_FAIL
   unset STUB_CRD_JSON STUB_CRD_FAIL STUB_REPLACE_FAIL
   unset GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_JOB MEASURE_LEG
-  : >"$KUBECTL_LOG"
+  : >"$KUBECTL_ARGS_LOG"
   rm -f "$STUB_APPLY_FILE" "$STUB_REPLACE_FILE" "$SLEEP_COUNT"
 }
 
-# new_tmp prints a fresh temp dir with the stubs; the caller runs reset_stub
-# on it, since exports made inside $(...) do not reach the caller.
+# new_tmp sets tmp of the calling test to the directory of that test and
+# declares the stubs; the caller runs reset_stub on it. It is called directly,
+# not in $(...), because the first declaration sets STUB_DIR.
 new_tmp() {
-  local tmp
-  tmp="$(mktemp -d)"
-  make_stub "$tmp/bin"
-  echo "$tmp"
+  tmp="$BATS_TEST_TMPDIR"
+  make_stub
 }
 
 # run_vpa <tmp> <arg>...
@@ -190,7 +172,7 @@ run_vpa() {
   local tmp="$1"
   shift
   (
-    PATH="$tmp/bin:/usr/bin:/bin"
+    PATH="$STUB_DIR/bin:/usr/bin:/bin"
     export PATH
     bash "$VPA_SH" "$@"
   ) >"$tmp/out" 2>"$tmp/err"
@@ -252,16 +234,15 @@ three_workloads() {
 # ---------------------------------------------------------------------------
 # Test 1: one VPA per workload kind
 # ---------------------------------------------------------------------------
-test_snapshot_applies_one_vpa_per_workload() {
-  echo "Test: snapshot applies sizing-<kind>-<name> VPAs in Off mode for three workload kinds"
-  local tmp rc
-  tmp="$(new_tmp)"
+@test "snapshot applies sizing-<kind>-<name> VPAs in Off mode for three workload kinds" {
+  require_tool jq
+  local tmp
+  new_tmp
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
 
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "exit code is 0" "0" "$status"
 
   local names
   names="$(jq -r '.items[].metadata.name' "$STUB_APPLY_FILE" | sort | tr '\n' ' ')"
@@ -276,17 +257,16 @@ test_snapshot_applies_one_vpa_per_workload() {
     '{"apiVersion":"apps/v1","kind":"StatefulSet","name":"openstack-db"}' \
     "$(jq -c '.items[] | select(.metadata.name == "sizing-statefulset-openstack-db") | .spec.targetRef' "$STUB_APPLY_FILE")"
   assert_eq "the VPAs are applied as one List per namespace" "1" \
-    "$(grep -c '^\[apply\]\[-n\]\[openstack\]\[-f\]\[-\]$' "$KUBECTL_LOG")"
-  rm -rf "$tmp"
+    "$(grep -c '^\[apply\]\[-n\]\[openstack\]\[-f\]\[-\]$' "$KUBECTL_ARGS_LOG")"
 }
 
 # ---------------------------------------------------------------------------
 # Test 2: files only for recommendations, and earlier files survive
 # ---------------------------------------------------------------------------
-test_snapshot_keeps_earlier_files() {
-  echo "Test: snapshot writes only recommended VPAs and never erases an earlier snapshot"
-  local tmp rc file
-  tmp="$(new_tmp)"
+@test "snapshot writes only recommended VPAs and never erases an earlier snapshot" {
+  require_tool jq
+  local tmp file
+  new_tmp
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
   STUB_VPAS_JSON="$(items \
@@ -294,9 +274,8 @@ test_snapshot_keeps_earlier_files() {
     "$(vpa StatefulSet openstack-db '[]')")"
   file="$tmp/sizing/snapshots/openstack/sizing-deployment-keystone-api.json"
 
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "first pass exits 0" "0" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "first pass exits 0" "0" "$status"
   assert_eq "only the recommended VPA has a snapshot" "sizing-deployment-keystone-api.json" \
     "$(ls "$tmp/sizing/snapshots/openstack" | tr '\n' ' ' | sed 's/ $//')"
   assert_eq "the snapshot records the workload's owner" "Keystone/keystone-cr" \
@@ -307,139 +286,131 @@ test_snapshot_keeps_earlier_files() {
 
   # The recommendation is gone (a VPA whose target was deleted gets none).
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api '[]')")"
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "a pass without recommendation exits 0" "0" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "a pass without recommendation exits 0" "0" "$status"
   if cmp -s "$file" "$tmp/first.json"; then
-    echo "  PASS: a VPA without recommendation leaves the earlier snapshot unchanged"
-    PASS=$((PASS + 1))
+    check_passed "a VPA without recommendation leaves the earlier snapshot unchanged"
   else
-    echo "  FAIL: a VPA without recommendation rewrote the earlier snapshot"
-    FAIL=$((FAIL + 1))
+    fail "a VPA without recommendation rewrote the earlier snapshot"
   fi
 
   # The workload is gone while its VPA still shows the old recommendation.
   STUB_WORKLOADS_JSON="$(items "$(workload StatefulSet openstack-db 1 MariaDB database "$DB_CONTAINER")")"
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api "[$(rec keystone-api 999m 1Gi 2 2Gi)]")")"
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
   if cmp -s "$file" "$tmp/first.json"; then
-    echo "  PASS: a VPA whose workload is gone leaves the earlier snapshot unchanged"
-    PASS=$((PASS + 1))
+    check_passed "a VPA whose workload is gone leaves the earlier snapshot unchanged"
   else
-    echo "  FAIL: a VPA whose workload is gone rewrote the earlier snapshot"
-    FAIL=$((FAIL + 1))
+    fail "a VPA whose workload is gone rewrote the earlier snapshot"
   fi
   assert_eq "no temporary file is left behind" "" \
     "$(find "$tmp/sizing" -name '*.tmp')"
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: an empty namespace
 # ---------------------------------------------------------------------------
-test_snapshot_empty_namespace() {
-  echo "Test: snapshot of a namespace without workloads prints a line and applies nothing"
-  local tmp rc
-  tmp="$(new_tmp)"
+@test "snapshot of a namespace without workloads prints a line and applies nothing" {
+  require_tool jq
+  local tmp
+  new_tmp
   reset_stub "$tmp"
 
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "exit code is 0" "0" "$status"
   assert_eq "stdout names the empty namespace" "no workloads in openstack" "$(cat "$tmp/out")"
-  assert_eq "nothing is applied" "0" "$(grep -c '^\[apply\]' "$KUBECTL_LOG")"
-  rm -rf "$tmp"
+  assert_eq "nothing is applied" "0" "$(grep -c '^\[apply\]' "$KUBECTL_ARGS_LOG")"
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: cluster errors exit 2
 # ---------------------------------------------------------------------------
-test_snapshot_errors() {
-  echo "Test: snapshot exits 2 without the VPA kind, on a failing list and on a failing apply"
-  local tmp rc
-  tmp="$(new_tmp)"
+@test "snapshot exits 2 without the VPA kind, on a failing list and on a failing apply" {
+  require_tool jq
+  local tmp
+  new_tmp
   reset_stub "$tmp"
 
   STUB_API_RESOURCES="verticalpodautoscalercheckpoints.autoscaling.k8s.io"
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "a cluster without the VPA kind exits 2" "2" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "a cluster without the VPA kind exits 2" "2" "$status"
   assert_contains "the message names the missing kind and the flag" "$(cat "$tmp/err")" \
     "ci-vpa-recommendations: the cluster does not serve autoscaling.k8s.io VerticalPodAutoscaler; deploy with WITH_VPA=true"
 
   reset_stub "$tmp"
   export STUB_LIST_FAIL=1
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "a failing workload list exits 2" "2" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "a failing workload list exits 2" "2" "$status"
   assert_contains "the message carries kubectl's stderr" "$(cat "$tmp/err")" \
     "ci-vpa-recommendations: listing workloads in openstack failed: error: stub list forbidden"
 
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
   export STUB_APPLY_FAIL=1
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  rc=$?
-  assert_eq "a failing apply exits 2" "2" "$rc"
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  assert_eq "a failing apply exits 2" "2" "$status"
   assert_contains "the message carries kubectl's stderr" "$(cat "$tmp/err")" \
     "ci-vpa-recommendations: applying the VPAs in openstack failed: error: stub apply rejected"
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: watch survives a failing pass
 # ---------------------------------------------------------------------------
-test_watch_survives_a_failing_pass() {
-  echo "Test: watch writes watch.pid, warns on a failing pass and runs the next"
+@test "watch writes watch.pid, warns on a failing pass and runs the next" {
+  require_tool jq
   local tmp pid rc
-  tmp="$(new_tmp)"
+  new_tmp
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api "[$(rec keystone-api 250m 300Mi 1 1Gi)]")")"
-  export STUB_API_FAIL_ONCE="$tmp/api-failed"
+  # shellcheck disable=SC2016 # the body expands in the stub
+  stub_on kubectl 'api-resources --api-group=autoscaling.k8s.io *' --times 1 --exec "$LOG_ARGS"'
+      echo "error: stub discovery unavailable" >&2
+      exit 1
+'
 
   (
-    PATH="$tmp/bin:/usr/bin:/bin"
+    PATH="$STUB_DIR/bin:/usr/bin:/bin"
     export PATH
+    # The watch leaves a temporary file behind when it is killed.
+    export TMPDIR="$tmp"
     exec bash "$VPA_SH" watch "$tmp/sizing" openstack
-  ) >"$tmp/out" 2>"$tmp/err" &
+  ) >"$tmp/out" 2>"$tmp/err" 3>&- &
   pid=$!
   # The stub's kill ends the watch; keep bash 3.2's "Terminated" notice quiet.
-  wait "$pid" 2>/dev/null
-  rc=$?
+  rc=0
+  wait "$pid" 2>/dev/null || rc=$?
 
   assert_eq "the watch ran until the second sleep killed it" "2" "$(cat "$SLEEP_COUNT")"
   assert_nonzero_exit "the watch ends only when killed" "$rc"
   assert_eq "watch.pid holds the watch's PID" "$pid" "$(cat "$tmp/sizing/watch.pid" 2>/dev/null)"
   assert_contains "the failing pass prints a prefixed warning" "$(cat "$tmp/err")" \
     "WARNING: ci-vpa-recommendations: listing the autoscaling.k8s.io API resources failed: error: stub discovery unavailable"
-  assert_eq "the second pass ran" "2" "$(grep -c '^\[api-resources\]' "$KUBECTL_LOG")"
+  assert_eq "the second pass ran" "2" "$(grep -c '^\[api-resources\]' "$KUBECTL_ARGS_LOG")"
   assert_eq "the second pass wrote the snapshot" "sizing-deployment-keystone-api.json" \
     "$(ls "$tmp/sizing/snapshots/openstack" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 6: report writes the TSV and the Markdown table
 # ---------------------------------------------------------------------------
-test_report_rows() {
-  echo "Test: report converts the recommendations into TSV and Markdown rows"
-  local tmp rc tsv
-  tmp="$(new_tmp)"
+@test "report converts the recommendations into TSV and Markdown rows" {
+  require_tool jq
+  local tmp tsv
+  new_tmp
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
   STUB_VPAS_JSON="$(items \
     "$(vpa Deployment keystone-api "[$(rec keystone-api 250m 314572800 1 300Mi)]")" \
     "$(vpa StatefulSet openstack-db "[$(rec mariadb 12m 700Mi 40m 1100Mi)]")" \
     "$(vpa DaemonSet ovn-northd "[$(rec northd 3m 20971520 5m 30Mi)]")")"
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
   # A leftover of a killed pass is not a snapshot.
   echo '{"truncated":' >"$tmp/sizing/snapshots/openstack/sizing-x.json.tmp"
 
   export GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA=abc123 GITHUB_JOB=tempest MEASURE_LEG=nova-2025.2
-  run_vpa "$tmp" report "$tmp/sizing"
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
+  run run_vpa "$tmp" report "$tmp/sizing"
+  assert_eq "exit code is 0" "0" "$status"
   tsv="$tmp/sizing/recommendations.tsv"
 
   assert_eq "the comment line names the run, the job, the leg and the recommender" \
@@ -468,54 +439,49 @@ test_report_rows() {
   assert_contains "the Markdown table has the API row" "$(cat "$tmp/sizing/recommendations.md")" \
     "| openstack | Deployment | keystone-api | 2 | Keystone |"
   assert_eq "stdout is the Markdown file" "$(cat "$tmp/sizing/recommendations.md")" "$(cat "$tmp/out")"
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: report without cluster access and without CI variables
 # ---------------------------------------------------------------------------
-test_report_offline_defaults() {
-  echo "Test: report fills unset CI variables and an unreachable recommender with -"
+@test "report fills unset CI variables and an unreachable recommender with -" {
+  require_tool jq
   local tmp
-  tmp="$(new_tmp)"
+  new_tmp
   reset_stub "$tmp"
   STUB_WORKLOADS_JSON="$(three_workloads)"
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api "[$(rec keystone-api 250m 300Mi 1 1Gi)]")")"
-  run_vpa "$tmp" snapshot "$tmp/sizing" openstack
+  run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
   unset STUB_RECOMMENDER_IMAGE
 
-  run_vpa "$tmp" report "$tmp/sizing"
+  run run_vpa "$tmp" report "$tmp/sizing"
   assert_eq "the comment line reads - for everything unknown" \
     "# run=- attempt=- sha=- job=- leg=- recommender=-" \
     "$(sed -n 1p "$tmp/sizing/recommendations.tsv")"
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 8: report errors
 # ---------------------------------------------------------------------------
-test_report_errors() {
-  echo "Test: report exits 1 without a snapshot and 2 on a malformed one"
-  local tmp rc
-  tmp="$(new_tmp)"
+@test "report exits 1 without a snapshot and 2 on a malformed one" {
+  require_tool jq
+  local tmp
+  new_tmp
   reset_stub "$tmp"
 
   mkdir -p "$tmp/sizing/snapshots"
-  run_vpa "$tmp" report "$tmp/sizing"
-  rc=$?
-  assert_eq "an empty snapshot directory exits 1" "1" "$rc"
+  run run_vpa "$tmp" report "$tmp/sizing"
+  assert_eq "an empty snapshot directory exits 1" "1" "$status"
   assert_contains "the message names the directory" "$(cat "$tmp/err")" \
     "ci-vpa-recommendations: no recommendation was recorded under $tmp/sizing/snapshots"
 
-  run_vpa "$tmp" report "$tmp/nowhere"
-  rc=$?
-  assert_eq "a missing output directory exits 1" "1" "$rc"
+  run run_vpa "$tmp" report "$tmp/nowhere"
+  assert_eq "a missing output directory exits 1" "1" "$status"
 
   mkdir -p "$tmp/sizing/snapshots/openstack"
   echo '{"namespace": "openstack",' >"$tmp/sizing/snapshots/openstack/sizing-deployment-bad.json"
-  run_vpa "$tmp" report "$tmp/sizing"
-  rc=$?
-  assert_eq "a malformed snapshot exits 2" "2" "$rc"
+  run run_vpa "$tmp" report "$tmp/sizing"
+  assert_eq "a malformed snapshot exits 2" "2" "$status"
   assert_contains "the message names the file" "$(cat "$tmp/err")" \
     "ci-vpa-recommendations: cannot parse snapshot $tmp/sizing/snapshots/openstack/sizing-deployment-bad.json:"
 
@@ -523,36 +489,146 @@ test_report_errors() {
            containers: [], recommendation: {containerRecommendations: [
              {containerName: "c", target: {cpu: "lots", memory: "1Mi"}}]}}' \
     >"$tmp/sizing/snapshots/openstack/sizing-deployment-bad.json"
-  run_vpa "$tmp" report "$tmp/sizing"
-  rc=$?
-  assert_eq "an unparsable quantity exits 2" "2" "$rc"
+  run run_vpa "$tmp" report "$tmp/sizing"
+  assert_eq "an unparsable quantity exits 2" "2" "$status"
   assert_contains "the message names the quantity" "$(cat "$tmp/err")" 'quantity "lots"'
-  rm -rf "$tmp"
 }
 
 # ---------------------------------------------------------------------------
 # Test 9: usage errors
 # ---------------------------------------------------------------------------
-test_usage_errors() {
-  echo "Test: usage errors exit 2 with the usage text"
-  local tmp rc args
-  tmp="$(new_tmp)"
+@test "usage errors exit 2 with the usage text" {
+  require_tool jq
+  local tmp args
+  new_tmp
   reset_stub "$tmp"
 
   for args in "measure $tmp/sizing openstack" "snapshot" "snapshot $tmp/sizing" "watch $tmp/sizing" "report" "prepare extra" ""; do
     # shellcheck disable=SC2086 # split the argument list on purpose
-    run_vpa "$tmp" $args
-    rc=$?
-    assert_eq "'${args:-<none>}' exits 2" "2" "$rc"
-    assert_contains "'${args:-<none>}' prints the usage" "$(cat "$tmp/err")" \
+    run run_vpa "$tmp" $args
+    soft assert_eq "'${args:-<none>}' exits 2" "2" "$status"
+    soft assert_contains "'${args:-<none>}' prints the usage" "$(cat "$tmp/err")" \
       "usage: hack/ci-vpa-recommendations.sh snapshot <out-dir> <namespace>..."
   done
-  assert_eq "no usage error reaches kubectl" "" "$(cat "$KUBECTL_LOG")"
-  rm -rf "$tmp"
+  assert_eq "no usage error reaches kubectl" "" "$(cat "$KUBECTL_ARGS_LOG")"
 }
 
 # ---------------------------------------------------------------------------
-# Test 10: the three measurement jobs wire the script
+# Tests 10 to 12: prepare
+# ---------------------------------------------------------------------------
+
+# crd <versions json>
+# The MariaDB CRD in the shape `kubectl get crd -o json` prints it, with the
+# given spec.versions.
+crd() {
+  jq -cn --argjson versions "$1" '
+    {apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition",
+     metadata: {name: "mariadbs.k8s.mariadb.com", resourceVersion: "4711"},
+     spec: {group: "k8s.mariadb.com", scope: "Namespaced",
+            names: {kind: "MariaDB", plural: "mariadbs"}, versions: $versions}}'
+}
+
+# The first version serves status and scale, the second scale alone, the
+# third no subresource.
+SCALED_VERSIONS='[{"name":"v1alpha1","served":true,"storage":true,"subresources":{"status":{},"scale":{"specReplicasPath":".spec.replicas"}}},{"name":"v1alpha2","served":true,"storage":false,"subresources":{"scale":{"specReplicasPath":".spec.replicas"}}},{"name":"v1beta1","served":true,"storage":false}]'
+
+@test "prepare removes the scale subresource with one replace and keeps the rest" {
+  require_tool jq
+  local tmp
+  new_tmp
+  reset_stub "$tmp"
+  STUB_CRD_JSON="$(crd "$SCALED_VERSIONS")"
+  export STUB_CRD_JSON
+
+  run run_vpa "$tmp" prepare
+  assert_eq "exit code is 0" "0" "$status"
+  assert_eq "stdout says the subresource was removed" "MariaDB CRD scale subresource removed" "$(cat "$tmp/out")"
+  assert_eq "the CRD is read by name" "1" \
+    "$(grep -c '^\[get\]\[crd\]\[mariadbs\.k8s\.mariadb\.com\]\[-o\]\[json\]$' "$KUBECTL_ARGS_LOG")"
+  assert_eq "one kubectl replace -f - is sent" "1" "$(grep -c '^\[replace\]\[-f\]\[-\]$' "$KUBECTL_ARGS_LOG")"
+  assert_eq "the replace carries one document, the MariaDB CRD" "mariadbs.k8s.mariadb.com" \
+    "$(jq -rs 'if length == 1 then .[0].metadata.name else "\(length) documents" end' "$STUB_REPLACE_FILE" 2>&1)"
+  assert_eq "no version of the replaced CRD serves scale" "0" \
+    "$(jq '[.spec.versions[] | select(.subresources.scale != null)] | length' "$STUB_REPLACE_FILE" 2>&1)"
+  assert_eq "the first version keeps its status subresource" '{"status":{}}' \
+    "$(jq -c '.spec.versions[0].subresources' "$STUB_REPLACE_FILE" 2>&1)"
+  assert_eq "the second version loses its scale subresource" '{}' \
+    "$(jq -c '.spec.versions[1].subresources' "$STUB_REPLACE_FILE" 2>&1)"
+  assert_eq "the third version gains no subresources key" "false" \
+    "$(jq '.spec.versions[2] | has("subresources")' "$STUB_REPLACE_FILE" 2>&1)"
+
+  # Only a later version serves scale.
+  reset_stub "$tmp"
+  STUB_CRD_JSON="$(crd '[{"name":"v1alpha1"},{"name":"v1alpha2","subresources":{"scale":{}}}]')"
+  export STUB_CRD_JSON
+  run run_vpa "$tmp" prepare
+  assert_eq "scale on a later version only: exit code is 0" "0" "$status"
+  assert_eq "scale on a later version only: stdout says the subresource was removed" \
+    "MariaDB CRD scale subresource removed" "$(cat "$tmp/out")"
+  assert_eq "scale on a later version only: one kubectl replace -f - is sent" "1" \
+    "$(grep -c '^\[replace\]\[-f\]\[-\]$' "$KUBECTL_ARGS_LOG")"
+  assert_eq "scale on a later version only: the replaced CRD serves no scale" "0" \
+    "$(jq '[.spec.versions[] | select(.subresources.scale != null)] | length' "$STUB_REPLACE_FILE" 2>&1)"
+}
+
+@test "prepare replaces nothing when no version serves the scale subresource" {
+  require_tool jq
+  local tmp entry label versions
+  new_tmp
+  for entry in \
+    'versions with a status subresource only|[{"name":"v1alpha1","served":true,"storage":true,"subresources":{"status":{}}}]' \
+    'a version without a subresources key|[{"name":"v1alpha1","served":true,"storage":true}]' \
+    'versions: []|[]'; do
+    label="${entry%%|*}"
+    versions="${entry#*|}"
+    reset_stub "$tmp"
+    STUB_CRD_JSON="$(crd "$versions")"
+    export STUB_CRD_JSON
+
+    run run_vpa "$tmp" prepare
+    soft assert_eq "$label: exit code is 0" "0" "$status"
+    soft assert_eq "$label: stdout says no version serves it" "MariaDB CRD serves no scale subresource" "$(cat "$tmp/out")"
+    soft assert_eq "$label: no kubectl replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_ARGS_LOG")"
+  done
+}
+
+@test "prepare exits 2 on a failing read, a failing replace and an empty answer" {
+  require_tool jq
+  local tmp
+  new_tmp
+
+  reset_stub "$tmp"
+  export STUB_CRD_FAIL=1
+  run run_vpa "$tmp" prepare
+  assert_eq "a failing read exits 2" "2" "$status"
+  assert_eq "the message carries kubectl's stderr" \
+    'ci-vpa-recommendations: reading the MariaDB CRD mariadbs.k8s.mariadb.com failed: Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "mariadbs.k8s.mariadb.com" not found' \
+    "$(cat "$tmp/err")"
+  assert_eq "a failing read sends no replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_ARGS_LOG")"
+
+  reset_stub "$tmp"
+  STUB_CRD_JSON="$(crd "$SCALED_VERSIONS")"
+  export STUB_CRD_JSON
+  export STUB_REPLACE_FAIL=1
+  run run_vpa "$tmp" prepare
+  assert_eq "a failing replace exits 2" "2" "$status"
+  assert_starts_with "the message names the replace" "$(cat "$tmp/err")" \
+    'ci-vpa-recommendations: replacing the MariaDB CRD mariadbs.k8s.mariadb.com failed:'
+  assert_contains "the message carries kubectl's stderr" "$(cat "$tmp/err")" \
+    'Error from server (Conflict): the object has been modified'
+  assert_eq "a failing replace prints no result line" "" "$(cat "$tmp/out")"
+
+  reset_stub "$tmp"
+  export STUB_CRD_JSON=''
+  run run_vpa "$tmp" prepare
+  assert_eq "an empty answer exits 2" "2" "$status"
+  assert_starts_with "the message says the CRD cannot be parsed" "$(cat "$tmp/err")" \
+    'ci-vpa-recommendations: cannot parse the MariaDB CRD mariadbs.k8s.mariadb.com'
+  assert_eq "an empty answer sends no replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_ARGS_LOG")"
+}
+
+# ---------------------------------------------------------------------------
+# Test 13: the three measurement jobs wire the script
 # ---------------------------------------------------------------------------
 
 # step_index <step names, one per line> <name> — the 1-based position of the
@@ -561,14 +637,8 @@ step_index() {
   printf '%s\n' "$1" | awk -v n="$2" '$0 == n {print NR; exit}'
 }
 
-test_wiring() {
-  echo "Test: e2e-controlplane, e2e-controlplane-sso and tempest wire the measurement"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (28 checks skipped)"
-    SKIP=$((SKIP + 28))
-    return
-  fi
+@test "e2e-controlplane, e2e-controlplane-sso and tempest wire the measurement" {
+  require_tool yq
 
   local job last artifact steps idx_setup idx_start idx_last idx_collect idx_upload idx_dump
   local gate="needs.changes.outputs.measure-sizing == 'true'"
@@ -592,21 +662,21 @@ test_wiring() {
     idx_upload="$(step_index "$steps" "Upload the sizing measurement")"
     idx_dump="$(step_index "$steps" "Dump diagnostic info")"
 
-    assert_eq "$job: setup passes WITH_VPA from the label" \
+    soft assert_eq "$job: setup passes WITH_VPA from the label" \
       "\${{ $gate && 'true' || '' }}" \
       "$(yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Setup E2E infrastructure\") | .env.WITH_VPA" "$CI_YAML")"
-    assert_eq "$job: the start step follows the setup step" "$((idx_setup + 1))" "${idx_start:-none}"
-    assert_eq "$job: the collect step follows the last suite step" "$((idx_last + 1))" "${idx_collect:-none}"
-    assert_eq "$job: the upload step follows the collect step" "$((idx_collect + 1))" "${idx_upload:-none}"
-    assert_eq "$job: the diagnostics dump follows the upload step" "$((idx_upload + 1))" "${idx_dump:-none}"
-    assert_eq "$job: the start step runs only under the label" "$gate" \
+    soft assert_eq "$job: the start step follows the setup step" "$((idx_setup + 1))" "${idx_start:-none}"
+    soft assert_eq "$job: the collect step follows the last suite step" "$((idx_last + 1))" "${idx_collect:-none}"
+    soft assert_eq "$job: the upload step follows the collect step" "$((idx_collect + 1))" "${idx_upload:-none}"
+    soft assert_eq "$job: the diagnostics dump follows the upload step" "$((idx_upload + 1))" "${idx_dump:-none}"
+    soft assert_eq "$job: the start step runs only under the label" "$gate" \
       "$(yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Start the sizing measurement\") | .if" "$CI_YAML")"
-    assert_eq "$job: collect and upload run always under the label" \
+    soft assert_eq "$job: collect and upload run always under the label" \
       "always() && $gate always() && $gate " \
       "$(yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Collect the sizing measurement\" or .name == \"Upload the sizing measurement\") | .if" "$CI_YAML" | tr '\n' ' ')"
-    assert_eq "$job: the artifact name" "$artifact" \
+    soft assert_eq "$job: the artifact name" "$artifact" \
       "$(yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Upload the sizing measurement\") | .with.name" "$CI_YAML")"
-    assert_eq "$job: the artifact is kept 14 days" "14" \
+    soft assert_eq "$job: the artifact is kept 14 days" "14" \
       "$(yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Upload the sizing measurement\") | .with[\"retention-days\"]" "$CI_YAML")"
   done
 
@@ -616,155 +686,3 @@ test_wiring() {
          yq -r ".jobs[\"$job\"].steps[] | select(.name == \"Collect the sizing measurement\") | .env.MEASURE_LEG" "$CI_YAML"
        done | tr '\n' ' ')"
 }
-
-# ---------------------------------------------------------------------------
-# Tests 11 to 13: prepare
-# ---------------------------------------------------------------------------
-
-# crd <versions json>
-# The MariaDB CRD in the shape `kubectl get crd -o json` prints it, with the
-# given spec.versions.
-crd() {
-  jq -cn --argjson versions "$1" '
-    {apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition",
-     metadata: {name: "mariadbs.k8s.mariadb.com", resourceVersion: "4711"},
-     spec: {group: "k8s.mariadb.com", scope: "Namespaced",
-            names: {kind: "MariaDB", plural: "mariadbs"}, versions: $versions}}'
-}
-
-# The first version serves status and scale, the second scale alone, the
-# third no subresource.
-SCALED_VERSIONS='[{"name":"v1alpha1","served":true,"storage":true,"subresources":{"status":{},"scale":{"specReplicasPath":".spec.replicas"}}},{"name":"v1alpha2","served":true,"storage":false,"subresources":{"scale":{"specReplicasPath":".spec.replicas"}}},{"name":"v1beta1","served":true,"storage":false}]'
-
-test_prepare_removes_the_scale_subresource() {
-  echo "Test: prepare removes the scale subresource with one replace and keeps the rest"
-  local tmp rc
-  tmp="$(new_tmp)"
-  reset_stub "$tmp"
-  STUB_CRD_JSON="$(crd "$SCALED_VERSIONS")"
-  export STUB_CRD_JSON
-
-  run_vpa "$tmp" prepare
-  rc=$?
-  assert_eq "exit code is 0" "0" "$rc"
-  assert_eq "stdout says the subresource was removed" "MariaDB CRD scale subresource removed" "$(cat "$tmp/out")"
-  assert_eq "the CRD is read by name" "1" \
-    "$(grep -c '^\[get\]\[crd\]\[mariadbs\.k8s\.mariadb\.com\]\[-o\]\[json\]$' "$KUBECTL_LOG")"
-  assert_eq "one kubectl replace -f - is sent" "1" "$(grep -c '^\[replace\]\[-f\]\[-\]$' "$KUBECTL_LOG")"
-  assert_eq "the replace carries one document, the MariaDB CRD" "mariadbs.k8s.mariadb.com" \
-    "$(jq -rs 'if length == 1 then .[0].metadata.name else "\(length) documents" end' "$STUB_REPLACE_FILE" 2>&1)"
-  assert_eq "no version of the replaced CRD serves scale" "0" \
-    "$(jq '[.spec.versions[] | select(.subresources.scale != null)] | length' "$STUB_REPLACE_FILE" 2>&1)"
-  assert_eq "the first version keeps its status subresource" '{"status":{}}' \
-    "$(jq -c '.spec.versions[0].subresources' "$STUB_REPLACE_FILE" 2>&1)"
-  assert_eq "the second version loses its scale subresource" '{}' \
-    "$(jq -c '.spec.versions[1].subresources' "$STUB_REPLACE_FILE" 2>&1)"
-  assert_eq "the third version gains no subresources key" "false" \
-    "$(jq '.spec.versions[2] | has("subresources")' "$STUB_REPLACE_FILE" 2>&1)"
-
-  # Only a later version serves scale.
-  reset_stub "$tmp"
-  STUB_CRD_JSON="$(crd '[{"name":"v1alpha1"},{"name":"v1alpha2","subresources":{"scale":{}}}]')"
-  export STUB_CRD_JSON
-  run_vpa "$tmp" prepare
-  rc=$?
-  assert_eq "scale on a later version only: exit code is 0" "0" "$rc"
-  assert_eq "scale on a later version only: stdout says the subresource was removed" \
-    "MariaDB CRD scale subresource removed" "$(cat "$tmp/out")"
-  assert_eq "scale on a later version only: one kubectl replace -f - is sent" "1" \
-    "$(grep -c '^\[replace\]\[-f\]\[-\]$' "$KUBECTL_LOG")"
-  assert_eq "scale on a later version only: the replaced CRD serves no scale" "0" \
-    "$(jq '[.spec.versions[] | select(.subresources.scale != null)] | length' "$STUB_REPLACE_FILE" 2>&1)"
-  rm -rf "$tmp"
-}
-
-test_prepare_without_a_scale_subresource() {
-  echo "Test: prepare replaces nothing when no version serves the scale subresource"
-  local tmp rc entry label versions
-  tmp="$(new_tmp)"
-  for entry in \
-    'versions with a status subresource only|[{"name":"v1alpha1","served":true,"storage":true,"subresources":{"status":{}}}]' \
-    'a version without a subresources key|[{"name":"v1alpha1","served":true,"storage":true}]' \
-    'versions: []|[]'; do
-    label="${entry%%|*}"
-    versions="${entry#*|}"
-    reset_stub "$tmp"
-    STUB_CRD_JSON="$(crd "$versions")"
-    export STUB_CRD_JSON
-
-    run_vpa "$tmp" prepare
-    rc=$?
-    assert_eq "$label: exit code is 0" "0" "$rc"
-    assert_eq "$label: stdout says no version serves it" "MariaDB CRD serves no scale subresource" "$(cat "$tmp/out")"
-    assert_eq "$label: no kubectl replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_LOG")"
-  done
-  rm -rf "$tmp"
-}
-
-test_prepare_errors() {
-  echo "Test: prepare exits 2 on a failing read, a failing replace and an empty answer"
-  local tmp rc
-  tmp="$(new_tmp)"
-
-  reset_stub "$tmp"
-  export STUB_CRD_FAIL=1
-  run_vpa "$tmp" prepare
-  rc=$?
-  assert_eq "a failing read exits 2" "2" "$rc"
-  assert_eq "the message carries kubectl's stderr" \
-    'ci-vpa-recommendations: reading the MariaDB CRD mariadbs.k8s.mariadb.com failed: Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "mariadbs.k8s.mariadb.com" not found' \
-    "$(cat "$tmp/err")"
-  assert_eq "a failing read sends no replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_LOG")"
-
-  reset_stub "$tmp"
-  STUB_CRD_JSON="$(crd "$SCALED_VERSIONS")"
-  export STUB_CRD_JSON
-  export STUB_REPLACE_FAIL=1
-  run_vpa "$tmp" prepare
-  rc=$?
-  assert_eq "a failing replace exits 2" "2" "$rc"
-  assert_starts_with "the message names the replace" "$(cat "$tmp/err")" \
-    'ci-vpa-recommendations: replacing the MariaDB CRD mariadbs.k8s.mariadb.com failed:'
-  assert_contains "the message carries kubectl's stderr" "$(cat "$tmp/err")" \
-    'Error from server (Conflict): the object has been modified'
-  assert_eq "a failing replace prints no result line" "" "$(cat "$tmp/out")"
-
-  reset_stub "$tmp"
-  export STUB_CRD_JSON=''
-  run_vpa "$tmp" prepare
-  rc=$?
-  assert_eq "an empty answer exits 2" "2" "$rc"
-  assert_starts_with "the message says the CRD cannot be parsed" "$(cat "$tmp/err")" \
-    'ci-vpa-recommendations: cannot parse the MariaDB CRD mariadbs.k8s.mariadb.com'
-  assert_eq "an empty answer sends no replace" "0" "$(grep -c '^\[replace\]' "$KUBECTL_LOG")"
-  rm -rf "$tmp"
-}
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if [ -z "$JQ_BIN" ]; then
-  echo "SKIP: jq not installed (every case needs it)"
-  SKIP=$((SKIP + 1))
-else
-  test_snapshot_applies_one_vpa_per_workload
-  test_snapshot_keeps_earlier_files
-  test_snapshot_empty_namespace
-  test_snapshot_errors
-  test_watch_survives_a_failing_pass
-  test_report_rows
-  test_report_offline_defaults
-  test_report_errors
-  test_usage_errors
-  test_prepare_removes_the_scale_subresource
-  test_prepare_without_a_scale_subresource
-  test_prepare_errors
-fi
-test_wiring
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

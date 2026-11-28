@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,22 +23,17 @@
 #     it fits, and exits 1 when it cannot or when memory is over budget;
 #   - incomplete input exits 1 and unparsable input exits 2.
 #
-# Usage: bash tests/unit/hack/derive_sizing_figures_test.sh
+# Usage: bin/bats tests/unit/hack/derive_sizing_figures.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DERIVE="$PROJECT_ROOT/hack/derive-sizing-figures.py"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
 HEADER="namespace kind workload replicas owner_kind owner_name app component container processes threads cpu_target_m memory_target_mi cpu_upper_m memory_upper_mi cpu_request_m memory_request_mi memory_limit_mi snapshot"
+
+setup() {
+  require_tool python3
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -103,8 +98,8 @@ write_complete_run() {
 derive() {
   local dir="$1"
   shift
-  python3 "$DERIVE" "$@" "$dir" >"$OUT" 2>"$ERR"
-  RC=$?
+  RC=0
+  python3 "$DERIVE" "$@" "$dir" >"$OUT" 2>"$ERR" || RC=$?
 }
 
 # value_of <key> — the value of one key=value line of the last run.
@@ -120,7 +115,7 @@ input_row() {
 }
 
 new_tmp() {
-  TMP="$(mktemp -d)"
+  TMP="$BATS_TEST_TMPDIR"
   OUT="$TMP/out"
   ERR="$TMP/err"
 }
@@ -128,8 +123,7 @@ new_tmp() {
 # ---------------------------------------------------------------------------
 # Test 1: the figures of a complete run
 # ---------------------------------------------------------------------------
-test_complete_run() {
-  echo "Test: a complete run derives every figure"
+@test "a complete run derives every figure" {
   new_tmp
   write_complete_run "$TMP/run"
 
@@ -167,14 +161,12 @@ test_complete_run() {
   assert_eq "memoryBase + p × defaultMemoryPerProcess covers every formula row" "" "$uncovered"
   assert_eq "the check above saw the five formula rows" "5" \
     "$(awk -F' [|] ' '$8 == "formula"' "$OUT" | wc -l | tr -d ' ')"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 2: process and thread counts
 # ---------------------------------------------------------------------------
-test_process_counts() {
-  echo "Test: Nova scheduler workers follow the job, and threads normalize by 32Mi"
+@test "Nova scheduler workers follow the job, and threads normalize by 32Mi" {
   new_tmp
   write_complete_run "$TMP/run"
   cat >>"$TMP/run/sizing-e2e-controlplane/recommendations.tsv" <<EOF
@@ -195,14 +187,12 @@ EOF
     "4 2 872" "$(input_row tempest keystone-threads keystone-api)"
   assert_eq "eventlet Glance counts 2 processes in tempest" \
     "2 1 700" "$(input_row tempest glance glance-api)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: the render-time CPU median
 # ---------------------------------------------------------------------------
-test_cpu_median() {
-  echo "Test: the render-time CPU request is the upper median of the per-key maxima"
+@test "the render-time CPU request is the upper median of the per-key maxima" {
   new_tmp
   write_controlplane "$TMP/run"
   write_sso "$TMP/run"
@@ -232,14 +222,12 @@ EOF
   rm -rf "$TMP/run/sizing-tempest-keystone-2026.1"
   derive "$TMP/run" --budget-total 3000m,12000Mi
   assert_eq "a median of 3m becomes the 10m floor" "10m" "$(value_of defaultCPURequest)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: a database above its floor
 # ---------------------------------------------------------------------------
-test_database_above_floor() {
-  echo "Test: MariaDB at 1100Mi rounds up to 1104Mi"
+@test "MariaDB at 1100Mi rounds up to 1104Mi" {
   new_tmp
   write_complete_run "$TMP/run"
   sed -i.bak 's/\tmariadb\t-\t-\t30\t700\t/\tmariadb\t-\t-\t30\t1100\t/' \
@@ -248,7 +236,6 @@ test_database_above_floor() {
   derive "$TMP/run" --budget-total 3000m,12000Mi
   assert_eq "exit code is 0" "0" "$RC"
   assert_eq "MariaDB at 1100Mi yields 1104Mi" "30m,1104Mi" "$(value_of minimalDatabase)"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
@@ -258,8 +245,7 @@ test_database_above_floor() {
 # 1264Mi). Its CPU still counts: 70m moves the tempest median from 80m to 70m
 # and 35m moves the ControlPlane median from 40m to 35m.
 # ---------------------------------------------------------------------------
-test_fixed_memory_stays_out_of_the_fit() {
-  echo "Test: cinder-backup counts for CPU but stays out of the memory fit"
+@test "cinder-backup counts for CPU but stays out of the memory fit" {
   new_tmp
   write_complete_run "$TMP/run"
   write_tsv "$TMP/run/sizing-e2e-controlplane" e2e-controlplane - <<'EOF'
@@ -291,7 +277,6 @@ EOF
     "These containers have a fixed memory figure and stay out of the fit: \`Cinder/backup/backup\`."
   assert_contains "the input table marks the backup row" "$(cat "$OUT")" \
     "| tempest | cinder-2025.2 | openstack | Cinder | backup | cinder-backup | backup | formula, fixed memory | 1 | 1 | 70 | 1500 | 1500 |"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
@@ -300,8 +285,7 @@ EOF
 # networks on its node. A 900Mi target at one process, above every other
 # one-process row, must not raise memoryBase (it would reach 768Mi).
 # ---------------------------------------------------------------------------
-test_agent_memory_stays_out_of_the_fit() {
-  echo "Test: the metadata agent stays out of the memory fit"
+@test "the metadata agent stays out of the memory fit" {
   new_tmp
   write_complete_run "$TMP/run"
   derive "$TMP/run" --budget-total 3000m,12000Mi
@@ -323,14 +307,12 @@ EOF
     "These containers have a fixed memory figure and stay out of the fit: \`NeutronMetadataAgent/metadata-agent/metadata-agent\`."
   assert_contains "the input table marks the agent row" "$(cat "$OUT")" \
     "| e2e-controlplane | - | openstack | NeutronMetadataAgent | metadata-agent | neutron-agent-metadata-agent | metadata-agent | formula, fixed memory | 1 | 1 | 12 | 900 | 900 |"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: the budget projection lowers the Minimal service CPU
 # ---------------------------------------------------------------------------
-test_budget_lowers_minimal_cpu() {
-  echo "Test: a CPU overshoot lowers minimalServiceCPURequest in 5m steps"
+@test "a CPU overshoot lowers minimalServiceCPURequest in 5m steps" {
   new_tmp
   write_sso "$TMP/run"
   write_tempest "$TMP/run"
@@ -366,14 +348,12 @@ EOF
   assert_contains "the message names the 10m floor" "$(cat "$ERR")" \
     "derive-sizing-figures: the Minimal figures cannot fit 4000m CPU even at 10m per service container"
   assert_contains "the figures are still printed for the report" "$(cat "$OUT")" "### Budget projection"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 6: memory over budget
 # ---------------------------------------------------------------------------
-test_memory_over_budget() {
-  echo "Test: a memory projection above 16384Mi exits 1"
+@test "a memory projection above 16384Mi exits 1" {
   new_tmp
   write_complete_run "$TMP/run"
   # The complete run moves memory by -240Mi: 16700 - 240 = 16460, 76 over.
@@ -381,14 +361,12 @@ test_memory_over_budget() {
   assert_eq "exit code is 1" "1" "$RC"
   assert_contains "the message names the overshoot" "$(cat "$ERR")" \
     "derive-sizing-figures: memory over budget by 76Mi with every figure at its measured target"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: incomplete input
 # ---------------------------------------------------------------------------
-test_incomplete_input() {
-  echo "Test: incomplete input exits 1 with the missing piece"
+@test "incomplete input exits 1 with the missing piece" {
   new_tmp
 
   mkdir -p "$TMP/empty"
@@ -432,14 +410,12 @@ test_incomplete_input() {
   assert_eq "no tempest row exits 1" "1" "$RC"
   assert_contains "the message names the render-time request" "$(cat "$ERR")" \
     "no tempest row was measured for the render-time CPU request"
-  rm -rf "$TMP"
 }
 
 # ---------------------------------------------------------------------------
 # Test 8: unparsable input
 # ---------------------------------------------------------------------------
-test_parse_errors() {
-  echo "Test: unparsable input and a missing --budget-total exit 2"
+@test "unparsable input and a missing --budget-total exit 2" {
   new_tmp
   write_complete_run "$TMP/run"
 
@@ -464,31 +440,4 @@ test_parse_errors() {
   derive "$TMP/nojob" --budget-total 3000m,12000Mi
   assert_eq "an unknown job exits 2" "2" "$RC"
   assert_contains "the message names the job" "$(cat "$ERR")" "job=nightly is none of"
-  rm -rf "$TMP"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "SKIP: python3 not installed (every case needs it)"
-  SKIP=$((SKIP + 1))
-else
-  test_complete_run
-  test_process_counts
-  test_cpu_median
-  test_database_above_floor
-  test_fixed_memory_stays_out_of_the_fit
-  test_agent_memory_stays_out_of_the_fit
-  test_budget_lowers_minimal_cpu
-  test_memory_over_budget
-  test_incomplete_input
-  test_parse_errors
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
