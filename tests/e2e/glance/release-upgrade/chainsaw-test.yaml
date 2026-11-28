@@ -216,26 +216,24 @@ spec:
           [ "$PHASE" = "Succeeded" ]
           echo "${OUT}" | grep -q 'SEED-OK'
           echo "OK: image stored on :2026.1 and active"
-          # The SQL user is named after the instance
-          # (internal/common/database/builders.go) and its password is the one
-          # database.secretRef points at. The password goes over stdin as
-          # MYSQL_PWD, as in tests/e2e-autoscaling/mariadb-sql.sh, so it is on
-          # no command line. `kubectl` calls fail transiently under
-          # `parallel: 4`, and an exec dial can connect and then stall (see
-          # ../gateway-large-upload), so each attempt re-reads the password
-          # and runs the exec under `timeout`.
+          # The read runs as root in the mariadb container, with the password
+          # from the container's own MARIADB_ROOT_PASSWORD, so it takes no
+          # connection from the glance-release-upgrade user's
+          # max_user_connections cap and the password is on no command line.
+          # `kubectl` calls fail transiently under `parallel: 4`, and an exec
+          # dial can connect and then stall (see ../gateway-large-upload), so
+          # the read runs up to three times, each under `timeout`.
           # The location is matched, not printed: it carries the S3 secret key.
           IMAGE_ID="$(echo "${OUT}" | sed -n 's/^created image //p')"
           READ_OK=""
           for attempt in 1 2 3; do
-            PW="$(kubectl get secret glance-db -n $NAMESPACE -o jsonpath='{.data.password}' | base64 -d)" || PW=""
-            if [ -n "$PW" ] && LOC="$(printf '%s' "$PW" | timeout 20 kubectl exec -i -n $NAMESPACE openstack-db-0 -c mariadb -- \
-                sh -c 'export MYSQL_PWD; MYSQL_PWD="$(cat)"; exec mariadb -uglance-release-upgrade -N glance_release_upgrade -e "$1"' sh \
+            # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+            if LOC="$(timeout 20 kubectl exec -n $NAMESPACE openstack-db-0 -c mariadb -- sh -c \
+                'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ glance_release_upgrade \
                 "SELECT value FROM image_locations WHERE image_id = '${IMAGE_ID}' AND deleted = 0")"; then
               READ_OK=yes
               break
             fi
-            [ -n "$PW" ] || echo "glance-db password read attempt $attempt returned nothing"
             echo "image_locations read attempt $attempt failed"
             sleep 4
           done
@@ -479,14 +477,13 @@ spec:
           IMAGE_ID="$(echo "${OUT}" | sed -n 's/^listed image //p')"
           READ_OK=""
           for attempt in 1 2 3; do
-            PW="$(kubectl get secret glance-db -n $NAMESPACE -o jsonpath='{.data.password}' | base64 -d)" || PW=""
-            if [ -n "$PW" ] && LOC="$(printf '%s' "$PW" | timeout 20 kubectl exec -i -n $NAMESPACE openstack-db-0 -c mariadb -- \
-                sh -c 'export MYSQL_PWD; MYSQL_PWD="$(cat)"; exec mariadb -uglance-release-upgrade -N glance_release_upgrade -e "$1"' sh \
+            # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+            if LOC="$(timeout 20 kubectl exec -n $NAMESPACE openstack-db-0 -c mariadb -- sh -c \
+                'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ glance_release_upgrade \
                 "SELECT value FROM image_locations WHERE image_id = '${IMAGE_ID}' AND deleted = 0")"; then
               READ_OK=yes
               break
             fi
-            [ -n "$PW" ] || echo "glance-db password read attempt $attempt returned nothing"
             echo "image_locations read attempt $attempt failed"
             sleep 4
           done

@@ -265,10 +265,10 @@ spec:
   # ── Step 6: Assert the list-query indexes ─────────────────────────────
   # The operator runs the barbican-basic-2026-2-db-index Job after db-sync.
   # Its script creates one index on (project_id, deleted, created_at) on each
-  # of the three list-query tables, named under the c5c3_ prefix. The SQL user
-  # is named after the CR (internal/common/database/builders.go builds the
-  # managed User under the instance name), and its password is the one
-  # spec.database.secretRef points at.
+  # of the three list-query tables, named under the c5c3_ prefix. The read
+  # runs as root in the mariadb container, with the password from the
+  # container's own MARIADB_ROOT_PASSWORD, so it takes no connection from the
+  # barbican-basic-2026-2 user's max_user_connections cap.
   - try:
     - script:
         shell: bash
@@ -279,9 +279,9 @@ spec:
             -n "$NAMESPACE" --timeout=120s
           kubectl logs -n "$NAMESPACE" job/barbican-basic-2026-2-db-index
 
-          PW="$(kubectl get secret barbican-db -n "$NAMESPACE" -o jsonpath='{.data.password}' | base64 -d)"
-          OUT="$(kubectl exec -n "$NAMESPACE" openstack-db-0 -c mariadb -- \
-            mariadb -ubarbican-basic-2026-2 -p"$PW" barbican_basic_2026_2 -N -e \
+          # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+          OUT="$(kubectl exec -n "$NAMESPACE" openstack-db-0 -c mariadb -- sh -c \
+            'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ barbican_basic_2026_2 \
             "SELECT table_name, GROUP_CONCAT(column_name ORDER BY seq_in_index)
              FROM information_schema.statistics
              WHERE table_schema = DATABASE() AND index_name LIKE 'c5c3\_%'

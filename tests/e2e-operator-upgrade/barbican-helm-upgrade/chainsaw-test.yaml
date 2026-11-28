@@ -315,11 +315,13 @@ spec:
           done
           kubectl wait --for=condition=complete job/barbican-basic-db-index -n "${NAMESPACE}" --timeout=150s
           kubectl logs -n "${NAMESPACE}" job/barbican-basic-db-index
-          # The SQL user is named after the CR, and its password is the one
-          # spec.database.secretRef points at.
-          PW="$(kubectl get secret barbican-db -n "${NAMESPACE}" -o jsonpath='{.data.password}' | base64 -d)"
-          OUT="$(kubectl exec -n "${NAMESPACE}" openstack-db-0 -c mariadb -- \
-            mariadb -ubarbican-basic -p"${PW}" barbican_basic -N -e \
+          # The read runs as root in the mariadb container, with the password
+          # from the container's own MARIADB_ROOT_PASSWORD, so it takes no
+          # connection from the barbican-basic user's max_user_connections
+          # cap that the Deployment's pods share.
+          # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+          OUT="$(kubectl exec -n "${NAMESPACE}" openstack-db-0 -c mariadb -- sh -c \
+            'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ barbican_basic \
             "SELECT table_name, GROUP_CONCAT(column_name ORDER BY seq_in_index)
              FROM information_schema.statistics
              WHERE table_schema = DATABASE() AND index_name LIKE 'c5c3\_%'

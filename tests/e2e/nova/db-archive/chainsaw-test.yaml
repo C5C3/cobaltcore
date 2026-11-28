@@ -530,18 +530,16 @@ spec:
           echo "OK: archive run $JOB succeeded after the server was deleted"
           kubectl logs -n "$NAMESPACE" "job/$JOB"
 
-          # The SQL user of the cell block is named after the instance
-          # (internal/common/database/builders.go builds the managed User under
-          # p.Name), and its password is the one the CR's database.secretRef
-          # points at.
-          PW="$(kubectl get secret nova-db -n "$NAMESPACE" -o jsonpath='{.data.password}' | base64 -d)"
-
+          # The read runs as root in the mariadb container, with the password
+          # from the container's own MARIADB_ROOT_PASSWORD, so it takes no
+          # connection from the nova-archive user's max_user_connections cap.
           # Under set -e a client that cannot connect fails the step with its
-          # own message: a wrong password prints "Access denied", which is what
-          # separates a bad credential from an empty result.
-          OUT="$(kubectl exec -n "$NAMESPACE" openstack-db-0 -c mariadb -- \
-            mariadb -unova-archive -p"$PW" nova_archive -N \
-            -e "SELECT COUNT(*) FROM shadow_instances; SELECT COUNT(*) FROM instances WHERE deleted != 0")"
+          # own message, which is what separates a failed read from an empty
+          # result.
+          # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD, $1 and $2 expand in the container
+          OUT="$(kubectl exec -n "$NAMESPACE" openstack-db-0 -c mariadb -- sh -c \
+            'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N "$1" -e "$2"' _ nova_archive \
+            "SELECT COUNT(*) FROM shadow_instances; SELECT COUNT(*) FROM instances WHERE deleted != 0")"
           SHADOW="$(sed -n 1p <<<"$OUT")"
           LIVE="$(sed -n 2p <<<"$OUT")"
           echo "shadow_instances=$SHADOW, soft-deleted rows left in instances=$LIVE"
