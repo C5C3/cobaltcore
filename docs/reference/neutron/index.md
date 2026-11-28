@@ -128,6 +128,7 @@ For a `Neutron` named `{name}` the operator manages:
 | Service | `{name}` | ClusterIP in front of the API pods on port 9696 |
 | PodDisruptionBudget | `{name}` | The budget [`spec.podDisruptionBudget`](../keystone/keystone-crd.md#poddisruptionbudgetspec) sets; unset, `minAvailable: 1` above a lower replica bound of one, `maxUnavailable: 1` at one (the bound is the HPA's `minReplicas` while `spec.autoscaling` is set); selects the API component only |
 | HorizontalPodAutoscaler | `{name}` | Only while `spec.autoscaling` is set; the workers are never autoscaled |
+| VerticalPodAutoscaler | `{name}`, `{name}-periodic-workers`, `{name}-ovn-maintenance-worker` | Each VPA is created only while vertical autoscaling is configured for its matching API or worker Deployment and the VPA CRD is installed |
 | NetworkPolicy | `{name}` | Only while `spec.networkPolicy` is set |
 | HTTPRoute | `{name}` | Only while `spec.gateway` is set |
 | MariaDB `Database` / `User` / `Grant` | `{name}` | Managed mode only (`spec.database.clusterRef`); a brownfield database is left alone |
@@ -148,6 +149,7 @@ For a `NeutronMetadataAgent` named `{name}`:
 | DaemonSet | `{name}-metadata-agent` | The agent pods on the nodes the referenced `OVNChassis` selects |
 | ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `neutron_ovn_metadata_agent.ini`, plus `logging.conf` for json logging; 3 historical retained |
 | Secret | `{name}-transport-url` | The derived `rabbit://` URL, written only while `spec.messaging` is set |
+| VerticalPodAutoscaler | `{name}-metadata-agent` | Only while `spec.verticalAutoscaling` is set and the VPA CRD is installed |
 
 The client Secret the agent pods mount is not in that list. cert-manager issues
 it and the `OVNCentral` publishes it; this operator reads its name off the
