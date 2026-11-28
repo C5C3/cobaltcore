@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,28 +17,22 @@
 #   - a SKIP line when docker lists no node container for the cluster.
 #
 # The `command -v docker` guard itself is not exercised: on an Ubuntu runner
-# docker lives in /usr/bin, inside the tightened PATH below, so a test that
-# deleted the stub would run the real client.
+# docker lives in /usr/bin, inside the tightened PATH of run_dump, so a test
+# that deleted the stub would run the real client.
 #
-# Usage: bash tests/unit/hack/ci_dump_diagnostics_node_disk_test.sh
+# Usage: bin/bats tests/unit/hack/ci_dump_diagnostics_node_disk.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/dump_diagnostics'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DUMP_SH="$PROJECT_ROOT/hack/ci-dump-diagnostics.sh"
-
-PASS=0
-FAIL=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# write_stubs <dir> <disk_mode>
+# write_stubs <disk_mode>
 # kubectl: an empty cluster; every infrastructure read answers with nothing.
 # docker: one container stub-cluster-control-plane whose dmesg holds no OOM
 # line. <disk_mode> sets what the disk-use exec does: "ok" (df and du print,
@@ -47,42 +41,24 @@ source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # timeout stops du with exit 124 and its --verbose line) or "nonode" (docker ps
 # lists no container at all). The exec answers only a command that names
 # /var/lib/containerd and the 30 s bound on du. Anything the dump does not
-# invoke exits 64 with a marker on stderr.
+# invoke exits 64 with a marker on stderr. A second call replaces the stubs of
+# the first.
 write_stubs() {
-  local dir="$1" disk_mode="$2"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-case "$1" in
-  get)
-    case "$2" in
-      helmrelease|pods|daemonsets|nodes|events)
-        exit 0
-        ;;
-      ns)
-        exit 1
-        ;;
-      deployment)
-        echo 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found' >&2
-        exit 1
-        ;;
-      pod)
-        echo 'Error from server (NotFound): pods "openbao-0" not found' >&2
-        exit 1
-        ;;
-    esac
-    ;;
-  api-resources)
-    exit 0
-    ;;
-esac
-echo "[kubectl-stub] unexpected invocation: $*" >&2
-exit 64
-STUB
-  chmod +x "$dir/kubectl"
+  local disk_mode="$1" resource
+  rm -rf "$BATS_TEST_TMPDIR/stubs"
+  # shellcheck disable=SC2016 # $* expands in the stub
+  stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
+  stub_on kubectl 'api-resources *'
+  stub_on kubectl 'get pod *' --rc 1 \
+    --err 'Error from server (NotFound): pods "openbao-0" not found'
+  stub_on kubectl 'get deployment *' --rc 1 \
+    --err 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found'
+  stub_on kubectl 'get ns *' --rc 1
+  for resource in helmrelease pods daemonsets nodes events; do
+    stub_on kubectl "get $resource *"
+  done
 
-  cat >"$dir/docker" <<STUB
-#!/bin/bash
+  stub_script docker <<STUB
 case "\$1" in
   ps)
     [ "${disk_mode}" = "nonode" ] || echo "stub-cluster-control-plane"
@@ -128,21 +104,6 @@ esac
 echo "[docker-stub] unexpected invocation: \$*" >&2
 exit 64
 STUB
-  chmod +x "$dir/docker"
-}
-
-# run_dump <stub_dir>
-run_dump() {
-  local stub_dir="$1"
-  (
-    PATH="$stub_dir:/usr/bin:/bin"
-    export PATH
-    OPERATOR=""
-    export OPERATOR
-    KIND_CLUSTER="stub-cluster"
-    export KIND_CLUSTER
-    bash "$DUMP_SH"
-  ) 2>&1
 }
 
 # disk_section <output> prints the disk-use section alone.
@@ -153,19 +114,14 @@ disk_section() {
 # ---------------------------------------------------------------------------
 # Test A: a node that answers
 # ---------------------------------------------------------------------------
-test_node_disk_use_emitted() {
-  echo "Test: prints df and du of /var/lib/containerd under the node header"
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  write_stubs "$tmp" ok
+@test "prints df and du of /var/lib/containerd under the node header" {
+  write_stubs ok
 
-  local output exit_code section
-  output="$(run_dump "$tmp")"
-  exit_code=$?
+  local section
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(disk_section "$output")"
 
-  assert_eq "dump script exits 0" "0" "$exit_code"
+  assert_eq "dump script exits 0" "0" "$status"
   assert_not_contains "no kubectl call the stub does not recognise" \
     "$output" "[kubectl-stub] unexpected invocation"
   assert_not_contains "no docker call the stub does not recognise" \
@@ -182,66 +138,46 @@ test_node_disk_use_emitted() {
 # ---------------------------------------------------------------------------
 # Test B: docker exec fails, with and without a total
 # ---------------------------------------------------------------------------
-test_failed_exec_is_reported() {
-  echo "Test: names the node and the error when docker exec fails, and goes on"
-  local tmp output section
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "names the node and the error when docker exec fails, and goes on" {
+  local section
 
-  write_stubs "$tmp" fail
-  output="$(run_dump "$tmp")"
+  write_stubs fail
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(disk_section "$output")"
   assert_contains "a failing exec is reported with docker's error" "$section" \
     "(disk use unavailable in stub-cluster-control-plane: Error response from daemon: container stub-cluster-control-plane is not running)"
   assert_contains "the dump goes on to the next section" "$output" "=== DaemonSet chaos-daemon detail ==="
-  assert_eq "dump script exits 0 when docker exec fails" "0" "$(run_dump "$tmp" >/dev/null; echo $?)"
+  assert_eq "dump script exits 0 when docker exec fails" "0" "$(run_dump KIND_CLUSTER=stub-cluster >/dev/null; echo $?)"
 
-  write_stubs "$tmp" partial
-  output="$(run_dump "$tmp")"
+  write_stubs partial
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(disk_section "$output")"
   assert_contains "a du that exits 1 still prints its total" "$section" "17G	/var/lib/containerd"
   assert_contains "and the reason it exited 1" "$section" \
     "(disk use unavailable in stub-cluster-control-plane: du: cannot access '/var/lib/containerd/tmpmounts/m1': No such file or directory)"
 
-  write_stubs "$tmp" timeout
-  output="$(run_dump "$tmp")"
+  write_stubs timeout
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(disk_section "$output")"
   assert_contains "a du cut off by timeout still leaves the df line" "$section" \
     "overlay          72G   31G   41G  43% /"
   assert_contains "and names the timeout as the reason" "$section" \
     "(disk use unavailable in stub-cluster-control-plane: timeout: sending signal TERM to command 'du')"
-  assert_eq "dump script exits 0 when du times out" "0" "$(run_dump "$tmp" >/dev/null; echo $?)"
+  assert_eq "dump script exits 0 when du times out" "0" "$(run_dump KIND_CLUSTER=stub-cluster >/dev/null; echo $?)"
 }
 
 # ---------------------------------------------------------------------------
 # Test C: no node container
 # ---------------------------------------------------------------------------
-test_no_node_container() {
-  echo "Test: says so when docker lists no node container for the cluster"
-  local tmp output section
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "says so when docker lists no node container for the cluster" {
+  local section
 
-  write_stubs "$tmp" nonode
-  output="$(run_dump "$tmp")"
+  write_stubs nonode
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(disk_section "$output")"
   assert_contains "a host without a node container for the cluster gets a SKIP line" \
     "$section" "SKIP: no kind node container for cluster 'stub-cluster' on this host"
   assert_not_contains "no per-node header is printed when there is no node" \
     "$section" "--- stub-cluster-control-plane ---"
-  assert_eq "dump script exits 0 without a node container" "0" "$(run_dump "$tmp" >/dev/null; echo $?)"
+  assert_eq "dump script exits 0 without a node container" "0" "$(run_dump KIND_CLUSTER=stub-cluster >/dev/null; echo $?)"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_node_disk_use_emitted
-test_failed_exec_is_reported
-test_no_node_container
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -9,27 +9,20 @@
 # SKIP line when the namespace is absent rather than silently swallowing the
 # error, and must still emit the describe output when the namespace exists.
 #
-# Usage: bash tests/unit/hack/ci_dump_diagnostics_chaos_absent_test.sh
+# Usage: bin/bats tests/unit/hack/ci_dump_diagnostics_chaos_absent.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/dump_diagnostics'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DUMP_SH="$PROJECT_ROOT/hack/ci-dump-diagnostics.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# write_kubectl_stub <dir> <ns_exit>
-# Creates a kubectl shim in <dir> tightened to only the verbs the dump
+# write_kubectl_stub <ns_exit>
+# Declares a kubectl shim tightened to only the verbs the dump
 # script under test invokes
 #   - `get ns chaos-mesh`                          → exits <ns_exit>
 #   - `describe daemonset -n chaos-mesh chaos-daemon` → emits a stub marker
@@ -47,100 +40,37 @@ source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # call which is supposed to fail-fast (e.g. a required secret) will
 # surface here instead of silently passing under a blanket exit 0.
 write_kubectl_stub() {
-  local dir="$1" ns_exit="$2"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-# Test stub tightened kubectl dispatcher — only the verbs the
-# dump script under test actually invokes are recognised. See
-# write_kubectl_stub() in tests/unit/hack/ci_dump_diagnostics_chaos_absent_test.sh
-# for the rationale.
-case "\$1" in
-  get)
-    case "\$2" in
-      ns)
-        if [ "\$3" = "chaos-mesh" ]; then
-          exit ${ns_exit}
-        fi
-        ;;
-      deployment)
-        if [ "\$3" = "orc-controller-manager" ] && [ "\$4" = "-n" ] \\
-            && [ "\$5" = "orc-system" ]; then
-          echo 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found' >&2
-          exit 1
-        fi
-        ;;
-      pod)
-        if [ "\$3" = "openbao-0" ] && [ "\$4" = "-n" ] \\
-            && [ "\$5" = "shared-services" ]; then
-          echo 'Error from server (NotFound): pods "openbao-0" not found' >&2
-          exit 1
-        fi
-        ;;
-      helmrelease|pods|daemonsets|events|nodes|fluxinstance,fluxreport)
-        exit 0
-        ;;
-    esac
-    ;;
-  describe)
-    if [ "\$2" = "daemonset" ] && [ "\$3" = "-n" ] \\
-        && [ "\$4" = "chaos-mesh" ] && [ "\$5" = "chaos-daemon" ]; then
-      echo "STUBBED-DESCRIBE-CHAOS-DAEMON"
-      exit 0
-    fi
-    ;;
-  api-resources)
-    # Empty output — \`grep -q '^fluxinstances'\` returns non-zero, so the
-    # FluxInstance/FluxReport block is skipped (kept out of the stdout
-    # the test asserts against).
-    exit 0
-    ;;
-esac
-echo "[kubectl-stub] unexpected invocation: \$*" >&2
-exit 64
-STUB
-  chmod +x "$dir/kubectl"
+  local ns_exit="$1" resource
+  # shellcheck disable=SC2016 # $* expands in the stub
+  stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
+  # Empty output — `grep -q '^fluxinstances'` returns non-zero, so the
+  # FluxInstance/FluxReport block is skipped (kept out of the stdout
+  # the test asserts against).
+  stub_on kubectl 'api-resources *'
+  stub_on kubectl 'describe daemonset -n chaos-mesh chaos-daemon' \
+    --out "STUBBED-DESCRIBE-CHAOS-DAEMON"
+  for resource in helmrelease pods daemonsets events nodes fluxinstance,fluxreport; do
+    stub_on kubectl "get $resource *"
+  done
+  stub_on kubectl 'get pod openbao-0 -n shared-services' --rc 1 \
+    --err 'Error from server (NotFound): pods "openbao-0" not found'
+  stub_on kubectl 'get deployment orc-controller-manager -n orc-system' --rc 1 \
+    --err 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found'
+  stub_on kubectl 'get ns chaos-mesh' --rc "$ns_exit"
 
   # Also stub flux so the optional Flux logs block doesn't pollute stdout.
-  cat >"$dir/flux" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-  chmod +x "$dir/flux"
-}
-
-# run_dump <stub_dir>
-# Executes the dump script with PATH limited to <stub_dir> (plus /usr/bin and
-# /bin so `tail`, `grep`, etc. are available). Echoes combined stdout/stderr;
-# returns the script exit code.
-run_dump() {
-  local stub_dir="$1"
-  (
-    PATH="$stub_dir:/usr/bin:/bin"
-    export PATH
-    OPERATOR=""
-    export OPERATOR
-    bash "$DUMP_SH"
-  ) 2>&1
+  stub_on flux '*'
 }
 
 # ---------------------------------------------------------------------------
 # Test A: chaos-mesh namespace ABSENT -> SKIP line, no describe output
 # ---------------------------------------------------------------------------
 test_skip_when_namespace_absent() {
-  echo "Test: prints SKIP when chaos-mesh namespace is absent"
+  write_kubectl_stub 1
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  run run_dump
 
-  write_kubectl_stub "$tmp" 1
-
-  local output exit_code
-  output="$(run_dump "$tmp")"
-  exit_code=$?
-
-  assert_eq "dump script exits 0 when namespace absent" "0" "$exit_code"
+  assert_eq "dump script exits 0 when namespace absent" "0" "$status"
   assert_contains "stdout contains explicit SKIP line" \
     "$output" "SKIP: chaos-mesh namespace not present"
   assert_not_contains "describe stub output is NOT emitted when namespace absent" \
@@ -153,19 +83,11 @@ test_skip_when_namespace_absent() {
 # Test B: chaos-mesh namespace PRESENT -> describe runs, no SKIP line
 # ---------------------------------------------------------------------------
 test_describe_when_namespace_present() {
-  echo "Test: dumps describe output when chaos-mesh namespace present"
+  write_kubectl_stub 0
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  run run_dump
 
-  write_kubectl_stub "$tmp" 0
-
-  local output exit_code
-  output="$(run_dump "$tmp")"
-  exit_code=$?
-
-  assert_eq "dump script exits 0 when namespace present" "0" "$exit_code"
+  assert_eq "dump script exits 0 when namespace present" "0" "$status"
   assert_contains "stdout contains describe stub marker" \
     "$output" "STUBBED-DESCRIBE-CHAOS-DAEMON"
   assert_not_contains "stdout does NOT contain SKIP line when namespace present" \
@@ -177,12 +99,8 @@ test_describe_when_namespace_present() {
 # ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
+# Functions stay registered: as @test blocks git would lose this file's history.
+bats_test_function --description "prints SKIP when chaos-mesh namespace is absent" -- \
 test_skip_when_namespace_absent
+bats_test_function --description "dumps describe output when chaos-mesh namespace present" -- \
 test_describe_when_namespace_present
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

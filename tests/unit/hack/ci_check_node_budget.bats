@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,22 +22,14 @@
 #     exclusion under E2E_NODE_BUDGET=true and prints a SKIP line otherwise,
 #     and the e2e-controlplane job sets E2E_NODE_BUDGET=true on that step.
 #
-# Usage: bash tests/unit/hack/ci_check_node_budget_test.sh
+# Usage: bin/bats tests/unit/hack/ci_check_node_budget.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 BUDGET_SH="$PROJECT_ROOT/hack/ci-check-node-budget.sh"
 SUITE="$PROJECT_ROOT/tests/e2e/c5c3/full-controlplane-keystone/chainsaw-test.yaml"
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The script does its arithmetic in jq. The stub PATH below is tightened to
 # the stub dir plus /usr/bin and /bin, so a jq installed elsewhere (Homebrew,
@@ -48,42 +40,39 @@ JQ_BIN="$(command -v jq 2>/dev/null || true)"
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stub <dir>
+# make_stub
 # kubectl logs every argument in brackets, one invocation per line, to
-# $KUBECTL_LOG, so a test can tell one argument from two. `get nodes` prints
-# $STUB_NODES (default: one node), or fails with a message on stderr when
+# $KUBECTL_ARGS_LOG, so a test can tell one argument from two. `get nodes`
+# prints $STUB_NODES (default: one node), or fails with a message on stderr when
 # $STUB_NODES_FAIL is set. `get pods` prints $STUB_PODS_JSON, or fails with a
 # message on stderr when $STUB_PODS_FAIL is set.
+# shellcheck disable=SC2016 # the bodies expand in the stub
 make_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-printf '[%s]' "$@" >>"$KUBECTL_LOG"
-echo >>"$KUBECTL_LOG"
-case "$1 $2" in
-  "get nodes")
-    if [ -n "${STUB_NODES_FAIL:-}" ]; then
-      echo "error: stub apiserver unreachable" >&2
-      exit 1
-    fi
-    printf '%s\n' "${STUB_NODES-node/stub-node}"
-    exit 0
-    ;;
-  "get pods")
+  # Every rule starts with the lines that log the call.
+  local log='printf "[%s]" "$@" >>"$KUBECTL_ARGS_LOG"
+echo >>"$KUBECTL_ARGS_LOG"
+'
+  stub_on kubectl '*' --exec "$log"'
+echo "[kubectl-stub] unexpected invocation: $*" >&2
+exit 64
+'
+  stub_on kubectl 'get pods *' --exec "$log"'
     if [ -n "${STUB_PODS_FAIL:-}" ]; then
       echo "error: stub apiserver down" >&2
       exit 1
     fi
-    printf '%s\n' "$STUB_PODS_JSON"
+    printf "%s\n" "$STUB_PODS_JSON"
     exit 0
-    ;;
-esac
-echo "[kubectl-stub] unexpected invocation: $*" >&2
-exit 64
-STUB
-  chmod +x "$dir/kubectl"
-  ln -sf "$JQ_BIN" "$dir/jq"
+'
+  stub_on kubectl 'get nodes *' --exec "$log"'
+    if [ -n "${STUB_NODES_FAIL:-}" ]; then
+      echo "error: stub apiserver unreachable" >&2
+      exit 1
+    fi
+    printf "%s\n" "${STUB_NODES-node/stub-node}"
+    exit 0
+'
+  ln -sf "$JQ_BIN" "$STUB_DIR/bin/jq"
 }
 
 # pod <namespace> <name> <cpu> <memory>
@@ -111,9 +100,9 @@ run_budget() {
   local tmp="$1"
   shift
   (
-    PATH="$tmp/bin:/usr/bin:/bin"
+    PATH="$STUB_DIR/bin:/usr/bin:/bin"
     export PATH
-    export KUBECTL_LOG="$tmp/kubectl.log"
+    export KUBECTL_ARGS_LOG="$tmp/kubectl.log"
     unset NODE_BUDGET_CPU NODE_BUDGET_MEMORY NODE_BUDGET_SELECTOR
     for assignment in "$@"; do
       # shellcheck disable=SC2163 # export the NAME=value word as given
@@ -129,27 +118,30 @@ row_of() {
   printf '%s\n' "$1" | awk -v n="$2" '$1 == n {print $1, $2, $3}'
 }
 
+# new_tmp sets tmp of the calling test to the directory of that test and
+# declares the stub. It is called directly, not in $( ), because the first
+# declaration sets STUB_DIR.
 new_tmp() {
-  local tmp
-  tmp="$(mktemp -d)"
-  make_stub "$tmp/bin"
-  echo "$tmp"
+  tmp="$BATS_TEST_TMPDIR"
+  make_stub
+}
+
+setup() {
+  export STUB_PODS_JSON=""
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: within budget prints the table, sorted by CPU, and exits 0
 # ---------------------------------------------------------------------------
-test_within_budget() {
-  echo "Test: a pod list within budget exits 0 with the table and totals"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a pod list within budget exits 0 with the table and totals" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods "$(pod openstack small 500m 1Gi)" "$(pod kube-system big 1500m 2Gi)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
+  run run_budget "$tmp"
 
-  assert_eq "exit code is 0" "0" "$rc"
+  assert_eq "exit code is 0" "0" "$status"
   assert_contains "the header names the columns" "$output" "NAMESPACE/POD"
   assert_contains "the header names the CPU column" "$output" "CPU(m)  MEMORY(Mi)"
   local order
@@ -164,17 +156,15 @@ test_within_budget() {
 # ---------------------------------------------------------------------------
 # Test 2: one millicore over the CPU budget exits 1
 # ---------------------------------------------------------------------------
-test_cpu_over() {
-  echo "Test: a CPU total of 4001m exits 1"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a CPU total of 4001m exits 1" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods "$(pod a p1 4000m 1Gi)" "$(pod a p2 1m 1Gi)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
+  run run_budget "$tmp"
 
-  assert_eq "exit code is 1" "1" "$rc"
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the CPU line" "$output" "ci-check-node-budget: over budget: cpu 4001m > 4000m"
   assert_not_contains "no memory line" "$output" "over budget: memory"
   assert_contains "the table is still printed" "$output" "TOTAL"
@@ -183,17 +173,15 @@ test_cpu_over() {
 # ---------------------------------------------------------------------------
 # Test 3: one MiB over the memory budget exits 1
 # ---------------------------------------------------------------------------
-test_memory_over() {
-  echo "Test: a memory total of 16385Mi exits 1"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a memory total of 16385Mi exits 1" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods "$(pod a p1 100m 16Gi)" "$(pod a p2 100m 1Mi)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
+  run run_budget "$tmp"
 
-  assert_eq "exit code is 1" "1" "$rc"
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the memory line" "$output" "ci-check-node-budget: over budget: memory 16385Mi > 16384Mi"
   assert_not_contains "no CPU line" "$output" "over budget: cpu"
 }
@@ -201,17 +189,15 @@ test_memory_over() {
 # ---------------------------------------------------------------------------
 # Test 4: both over prints both lines
 # ---------------------------------------------------------------------------
-test_both_over() {
-  echo "Test: both totals over prints both lines"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "both totals over prints both lines" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods "$(pod a p1 5 17Gi)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
+  run run_budget "$tmp"
 
-  assert_eq "exit code is 1" "1" "$rc"
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the CPU line" "$output" "over budget: cpu 5000m > 4000m"
   assert_contains "the memory line" "$output" "over budget: memory 17408Mi > 16384Mi"
 }
@@ -219,22 +205,19 @@ test_both_over() {
 # ---------------------------------------------------------------------------
 # Test 5: an empty pod list and a pod without requests count as 0
 # ---------------------------------------------------------------------------
-test_empty_and_missing_requests() {
-  echo "Test: an empty list and a pod without requests count as 0"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "an empty list and a pod without requests count as 0" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON='{"items":[]}'
-  output="$(run_budget "$tmp")"
-  rc=$?
-  assert_eq "empty list: exit code is 0" "0" "$rc"
+  run run_budget "$tmp"
+  assert_eq "empty list: exit code is 0" "0" "$status"
   assert_eq "empty list: totals are 0" "TOTAL 0 0" "$(row_of "$output" TOTAL)"
 
   STUB_PODS_JSON='{"items":[{"metadata":{"namespace":"a","name":"bare"},"spec":{"containers":[{"name":"c"},{"name":"d","resources":{}}]}}]}'
-  output="$(run_budget "$tmp")"
-  rc=$?
-  assert_eq "no requests: exit code is 0" "0" "$rc"
+  run run_budget "$tmp"
+  assert_eq "no requests: exit code is 0" "0" "$status"
   assert_eq "no requests: the row reads 0 / 0" "a/bare 0 0" "$(row_of "$output" a/bare)"
   assert_eq "no requests: totals are 0" "TOTAL 0 0" "$(row_of "$output" TOTAL)"
 }
@@ -242,11 +225,10 @@ test_empty_and_missing_requests() {
 # ---------------------------------------------------------------------------
 # Test 6: the effective request follows the scheduler's rule
 # ---------------------------------------------------------------------------
-test_effective_request_rule() {
-  echo "Test: init containers, sidecars and overhead follow the scheduler's rule"
-  local tmp output
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "init containers, sidecars and overhead follow the scheduler's rule" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   # init-wins: app containers sum 100m, a regular init container asks 500m.
   # sidecar: a 100m app, a 200m restartPolicy: Always init container, then a
@@ -271,7 +253,7 @@ test_effective_request_rule() {
       "overhead":{"cpu":"10m","memory":"16Mi"},
       "containers":[{"name":"c","resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}
   ]}'
-  output="$(run_budget "$tmp")"
+  run run_budget "$tmp"
 
   assert_eq "a 500m init container beats a 100m app sum" \
     "a/init-wins 500 200" "$(row_of "$output" a/init-wins)"
@@ -286,21 +268,19 @@ test_effective_request_rule() {
 # ---------------------------------------------------------------------------
 # Test 7: quantities parse to millicores and MiB
 # ---------------------------------------------------------------------------
-test_quantities() {
-  echo "Test: quantities parse with every supported form"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "quantities parse with every supported form" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods \
     "$(pod q one 1 512Mi)" \
     "$(pod q half 0.5 1Gi)" \
     "$(pod q milli 250m 1G)" \
     "$(pod q exp 1e3m 134217728)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
+  run run_budget "$tmp"
 
-  assert_eq "exit code is 0" "0" "$rc"
+  assert_eq "exit code is 0" "0" "$status"
   assert_eq "cpu 1 is 1000m, memory 512Mi is 512" "q/one 1000 512" "$(row_of "$output" q/one)"
   assert_eq "cpu 0.5 is 500m, memory 1Gi is 1024" "q/half 500 1024" "$(row_of "$output" q/half)"
   assert_eq "cpu 250m is 250m, memory 1G rounds up to 954" "q/milli 250 954" "$(row_of "$output" q/milli)"
@@ -317,7 +297,7 @@ test_quantities() {
     "$(pod q Mi 1Mi 1Ti)" \
     "$(pod q Gi 1Gi '')" \
     "$(pod q Ti 1Ti '')")"
-  output="$(run_budget "$tmp")"
+  run run_budget "$tmp"
   assert_eq "cpu 1k, memory 1048576k is 1000Mi" "q/k 1000000 1000" "$(row_of "$output" q/k)"
   assert_eq "cpu 1M, memory 1048576M is 1000000Mi" "q/M 1000000000 1000000" "$(row_of "$output" q/M)"
   assert_eq "cpu 1G, memory 1048576000m is 1Mi" "q/G 1000000000000 1" "$(row_of "$output" q/G)"
@@ -328,9 +308,8 @@ test_quantities() {
   assert_eq "cpu 1Ti" "q/Ti 1099511627776000 0" "$(row_of "$output" q/Ti)"
 
   STUB_PODS_JSON="$(pods "$(pod q bad 12xy 1Gi)")"
-  output="$(run_budget "$tmp")"
-  rc=$?
-  assert_eq "an unparsable quantity exits 2" "2" "$rc"
+  run run_budget "$tmp"
+  assert_eq "an unparsable quantity exits 2" "2" "$status"
   assert_contains "the message names the quantity and the pod" \
     "$output" 'ci-check-node-budget: cannot parse quantity "12xy" on q/bad'
   assert_not_contains "no table is printed" "$output" "TOTAL"
@@ -339,22 +318,19 @@ test_quantities() {
 # ---------------------------------------------------------------------------
 # Test 8: a custom budget from the environment
 # ---------------------------------------------------------------------------
-test_custom_budget() {
-  echo "Test: NODE_BUDGET_CPU and NODE_BUDGET_MEMORY override the budget"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "NODE_BUDGET_CPU and NODE_BUDGET_MEMORY override the budget" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON="$(pods "$(pod a p1 1500m 1Gi)")"
-  output="$(run_budget "$tmp" NODE_BUDGET_CPU=1000m NODE_BUDGET_MEMORY=2Gi)"
-  rc=$?
-  assert_eq "exit code is 1" "1" "$rc"
+  run run_budget "$tmp" NODE_BUDGET_CPU=1000m NODE_BUDGET_MEMORY=2Gi
+  assert_eq "exit code is 1" "1" "$status"
   assert_contains "the CPU line uses the custom budget" "$output" "over budget: cpu 1500m > 1000m"
   assert_eq "the budget row shows the custom budget" "BUDGET 1000 2048" "$(row_of "$output" BUDGET)"
 
-  output="$(run_budget "$tmp" NODE_BUDGET_MEMORY=lots)"
-  rc=$?
-  assert_eq "an unparsable budget exits 2" "2" "$rc"
+  run run_budget "$tmp" NODE_BUDGET_MEMORY=lots
+  assert_eq "an unparsable budget exits 2" "2" "$status"
   assert_contains "the message names the budget variable" \
     "$output" 'cannot parse quantity "lots" on NODE_BUDGET_MEMORY'
 }
@@ -362,55 +338,48 @@ test_custom_budget() {
 # ---------------------------------------------------------------------------
 # Test 9: anything but exactly one node exits 2
 # ---------------------------------------------------------------------------
-test_node_count() {
-  echo "Test: two nodes or none exit 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "two nodes or none exit 2" {
+  require_tool jq
+  local tmp
+  new_tmp
 
   STUB_PODS_JSON='{"items":[]}'
-  output="$(run_budget "$tmp" STUB_NODES="$(printf 'node/a\nnode/b')")"
-  rc=$?
-  assert_eq "two nodes: exit code is 2" "2" "$rc"
+  run run_budget "$tmp" STUB_NODES="$(printf 'node/a\nnode/b')"
+  assert_eq "two nodes: exit code is 2" "2" "$status"
   assert_contains "two nodes: the message" "$output" \
     "ci-check-node-budget: expected exactly one node, found 2"
-  assert_file_not_contains "two nodes: pods are not listed" "$tmp/kubectl.log" "\[pods\]"
+  assert_file_not_matches "two nodes: pods are not listed" "$tmp/kubectl.log" "\[pods\]"
 
-  output="$(run_budget "$tmp" STUB_NODES=)"
-  rc=$?
-  assert_eq "no node: exit code is 2" "2" "$rc"
+  run run_budget "$tmp" STUB_NODES=
+  assert_eq "no node: exit code is 2" "2" "$status"
   assert_contains "no node: the message" "$output" "expected exactly one node, found 0"
 }
 
 # ---------------------------------------------------------------------------
 # Test 9b: a failing node listing exits 2 with kubectl's stderr
 # ---------------------------------------------------------------------------
-test_nodes_listing_fails() {
-  echo "Test: a failing kubectl get nodes exits 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a failing kubectl get nodes exits 2" {
+  require_tool jq
+  local tmp
+  new_tmp
 
-  output="$(run_budget "$tmp" STUB_NODES_FAIL=1)"
-  rc=$?
-  assert_eq "exit code is 2" "2" "$rc"
+  run run_budget "$tmp" STUB_NODES_FAIL=1
+  assert_eq "exit code is 2" "2" "$status"
   assert_contains "the message carries kubectl's stderr" "$output" \
     "ci-check-node-budget: listing nodes failed: error: stub apiserver unreachable"
-  assert_file_not_contains "pods are not listed" "$tmp/kubectl.log" "\[pods\]"
+  assert_file_not_matches "pods are not listed" "$tmp/kubectl.log" "\[pods\]"
 }
 
 # ---------------------------------------------------------------------------
 # Test 10: a failing pod listing exits 2 with kubectl's stderr
 # ---------------------------------------------------------------------------
-test_pods_listing_fails() {
-  echo "Test: a failing kubectl get pods exits 2"
-  local tmp output rc
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "a failing kubectl get pods exits 2" {
+  require_tool jq
+  local tmp
+  new_tmp
 
-  output="$(run_budget "$tmp" STUB_PODS_FAIL=1)"
-  rc=$?
-  assert_eq "exit code is 2" "2" "$rc"
+  run run_budget "$tmp" STUB_PODS_FAIL=1
+  assert_eq "exit code is 2" "2" "$status"
   assert_contains "the message carries kubectl's stderr" "$output" \
     "ci-check-node-budget: listing pods failed: error: stub apiserver down"
 }
@@ -418,31 +387,28 @@ test_pods_listing_fails() {
 # ---------------------------------------------------------------------------
 # Test 11: NODE_BUDGET_SELECTOR becomes one -l argument, or none
 # ---------------------------------------------------------------------------
-test_pod_selector() {
-  echo "Test: NODE_BUDGET_SELECTOR reaches kubectl as one -l argument"
+@test "NODE_BUDGET_SELECTOR reaches kubectl as one -l argument" {
+  require_tool jq
   local tmp selector
-  tmp="$(new_tmp)"
-  trap 'rm -rf "$tmp"' RETURN
+  new_tmp
   selector='app.kubernetes.io/name notin (ovnchassis,neutronmetadataagent,nova-fake-compute,metrics-server,vertical-pod-autoscaler)'
 
   STUB_PODS_JSON='{"items":[]}'
-  run_budget "$tmp" "NODE_BUDGET_SELECTOR=$selector" >/dev/null
+  run run_budget "$tmp" "NODE_BUDGET_SELECTOR=$selector"
   assert_file_contains_fixed "the selector follows -l as one argument" \
     "$tmp/kubectl.log" "[-l][$selector]"
   assert_file_contains_fixed "pods are listed on the node, running ones only" \
     "$tmp/kubectl.log" "[get][pods][-A][--field-selector][spec.nodeName=stub-node,status.phase!=Succeeded,status.phase!=Failed][-o][json]"
 
   : >"$tmp/kubectl.log"
-  run_budget "$tmp" NODE_BUDGET_SELECTOR= >/dev/null
-  assert_file_not_contains "an empty selector passes no -l" "$tmp/kubectl.log" "\[-l\]"
+  run run_budget "$tmp" NODE_BUDGET_SELECTOR=
+  assert_file_not_matches "an empty selector passes no -l" "$tmp/kubectl.log" "\[-l\]"
 }
 
 # ---------------------------------------------------------------------------
 # Test 12: Link 6z and the e2e-controlplane job wire the gate
 # ---------------------------------------------------------------------------
-test_wiring() {
-  echo "Test: the full-chain suite and the e2e-controlplane job wire the gate"
-
+@test "the full-chain suite and the e2e-controlplane job wire the gate" {
   assert_file_contains_fixed "the suite runs the gate script" \
     "$SUITE" "../../../../hack/ci-check-node-budget.sh"
   assert_file_contains_fixed "the suite excludes the compute-node data plane" \
@@ -452,41 +418,7 @@ test_wiring() {
   assert_file_contains_fixed "the suite prints a SKIP line otherwise" \
     "$SUITE" "SKIP: node budget gate (set E2E_NODE_BUDGET=true to enforce)"
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool yq
   assert_eq "the full-chain step of e2e-controlplane sets E2E_NODE_BUDGET=true" "true" \
     "$(yq '.jobs["e2e-controlplane"].steps[] | select(.name == "Run full ControlPlane chain E2E test") | .env.E2E_NODE_BUDGET' "$CI_YAML")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if [ -z "$JQ_BIN" ]; then
-  echo "SKIP: jq not installed (every case needs it)"
-  SKIP=$((SKIP + 1))
-else
-  export STUB_PODS_JSON=""
-  test_within_budget
-  test_cpu_over
-  test_memory_over
-  test_both_over
-  test_empty_and_missing_requests
-  test_effective_request_rule
-  test_quantities
-  test_custom_budget
-  test_node_count
-  test_nodes_listing_fails
-  test_pods_listing_fails
-  test_pod_selector
-fi
-test_wiring
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

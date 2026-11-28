@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,25 +22,18 @@
 #     docker lists no node container for the cluster.
 #
 # The `command -v docker` guard itself is not exercised: on an Ubuntu runner
-# docker lives in /usr/bin, inside the tightened PATH below, so a test that
-# deleted the stub would run the real client.
+# docker lives in /usr/bin, inside the tightened PATH of run_dump, so a test
+# that deleted the stub would run the real client.
 #
-# Usage: bash tests/unit/hack/ci_dump_diagnostics_node_pressure_test.sh
+# Usage: bin/bats tests/unit/hack/ci_dump_diagnostics_node_pressure.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/dump_diagnostics'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DUMP_SH="$PROJECT_ROOT/hack/ci-dump-diagnostics.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-# jq is a real dependency of the working-set block. The stub PATH below is
+# jq is a real dependency of the working-set block. The PATH of run_dump is
 # tightened to the stub dir plus /usr/bin and /bin, so a jq installed
 # elsewhere (Homebrew, ~/.local) has to be linked into the stub dir.
 JQ_BIN="$(command -v jq 2>/dev/null || true)"
@@ -49,101 +42,63 @@ JQ_BIN="$(command -v jq 2>/dev/null || true)"
 # Helpers
 # ---------------------------------------------------------------------------
 
-# write_stubs <dir> <dmesg_mode>
+# write_stubs <dmesg_mode>
 # kubectl: one node named stub-node, a pod table with one restarted and one
 # clean pod, a kubelet summary with three pods in unsorted order.
 # docker: one container stub-cluster-control-plane; <dmesg_mode> is
 # "oom" (dmesg prints an OOM kill), "quiet" (dmesg prints unrelated lines),
 # "denied" (dmesg exits 1 with an error on stderr) or "nonode" (docker ps
 # lists no container at all).
-# Anything the dump does not invoke exits 64 with a marker on stderr.
+# Anything the dump does not invoke exits 64 with a marker on stderr. A second
+# call replaces the stubs of the first.
 write_stubs() {
-  local dir="$1" dmesg_mode="$2"
-  mkdir -p "$dir"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-case "\$1" in
-  get)
-    case "\$2" in
-      nodes)
-        case "\$*" in
-          *"-o name"*) echo "node/stub-node" ;;
-          *jsonpath*)  echo "stub-node" ;;
-        esac
-        exit 0
-        ;;
-      pods)
-        case "\$*" in
-          *custom-columns*)
-            printf '%s\n' \\
-              "NAMESPACE   POD              RESTARTS   LAST_REASON   LAST_EXIT   QOS" \\
-              "openstack   openstack-db-0   5          OOMKilled     137         BestEffort" \\
-              "openstack   memcached-0      0          <none>        <none>      BestEffort" \\
-              "openstack   neutron-api-1    0,2        <none>,Error  <none>,1    Burstable"
-            ;;
-        esac
-        exit 0
-        ;;
-      --raw)
-        cat <<'JSON'
-{"node":{"memory":{"workingSetBytes":6442450944,"availableBytes":1073741824}},
+  local dmesg_mode="$1" resource
+  rm -rf "$BATS_TEST_TMPDIR/stubs"
+  # shellcheck disable=SC2016 # $* expands in the stub
+  stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
+  stub_on kubectl 'api-resources *'
+  stub_on kubectl 'describe node/stub-node' --out "$(printf '%s\n' \
+    "Name:               stub-node" \
+    "Capacity:" \
+    "  cpu:                4" \
+    "  memory:             16374504Ki" \
+    "Allocatable:" \
+    "  cpu:                4" \
+    "  memory:             16374504Ki" \
+    "System Info:" \
+    "  Kernel Version:             6.8.0" \
+    "Allocated resources:" \
+    "  Resource           Requests      Limits" \
+    "  cpu                2430m (60%)   1500m (37%)" \
+    "  memory             5250Mi (32%)  9450Mi (59%)" \
+    "Events:              <none>")"
+  for resource in helmrelease daemonsets events fluxinstance,fluxreport; do
+    stub_on kubectl "get $resource *"
+  done
+  # The OpenBao guard reads it; this cluster runs no OpenBao.
+  stub_on kubectl 'get pod *' --rc 1 \
+    --err 'Error from server (NotFound): pods "openbao-0" not found'
+  # The K-ORC guard reads it; this cluster runs no K-ORC.
+  stub_on kubectl 'get deployment *' --rc 1 \
+    --err 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found'
+  stub_on kubectl 'get ns *' --rc 1
+  stub_on kubectl 'get --raw *' --out '{"node":{"memory":{"workingSetBytes":6442450944,"availableBytes":1073741824}},
  "pods":[
   {"podRef":{"namespace":"openstack","name":"memcached-0"},"memory":{"workingSetBytes":52428800}},
   {"podRef":{"namespace":"openstack","name":"openstack-db-0"},"memory":{"workingSetBytes":734003200}},
   {"podRef":{"namespace":"openstack","name":"neutron-api-1"},"memory":{"workingSetBytes":419430400}}
- ]}
-JSON
-        exit 0
-        ;;
-      ns)
-        exit 1
-        ;;
-      deployment)
-        # The K-ORC guard reads it; this cluster runs no K-ORC.
-        echo 'Error from server (NotFound): deployments.apps "orc-controller-manager" not found' >&2
-        exit 1
-        ;;
-      pod)
-        # The OpenBao guard reads it; this cluster runs no OpenBao.
-        echo 'Error from server (NotFound): pods "openbao-0" not found' >&2
-        exit 1
-        ;;
-      helmrelease|daemonsets|events|fluxinstance,fluxreport)
-        exit 0
-        ;;
-    esac
-    ;;
-  describe)
-    if [ "\$2" = "node/stub-node" ]; then
-      printf '%s\n' \\
-        "Name:               stub-node" \\
-        "Capacity:" \\
-        "  cpu:                4" \\
-        "  memory:             16374504Ki" \\
-        "Allocatable:" \\
-        "  cpu:                4" \\
-        "  memory:             16374504Ki" \\
-        "System Info:" \\
-        "  Kernel Version:             6.8.0" \\
-        "Allocated resources:" \\
-        "  Resource           Requests      Limits" \\
-        "  cpu                2430m (60%)   1500m (37%)" \\
-        "  memory             5250Mi (32%)  9450Mi (59%)" \\
-        "Events:              <none>"
-      exit 0
-    fi
-    ;;
-  api-resources)
-    exit 0
-    ;;
-esac
-echo "[kubectl-stub] unexpected invocation: \$*" >&2
-exit 64
-STUB
-  chmod +x "$dir/kubectl"
+ ]}'
+  stub_on kubectl 'get pods *'
+  stub_on kubectl 'get pods *custom-columns*' --out "$(printf '%s\n' \
+    "NAMESPACE   POD              RESTARTS   LAST_REASON   LAST_EXIT   QOS" \
+    "openstack   openstack-db-0   5          OOMKilled     137         BestEffort" \
+    "openstack   memcached-0      0          <none>        <none>      BestEffort" \
+    "openstack   neutron-api-1    0,2        <none>,Error  <none>,1    Burstable")"
+  stub_on kubectl 'get nodes *'
+  stub_on kubectl 'get nodes *jsonpath*' --out "stub-node"
+  stub_on kubectl 'get nodes *-o name*' --out "node/stub-node"
 
-  cat >"$dir/docker" <<STUB
-#!/bin/bash
+  stub_script docker <<STUB
 case "\$1" in
   ps)
     [ "${dmesg_mode}" = "nonode" ] || echo "stub-cluster-control-plane"
@@ -151,7 +106,7 @@ case "\$1" in
     ;;
   exec)
     # \$2 is the container, \$3 the command. The disk-use block runs sh, which
-    # ci_dump_diagnostics_node_disk_test.sh covers; it answers here with a fixed
+    # ci_dump_diagnostics_node_disk.bats covers; it answers here with a fixed
     # reading so the dmesg modes below stay the only source of dmesg text.
     if [ "\$3" = "sh" ]; then
       printf '%s\n' "Filesystem  Size  Used Avail Use% Mounted on" "overlay  72G  31G  41G  43% /"
@@ -180,48 +135,23 @@ esac
 echo "[docker-stub] unexpected invocation: \$*" >&2
 exit 64
 STUB
-  chmod +x "$dir/docker"
 
-  cat >"$dir/flux" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-  chmod +x "$dir/flux"
+  stub_on flux '*'
 
   if [ -n "$JQ_BIN" ]; then
-    ln -sf "$JQ_BIN" "$dir/jq"
+    ln -sf "$JQ_BIN" "$STUB_DIR/bin/jq"
   fi
-}
-
-# run_dump <stub_dir> [KIND_CLUSTER]
-run_dump() {
-  local stub_dir="$1" cluster="${2:-stub-cluster}"
-  (
-    PATH="$stub_dir:/usr/bin:/bin"
-    export PATH
-    OPERATOR=""
-    export OPERATOR
-    KIND_CLUSTER="$cluster"
-    export KIND_CLUSTER
-    bash "$DUMP_SH"
-  ) 2>&1
 }
 
 # ---------------------------------------------------------------------------
 # Test A: capacity, restarts and OOM lines are all emitted
 # ---------------------------------------------------------------------------
-test_node_pressure_blocks_emitted() {
-  echo "Test: emits node capacity, restarted containers and kernel OOM lines"
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  write_stubs "$tmp" oom
+@test "emits node capacity, restarted containers and kernel OOM lines" {
+  write_stubs oom
 
-  local output exit_code
-  output="$(run_dump "$tmp")"
-  exit_code=$?
+  run run_dump KIND_CLUSTER=stub-cluster
 
-  assert_eq "dump script exits 0" "0" "$exit_code"
+  assert_eq "dump script exits 0" "0" "$status"
   assert_not_contains "no kubectl call the stub does not recognise" \
     "$output" "[kubectl-stub] unexpected invocation"
   assert_not_contains "no docker call the stub does not recognise" \
@@ -249,20 +179,12 @@ test_node_pressure_blocks_emitted() {
 # ---------------------------------------------------------------------------
 # Test B: working set is sorted largest first under the node line
 # ---------------------------------------------------------------------------
-test_working_set_sorted() {
-  echo "Test: prints the per-pod working set largest first under the node line"
-  if [ -z "$JQ_BIN" ]; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  write_stubs "$tmp" quiet
+@test "prints the per-pod working set largest first under the node line" {
+  require_tool jq
+  write_stubs quiet
 
-  local output section
-  output="$(run_dump "$tmp")"
+  local section
+  run run_dump KIND_CLUSTER=stub-cluster
   section="$(printf '%s\n' "$output" \
     | sed -n '/=== Memory working set per pod/,/=== Kernel OOM events/p')"
 
@@ -278,39 +200,20 @@ test_working_set_sorted() {
 # ---------------------------------------------------------------------------
 # Test C: dmesg unavailable, no OOM lines, no docker
 # ---------------------------------------------------------------------------
-test_dmesg_edge_cases() {
-  echo "Test: says so when dmesg is denied, when it has no OOM lines, and when no node container exists"
-  local tmp output
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  write_stubs "$tmp" denied
-  output="$(run_dump "$tmp")"
+@test "says so when dmesg is denied, when it has no OOM lines, and when no node container exists" {
+  write_stubs denied
+  run run_dump KIND_CLUSTER=stub-cluster
   assert_contains "denied dmesg is reported with the kernel's error" \
     "$output" "(dmesg unavailable in stub-cluster-control-plane: dmesg: read kernel buffer failed: Operation not permitted)"
 
-  write_stubs "$tmp" quiet
-  output="$(run_dump "$tmp")"
+  write_stubs quiet
+  run run_dump KIND_CLUSTER=stub-cluster
   assert_contains "a dmesg without OOM lines says so" "$output" "(no OOM lines in dmesg)"
 
-  write_stubs "$tmp" nonode
-  output="$(run_dump "$tmp")"
+  write_stubs nonode
+  run run_dump KIND_CLUSTER=stub-cluster
   assert_contains "a host without a node container for the cluster gets a SKIP line" \
     "$output" "SKIP: no kind node container for cluster 'stub-cluster' on this host"
   assert_not_contains "no per-node header is printed when there is no node" "$output" "--- stub-cluster-control-plane ---"
-  assert_eq "dump script exits 0 without a node container" "0" "$(run_dump "$tmp" >/dev/null; echo $?)"
+  assert_eq "dump script exits 0 without a node container" "0" "$(run_dump KIND_CLUSTER=stub-cluster >/dev/null; echo $?)"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_node_pressure_blocks_emitted
-test_working_set_sorted
-test_dmesg_edge_cases
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
