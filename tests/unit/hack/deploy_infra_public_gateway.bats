@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -38,75 +38,48 @@
 #      resolve_public_source_ranges behind a PUBLIC_SOURCE_RANGES gate.
 #
 # The script is sourced (its BASH_SOURCE guard keeps main() from running) and
-# driven against a kubectl stub that keeps its state in files. Check 5 is
-# counted as SKIP when kustomize or yq is not on PATH.
+# driven against a kubectl stub. Check 5 is skipped when kustomize or yq is
+# not on PATH.
 #
-# Usage: bash tests/unit/hack/deploy_infra_public_gateway_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_public_gateway.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/deploy_infra'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 LAB_INFRA="$PROJECT_ROOT/deploy/overlays/metal-stack/infrastructure"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/public-gateway-test.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+setup() {
+  TMP="$BATS_TEST_TMPDIR"
+}
 
 # ---------------------------------------------------------------------------
-# The kubectl stub. Every call is appended to $STUB/calls. Scripted through:
-#   $STUB/address-after  polls of the Service before it has an address (0)
-#   $STUB/address        the address it has then (empty: none, ever)
-#   $STUB/cert.json      the Certificate `get certificate -o json` prints
-#   $STUB/dizzy-route    non-empty: the HTTPRoute dizzy/dizzy-grafana exists
-#   $STUB/shoot-info     the ConfigMap's JSON; absent: --ignore-not-found
-#                        prints nothing
-#   $STUB/shoot-info-rc  non-zero: that read fails
-# Each `apply -f -` stores its stdin as $STUB/apply-<n>.yaml.
+# The kubectl stub. make_stub drops the rules, the calls and the manifests of
+# the case before. A case then declares what its cluster answers:
+#   $GET_ADDRESS                 the address the Service has; without a rule
+#                                it never gets one, and a --times rule without
+#                                output holds it back for that many polls
+#   'get certificate*-o json*'   the Certificate's JSON
+#   '-n dizzy get httproute*'    the HTTPRoute dizzy/dizzy-grafana, when it
+#                                exists
+#   'get configmap shoot-info*'  the ConfigMap's JSON, nothing for an absent
+#                                one (--ignore-not-found), or a failed read
+# Each `apply -f -` stores its stdin as $STUB_DIR/state/apply-<n>.yaml.
 # ---------------------------------------------------------------------------
+GET_ADDRESS='-n envoy-gateway-system get svc*jsonpath*'
+
 make_stub() {
-  STUB="$1"
-  mkdir -p "$STUB/bin"
-  cat >"$STUB/bin/kubectl" <<'EOF'
-#!/bin/bash
-echo "kubectl $*" >>"$STUB/calls"
-case "$*" in
-  "-n envoy-gateway-system get svc"*jsonpath*)
-    polls=$(( $(cat "$STUB/polls" 2>/dev/null || echo 0) + 1 ))
-    echo "$polls" >"$STUB/polls"
-    if [ "$polls" -gt "$(cat "$STUB/address-after" 2>/dev/null || echo 0)" ]; then
-      cat "$STUB/address" 2>/dev/null
-    fi
-    ;;
-  "-n envoy-gateway-system get"*) ;;
-  "apply -f - -o jsonpath"*)
-    n=$(( $(ls "$STUB"/apply-*.yaml 2>/dev/null | wc -l) + 1 ))
-    cat >"$STUB/apply-$n.yaml"
-    printf 'openstack/openstack-gw-tls'
-    ;;
-  "get certificate"*"-o json"*) cat "$STUB/cert.json" ;;
-  "get certificate"*) printf 'openstack-gw-tls' ;;
-  "-n dizzy get httproute"*) cat "$STUB/dizzy-route" 2>/dev/null ;;
-  "get configmap shoot-info"*)
-    if [ "$(cat "$STUB/shoot-info-rc" 2>/dev/null || echo 0)" != 0 ]; then
-      echo 'Error from server (Forbidden): configmaps "shoot-info" is forbidden' >&2
-      exit 1
-    fi
-    cat "$STUB/shoot-info" 2>/dev/null
-    ;;
-esac
-exit 0
-EOF
-  chmod +x "$STUB/bin/kubectl"
-  printf '#!/bin/bash\nexit 0\n' >"$STUB/bin/sleep"
-  chmod +x "$STUB/bin/sleep"
+  rm -rf "$BATS_TEST_TMPDIR/stubs"
+  stub_on kubectl '*'
+  stub_on kubectl 'get certificate*' --out-raw 'openstack-gw-tls'
+  # shellcheck disable=SC2016 # expands in the stub
+  stub_on kubectl 'apply -f - -o jsonpath*' --exec '
+    n=$(( $(ls "$STUB_DIR"/state/apply-*.yaml 2>/dev/null | wc -l) + 1 ))
+    cat >"$STUB_DIR/state/apply-$n.yaml"
+    printf "openstack/openstack-gw-tls"
+'
+  stub_on sleep '*'
 }
 
 # cert_json <generation> <observedGeneration of Ready=True>
@@ -114,15 +87,14 @@ cert_json() {
   printf '{"metadata":{"generation":%s},"status":{"conditions":[{"type":"Ready","status":"True","observedGeneration":%s}]}}' "$1" "$2"
 }
 
-# run_fn <stub> <command> [VAR=value...] — source deploy-infra.sh in a subshell
+# run_fn <command> [VAR=value...] — source deploy-infra.sh in a subshell
 # with the stub first on PATH and the lab overlay as OVERLAY_ROOT, set the
 # variables, run <command> (eval'd) and print its output and PUBLIC_SUFFIX.
 run_fn() {
-  local stub="$1" command="$2"
-  shift 2
+  local command="$1"
+  shift
   (
-    export STUB="$stub"
-    PATH="$stub/bin:$PATH"
+    PATH="$STUB_DIR/bin:$PATH"
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
     # shellcheck disable=SC2034 # read by the sourced script's functions
@@ -136,7 +108,8 @@ run_fn() {
   ) 2>&1
 }
 
-# run_preflight <path> [VAR=value...] — preflight_checks under PATH=<path>.
+# run_preflight <path> [VAR=value...] — preflight_checks with the stubs and
+# <path> as PATH.
 run_preflight() {
   local path="$1"
   shift
@@ -148,7 +121,7 @@ run_preflight() {
     for assignment in "$@"; do
       export "${assignment?}"
     done
-    PATH="$path"
+    PATH="$STUB_DIR/bin:$path"
     export PATH
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
@@ -156,8 +129,9 @@ run_preflight() {
   ) 2>&1
 }
 
-# stub_path <dir> <with yq: true|false> — kubectl that answers `version`, the
-# real jq, optionally the real yq, and what sourcing the script needs.
+# stub_path <dir> <with yq: true|false> — kubectl that answers `version`, and
+# in <dir> the real jq, optionally the real yq, and what sourcing the script
+# needs.
 stub_path() {
   local dir="$1" cmd
   mkdir -p "$dir"
@@ -167,24 +141,16 @@ stub_path() {
   if [[ "$2" == true ]] && command -v yq >/dev/null 2>&1; then
     ln -sf "$(command -v yq)" "$dir/yq"
   fi
-  cat >"$dir/kubectl" <<'EOF'
-#!/bin/bash
-case "${1:-}" in
-  config) [ "${2:-}" = current-context ] && echo lab ;;
-esac
-exit 0
-EOF
-  chmod +x "$dir/kubectl"
-  printf '#!/bin/bash\nexit 0\n' >"$dir/docker"
-  printf '#!/bin/bash\nexit 0\n' >"$dir/kind"
-  chmod +x "$dir/docker" "$dir/kind"
+  stub_on kubectl '*'
+  stub_on kubectl 'config current-context*' --out lab
+  stub_on docker '*'
+  stub_on kind '*'
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: the knobs
 # ---------------------------------------------------------------------------
-test_knobs() {
-  echo "Test: the defaults of the Gateway knobs"
+@test "the defaults of the Gateway knobs" {
   local out
   out="$(unset EXTERNAL_LOADBALANCER PUBLIC_SOURCE_RANGES
     # shellcheck source=/dev/null
@@ -202,8 +168,7 @@ test_knobs() {
 # ---------------------------------------------------------------------------
 # Test 2: split_ranges and valid_ipv4_cidr
 # ---------------------------------------------------------------------------
-test_split_and_validate() {
-  echo "Test: split_ranges and valid_ipv4_cidr"
+@test "split_ranges and valid_ipv4_cidr" {
   local out
   # A file in the working directory, which a glob of * would expand to.
   touch "$TMP/match-me"
@@ -232,110 +197,95 @@ test_split_and_validate() {
 # ---------------------------------------------------------------------------
 # Test 3: preflight
 # ---------------------------------------------------------------------------
-test_preflight() {
-  echo "Test: preflight of the Gateway knobs"
-  local with_yq="$TMP/path-yq" without_yq="$TMP/path-no-yq" out rc
+@test "preflight of the Gateway knobs" {
+  local with_yq="$TMP/path-yq" without_yq="$TMP/path-no-yq"
   stub_path "$with_yq" true
   stub_path "$without_yq" false
 
-  out="$(run_preflight "$without_yq" EXTERNAL_CLUSTER=true)"
-  rc=$?
-  assert_eq "the default passes without yq" "0" "$rc"
-  assert_contains "and reaches the end of preflight" "$out" "Pre-flight checks passed."
+  run run_preflight "$without_yq" EXTERNAL_CLUSTER=true
+  assert_eq "the default passes without yq" "0" "$status"
+  assert_contains "and reaches the end of preflight" "$output" "Pre-flight checks passed."
 
-  out="$(run_preflight "$without_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false)"
-  rc=$?
-  assert_eq "EXTERNAL_LOADBALANCER=false fails without yq" "1" "$rc"
-  assert_contains "naming yq" "$out" "need 'yq' on PATH"
-  out="$(run_preflight "$without_yq" EXTERNAL_CLUSTER=true PUBLIC_SOURCE_RANGES=10.0.0.0/8)"
-  assert_contains "PUBLIC_SOURCE_RANGES fails without yq as well" "$out" "need 'yq' on PATH"
+  run run_preflight "$without_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false
+  assert_eq "EXTERNAL_LOADBALANCER=false fails without yq" "1" "$status"
+  assert_contains "naming yq" "$output" "need 'yq' on PATH"
+  run run_preflight "$without_yq" EXTERNAL_CLUSTER=true PUBLIC_SOURCE_RANGES=10.0.0.0/8
+  assert_contains "PUBLIC_SOURCE_RANGES fails without yq as well" "$output" "need 'yq' on PATH"
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-  else
-    out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false)"
-    assert_contains "EXTERNAL_LOADBALANCER=false passes with yq" "$out" "Pre-flight checks passed."
-    out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=92.209.233.207/32, 203.0.113.0/24')"
-    assert_contains "two ranges separated by a comma and a blank pass" "$out" "Pre-flight checks passed."
-    out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false PUBLIC_SOURCE_RANGES=10.0.0.0/8)"
-    rc=$?
-    assert_eq "PUBLIC_SOURCE_RANGES beside EXTERNAL_LOADBALANCER=false fails" "1" "$rc"
-    assert_contains "naming the ClusterIP Service" "$out" "PUBLIC_SOURCE_RANGES needs EXTERNAL_LOADBALANCER=true"
-    out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=10.0.0.0/8,10.1.2.3')"
-    assert_contains "an entry without a prefix length is refused by name" "$out" \
+  if command -v yq >/dev/null 2>&1; then
+    run run_preflight "$with_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false
+    assert_contains "EXTERNAL_LOADBALANCER=false passes with yq" "$output" "Pre-flight checks passed."
+    run run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=92.209.233.207/32, 203.0.113.0/24'
+    assert_contains "two ranges separated by a comma and a blank pass" "$output" "Pre-flight checks passed."
+    run run_preflight "$with_yq" EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=false PUBLIC_SOURCE_RANGES=10.0.0.0/8
+    assert_eq "PUBLIC_SOURCE_RANGES beside EXTERNAL_LOADBALANCER=false fails" "1" "$status"
+    assert_contains "naming the ClusterIP Service" "$output" "PUBLIC_SOURCE_RANGES needs EXTERNAL_LOADBALANCER=true"
+    run run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=10.0.0.0/8,10.1.2.3'
+    assert_contains "an entry without a prefix length is refused by name" "$output" \
       "PUBLIC_SOURCE_RANGES holds '10.1.2.3', which is no IPv4 CIDR"
-    out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=300.0.0.0/8')"
-    assert_contains "an octet over 255 is refused" "$out" "holds '300.0.0.0/8'"
+    run run_preflight "$with_yq" EXTERNAL_CLUSTER=true 'PUBLIC_SOURCE_RANGES=300.0.0.0/8'
+    assert_contains "an octet over 255 is refused" "$output" "holds '300.0.0.0/8'"
   fi
 
-  out="$(run_preflight "$with_yq" PUBLIC_SOURCE_RANGES=10.0.0.0/8)"
-  rc=$?
-  assert_eq "the kind mode refuses PUBLIC_SOURCE_RANGES" "1" "$rc"
-  assert_contains "naming the mode that reads it" "$out" \
+  run run_preflight "$with_yq" PUBLIC_SOURCE_RANGES=10.0.0.0/8
+  assert_eq "the kind mode refuses PUBLIC_SOURCE_RANGES" "1" "$status"
+  assert_contains "naming the mode that reads it" "$output" \
     "PUBLIC_SOURCE_RANGES is read only under EXTERNAL_CLUSTER=true EXTERNAL_LOADBALANCER=true"
 
   mkdir -p "$TMP/no-cert/base" "$TMP/no-cert/infrastructure"
   : >"$TMP/no-cert/base/kustomization.yaml"
   : >"$TMP/no-cert/infrastructure/kustomization.yaml"
-  out="$(run_preflight "$with_yq" EXTERNAL_CLUSTER=true "EXTERNAL_OVERLAY=$TMP/no-cert")"
-  rc=$?
-  assert_eq "an overlay without gateway-certificate.yaml is refused" "1" "$rc"
-  assert_contains "naming the template" "$out" "has no infrastructure/gateway-certificate.yaml"
+  run run_preflight "$with_yq" EXTERNAL_CLUSTER=true "EXTERNAL_OVERLAY=$TMP/no-cert"
+  assert_eq "an overlay without gateway-certificate.yaml is refused" "1" "$status"
+  assert_contains "naming the template" "$output" "has no infrastructure/gateway-certificate.yaml"
+
+  # The last line, because skip ends the test and only the six checks above
+  # need yq.
+  command -v yq >/dev/null 2>&1 || skip "yq not installed"
 }
 
 # ---------------------------------------------------------------------------
 # Test 4: resolve_public_source_ranges
 # ---------------------------------------------------------------------------
-test_resolve_public_source_ranges() {
-  echo "Test: resolve_public_source_ranges adds the shoot's pod and node networks"
-  local stub out rc
-  stub="$TMP/resolve"
-  make_stub "$stub"
+@test "resolve_public_source_ranges adds the shoot's pod and node networks" {
+  make_stub
 
-  printf '%s' '{"data":{"podNetwork":"10.240.0.0/13","podNetworks":"10.240.0.0/13","nodeNetwork":"10.128.108.0/22","nodeNetworks":"10.128.108.0/22,10.130.0.0/22"}}' >"$stub/shoot-info"
-  out="$(run_fn "$stub" 'resolve_public_source_ranges; printf "RESOLVED=%s\n" "$(tr "\n" " " <<<"$PUBLIC_SOURCE_RANGES_RESOLVED")"' \
-    'PUBLIC_SOURCE_RANGES=92.209.233.207/32 10.240.0.0/13')"
-  assert_contains "the ranges come first, then every pod and node network, each once" "$out" \
+  stub_on kubectl 'get configmap shoot-info*' --out-raw \
+    '{"data":{"podNetwork":"10.240.0.0/13","podNetworks":"10.240.0.0/13","nodeNetwork":"10.128.108.0/22","nodeNetworks":"10.128.108.0/22,10.130.0.0/22"}}'
+  run run_fn 'resolve_public_source_ranges; printf "RESOLVED=%s\n" "$(tr "\n" " " <<<"$PUBLIC_SOURCE_RANGES_RESOLVED")"' \
+    'PUBLIC_SOURCE_RANGES=92.209.233.207/32 10.240.0.0/13'
+  assert_contains "the ranges come first, then every pod and node network, each once" "$output" \
     "RESOLVED=92.209.233.207/32 10.240.0.0/13 10.128.108.0/22 10.130.0.0/22 "
-  assert_contains "and are logged" "$out" "Gateway sources     : 92.209.233.207/32 10.240.0.0/13 10.128.108.0/22 10.130.0.0/22"
+  assert_contains "and are logged" "$output" "Gateway sources     : 92.209.233.207/32 10.240.0.0/13 10.128.108.0/22 10.130.0.0/22"
 
-  rm -f "$stub/shoot-info"
-  out="$(run_fn "$stub" resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32)"
-  rc=$?
-  assert_eq "a cluster without shoot-info is refused" "1" "$rc"
-  assert_contains "naming the ConfigMap and the way out" "$out" "Deploy without"
+  stub_on kubectl 'get configmap shoot-info*'
+  run run_fn resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32
+  assert_eq "a cluster without shoot-info is refused" "1" "$status"
+  assert_contains "naming the ConfigMap and the way out" "$output" "Deploy without"
 
-  echo 1 >"$stub/shoot-info-rc"
-  out="$(run_fn "$stub" resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32)"
-  assert_contains "an unreadable ConfigMap is refused" "$out" "cannot read ConfigMap kube-system/shoot-info"
-  rm -f "$stub/shoot-info-rc"
+  stub_on kubectl 'get configmap shoot-info*' --rc 1 \
+    --err 'Error from server (Forbidden): configmaps "shoot-info" is forbidden'
+  run run_fn resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32
+  assert_contains "an unreadable ConfigMap is refused" "$output" "cannot read ConfigMap kube-system/shoot-info"
 
-  printf '%s' '{"data":{"podNetworks":"10.240.0.0/13"}}' >"$stub/shoot-info"
-  out="$(run_fn "$stub" resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32)"
-  assert_contains "a ConfigMap without a node network is refused" "$out" "names no pod network or no node network"
+  stub_on kubectl 'get configmap shoot-info*' --out-raw '{"data":{"podNetworks":"10.240.0.0/13"}}'
+  run run_fn resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32
+  assert_contains "a ConfigMap without a node network is refused" "$output" "names no pod network or no node network"
 
-  printf '%s' '{"data":{"podNetworks":"10.240.0.0/13","nodeNetworks":"fd00::/64"}}' >"$stub/shoot-info"
-  out="$(run_fn "$stub" resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32)"
-  assert_contains "a network that is no IPv4 CIDR is refused by name" "$out" "names 'fd00::/64' as a pod or node network"
+  stub_on kubectl 'get configmap shoot-info*' --out-raw '{"data":{"podNetworks":"10.240.0.0/13","nodeNetworks":"fd00::/64"}}'
+  run run_fn resolve_public_source_ranges PUBLIC_SOURCE_RANGES=1.2.3.4/32
+  assert_contains "a network that is no IPv4 CIDR is refused by name" "$output" "names 'fd00::/64' as a pod or node network"
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: render_envoy_proxy on the lab render
 # ---------------------------------------------------------------------------
-test_render_envoy_proxy() {
-  echo "Test: render_envoy_proxy on deploy/overlays/metal-stack/infrastructure"
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "render_envoy_proxy on deploy/overlays/metal-stack/infrastructure" {
+  require_tool kustomize yq
   local render="$TMP/infra.yaml" out
   if ! kustomize build "$LAB_INFRA" >"$render" 2>"$TMP/kustomize.err"; then
-    echo "  FAIL: kustomize build $LAB_INFRA failed:"
     head -5 "$TMP/kustomize.err"
-    FAIL=$((FAIL + 8))
-    return
+    fail "kustomize build $LAB_INFRA failed"
   fi
   local service='select(.kind == "EnvoyProxy" and .metadata.name == "envoy-public") | .spec.provider.kubernetes.envoyService'
   local others='select(.kind != "EnvoyProxy")'
@@ -373,107 +323,79 @@ test_render_envoy_proxy() {
 # ---------------------------------------------------------------------------
 # Test 6: configure_public_gateway
 # ---------------------------------------------------------------------------
-test_configure_public_gateway() {
-  echo "Test: configure_public_gateway issues the certificate for the Gateway's address"
-  local stub out rc
-
+@test "configure_public_gateway issues the certificate for the Gateway's address" {
   # First run: no address on the first two polls.
-  stub="$TMP/first"
-  make_stub "$stub"
-  echo 2 >"$stub/address-after"
-  echo 154.41.192.90 >"$stub/address"
-  cert_json 2 2 >"$stub/cert.json"
-  echo httproute.gateway.networking.k8s.io/dizzy-grafana >"$stub/dizzy-route"
-  out="$(run_fn "$stub" configure_public_gateway)"
-  rc=$?
-  assert_eq "a first run exits 0" "0" "$rc"
-  assert_contains "it sets PUBLIC_SUFFIX from the address" "$out" "PUBLIC_SUFFIX=154-41-192-90.nip.io"
-  assert_eq "it applies twice" "2" "$(ls "$stub"/apply-*.yaml | wc -l | tr -d ' ')"
+  make_stub
+  stub_on kubectl "$GET_ADDRESS" --out 154.41.192.90
+  stub_on kubectl "$GET_ADDRESS" --out '' --times 2
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 2 2)"
+  stub_on kubectl '-n dizzy get httproute*' --out httproute.gateway.networking.k8s.io/dizzy-grafana
+  run run_fn configure_public_gateway
+  assert_eq "a first run exits 0" "0" "$status"
+  assert_contains "it sets PUBLIC_SUFFIX from the address" "$output" "PUBLIC_SUFFIX=154-41-192-90.nip.io"
+  assert_eq "it applies twice" "2" "$(ls "$STUB_DIR"/state/apply-*.yaml | wc -l | tr -d ' ')"
   assert_eq "first for 127-0-0-1.nip.io, so the listener can start" "*.127-0-0-1.nip.io *.127-0-0-1.nip.io" \
-    "$(yq -N -r '[.spec.commonName, .spec.dnsNames[0]] | join(" ")' "$stub/apply-1.yaml")"
+    "$(yq -N -r '[.spec.commonName, .spec.dnsNames[0]] | join(" ")' "$STUB_DIR/state/apply-1.yaml")"
   assert_eq "then for the address" "*.154-41-192-90.nip.io *.154-41-192-90.nip.io" \
-    "$(yq -N -r '[.spec.commonName, .spec.dnsNames[0]] | join(" ")' "$stub/apply-2.yaml")"
-  assert_eq "no placeholder is left" "" "$(grep -h PUBLIC_SUFFIX "$stub"/apply-*.yaml || true)"
+    "$(yq -N -r '[.spec.commonName, .spec.dnsNames[0]] | join(" ")' "$STUB_DIR/state/apply-2.yaml")"
+  assert_eq "no placeholder is left" "" "$(grep -h PUBLIC_SUFFIX "$STUB_DIR"/state/apply-*.yaml || true)"
   # Without comments: the template's header names the placeholder, which the
   # substitution replaces there as well.
   assert_eq "the rest of the template is applied as it is" \
     "$(yq -N 'del(.spec.commonName) | del(.spec.dnsNames) | ... comments=""' "$LAB_INFRA/gateway-certificate.yaml")" \
-    "$(yq -N 'del(.spec.commonName) | del(.spec.dnsNames) | ... comments=""' "$stub/apply-2.yaml")"
-  assert_contains "it reads the certificate the apply returned" "$(cat "$stub/calls")" \
+    "$(yq -N 'del(.spec.commonName) | del(.spec.dnsNames) | ... comments=""' "$STUB_DIR/state/apply-2.yaml")"
+  assert_contains "it reads the certificate the apply returned" "$(stub_calls_matching '^kubectl ')" \
     "kubectl get certificate openstack-gw-tls -n openstack -o json"
-  assert_contains "it moves the dizzy route onto the suffix" "$(cat "$stub/calls")" \
+  assert_contains "it moves the dizzy route onto the suffix" "$(stub_calls_matching '^kubectl ')" \
     'kubectl -n dizzy patch httproute dizzy-grafana --type=merge -p {"spec":{"hostnames":["dizzy.154-41-192-90.nip.io"]}}'
 
   # Re-run: the Service has its address from the start; no dizzy route.
-  stub="$TMP/rerun"
-  make_stub "$stub"
-  echo 154.41.192.90 >"$stub/address"
-  cert_json 1 1 >"$stub/cert.json"
-  out="$(run_fn "$stub" configure_public_gateway)"
-  assert_eq "a re-run applies once" "1" "$(ls "$stub"/apply-*.yaml | wc -l | tr -d ' ')"
+  make_stub
+  stub_on kubectl "$GET_ADDRESS" --out 154.41.192.90
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 1 1)"
+  run run_fn configure_public_gateway
+  assert_eq "a re-run applies once" "1" "$(ls "$STUB_DIR"/state/apply-*.yaml | wc -l | tr -d ' ')"
   assert_eq "for the address it already has" "*.154-41-192-90.nip.io" \
-    "$(yq -N -r '.spec.dnsNames[0]' "$stub/apply-1.yaml")"
-  assert_not_contains "and patches no absent dizzy route" "$(cat "$stub/calls")" "patch httproute"
+    "$(yq -N -r '.spec.dnsNames[0]' "$STUB_DIR/state/apply-1.yaml")"
+  assert_not_contains "and patches no absent dizzy route" "$(stub_calls_matching '^kubectl ')" "patch httproute"
 
   # A Ready condition of the previous generation does not count.
-  stub="$TMP/stale"
-  make_stub "$stub"
-  echo 154.41.192.90 >"$stub/address"
-  cert_json 2 1 >"$stub/cert.json"
-  out="$(run_fn "$stub" configure_public_gateway POD_TIMEOUT=0)"
-  rc=$?
-  assert_eq "a certificate Ready at an older generation times out" "1" "$rc"
-  assert_contains "naming it" "$out" "Timed out waiting for Certificate/openstack-gw-tls in 'openstack'"
+  make_stub
+  stub_on kubectl "$GET_ADDRESS" --out 154.41.192.90
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 2 1)"
+  run run_fn configure_public_gateway POD_TIMEOUT=0
+  assert_eq "a certificate Ready at an older generation times out" "1" "$status"
+  assert_contains "naming it" "$output" "Timed out waiting for Certificate/openstack-gw-tls in 'openstack'"
 
   # No address in time.
-  stub="$TMP/no-address"
-  make_stub "$stub"
-  cert_json 1 1 >"$stub/cert.json"
-  out="$(run_fn "$stub" configure_public_gateway POD_TIMEOUT=0)"
-  rc=$?
-  assert_eq "a Service without an address in time aborts" "1" "$rc"
-  assert_contains "naming the way out" "$out" "rerun with EXTERNAL_LOADBALANCER=false"
+  make_stub
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 1 1)"
+  run run_fn configure_public_gateway POD_TIMEOUT=0
+  assert_eq "a Service without an address in time aborts" "1" "$status"
+  assert_contains "naming the way out" "$output" "rerun with EXTERNAL_LOADBALANCER=false"
 
   # A hostname in place of an address.
-  stub="$TMP/hostname"
-  make_stub "$stub"
-  echo lb.example.net >"$stub/address"
-  cert_json 1 1 >"$stub/cert.json"
-  out="$(run_fn "$stub" configure_public_gateway)"
-  rc=$?
-  assert_eq "a hostname in place of an address aborts" "1" "$rc"
-  assert_contains "because nip.io needs an IPv4 address" "$out" "got 'lb.example.net' from the load balancer"
+  make_stub
+  stub_on kubectl "$GET_ADDRESS" --out lb.example.net
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 1 1)"
+  run run_fn configure_public_gateway
+  assert_eq "a hostname in place of an address aborts" "1" "$status"
+  assert_contains "because nip.io needs an IPv4 address" "$output" "got 'lb.example.net' from the load balancer"
 
   # EXTERNAL_LOADBALANCER=false: the port-forward suffix, no Service read.
-  stub="$TMP/clusterip"
-  make_stub "$stub"
-  cert_json 1 1 >"$stub/cert.json"
-  out="$(run_fn "$stub" configure_public_gateway EXTERNAL_LOADBALANCER=false)"
-  assert_contains "EXTERNAL_LOADBALANCER=false keeps 127-0-0-1.nip.io" "$out" "PUBLIC_SUFFIX=127-0-0-1.nip.io"
+  make_stub
+  stub_on kubectl 'get certificate*-o json*' --out-raw "$(cert_json 1 1)"
+  run run_fn configure_public_gateway EXTERNAL_LOADBALANCER=false
+  assert_contains "EXTERNAL_LOADBALANCER=false keeps 127-0-0-1.nip.io" "$output" "PUBLIC_SUFFIX=127-0-0-1.nip.io"
   assert_eq "it applies once, for that suffix" "*.127-0-0-1.nip.io" \
-    "$(yq -N -r '.spec.dnsNames[0]' "$stub/apply-1.yaml")"
-  assert_not_contains "and reads no Service" "$(cat "$stub/calls")" "get svc"
+    "$(yq -N -r '.spec.dnsNames[0]' "$STUB_DIR/state/apply-1.yaml")"
+  assert_not_contains "and reads no Service" "$(stub_calls_matching '^kubectl ')" "get svc"
 }
 
 # ---------------------------------------------------------------------------
 # Test 7: the wiring in main() and check_external_cluster
 # ---------------------------------------------------------------------------
-line_of() {
-  grep -nF -- "$1" "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1
-}
-
-assert_before() {
-  if [ -n "$2" ] && [ -n "$3" ] && [ "$2" -lt "$3" ]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $1 (line '${2}' is not before line '${3}')"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
-test_wiring() {
-  echo "Test: main() and check_external_cluster call the Gateway functions"
+@test "main() and check_external_cluster call the Gateway functions" {
   assert_eq "both Step 5 applies of the overlay pipe through render_envoy_proxy" "2" \
     "$(grep -cE '(\| render_envoy_proxy \\$|\| render_envoy_proxy \| kubectl apply -f -$)' "$DEPLOY_INFRA_SH")"
   assert_contains "configure_public_gateway runs behind an EXTERNAL_CLUSTER gate" \
@@ -491,21 +413,3 @@ test_wiring() {
   assert_contains "preflight_external_cluster checks the knobs" \
     "$(awk '/^preflight_external_cluster\(\) \{/,/^}/' "$DEPLOY_INFRA_SH")" "preflight_public_source_ranges"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_knobs
-test_split_and_validate
-test_preflight
-test_resolve_public_source_ranges
-test_render_envoy_proxy
-test_configure_public_gateway
-test_wiring
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
