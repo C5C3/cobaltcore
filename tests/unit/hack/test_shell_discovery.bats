@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -38,12 +38,10 @@
 # values the command line passes, so its install-bats never fetches and
 # never touches the repository's bin/.
 #
-# Usage: bash tests/unit/hack/test_shell_discovery_test.sh
+# Usage: bin/bats tests/unit/hack/test_shell_discovery.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
 # The bats of the outer run: make test-shell exports BATS, and a direct run
@@ -53,12 +51,21 @@ BATS_BIN="${BATS:-$PROJECT_ROOT/bin/bats}"
 # stamp make_tree writes.
 SCRATCH_COMMIT=0000000000000000000000000000000000000000
 
-PASS=0
-FAIL=0
-SKIP=0
+setup() {
+  TREE=''
+  if [ ! -f "$BATS_BIN" ] || [ ! -x "$BATS_BIN" ]; then
+    skip "$BATS_BIN is not an executable bats; run make install-bats"
+  fi
+}
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+# One test sets the mode of a directory to 000. bats could not remove it if
+# the test ended before it set the mode back.
+teardown() {
+  if [ -n "$TREE" ] && [ -d "$TREE/tests/unit/locked" ]; then
+    chmod 755 "$TREE/tests/unit/locked"
+  fi
+  common_teardown
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -72,12 +79,7 @@ source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # stamp of $SCRATCH_COMMIT, and holds a load.bash and the same stamp for each
 # helper library.
 make_tree() {
-  # The file runs without -e, so an unchecked failure would continue with an
-  # empty TREE and copy the Makefile to /Makefile.
-  TREE="$(mktemp -d)" || {
-    echo "mktemp -d could not create a scratch tree" >&2
-    exit 1
-  }
+  TREE="$(mktemp -d "$BATS_TEST_TMPDIR/tree.XXXXXX")"
   mkdir -p "$TREE/tests/unit/newdir" "$TREE/hack" "$TREE/bin/bats-core"
   cp "$MAKEFILE" "$TREE/Makefile"
   cp -p "$PROJECT_ROOT/hack/test-shell.sh" "$TREE/hack/test-shell.sh"
@@ -179,33 +181,29 @@ path_without() {
 }
 
 # assert_tap_line <description> <file> <line>
-# PASS when <file> holds the TAP line <line>, alone or followed by the
+# Passes when <file> holds the TAP line <line>, alone or followed by the
 # " # in <n> ms" bats appends. A substring match would take "not ok 1 x"
 # for "ok 1 x".
 assert_tap_line() {
   local description="$1" file="$2" line="$3"
   if awk -v l="$line" '$0 == l || index($0, l " # ") == 1 { found = 1 } END { exit !found }' "$file"; then
-    echo "  PASS: $description"
-    PASS=$((PASS + 1))
+    check_passed "$description"
   else
-    echo "  FAIL: $description"
     echo "    expected the line: $line"
     sed 's/^/    /' "$file"
-    FAIL=$((FAIL + 1))
+    fail "$description"
   fi
 }
 
 # assert_no_plan_line <description> <file>
-# PASS when <file> holds no TAP plan line, so bats never started counting.
+# Passes when <file> holds no TAP plan line, so bats never started counting.
 assert_no_plan_line() {
   local description="$1" file="$2"
   if grep -q '^1\.\.' "$file"; then
-    echo "  FAIL: $description"
     sed 's/^/    /' "$file"
-    FAIL=$((FAIL + 1))
+    fail "$description"
   else
-    echo "  PASS: $description"
-    PASS=$((PASS + 1))
+    check_passed "$description"
   fi
 }
 
@@ -219,8 +217,7 @@ run_count() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_runs_a_test_in_a_directory_the_old_list_never_named() {
-  echo "Test: test-shell runs a test in a directory the old list never named"
+@test "test-shell runs a test in a directory the old list never named" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -230,11 +227,9 @@ test_runs_a_test_in_a_directory_the_old_list_never_named() {
   assert_tap_line "stdout reports the test as ok" \
     "$TREE/stdout" "ok 1 tests/unit/newdir/alpha_test.sh"
   assert_eq "the test ran once" "1" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_runs_every_test_in_sorted_order() {
-  echo "Test: test-shell runs every test in LC_ALL=C sort order of its path"
+@test "test-shell runs every test in LC_ALL=C sort order of its path" {
   local code lc_all=C
   make_tree
   # The six newdir/ tests are created neither in sorted order nor in its
@@ -252,9 +247,6 @@ test_runs_every_test_in_sorted_order() {
   # sorts without LC_ALL=C fails here.
   if [ "$(printf 'a\nZ\n' | LC_ALL=en_US.UTF-8 sort | head -n 1)" = a ]; then
     lc_all=en_US.UTF-8
-  else
-    echo "  SKIP: no en_US.UTF-8 collation, so the LC_ALL=C pin goes unchecked (1 check skipped)"
-    SKIP=$((SKIP + 1))
   fi
   code="$(LC_ALL="$lc_all" run_target)"
 
@@ -264,11 +256,12 @@ test_runs_every_test_in_sorted_order() {
       newdir/alpha_test.sh newdir/beta_test.sh newdir/delta_test.sh \
       newdir/epsilon_test.sh newdir/gamma_test.sh)" \
     "$(cat "$TREE/run.log")"
-  rm -rf "$TREE"
+  if [ "$lc_all" = C ]; then
+    skip "no en_US.UTF-8 collation, so the LC_ALL=C pin goes unchecked"
+  fi
 }
 
-test_a_symlink_counts_like_the_file_it_points_to() {
-  echo "Test: test-shell treats a symlink under tests/unit like the file it points to"
+@test "test-shell treats a symlink under tests/unit like the file it points to" {
   local code
   make_tree
   # The targets sit outside tests/unit, so only the symlinks can be found.
@@ -288,11 +281,9 @@ test_a_symlink_counts_like_the_file_it_points_to() {
   assert_contains "stderr names the symlinked misnamed script" \
     "$(cat "$TREE/stderr")" \
     "test-shell: tests/unit/newdir/helper.sh does not end in _test.sh"
-  rm -rf "$TREE"
 }
 
-test_a_directory_symlink_is_walked_like_the_directory_it_points_to() {
-  echo "Test: test-shell walks a directory symlink under tests/unit like the directory it points to"
+@test "test-shell walks a directory symlink under tests/unit like the directory it points to" {
   local code
   make_tree
   # The target directory sits outside tests/unit, so only the walk through
@@ -314,11 +305,9 @@ test_a_directory_symlink_is_walked_like_the_directory_it_points_to() {
   assert_contains "stderr names the misnamed script behind the directory symlink" \
     "$(cat "$TREE/stderr")" \
     "test-shell: tests/unit/linked/helper.sh does not end in _test.sh"
-  rm -rf "$TREE"
 }
 
-test_a_dangling_symlink_fails_the_target() {
-  echo "Test: a symlink under tests/unit whose target is missing fails test-shell instead of dropping what it pointed to"
+@test "a symlink under tests/unit whose target is missing fails test-shell instead of dropping what it pointed to" {
   local code
   make_tree
   # find -L lists a dangling link as a plain entry and exits 0, and the
@@ -333,11 +322,9 @@ test_a_dangling_symlink_fails_the_target() {
     "$(cat "$TREE/stderr")" \
     "test-shell: tests/unit/gone is a symlink whose target does not exist"
   assert_eq "no test ran" "0" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_a_failing_test_does_not_stop_the_loop() {
-  echo "Test: a failing test does not stop test-shell from running the rest"
+@test "a failing test does not stop test-shell from running the rest" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 1
@@ -350,11 +337,9 @@ test_a_failing_test_does_not_stop_the_loop() {
     "$TREE/stdout" "not ok 1 tests/unit/newdir/alpha_test.sh"
   assert_tap_line "stdout reports the test after it as ok" \
     "$TREE/stdout" "ok 2 tests/unit/newdir/beta_test.sh"
-  rm -rf "$TREE"
 }
 
-test_a_misnamed_script_fails_the_target_before_any_test_runs() {
-  echo "Test: a .sh under tests/unit that does not end in _test.sh fails test-shell before any test runs"
+@test "a .sh under tests/unit that does not end in _test.sh fails test-shell before any test runs" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -367,11 +352,9 @@ test_a_misnamed_script_fails_the_target_before_any_test_runs() {
     "test-shell: tests/unit/newdir/test_stray.sh does not end in _test.sh"
   assert_eq "no test ran" "0" "$(run_count)"
   assert_no_plan_line "stdout names no test" "$TREE/stdout"
-  rm -rf "$TREE"
 }
 
-test_an_empty_tree_fails_the_target() {
-  echo "Test: an empty tests/unit tree fails test-shell instead of passing with nothing run"
+@test "an empty tests/unit tree fails test-shell instead of passing with nothing run" {
   local code
   make_tree
   code="$(run_target)"
@@ -380,22 +363,17 @@ test_an_empty_tree_fails_the_target() {
   assert_contains "stderr says no test was found" \
     "$(cat "$TREE/stderr")" "test-shell: no *_test.sh and no *.bats test found under tests/unit"
   assert_no_plan_line "stdout names no test" "$TREE/stdout"
-  rm -rf "$TREE"
 }
 
-test_an_unreadable_directory_fails_the_target() {
-  echo "Test: a directory under tests/unit that find cannot read fails test-shell instead of skipping its tests"
+@test "a directory under tests/unit that find cannot read fails test-shell instead of skipping its tests" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
   add_stub tests/unit/locked/beta_test.sh 0
   chmod 000 "$TREE/tests/unit/locked"
   if [ -r "$TREE/tests/unit/locked" ]; then
-    echo "  SKIP: a mode-000 directory stays readable to this user (3 checks skipped)"
-    SKIP=$((SKIP + 3))
     chmod 755 "$TREE/tests/unit/locked"
-    rm -rf "$TREE"
-    return
+    skip "a mode-000 directory stays readable to this user"
   fi
   code="$(run_target)"
   chmod 755 "$TREE/tests/unit/locked"
@@ -404,11 +382,9 @@ test_an_unreadable_directory_fails_the_target() {
   assert_contains "stderr says find could not walk the tree" \
     "$(cat "$TREE/stderr")" "test-shell: find could not walk tests/unit"
   assert_eq "no test ran" "0" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_a_red_test_shows_its_output_and_a_green_one_does_not() {
-  echo "Test: test-shell prints the output of a failing test under its not ok line and hides a passing test's"
+@test "test-shell prints the output of a failing test under its not ok line and hides a passing test's" {
   local code block
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 1 "alpha-output"
@@ -422,11 +398,9 @@ test_a_red_test_shows_its_output_and_a_green_one_does_not() {
     "$block" "# alpha-output"
   assert_not_contains "stdout holds no output of the passing test" \
     "$(cat "$TREE/stdout")" "beta-output"
-  rm -rf "$TREE"
 }
 
-test_a_red_run_ends_with_the_failed_tests() {
-  echo "Test: a red test-shell run ends with the list of failed tests on stderr"
+@test "a red test-shell run ends with the list of failed tests on stderr" {
   local code stderr
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 1
@@ -441,11 +415,9 @@ test_a_red_run_ends_with_the_failed_tests() {
     "$stderr" "test-shell:   tests/unit/newdir/alpha_test.sh"$'\n'
   assert_not_contains "stderr does not name the passing test" \
     "$stderr" "beta_test.sh"
-  rm -rf "$TREE"
 }
 
-test_the_filter_selects_by_path() {
-  echo "Test: TEST_SHELL_FILTER runs the tests whose path matches it"
+@test "TEST_SHELL_FILTER runs the tests whose path matches it" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -458,11 +430,9 @@ test_the_filter_selects_by_path() {
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
   assert_tap_line "stdout reports the matching test as ok" \
     "$TREE/stdout" "ok 1 tests/unit/newdir/beta_test.sh"
-  rm -rf "$TREE"
 }
 
-test_a_filter_that_matches_nothing_fails() {
-  echo "Test: a TEST_SHELL_FILTER that matches no test fails test-shell"
+@test "a TEST_SHELL_FILTER that matches no test fails test-shell" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -474,11 +444,9 @@ test_a_filter_that_matches_nothing_fails() {
     "test-shell: TEST_SHELL_FILTER 'matches-nothing' matches no test file"
   assert_eq "no test ran" "0" "$(run_count)"
   assert_no_plan_line "stdout names no test" "$TREE/stdout"
-  rm -rf "$TREE"
 }
 
-test_the_junit_report_names_every_test() {
-  echo "Test: test-shell writes a JUnit report with a testcase per test and a failure per failed one"
+@test "test-shell writes a JUnit report with a testcase per test and a failure per failed one" {
   local code report
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 1
@@ -488,10 +456,7 @@ test_the_junit_report_names_every_test() {
 
   assert_nonzero_exit "the target exits non-zero" "$code"
   if [ ! -f "$report" ]; then
-    echo "  FAIL: $report was not written (4 checks failed)"
-    FAIL=$((FAIL + 4))
-    rm -rf "$TREE"
-    return
+    fail "$report was not written"
   fi
   assert_eq "the report holds a testcase per test" \
     "2" "$(grep -c '<testcase' "$report")"
@@ -501,27 +466,23 @@ test_the_junit_report_names_every_test() {
     "$report" 'name="tests/unit/newdir/beta_test.sh"'
   assert_eq "the report holds one failure" \
     "1" "$(grep -c '<failure' "$report")"
-  rm -rf "$TREE"
 }
 
-test_jobs_must_be_a_positive_integer() {
-  echo "Test: a TEST_SHELL_JOBS that is not a positive integer fails test-shell before any test runs"
+@test "a TEST_SHELL_JOBS that is not a positive integer fails test-shell before any test runs" {
   local code value
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
   for value in abc 0; do
     code="$(run_target TEST_SHELL_JOBS="$value")"
-    assert_nonzero_exit "TEST_SHELL_JOBS=$value fails the target" "$code"
-    assert_contains "stderr says TEST_SHELL_JOBS=$value is no positive integer" \
+    soft assert_nonzero_exit "TEST_SHELL_JOBS=$value fails the target" "$code"
+    soft assert_contains "stderr says TEST_SHELL_JOBS=$value is no positive integer" \
       "$(cat "$TREE/stderr")" \
       "test-shell: TEST_SHELL_JOBS must be a positive integer, got '$value'"
-    assert_eq "no test ran with TEST_SHELL_JOBS=$value" "0" "$(run_count)"
+    soft assert_eq "no test ran with TEST_SHELL_JOBS=$value" "0" "$(run_count)"
   done
-  rm -rf "$TREE"
 }
 
-test_workers_without_parallel_fail() {
-  echo "Test: TEST_SHELL_JOBS above 1 without GNU parallel fails test-shell before any test runs"
+@test "TEST_SHELL_JOBS above 1 without GNU parallel fails test-shell before any test runs" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -532,11 +493,9 @@ test_workers_without_parallel_fail() {
     "$(cat "$TREE/stderr")" \
     "test-shell: TEST_SHELL_JOBS=2 needs parallel, which is not installed"
   assert_eq "no test ran" "0" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_unset_jobs_without_parallel_run_serially() {
-  echo "Test: an unset TEST_SHELL_JOBS without GNU parallel runs every test serially with a notice"
+@test "an unset TEST_SHELL_JOBS without GNU parallel runs every test serially with a notice" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -547,17 +506,13 @@ test_unset_jobs_without_parallel_run_serially() {
   assert_eq "every test ran" "2" "$(run_count)"
   assert_contains "stderr says the run is serial and why" \
     "$(cat "$TREE/stderr")" "test-shell: running serially, parallel is not installed"
-  rm -rf "$TREE"
 }
 
-test_parallel_workers_run_every_test_once() {
-  echo "Test: TEST_SHELL_JOBS=2 with GNU parallel runs every test exactly once"
+@test "TEST_SHELL_JOBS=2 with GNU parallel runs every test exactly once" {
   local code
   if ! command -v parallel >/dev/null 2>&1 ||
     { ! command -v flock >/dev/null 2>&1 && ! command -v shlock >/dev/null 2>&1; }; then
-    echo "  SKIP: GNU parallel or flock/shlock is not installed, so two workers cannot run (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
+    skip "GNU parallel or flock/shlock is not installed, so two workers cannot run"
   fi
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -569,17 +524,13 @@ test_parallel_workers_run_every_test_once() {
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "four tests ran" "4" "$(run_count)"
   assert_eq "no test ran twice" "4" "$(sort -u "$TREE/run.log" | wc -l | tr -d ' ')"
-  rm -rf "$TREE"
 }
 
-test_parallel_workers_report_a_red_test() {
-  echo "Test: TEST_SHELL_JOBS=2 shows a red test's output, lists it at the end and records its failure in the report"
+@test "TEST_SHELL_JOBS=2 shows a red test's output, lists it at the end and records its failure in the report" {
   local code stdout stderr report
   if ! command -v parallel >/dev/null 2>&1 ||
     { ! command -v flock >/dev/null 2>&1 && ! command -v shlock >/dev/null 2>&1; }; then
-    echo "  SKIP: GNU parallel or flock/shlock is not installed, so two workers cannot run (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
+    skip "GNU parallel or flock/shlock is not installed, so two workers cannot run"
   fi
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 1 "alpha-output"
@@ -606,11 +557,9 @@ test_parallel_workers_report_a_red_test() {
     "4" "$(grep -c '<testcase' "$report" 2>/dev/null)"
   assert_eq "the report holds one failure" \
     "1" "$(grep -c '<failure' "$report" 2>/dev/null)"
-  rm -rf "$TREE"
 }
 
-test_a_missing_bats_fails() {
-  echo "Test: a BATS that names no file fails test-shell with a pointer to make install-bats"
+@test "a BATS that names no file fails test-shell with a pointer to make install-bats" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -621,11 +570,9 @@ test_a_missing_bats_fails() {
     "$(cat "$TREE/stderr")" \
     "test-shell: $TREE/nonexistent is not an executable bats; run make install-bats"
   assert_eq "no test ran" "0" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_a_bats_failing_without_a_failed_test() {
-  echo "Test: a bats that fails without a failed test ends test-shell with its exit code"
+@test "a bats that fails without a failed test ends test-shell with its exit code" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -636,11 +583,9 @@ test_a_bats_failing_without_a_failed_test() {
   assert_eq "the runner exits with the code of bats" "3" "$code"
   assert_contains "stderr says bats failed without a failed test" \
     "$(cat "$TREE/stderr")" "test-shell: bats exited 3 without a failed test"
-  rm -rf "$TREE"
 }
 
-test_a_report_dir_that_cannot_be_created_fails() {
-  echo "Test: a TEST_SHELL_REPORT_DIR that cannot be created fails test-shell before any test runs"
+@test "a TEST_SHELL_REPORT_DIR that cannot be created fails test-shell before any test runs" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -652,11 +597,9 @@ test_a_report_dir_that_cannot_be_created_fails() {
   assert_contains "stderr names the directory" \
     "$(cat "$TREE/stderr")" "test-shell: could not create $TREE/blocker/report"
   assert_eq "no test ran" "0" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_the_report_dir_resolves_against_the_root() {
-  echo "Test: test-shell writes report.xml to _output/test-shell under the root by default and resolves a relative TEST_SHELL_REPORT_DIR against the root"
+@test "test-shell writes report.xml to _output/test-shell under the root by default and resolves a relative TEST_SHELL_REPORT_DIR against the root" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -674,6 +617,8 @@ test_the_report_dir_resolves_against_the_root() {
   # what shows the relative value is not resolved against the caller's.
   mkdir -p "$TREE/sub"
   code=0
+  # A name filter of the run this test is part of must not reach the script.
+  unset TEST_SHELL_NAME
   (cd "$TREE/sub" && RUN_LOG="$TREE/run.log" BATS="$TREE/bin/bats" \
     TEST_SHELL_JOBS=1 TEST_SHELL_FILTER='' TEST_SHELL_REPORT_DIR=rel/report \
     "$TREE/hack/test-shell.sh") >"$TREE/stdout" 2>"$TREE/stderr" || code=$?
@@ -681,11 +626,9 @@ test_the_report_dir_resolves_against_the_root() {
   assert_eq "the runner exits 0 with a relative TEST_SHELL_REPORT_DIR" "0" "$code"
   assert_eq "the relative report dir resolves against the root" "yes" \
     "$([ -f "$TREE/rel/report/report.xml" ] && echo yes || echo no)"
-  rm -rf "$TREE"
 }
 
-test_a_native_file_runs_each_test_on_its_own_line() {
-  echo "Test: test-shell finds a native .bats file and reports each of its tests on its own TAP line"
+@test "test-shell finds a native .bats file and reports each of its tests on its own TAP line" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -701,11 +644,9 @@ test_a_native_file_runs_each_test_on_its_own_line() {
   assert_tap_line "stdout reports the second native test as ok" \
     "$TREE/stdout" "ok 3 second case"
   assert_eq "the script and both native tests ran" "3" "$(run_count)"
-  rm -rf "$TREE"
 }
 
-test_a_tree_of_native_files_only_runs_without_the_wrapper() {
-  echo "Test: a tree with native files and no script runs without tests/unit/legacy_scripts.bats"
+@test "a tree with native files and no script runs without tests/unit/legacy_scripts.bats" {
   local code
   make_tree
   add_native tests/unit/newdir/beta.bats "only case"
@@ -717,11 +658,9 @@ test_a_tree_of_native_files_only_runs_without_the_wrapper() {
   assert_eq "only the native test ran and the wrapper was never loaded" \
     "tests/unit/newdir/beta.bats: only case" "$(cat "$TREE/run.log")"
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
-  rm -rf "$TREE"
 }
 
-test_the_filter_selects_a_native_file_by_path() {
-  echo "Test: TEST_SHELL_FILTER selects a native file by its path"
+@test "TEST_SHELL_FILTER selects a native file by its path" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -733,11 +672,9 @@ test_the_filter_selects_a_native_file_by_path() {
   assert_eq "only the test of the matching file ran" \
     "tests/unit/other/gamma.bats: gamma case" "$(cat "$TREE/run.log")"
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
-  rm -rf "$TREE"
 }
 
-test_the_name_filter_runs_one_native_test_and_no_script() {
-  echo "Test: TEST_SHELL_NAME runs the native test of that name and no script"
+@test "TEST_SHELL_NAME runs the native test of that name and no script" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -753,11 +690,9 @@ test_the_name_filter_runs_one_native_test_and_no_script() {
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
   assert_tap_line "stdout reports the named test as ok" \
     "$TREE/stdout" "ok 1 second case"
-  rm -rf "$TREE"
 }
 
-test_a_name_filter_that_matches_nothing_fails() {
-  echo "Test: a TEST_SHELL_NAME that matches no test fails test-shell with its message"
+@test "a TEST_SHELL_NAME that matches no test fails test-shell with its message" {
   local code
   make_tree
   add_stub tests/unit/newdir/alpha_test.sh 0
@@ -781,11 +716,42 @@ test_a_name_filter_that_matches_nothing_fails() {
   assert_no_plan_line "stdout names no test without a native file" "$TREE/stdout"
   assert_eq "bats never started without a native file" "absent" \
     "$([ -e "$TREE/report" ] && echo present || echo absent)"
-  rm -rf "$TREE"
 }
 
-test_a_native_file_that_fails_before_its_tests_is_listed() {
-  echo "Test: a native file that fails before its tests run is listed as a failed test"
+@test "a TEST_SHELL_FILTER that is no valid extended regular expression fails test-shell before any test runs" {
+  local code
+  make_tree
+  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_native tests/unit/newdir/beta.bats "first case"
+  code="$(run_target "TEST_SHELL_FILTER=(")"
+
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_contains "stderr says the expression is invalid" \
+    "$(cat "$TREE/stderr")" \
+    "test-shell: TEST_SHELL_FILTER '(' is not a valid extended regular expression"
+  assert_eq "no test ran" "0" "$(run_count)"
+  assert_no_plan_line "stdout names no test" "$TREE/stdout"
+}
+
+@test "a selected native file with a missing helper library fails test-shell before any test runs" {
+  local code
+  make_tree
+  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_native tests/unit/newdir/beta.bats "first case"
+  mkdir -p "$TREE/libs/bats-support" "$TREE/libs/bats-file"
+  : > "$TREE/libs/bats-support/load.bash"
+  : > "$TREE/libs/bats-file/load.bash"
+  code="$(run_script "$TREE/bin/bats" "$TREE/libs")"
+
+  assert_eq "the runner exits 1" "1" "$code"
+  assert_contains "stderr names the missing library and the target that installs it" \
+    "$(cat "$TREE/stderr")" \
+    "test-shell: $TREE/libs/bats-assert/load.bash is missing; run make install-bats"
+  assert_eq "no test ran" "0" "$(run_count)"
+  assert_no_plan_line "stdout names no test" "$TREE/stdout"
+}
+
+@test "a native file that fails before its tests run is listed as a failed test" {
   local code
   make_tree
   add_native tests/unit/newdir/alpha.bats "good case"
@@ -805,88 +771,4 @@ test_a_native_file_that_fails_before_its_tests_is_listed() {
   assert_nonzero_exit "the target exits non-zero with a name filter" "$code"
   assert_not_contains "stderr does not blame a name that matches" \
     "$(cat "$TREE/stderr")" "matches no test"
-  rm -rf "$TREE"
 }
-
-test_an_invalid_filter_fails() {
-  echo "Test: a TEST_SHELL_FILTER that is no valid extended regular expression fails test-shell before any test runs"
-  local code
-  make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_native tests/unit/newdir/beta.bats "first case"
-  code="$(run_target "TEST_SHELL_FILTER=(")"
-
-  assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_contains "stderr says the expression is invalid" \
-    "$(cat "$TREE/stderr")" \
-    "test-shell: TEST_SHELL_FILTER '(' is not a valid extended regular expression"
-  assert_eq "no test ran" "0" "$(run_count)"
-  assert_no_plan_line "stdout names no test" "$TREE/stdout"
-  rm -rf "$TREE"
-}
-
-test_a_missing_library_fails_a_selected_native_file() {
-  echo "Test: a selected native file with a missing helper library fails test-shell before any test runs"
-  local code
-  make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_native tests/unit/newdir/beta.bats "first case"
-  mkdir -p "$TREE/libs/bats-support" "$TREE/libs/bats-file"
-  : > "$TREE/libs/bats-support/load.bash"
-  : > "$TREE/libs/bats-file/load.bash"
-  code="$(run_script "$TREE/bin/bats" "$TREE/libs")"
-
-  assert_eq "the runner exits 1" "1" "$code"
-  assert_contains "stderr names the missing library and the target that installs it" \
-    "$(cat "$TREE/stderr")" \
-    "test-shell: $TREE/libs/bats-assert/load.bash is missing; run make install-bats"
-  assert_eq "no test ran" "0" "$(run_count)"
-  assert_no_plan_line "stdout names no test" "$TREE/stdout"
-  rm -rf "$TREE"
-}
-
-if [ ! -f "$BATS_BIN" ] || [ ! -x "$BATS_BIN" ]; then
-  echo "  SKIP: $BATS_BIN is not an executable bats; run make install-bats (1 check skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-test_runs_a_test_in_a_directory_the_old_list_never_named
-test_runs_every_test_in_sorted_order
-test_a_symlink_counts_like_the_file_it_points_to
-test_a_directory_symlink_is_walked_like_the_directory_it_points_to
-test_a_dangling_symlink_fails_the_target
-test_a_failing_test_does_not_stop_the_loop
-test_a_misnamed_script_fails_the_target_before_any_test_runs
-test_an_empty_tree_fails_the_target
-test_an_unreadable_directory_fails_the_target
-test_a_red_test_shows_its_output_and_a_green_one_does_not
-test_a_red_run_ends_with_the_failed_tests
-test_the_filter_selects_by_path
-test_a_filter_that_matches_nothing_fails
-test_the_junit_report_names_every_test
-test_jobs_must_be_a_positive_integer
-test_workers_without_parallel_fail
-test_unset_jobs_without_parallel_run_serially
-test_parallel_workers_run_every_test_once
-test_parallel_workers_report_a_red_test
-test_a_missing_bats_fails
-test_a_bats_failing_without_a_failed_test
-test_a_report_dir_that_cannot_be_created_fails
-test_the_report_dir_resolves_against_the_root
-test_a_native_file_runs_each_test_on_its_own_line
-test_a_tree_of_native_files_only_runs_without_the_wrapper
-test_the_filter_selects_a_native_file_by_path
-test_the_name_filter_runs_one_native_test_and_no_script
-test_a_name_filter_that_matches_nothing_fails
-test_an_invalid_filter_fails
-test_a_missing_library_fails_a_selected_native_file
-test_a_native_file_that_fails_before_its_tests_is_listed
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
