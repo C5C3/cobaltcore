@@ -50,6 +50,27 @@ func TestBuildWorkload_PodAnnotations(t *testing.T) {
 	g.Expect(deploy.Spec.Template.Annotations).To(gomega.Equal(annotations))
 }
 
+// Deployment annotations land on the Deployment object and never on the pod
+// template, so stamping one rolls no pod; nil renders a Deployment without
+// annotations.
+func TestBuildWorkload_Annotations(t *testing.T) {
+	t.Run("nil renders no annotations", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		deploy := BuildWorkload(workloadParams())
+		g.Expect(deploy.Annotations).To(gomega.BeNil())
+	})
+
+	t.Run("an entry lands on the Deployment, not the pod template", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		p := workloadParams()
+		p.Annotations = map[string]string{SQLConnectionCapAnnotation: "12"}
+		p.PodAnnotations = map[string]string{"svc.c5c3.io/db-connection-hash": "abc123"}
+		deploy := BuildWorkload(p)
+		g.Expect(deploy.Annotations).To(gomega.Equal(map[string]string{SQLConnectionCapAnnotation: "12"}))
+		g.Expect(deploy.Spec.Template.Annotations).To(gomega.Equal(p.PodAnnotations))
+	})
+}
+
 // Every container field passes through verbatim, nil included: a service
 // without a startup probe renders no startup probe, and the optional slices
 // stay nil rather than becoming empty slices that would serialize differently.
