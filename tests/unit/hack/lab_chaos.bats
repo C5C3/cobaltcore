@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -38,23 +38,17 @@
 # lc_clouds, which writes the clouds.yaml with hack/dizzy.sh, replaced by one
 # that sets LC_KEYSTONE_URL alone.
 #
-# Usage: bash tests/unit/hack/lab_chaos_test.sh
+# Usage: bin/bats tests/unit/hack/lab_chaos.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 LAB_CHAOS_SH="$PROJECT_ROOT/hack/lab-chaos.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  require_tool jq yq python3
+  TMP_DIR="$BATS_TEST_TMPDIR"
+}
 
 MUTATING='^(kubectl (apply|create|delete|patch|scale|label|annotate)|openstack (server|volume|network|subnet) (create|delete|add|reboot|stop))'
 
@@ -62,54 +56,41 @@ MUTATING='^(kubectl (apply|create|delete|patch|scale|label|annotate)|openstack (
 # Stubs
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir> — kubectl and openstack stubs in <dir>/bin that append
-# their argv to $CALL_LOG. The lab state lives in <dir>/state:
-#   kubectl: shoot (the shoot name), contexts (one context per line),
-#            nfs1 (present: the backend is Ready), chaos (lines of the
-#            runner's chaos objects)
+# make_stubs — kubectl and openstack stubs. kubectl answers by rules, and a
+# call no rule names prints nothing and exits 0. The lab state lives in
+# $STUB_DIR/state:
+#   kubectl: contexts (one context per line), chaos (lines of the runner's
+#            chaos objects)
 #   openstack: servers, volumes (one name per line), network, subnet, group
 #            (present: exists), agents (the Alive column; absent: the call
 #            fails), console (the console log), console-step (lines a
 #            console read adds)
+# shellcheck disable=SC2016 # the --exec bodies expand when the stub runs
 make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir/bin" "$dir/state"
-  echo newforge >"$dir/state/shoot"
-  printf 'garden-lab\nkind-cobaltcore\n' >"$dir/state/contexts"
-  : >"$dir/state/nfs1"
-  : >"$dir/state/servers"
-  : >"$dir/state/volumes"
-  cat >"$dir/bin/kubectl" <<'STUB'
-#!/bin/bash
-s="$(cd "$(dirname "$0")/.." && pwd)/state"
-echo "kubectl $*" >>"$CALL_LOG"
-case "$*" in
-  "config view --raw --minify --flatten --context "*)
+  stub_on kubectl '*'
+  printf 'garden-lab\nkind-cobaltcore\n' >"$STUB_DIR/state/contexts"
+  : >"$STUB_DIR/state/servers"
+  : >"$STUB_DIR/state/volumes"
+  stub_on kubectl 'config view --raw --minify --flatten --context *' --exec '
     ctx="${!#}"
-    grep -qxF "$ctx" "$s/contexts" || { echo "error: context \"$ctx\" does not exist" >&2; exit 1; }
-    echo "apiVersion: v1" ;;
-  "get configmap shoot-info "*) cat "$s/shoot" | tr -d '\n' ;;
-  "get helmrelease chaos-mesh "*) printf True ;;
-  "rollout status daemonset/chaos-daemon "*) echo 'daemon set "chaos-daemon" successfully rolled out' ;;
-  "get nodes -o name") printf 'node/a\nnode/b\n' ;;
-  "logs -n chaos-mesh "*) printf '[pod/a/load] chaos-mesh-modules: ip_set are loaded\n[pod/b/load] chaos-mesh-modules: ip_set are loaded\n' ;;
-  "get namespace dizzy "*) echo namespace/dizzy ;;
-  "get controlplane controlplane "*) printf True ;;
-  "get images.openstack.k-orc.cloud/hvo-cirros-kvm "*)
-    echo '{"items":[{"status":{"conditions":[{"type":"Available","status":"True"}]}},{"status":{"conditions":[{"type":"Available","status":"True"}]}}]}' ;;
-  "get cinderbackend nfs1 "*)
-    [ -f "$s/nfs1" ] || { echo 'Error from server (NotFound): cinderbackends.cinder.openstack.c5c3.io "nfs1" not found' >&2; exit 1; }
-    printf True ;;
-  "get podchaos,networkchaos "*) cat "$s/chaos" 2>/dev/null ;;
-  "delete podchaos,networkchaos "*) rm -f "$s/chaos" ;;
-  "get deployment nfs-server "*) printf 1 ;;
-esac
-exit 0
-STUB
-  cat >"$dir/bin/openstack" <<'STUB'
-#!/bin/bash
-s="$(cd "$(dirname "$0")/.." && pwd)/state"
-echo "openstack $*" >>"$CALL_LOG"
+    grep -qxF "$ctx" "$STUB_DIR/state/contexts" || { echo "error: context \"$ctx\" does not exist" >&2; exit 1; }
+    echo "apiVersion: v1"'
+  stub_on kubectl 'get configmap shoot-info *' --out-raw newforge
+  stub_on kubectl 'get helmrelease chaos-mesh *' --out-raw True
+  stub_on kubectl 'rollout status daemonset/chaos-daemon *' --out 'daemon set "chaos-daemon" successfully rolled out'
+  stub_on kubectl 'get nodes -o name' --out-raw $'node/a\nnode/b\n'
+  stub_on kubectl 'logs -n chaos-mesh *' \
+    --out-raw $'[pod/a/load] chaos-mesh-modules: ip_set are loaded\n[pod/b/load] chaos-mesh-modules: ip_set are loaded\n'
+  stub_on kubectl 'get namespace dizzy *' --out namespace/dizzy
+  stub_on kubectl 'get controlplane controlplane *' --out-raw True
+  stub_on kubectl 'get images.openstack.k-orc.cloud/hvo-cirros-kvm *' \
+    --out '{"items":[{"status":{"conditions":[{"type":"Available","status":"True"}]}},{"status":{"conditions":[{"type":"Available","status":"True"}]}}]}'
+  stub_on kubectl 'get cinderbackend nfs1 *' --out-raw True
+  stub_on kubectl 'get podchaos,networkchaos *' --exec 'cat "$STUB_DIR/state/chaos" 2>/dev/null; exit 0'
+  stub_on kubectl 'delete podchaos,networkchaos *' --exec 'rm -f "$STUB_DIR/state/chaos"; exit 0'
+  stub_on kubectl 'get deployment nfs-server *' --out-raw 1
+  stub_script openstack <<'STUB'
+s="$STUB_DIR/state"
 case "$*" in
   "token issue "*) echo gAAAA ;;
   "volume type show nfs "*) echo nfs ;;
@@ -138,15 +119,13 @@ case "$*" in
 esac
 exit 0
 STUB
-  chmod +x "$dir/bin/kubectl" "$dir/bin/openstack"
 }
 
 # new_case — Fresh stubs and call log.
 new_case() {
-  rm -rf "$TMP_DIR/case"
-  make_stubs "$TMP_DIR/case"
-  export CALL_LOG="$TMP_DIR/case/calls.log"
-  : >"$CALL_LOG"
+  rm -rf "$TMP_DIR/case" "$BATS_TEST_TMPDIR/stubs"
+  mkdir -p "$TMP_DIR/case"
+  make_stubs
 }
 
 # in_lc [env_var=value...] — Source the runner in the current (sub)shell with
@@ -159,7 +138,7 @@ in_lc() {
   for assignment in "$@"; do
     export "${assignment?}"
   done
-  PATH="$TMP_DIR/case/bin:$PATH"
+  PATH="$STUB_DIR/bin:$PATH"
   TMPDIR="$TMP_DIR/case"
   export PATH TMPDIR
   # shellcheck source=hack/lab-chaos.sh
@@ -181,11 +160,6 @@ run_lc() {
   OUT="$( (in_lc "$@"; lc_main "$sub") 2>&1)" || RC=$?
 }
 
-# mutations — The mutating calls of the call log.
-mutations() {
-  grep -E "$MUTATING" "$CALL_LOG" || true
-}
-
 # console_lines <net status> <disk status> <first counter> <n> — n lines of
 # each probe, two seconds apart from 10:00:00.
 console_lines() {
@@ -201,14 +175,13 @@ console_lines() {
 # ---------------------------------------------------------------------------
 # Test 1: usage and make
 # ---------------------------------------------------------------------------
-test_usage() {
-  echo "Test: without a subcommand the usage goes to stderr with exit 2, and make calls each subcommand"
+@test "without a subcommand the usage goes to stderr with exit 2, and make calls each subcommand" {
   local sub rc=0 out
   out="$(bash "$LAB_CHAOS_SH" 2>&1)" || rc=$?
   assert_eq "no subcommand exits 2" "2" "$rc"
   for sub in preflight proving faults random cleanup teardown-check record; do
-    assert_contains "the usage names $sub" "$out" "  $sub "
-    assert_eq "make -n lab-chaos-$sub calls hack/lab-chaos.sh $sub" "hack/lab-chaos.sh $sub" \
+    soft assert_contains "the usage names $sub" "$out" "  $sub "
+    soft assert_eq "make -n lab-chaos-$sub calls hack/lab-chaos.sh $sub" "hack/lab-chaos.sh $sub" \
       "$(make -s -n -C "$PROJECT_ROOT" "lab-chaos-$sub" 2>/dev/null)"
   done
 }
@@ -216,19 +189,18 @@ test_usage() {
 # ---------------------------------------------------------------------------
 # Test 2: the settings and the context
 # ---------------------------------------------------------------------------
-test_settings_and_context() {
-  echo "Test: an unset or a kind context fails with its own FAIL line before any kubectl call"
+@test "an unset or a kind context fails with its own FAIL line before any kubectl call" {
   new_case
   run_lc preflight
   assert_eq "an unset LAB_CHAOS_CONTEXT is a usage error" "2" "$RC"
   assert_eq "naming it" "FAIL: LAB_CHAOS_CONTEXT is not set; name the kube context of the lab" "$OUT"
-  assert_eq "no kubectl call" "" "$(cat "$CALL_LOG")"
+  assert_eq "no kubectl call" "" "$(stub_calls)"
 
   new_case
   run_lc preflight LAB_CHAOS_CONTEXT=kind-cobaltcore
   assert_eq "a kind context fails" "1" "$RC"
   assert_contains "naming it" "$OUT" "FAIL: context kind-cobaltcore is a kind cluster; the lab chaos runs are for the lab only"
-  assert_eq "no kubectl call" "" "$(cat "$CALL_LOG")"
+  assert_eq "no kubectl call" "" "$(stub_calls)"
 
   new_case
   run_lc preflight LAB_CHAOS_CONTEXT=garden-gone
@@ -244,8 +216,7 @@ test_settings_and_context() {
 # ---------------------------------------------------------------------------
 # Test 3: preflight
 # ---------------------------------------------------------------------------
-test_preflight() {
-  echo "Test: preflight reads the lab and names what it lacks"
+@test "preflight reads the lab and names what it lacks" {
   new_case
   run_lc preflight LAB_CHAOS_CONTEXT=garden-lab
   assert_eq "a complete lab passes" "0" "$RC"
@@ -255,12 +226,13 @@ test_preflight() {
     "OK: one 'are loaded' line per node (2)" "OK: namespace dizzy" "OK: ControlPlane openstack/controlplane is Ready=True" \
     "OK: image hvo-cirros-kvm and flavor hvo-smoke-test-flavor are Available" "OK: the Cinder backend nfs1 is Ready" \
     "OK: volume type nfs" "OK: 2 nova-compute services are up" "OK: no server named lab-chaos-*"; do
-    assert_contains "it prints '$line'" "$OUT" "$line"
+    soft assert_contains "it prints '$line'" "$OUT" "$line"
   done
-  assert_eq "and changes nothing" "" "$(mutations)"
+  assert_eq "and changes nothing" "" "$(stub_calls_matching "$MUTATING")"
 
   new_case
-  rm -f "$TMP_DIR/case/state/nfs1"
+  stub_on kubectl 'get cinderbackend nfs1 *' --rc 1 \
+    --err 'Error from server (NotFound): cinderbackends.cinder.openstack.c5c3.io "nfs1" not found'
   run_lc preflight LAB_CHAOS_CONTEXT=garden-lab
   assert_eq "a lab without nfs1 fails" "1" "$RC"
   assert_eq "with one FAIL line naming the backend" \
@@ -268,7 +240,7 @@ test_preflight() {
     "$(grep '^FAIL:' <<<"$OUT")"
 
   new_case
-  echo lab-chaos-0 >"$TMP_DIR/case/state/servers"
+  echo lab-chaos-0 >"$STUB_DIR/state/servers"
   run_lc preflight LAB_CHAOS_CONTEXT=garden-lab
   assert_contains "a server of a previous session fails" "$OUT" \
     "FAIL: servers of a previous session exist: lab-chaos-0; run make lab-chaos-cleanup"
@@ -277,27 +249,25 @@ test_preflight() {
 # ---------------------------------------------------------------------------
 # Test 4: the go-ahead
 # ---------------------------------------------------------------------------
-test_go_ahead() {
-  echo "Test: a go-ahead that differs from the shoot refuses every changing subcommand before any write"
+@test "a go-ahead that differs from the shoot refuses every changing subcommand before any write" {
   local sub
   for sub in proving faults random cleanup teardown-check; do
     new_case
     run_lc "$sub" LAB_CHAOS_CONTEXT=garden-lab LAB_CHAOS_GO_AHEAD=oldforge
-    assert_eq "$sub with the wrong go-ahead exits 1" "1" "$RC"
-    assert_contains "$sub names the shoot" "$OUT" \
+    soft assert_eq "$sub with the wrong go-ahead exits 1" "1" "$RC"
+    soft assert_contains "$sub names the shoot" "$OUT" \
       "ERROR: no go-ahead for shoot 'newforge': LAB_CHAOS_GO_AHEAD is 'oldforge'; set it to newforge once the shared lab is yours"
-    assert_eq "$sub writes nothing" "" "$(mutations)"
-    assert_eq "$sub creates no run directory" "no" "$([[ -d "$TMP_DIR/case/out" ]] && echo yes || echo no)"
+    soft assert_eq "$sub writes nothing" "" "$(stub_calls_matching "$MUTATING")"
+    soft assert_eq "$sub creates no run directory" "no" "$([[ -d "$TMP_DIR/case/out" ]] && echo yes || echo no)"
   done
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: recovered and probes_ok
 # ---------------------------------------------------------------------------
-test_gate_helpers() {
-  echo "Test: recovered and probes_ok judge the gate as the fault runs need"
-  local s="$TMP_DIR/case/state" rc
+@test "recovered and probes_ok judge the gate as the fault runs need" {
   new_case
+  local s="$STUB_DIR/state" rc
   console_lines ok ok 1 10 >"$s/console"
   console_lines ok ok 11 1 >"$s/console-step"
   printf 'True\nTrue\n' >"$s/agents"
@@ -337,8 +307,7 @@ test_gate_helpers() {
 # ---------------------------------------------------------------------------
 # Test 6: the helpers of faults.tsv
 # ---------------------------------------------------------------------------
-test_fault_row_helpers() {
-  echo "Test: the console statistics and the state comparison of a fault row"
+@test "the console statistics and the state comparison of a fault row" {
   new_case
   {
     console_lines ok ok 1 3 | tr -d '\r'
@@ -363,8 +332,7 @@ test_fault_row_helpers() {
 # ---------------------------------------------------------------------------
 # Test 7: the user-data
 # ---------------------------------------------------------------------------
-test_user_data() {
-  echo "Test: the user-data of lab-chaos-0 starts both probes once the volume is there"
+@test "the user-data of lab-chaos-0 starts both probes once the volume is there" {
   local ud
   new_case
   ud="$( (in_lc; lc_user_data 10.239.0.7) )"
@@ -381,10 +349,9 @@ test_user_data() {
 # ---------------------------------------------------------------------------
 # Test 8: cleanup
 # ---------------------------------------------------------------------------
-test_cleanup_twice() {
-  echo "Test: cleanup deletes what faults created, and a second call deletes nothing"
-  local s="$TMP_DIR/case/state"
+@test "cleanup deletes what faults created, and a second call deletes nothing" {
   new_case
+  local s="$STUB_DIR/state"
   printf 'lab-chaos-0\nlab-chaos-1\n' >"$s/servers"
   printf 'lab-chaos-nfs\nlab-chaos-vol-after\n' >"$s/volumes"
   touch "$s/network" "$s/subnet" "$s/group"
@@ -402,8 +369,7 @@ test_cleanup_twice() {
 # ---------------------------------------------------------------------------
 # Test 9: record
 # ---------------------------------------------------------------------------
-test_record() {
-  echo "Test: record writes record.md from the run directory"
+@test "record writes record.md from the run directory" {
   local d="$TMP_DIR/case/out/20261030T080000Z" r="$TMP_DIR/case/random"
   new_case
   mkdir -p "$d/proving" "$r"
@@ -429,30 +395,3 @@ test_record() {
   run_lc record
   assert_contains "a hand-actions.txt is named" "$(cat "$d/record.md")" "Hand actions: read the console with virsh console after F1."
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v jq >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-  echo "SKIP: jq, yq or python3 not installed (every check of this file skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-test_usage
-test_settings_and_context
-test_preflight
-test_go_ahead
-test_gate_helpers
-test_fault_row_helpers
-test_user_data
-test_cleanup_twice
-test_record
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

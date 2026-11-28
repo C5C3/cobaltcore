@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -56,20 +56,12 @@
 # output directory, the bootstrap scripts and discover-hosts.sh are pointed at
 # stubs after sourcing.
 #
-# Usage: bash tests/unit/hack/lab_failover_test.sh
+# Usage: bin/bats tests/unit/hack/lab_failover.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 LF_SH="$PROJECT_ROOT/hack/lab-failover.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The kubectl calls that change the cluster.
 MUTATING='^kubectl (apply|create|delete|patch|replace|scale|exec|label|annotate|rollout restart) '
@@ -80,9 +72,10 @@ ELEVEN="galera-member-loss galera-primary-loss rabbitmq-node-loss rabbitmq-minor
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir>
-# A kubectl stub that appends its argv to $CALL_LOG, captures stdin into
-# $CAPTURE_DIR and answers from the environment:
+# kubectl_rules
+# Declares the kubectl stub anew, without the rules of an earlier run. It
+# captures stdin into $CAPTURE_DIR and answers from these variables, which
+# run_lf exports before it calls kubectl_rules:
 #   KUBECTL_CONTEXT         the one context of the kubeconfig (garden-lab)
 #   KUBECTL_API_DOWN        non-empty: `version` fails
 #   KUBECTL_NO_SHOOT_INFO   non-empty: kube-system/shoot-info is NotFound
@@ -101,138 +94,123 @@ ELEVEN="galera-member-loss galera-primary-loss rabbitmq-node-loss rabbitmq-minor
 #                           (beside openstack, which targets openstack)
 #   KUBECTL_TENANT_LIST_FAILS non-empty: listing the OpenBaoTenants is
 #                           Forbidden
-# The chainsaw stub appends its argv and the mode of $KUBECONFIG to
-# $CALL_LOG; the CHAINSAW_FAIL_AT-th call fails before verify, every other
-# prints two evaluate lines. The bootstrap scripts and discover-hosts.sh
-# append their argv. sleep is a no-op.
-make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir/bin" "$dir/bootstrap"
-  cat >"$dir/bin/kubectl" <<'STUB'
-#!/bin/bash
-cap="$CAPTURE_DIR"
-echo "kubectl $*" >>"$CALL_LOG"
-missing() {
-  [ -n "${KUBECTL_MISSING:-}" ] && [ "$1" = "$KUBECTL_MISSING" ]
-}
-not_found() {
-  echo "Error from server (NotFound): $1 not found" >&2
-  exit 1
-}
-case "$*" in
-  "config view --raw --minify --flatten --context "*)
-    ctx="${*: -1}"
-    if [ "$ctx" != "${KUBECTL_CONTEXT:-garden-lab}" ]; then
-      echo "error: cannot locate context ${ctx}" >&2
-      exit 1
-    fi
-    printf 'apiVersion: v1\nkind: Config\ncurrent-context: %s\n' "$ctx"
-    ;;
-  "version --request-timeout=10s")
-    if [ -n "${KUBECTL_API_DOWN:-}" ]; then
-      echo 'The connection to the server api.lab.example:443 was refused - did you specify the right host or port?' >&2
-      exit 1
-    fi
-    echo 'Server Version: v1.35.6'
-    ;;
-  "config view -o jsonpath={.clusters[0].cluster.server}") printf 'https://api.lab.example:443' ;;
-  "get configmap shoot-info -n kube-system -o jsonpath={.data.shootName}")
-    [ -z "${KUBECTL_NO_SHOOT_INFO:-}" ] || not_found 'configmaps "shoot-info"'
-    printf '%s' "${KUBECTL_SHOOT:-newforge}"
-    ;;
-  "get clustersecretstore openbao-cluster-store -o jsonpath="*)
-    if missing clustersecretstore; then printf 'False'; else printf 'True'; fi
-    ;;
-  "get pod openbao-0 -n shared-services -o jsonpath={.status.phase}")
-    missing "pod openbao-0" && not_found 'pods "openbao-0"'
-    printf 'Running'
-    ;;
-  "get nodes -o json")
-    node() { printf '{"status":{"allocatable":{"memory":"%s"},"conditions":[{"type":"Ready","status":"%s"}]}}' "$1" "$2"; }
-    # The Ready nodes spell 30Gi three ways, in this order.
-    ready="${KUBECTL_READY_NODES:-3}" items=""
-    for memory in 30Gi 31457280Ki 30720Mi; do
-      [ "$ready" -gt 0 ] || break
-      items="${items}$(node "$memory" True),"
-      ready=$((ready - 1))
-    done
-    echo "{\"items\":[${items}$(node 100Gi False)]}"
-    ;;
-  "get pods -A --field-selector=status.phase!=Succeeded,status.phase!=Failed -o json")
-    # 40Gi, an init container of 512Mi, and 2.25Gi: an app container and a
-    # sidecar of 1Gi each and an overhead of 256Mi.
-    echo "{\"items\":[{\"spec\":{\"containers\":[{\"resources\":{\"requests\":{\"memory\":\"${KUBECTL_REQUESTED:-40Gi}\"}}}]}},{\"spec\":{\"containers\":[{}],\"initContainers\":[{\"resources\":{\"requests\":{\"memory\":\"512Mi\"}}}]}},{\"spec\":{\"containers\":[{\"resources\":{\"requests\":{\"memory\":\"1Gi\"}}}],\"initContainers\":[{\"restartPolicy\":\"Always\",\"resources\":{\"requests\":{\"memory\":\"1Gi\"}}}],\"overhead\":{\"memory\":\"256Mi\"}}}]}"
-    ;;
-  "get namespace openstack-ha -o name")
-    [ "${KUBECTL_NS:-absent}" != absent ] || not_found 'namespaces "openstack-ha"'
-    echo namespace/openstack-ha
-    ;;
-  "get namespace openstack-ha -o jsonpath={.metadata.labels.lab-failover\.c5c3\.io/run}")
-    case "${KUBECTL_NS:-absent}" in
-      absent) not_found 'namespaces "openstack-ha"' ;;
-      labelled) printf '20261019T120000Z' ;;
-    esac
-    ;;
-  "get "*" -o name")
+# A call takes the newest rule that matches it, so the general rules come
+# before the specific ones, and a switch comes after the answer it replaces.
+# shellcheck disable=SC2016 # the --exec bodies expand when the stub runs
+kubectl_rules() {
+  local ctx="${KUBECTL_CONTEXT:-garden-lab}" run_label ready items memory name
+  rm -rf "$BATS_TEST_TMPDIR/stubs/rules/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'get * -o json' --out '{"items":[]}'
+  stub_on kubectl 'get pods,persistentvolumeclaims -n openstack-ha --ignore-not-found' \
+    --out 'NAME                                  STATUS
+persistentvolumeclaim/storage-openstack-db-0   Terminating'
+  stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' --out '{"items":[]}'
+  if [ -n "${KUBECTL_TENANT_STAYS:-}" ]; then
+    stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' \
+      --out '{"items":[{"metadata":{"name":"openstack"},"spec":{"targetNamespace":"openstack"}},{"metadata":{"name":"stale"},"spec":{"targetNamespace":"openstack-ha"}}]}'
+  fi
+  if [ -n "${KUBECTL_TENANT_LIST_FAILS:-}" ]; then
+    stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' --rc 1 \
+      --err 'Error from server (Forbidden): openbaotenants.openbao.org is forbidden: User "lab" cannot list resource "openbaotenants"'
+  fi
+  stub_on kubectl 'api-resources --verbs=list --namespaced -o name' --out-raw $'pods\npersistentvolumeclaims\n'
+  stub_on kubectl 'logs job/cp-ha-purge -n openstack-ha --tail=50' --out 'ERROR: a volume of cp-ha did not delete:'
+  if [ -n "${KUBECTL_PURGE_FAILS:-}" ]; then
+    stub_on kubectl 'wait job/cp-ha-purge -n openstack-ha *' --rc 1 \
+      --err 'error: timed out waiting for the condition on jobs/cp-ha-purge'
+  fi
+  if [ -n "${KUBECTL_NS_STAYS:-}" ]; then
+    stub_on kubectl 'delete namespace openstack-ha *' --rc 1 \
+      --err 'error: timed out waiting for the condition on namespaces/openstack-ha'
+  fi
+  stub_on kubectl 'get pods -n openstack-ha -l app.kubernetes.io/name=nova-fake-compute,app.kubernetes.io/instance=cp-ha-nova -o jsonpath={.items\[0\].spec.nodeName}' \
+    --out-raw 'lab-node-1'
+  stub_on kubectl 'get *].reason}' --out-raw 'AllReady'
+  stub_on kubectl 'get *].status}' --out-raw 'True'
+  if [ -n "${KUBECTL_FALSE:-}" ]; then
+    stub_on kubectl "get *type=='${KUBECTL_FALSE}'*].status}" --out-raw 'False'
+  fi
+  stub_on kubectl 'get secret openbao-init-keys -n shared-services -o jsonpath={.data.init-output}' \
+    --out "$(printf '{"root_token": "root"}' | base64)"
+  stub_on kubectl 'apply -n openstack-ha -f -' --exec 'cat >>"$CAPTURE_DIR/secrets.json"'
+  for name in garage-s3-credentials ceph-client-cinder; do
+    stub_on kubectl "get secret $name -n openstack -o json" \
+      --out "$(printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{"key":"czNjcjN0"},"metadata":{"name":"%s","namespace":"openstack","uid":"u-1","resourceVersion":"42","annotations":{"reconcile.external-secrets.io/data-hash":"h"},"ownerReferences":[{"kind":"ExternalSecret","name":"x"}]}}' "$name")"
+  done
+  stub_on kubectl 'create -f -' --exec 'cat >"$CAPTURE_DIR/namespace.yaml"'
+  stub_on kubectl 'get * -o name' --exec '
     args="$*"
     args="${args#get }"
-    missing "${args% -o name}" && not_found "${args% -o name}"
-    echo "${args%% *}/x"
-    ;;
-  "create -f -") cat >"$cap/namespace.yaml" ;;
-  "get secret garage-s3-credentials -n openstack -o json" | "get secret ceph-client-cinder -n openstack -o json")
-    printf '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{"key":"czNjcjN0"},"metadata":{"name":"%s","namespace":"openstack","uid":"u-1","resourceVersion":"42","annotations":{"reconcile.external-secrets.io/data-hash":"h"},"ownerReferences":[{"kind":"ExternalSecret","name":"x"}]}}\n' "$3"
-    ;;
-  "apply -n openstack-ha -f -") cat >>"$cap/secrets.json" ;;
-  "get secret openbao-init-keys -n shared-services -o jsonpath={.data.init-output}")
-    printf '{"root_token": "root"}' | base64
-    ;;
-  "get "*"].status}")
-    ctype="$(sed -E "s/.*type=='([A-Za-z]+)'.*/\1/" <<<"$*")"
-    if [ "$ctype" = "${KUBECTL_FALSE:-}" ]; then printf 'False'; else printf 'True'; fi
-    ;;
-  "get "*"].reason}") printf 'AllReady' ;;
-  "get pods -n openstack-ha -l app.kubernetes.io/name=nova-fake-compute,app.kubernetes.io/instance=cp-ha-nova -o jsonpath={.items[0].spec.nodeName}")
-    printf 'lab-node-1'
-    ;;
-  "delete namespace openstack-ha "*)
-    if [ -n "${KUBECTL_NS_STAYS:-}" ]; then
-      echo 'error: timed out waiting for the condition on namespaces/openstack-ha' >&2
-      exit 1
-    fi
-    ;;
-  "wait job/cp-ha-purge -n openstack-ha "*)
-    if [ -n "${KUBECTL_PURGE_FAILS:-}" ]; then
-      echo 'error: timed out waiting for the condition on jobs/cp-ha-purge' >&2
-      exit 1
-    fi
-    ;;
-  "logs job/cp-ha-purge -n openstack-ha --tail=50") echo 'ERROR: a volume of cp-ha did not delete:' ;;
-  "api-resources --verbs=list --namespaced -o name") printf 'pods\npersistentvolumeclaims\n' ;;
-  "get openbaotenants -n openbao-operator-system -o json")
-    if [ -n "${KUBECTL_TENANT_LIST_FAILS:-}" ]; then
-      echo 'Error from server (Forbidden): openbaotenants.openbao.org is forbidden: User "lab" cannot list resource "openbaotenants"' >&2
-      exit 1
-    fi
-    if [ -n "${KUBECTL_TENANT_STAYS:-}" ]; then
-      echo '{"items":[{"metadata":{"name":"openstack"},"spec":{"targetNamespace":"openstack"}},{"metadata":{"name":"stale"},"spec":{"targetNamespace":"openstack-ha"}}]}'
-    else
-      echo '{"items":[]}'
-    fi
-    ;;
-  "get pods,persistentvolumeclaims -n openstack-ha --ignore-not-found")
-    echo 'NAME                                  STATUS'
-    echo 'persistentvolumeclaim/storage-openstack-db-0   Terminating'
-    ;;
-  "get "*" -o json") echo '{"items":[]}' ;;
-esac
-exit 0
-STUB
-  cat >"$dir/bin/chainsaw" <<'STUB'
-#!/bin/bash
-n=$(($(grep -c '^chainsaw ' "$CALL_LOG") + 1))
-echo "chainsaw $*" >>"$CALL_LOG"
-echo "kubeconfig $(ls -l "$KUBECONFIG" | cut -c1-10) $(grep current-context "$KUBECONFIG")" >>"$CALL_LOG"
+    echo "${args%% *}/x"'
+  if [ -n "${KUBECTL_MISSING:-}" ]; then
+    not_found "get $KUBECTL_MISSING -o name" "$KUBECTL_MISSING"
+  fi
+  run_label='get namespace openstack-ha -o jsonpath={.metadata.labels.lab-failover\\.c5c3\\.io/run}'
+  stub_on kubectl 'get namespace openstack-ha -o name' --out namespace/openstack-ha
+  case "${KUBECTL_NS:-absent}" in
+    absent)
+      not_found "$run_label" 'namespaces "openstack-ha"'
+      not_found 'get namespace openstack-ha -o name' 'namespaces "openstack-ha"'
+      ;;
+    labelled) stub_on kubectl "$run_label" --out-raw '20261019T120000Z' ;;
+  esac
+  # 40Gi, an init container of 512Mi, and 2.25Gi: an app container and a
+  # sidecar of 1Gi each and an overhead of 256Mi.
+  stub_on kubectl 'get pods -A --field-selector=status.phase!=Succeeded,status.phase!=Failed -o json' \
+    --out "{\"items\":[{\"spec\":{\"containers\":[{\"resources\":{\"requests\":{\"memory\":\"${KUBECTL_REQUESTED:-40Gi}\"}}}]}},{\"spec\":{\"containers\":[{}],\"initContainers\":[{\"resources\":{\"requests\":{\"memory\":\"512Mi\"}}}]}},{\"spec\":{\"containers\":[{\"resources\":{\"requests\":{\"memory\":\"1Gi\"}}}],\"initContainers\":[{\"restartPolicy\":\"Always\",\"resources\":{\"requests\":{\"memory\":\"1Gi\"}}}],\"overhead\":{\"memory\":\"256Mi\"}}}]}"
+  node() { printf '{"status":{"allocatable":{"memory":"%s"},"conditions":[{"type":"Ready","status":"%s"}]}}' "$1" "$2"; }
+  # The Ready nodes spell 30Gi three ways, in this order.
+  ready="${KUBECTL_READY_NODES:-3}" items=""
+  for memory in 30Gi 31457280Ki 30720Mi; do
+    [ "$ready" -gt 0 ] || break
+    items="${items}$(node "$memory" True),"
+    ready=$((ready - 1))
+  done
+  stub_on kubectl 'get nodes -o json' --out "{\"items\":[${items}$(node 100Gi False)]}"
+  stub_on kubectl 'get pod openbao-0 -n shared-services -o jsonpath={.status.phase}' --out-raw 'Running'
+  if [ "${KUBECTL_MISSING:-}" = "pod openbao-0" ]; then
+    not_found 'get pod openbao-0 -n shared-services -o jsonpath={.status.phase}' 'pods "openbao-0"'
+  fi
+  stub_on kubectl 'get clustersecretstore openbao-cluster-store -o jsonpath=*' --out-raw 'True'
+  if [ "${KUBECTL_MISSING:-}" = clustersecretstore ]; then
+    stub_on kubectl 'get clustersecretstore openbao-cluster-store -o jsonpath=*' --out-raw 'False'
+  fi
+  stub_on kubectl 'get configmap shoot-info -n kube-system -o jsonpath={.data.shootName}' \
+    --out-raw "${KUBECTL_SHOOT:-newforge}"
+  if [ -n "${KUBECTL_NO_SHOOT_INFO:-}" ]; then
+    not_found 'get configmap shoot-info -n kube-system -o jsonpath={.data.shootName}' 'configmaps "shoot-info"'
+  fi
+  stub_on kubectl 'config view -o jsonpath={.clusters\[0\].cluster.server}' --out-raw 'https://api.lab.example:443'
+  stub_on kubectl 'version --request-timeout=10s' --out 'Server Version: v1.35.6'
+  if [ -n "${KUBECTL_API_DOWN:-}" ]; then
+    stub_on kubectl 'version --request-timeout=10s' --rc 1 \
+      --err 'The connection to the server api.lab.example:443 was refused - did you specify the right host or port?'
+  fi
+  stub_on kubectl 'config view --raw --minify --flatten --context *' --exec '
+    echo "error: cannot locate context ${*: -1}" >&2
+    exit 1'
+  stub_on kubectl "config view --raw --minify --flatten --context $ctx" \
+    --out $'apiVersion: v1\nkind: Config\ncurrent-context: '"$ctx"
+}
+
+# not_found <pattern> <object>: the call fails with kubectl's NotFound error.
+not_found() {
+  stub_on kubectl "$1" --rc 1 --err "Error from server (NotFound): $2 not found"
+}
+
+# make_stubs <dir>
+# The stubs other than kubectl, which run_lf declares for each run.
+# The chainsaw stub appends the mode of $KUBECONFIG to the call log; the
+# CHAINSAW_FAIL_AT-th call fails before verify, every other prints two
+# evaluate lines. The bootstrap scripts and discover-hosts.sh, which are
+# called by their paths below <dir>, append their argv. sleep is a no-op.
+make_stubs() {
+  local dir="$1"
+  mkdir -p "$dir/bootstrap"
+  stub_script chainsaw <<'STUB'
+n="$(grep -c '^chainsaw ' "$STUB_DIR/calls.log")"
+echo "kubeconfig $(ls -l "$KUBECONFIG" | cut -c1-10) $(grep current-context "$KUBECONFIG")" >>"$STUB_DIR/calls.log"
 echo "    | 12:00:00 | step-1 | SCRIPT | RUN |"
 if [ "$n" = "${CHAINSAW_FAIL_AT:-}" ]; then
   echo "        FAIL: start: no READY within 300s on: token"
@@ -243,23 +221,21 @@ echo "        stream network: 60 ok, 0 failed in window (budget 30), 0 outside; 
 echo "        OK: verify x"
 exit 0
 STUB
-  # shellcheck disable=SC2016 # $0, $* and $CALL_LOG expand when the stubs run
+  # shellcheck disable=SC2016 # $0, $* and $STUB_DIR expand when the scripts run
   for script in "$dir/bootstrap/write-bootstrap-secrets.sh" "$dir/bootstrap/setup-database-tenant.sh" "$dir/discover-hosts.sh"; do
-    printf '#!/bin/bash\necho "$(basename "$0") KORC_CONTROLPLANES=${KORC_CONTROLPLANES:-} $*" >>"$CALL_LOG"\n' >"$script"
+    printf '#!/bin/bash\necho "$(basename "$0") KORC_CONTROLPLANES=${KORC_CONTROLPLANES:-} $*" >>"$STUB_DIR/calls.log"\n' >"$script"
   done
-  # shellcheck disable=SC2016 # $* and $CALL_LOG expand when the stub runs
-  printf '#!/bin/bash\necho "sleep $*" >>"$CALL_LOG"\n' >"$dir/bin/sleep"
-  chmod +x "$dir"/bin/* "$dir"/bootstrap/*.sh "$dir/discover-hosts.sh"
+  stub_on sleep '*'
+  chmod +x "$dir"/bootstrap/*.sh "$dir/discover-hosts.sh"
 }
 
 # new_case <tmp> — A fresh stub directory, capture directory and logs.
 new_case() {
   local tmp="$1"
-  rm -rf "${tmp:?}/stub" "$tmp/capture" "$tmp/tmpdir" "$tmp/out"
+  rm -rf "${tmp:?}/stub" "$tmp/capture" "$tmp/tmpdir" "$tmp/out" "$BATS_TEST_TMPDIR/stubs"
   mkdir -p "$tmp/capture" "$tmp/tmpdir" "$tmp/out"
   make_stubs "$tmp/stub"
-  export CALL_LOG="$tmp/calls.log" CAPTURE_DIR="$tmp/capture"
-  : >"$CALL_LOG"
+  export CAPTURE_DIR="$tmp/capture"
 }
 
 # run_lf <tmp> <subcommand...> [-- env_var=value...] — Source the script with
@@ -282,7 +258,8 @@ run_lf() {
     for assignment in "$@"; do
       export "${assignment?}"
     done
-    PATH="$tmp/stub/bin:${LF_TEST_PATH:-$PATH}"
+    kubectl_rules
+    PATH="$STUB_DIR/bin:${LF_TEST_PATH:-$PATH}"
     TMPDIR="$tmp/tmpdir"
     export PATH TMPDIR
     # shellcheck source=/dev/null
@@ -304,44 +281,36 @@ run_lf() {
   return "$rc"
 }
 
-# mutations — The mutating kubectl calls of $CALL_LOG.
-mutations() {
-  grep -E "$MUTATING" "$CALL_LOG" || true
-}
-
 # fails <tmp> <description> <status> <message> <subcommand> [env_var=value...]
 # — The subcommand exits <status>, its output holds <message>, and it makes no
-# mutating kubectl call.
+# mutating kubectl call. The three checks are soft, so a list of cases goes on.
+# Do not call it under soft, which turns errexit off in the script under test.
 fails() {
-  local tmp="$1" description="$2" want="$3" message="$4" sub="$5" rc
+  local tmp="$1" description="$2" want="$3" message="$4" sub="$5"
   shift 5
   new_case "$tmp"
-  run_lf "$tmp" "$sub" -- "$@"
-  rc=$?
-  assert_eq "$description: $sub exits $want" "$want" "$rc"
-  assert_contains "$description: the message names it" "$(cat "$tmp/stdout" "$tmp/stderr")" "$message"
-  assert_eq "$description: no mutating kubectl call" "" "$(mutations)"
+  run run_lf "$tmp" "$sub" -- "$@"
+  soft assert_eq "$description: $sub exits $want" "$want" "$status"
+  soft assert_contains "$description: the message names it" "$(cat "$tmp/stdout" "$tmp/stderr")" "$message"
+  soft assert_eq "$description: no mutating kubectl call" "" "$(stub_calls_matching "$MUTATING")"
 }
 
 # ---------------------------------------------------------------------------
 # Test 1: usage and make targets
 # ---------------------------------------------------------------------------
-test_usage() {
-  echo "Test: without a subcommand and with an unknown one the usage goes to stderr with exit 2"
-  local tmp rc sub
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "without a subcommand and with an unknown one the usage goes to stderr with exit 2" {
+  local tmp sub
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   for sub in "" "restart"; do
     new_case "$tmp"
-    if [[ -z "$sub" ]]; then run_lf "$tmp"; else run_lf "$tmp" "$sub"; fi
-    rc=$?
-    assert_eq "'${sub:-<none>}' exits 2" "2" "$rc"
-    assert_contains "'${sub:-<none>}' prints the usage to stderr" "$(cat "$tmp/stderr")" "Usage: hack/lab-failover.sh"
-    assert_eq "'${sub:-<none>}' calls no kubectl" "" "$(cat "$CALL_LOG")"
+    if [[ -z "$sub" ]]; then run run_lf "$tmp"; else run run_lf "$tmp" "$sub"; fi
+    soft assert_eq "'${sub:-<none>}' exits 2" "2" "$status"
+    soft assert_contains "'${sub:-<none>}' prints the usage to stderr" "$(cat "$tmp/stderr")" "Usage: hack/lab-failover.sh"
+    soft assert_eq "'${sub:-<none>}' calls no kubectl" "" "$(stub_calls)"
   done
   for sub in preflight up run down; do
-    assert_contains "the usage names $sub" "$(cat "$tmp/stderr")" "  $sub "
-    assert_eq "make -n lab-failover-$sub calls hack/lab-failover.sh $sub" "hack/lab-failover.sh $sub" \
+    soft assert_contains "the usage names $sub" "$(cat "$tmp/stderr")" "  $sub "
+    soft assert_eq "make -n lab-failover-$sub calls hack/lab-failover.sh $sub" "hack/lab-failover.sh $sub" \
       "$(make -s -n -C "$PROJECT_ROOT" "lab-failover-$sub" 2>/dev/null)"
   done
 }
@@ -349,27 +318,25 @@ test_usage() {
 # ---------------------------------------------------------------------------
 # Test 2: preflight
 # ---------------------------------------------------------------------------
-test_preflight_refusals() {
-  echo "Test: preflight refuses each missing setting, context, API and prerequisite"
+@test "preflight refuses each missing setting, context, API and prerequisite" {
   local tmp object run
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
 
   fails "$tmp" "an unset context" 2 "LAB_FAILOVER_CONTEXT is not set" preflight LAB_FAILOVER_CONTEXT=
-  assert_eq "an unset context: no kubectl call" "" "$(cat "$CALL_LOG")"
+  assert_eq "an unset context: no kubectl call" "" "$(stub_calls)"
   fails "$tmp" "a malformed floor" 2 "LAB_FAILOVER_MIN_FREE_MEMORY must be <n>Gi or <n>Mi" preflight \
     LAB_FAILOVER_MIN_FREE_MEMORY=lots
-  assert_eq "a malformed floor: no kubectl call" "" "$(cat "$CALL_LOG")"
+  assert_eq "a malformed floor: no kubectl call" "" "$(stub_calls)"
   # The run id is a label value and a directory under _output/lab-failover/.
   for run in "../x" ".hidden" "$(printf 'a%.0s' $(seq 1 64))"; do
     fails "$tmp" "run id '${run:0:8}'" 2 "LAB_FAILOVER_RUN must be a label value" preflight LAB_FAILOVER_RUN="$run"
-    assert_eq "run id '${run:0:8}': no kubectl call" "" "$(cat "$CALL_LOG")"
+    soft assert_eq "run id '${run:0:8}': no kubectl call" "" "$(stub_calls)"
   done
   fails "$tmp" "a context not in the kubeconfig" 1 "FAIL: context garden-gone is not in the kubeconfig" preflight \
     LAB_FAILOVER_CONTEXT=garden-gone
   fails "$tmp" "a kind context" 1 "FAIL: context kind-cobaltcore is a kind cluster" preflight \
     LAB_FAILOVER_CONTEXT=kind-cobaltcore
-  assert_eq "a kind context: no kubectl call at all" "" "$(grep '^kubectl ' "$CALL_LOG" || true)"
+  assert_eq "a kind context: no kubectl call at all" "" "$(stub_calls_matching '^kubectl ')"
   fails "$tmp" "an API that does not answer" 1 "FAIL: the API of context garden-lab does not answer" preflight \
     KUBECTL_API_DOWN=1
   assert_contains "kubectl's own error goes to stderr" "$(cat "$tmp/stderr")" "api.lab.example:443 was refused"
@@ -380,7 +347,7 @@ test_preflight_refusals() {
     "secret garage-s3-credentials -n openstack" "secret ceph-client-cinder -n openstack" \
     "crd controlplanes.c5c3.io" "crd ovncentrals.ovn.openstack.c5c3.io" "crd openbaotenants.openbao.org"; do
     fails "$tmp" "without $object" 1 "FAIL: " preflight KUBECTL_MISSING="$object"
-    assert_contains "without $object: the FAIL line names it" "$(grep '^FAIL: ' "$tmp/stdout")" \
+    soft assert_contains "without $object: the FAIL line names it" "$(grep '^FAIL: ' "$tmp/stdout")" \
       "$(awk '{ if ($NF == "shared-services" || $NF == "openstack") print $NF "/" $2; else print $2 }' <<<"$object")"
   done
   fails "$tmp" "a ClusterSecretStore that is not Ready" 1 "FAIL: ClusterSecretStore openbao-cluster-store Ready is missing or not True" \
@@ -398,26 +365,22 @@ test_preflight_refusals() {
 
   if [[ ! -x /usr/bin/chainsaw && ! -x /bin/chainsaw ]]; then
     new_case "$tmp"
-    rm "$tmp/stub/bin/chainsaw"
-    LF_TEST_PATH=/usr/bin:/bin run_lf "$tmp" preflight
-    assert_eq "without chainsaw: preflight exits 1" "1" "$?"
+    rm "$STUB_DIR/bin/chainsaw"
+    LF_TEST_PATH=/usr/bin:/bin run run_lf "$tmp" preflight
+    assert_eq "without chainsaw: preflight exits 1" "1" "$status"
     assert_contains "the FAIL line names chainsaw" "$(cat "$tmp/stdout")" "FAIL: not on PATH: chainsaw"
   else
-    echo "  SKIP: chainsaw is installed in /usr/bin or /bin"
-    SKIP=$((SKIP + 2))
+    skip "chainsaw is installed in /usr/bin or /bin"
   fi
 }
 
-test_preflight_passes() {
-  echo "Test: preflight passes on the lab with one OK line per check and the figures"
-  local tmp rc out
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "preflight passes on the lab with one OK line per check and the figures" {
+  local tmp out
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   new_case "$tmp"
-  run_lf "$tmp" preflight
-  rc=$?
+  run run_lf "$tmp" preflight
   out="$(cat "$tmp/stdout")"
-  assert_eq "preflight exits 0" "0" "$rc"
+  assert_eq "preflight exits 0" "0" "$status"
   assert_eq "eighteen OK lines, one per check" "18" "$(grep -c '^OK: ' "$tmp/stdout")"
   assert_eq "no FAIL line" "" "$(grep '^FAIL: ' "$tmp/stdout" || true)"
   assert_contains "it names the shoot" "$out" "shoot: newforge"
@@ -427,24 +390,22 @@ test_preflight_passes() {
   assert_contains "it names the figures" "$out" "(allocatable 90 GiB on 3 Ready nodes, requested 42.7 GiB)"
   assert_contains "three Ready nodes pass the node check" "$out" \
     "OK: 3 Ready nodes, one per Galera member and broker of the Standard plane"
-  assert_eq "it makes no mutating call" "" "$(mutations)"
+  assert_eq "it makes no mutating call" "" "$(stub_calls_matching "$MUTATING")"
   assert_eq "the temporary kubeconfig is gone" "" "$(ls "$tmp/tmpdir")"
 }
 
 # ---------------------------------------------------------------------------
 # Test 3: the go-ahead and the namespace refusal
 # ---------------------------------------------------------------------------
-test_go_ahead() {
-  echo "Test: up, run and down need the go-ahead for the context's shoot"
+@test "up, run and down need the go-ahead for the context's shoot" {
   local tmp sub
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   for sub in up run down; do
     fails "$tmp" "$sub without a go-ahead" 1 "no go-ahead for shoot 'newforge': LAB_FAILOVER_GO_AHEAD is ''" "$sub" \
       LAB_FAILOVER_GO_AHEAD= KUBECTL_NS=labelled
     fails "$tmp" "$sub with forge's go-ahead on newforge" 1 \
       "no go-ahead for shoot 'newforge': LAB_FAILOVER_GO_AHEAD is 'forge'" "$sub" LAB_FAILOVER_GO_AHEAD=forge KUBECTL_NS=labelled
-    assert_eq "$sub with forge's go-ahead: no chainsaw call" "" "$(grep '^chainsaw ' "$CALL_LOG" || true)"
+    soft assert_eq "$sub with forge's go-ahead: no chainsaw call" "" "$(stub_calls_matching '^chainsaw ')"
   done
   fails "$tmp" "up on an existing namespace" 1 "namespace openstack-ha exists; refusing to adopt it" up KUBECTL_NS=unlabelled
 }
@@ -457,20 +418,17 @@ test_go_ahead() {
 order_of() {
   local p
   for p in "$@"; do
-    grep -n -m1 -F -- "$p" "$CALL_LOG" | cut -d: -f1
+    grep -n -m1 -F -- "$p" "$STUB_DIR/calls.log" | cut -d: -f1
   done | xargs
 }
 
-test_up() {
-  echo "Test: up brings the plane up in order and writes versions.txt and topology.txt"
-  local tmp rc fixtures order sorted
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "up brings the plane up in order and writes versions.txt and topology.txt" {
+  local tmp fixtures order sorted
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   fixtures="$PROJECT_ROOT/tests/lab-failover/fixtures"
   new_case "$tmp"
-  run_lf "$tmp" up -- LAB_FAILOVER_RUN=20261019T120000Z
-  rc=$?
-  assert_eq "up exits 0" "0" "$rc"
+  run run_lf "$tmp" up -- LAB_FAILOVER_RUN=20261019T120000Z
+  assert_eq "up exits 0" "0" "$status"
   order="$(order_of "kubectl create -f -" \
     "get secret garage-s3-credentials -n openstack -o json" "get secret ceph-client-cinder -n openstack -o json" \
     "apply -f $fixtures/01-ovncentral.yaml" "get ovncentral cp-ha-ovn" "write-bootstrap-secrets.sh" \
@@ -484,7 +442,7 @@ test_up() {
   assert_eq "every step ran" "21" "$(wc -w <<<"$order" | tr -d ' ')"
   assert_eq "the steps ran in order" "$sorted" "$order"
   assert_eq "up applies no OpenBaoTenant: the c5c3-operator admits the namespace" "" \
-    "$(mutations | grep -iE 'openbaotenant|00-openbao-tenant' || true)"
+    "$(stub_calls_matching "$MUTATING" | grep -iE 'openbaotenant|00-openbao-tenant' || true)"
   assert_contains "the namespace carries the run label" "$(cat "$tmp/capture/namespace.yaml")" \
     'lab-failover.c5c3.io/run: "20261019T120000Z"'
   assert_contains "the namespace carries the apiserver-proxy label" "$(cat "$tmp/capture/namespace.yaml")" \
@@ -495,39 +453,37 @@ test_up() {
     '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{"key":"czNjcjN0"},"metadata":{"name":"garage-s3-credentials","namespace":"openstack-ha","labels":{"lab-failover.c5c3.io/copied":"true"}}}
 {"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{"key":"czNjcjN0"},"metadata":{"name":"ceph-client-cinder","namespace":"openstack-ha","labels":{"lab-failover.c5c3.io/copied":"true"}}}' \
     "$(jq -c . "$tmp/capture/secrets.json")"
-  assert_contains "the seed names the plane" "$(cat "$CALL_LOG")" "write-bootstrap-secrets.sh KORC_CONTROLPLANES=openstack-ha/cp-ha"
-  assert_contains "the database tenant names the plane" "$(cat "$CALL_LOG")" "setup-database-tenant.sh KORC_CONTROLPLANES= openstack-ha cp-ha"
-  assert_contains "the db-sync patch sets log mode and suspend" "$(cat "$CALL_LOG")" \
+  assert_contains "the seed names the plane" "$(stub_calls)" "write-bootstrap-secrets.sh KORC_CONTROLPLANES=openstack-ha/cp-ha"
+  assert_contains "the database tenant names the plane" "$(stub_calls)" "setup-database-tenant.sh KORC_CONTROLPLANES= openstack-ha cp-ha"
+  assert_contains "the db-sync patch sets log mode and suspend" "$(stub_calls)" \
     'patch neutron cp-ha-neutron -n openstack-ha --type merge -p {"spec":{"ovnDBSync":{"syncMode":"log","suspend":true}}}'
-  assert_contains "the host is mapped under the node's name" "$(cat "$CALL_LOG")" "discover-hosts.sh KORC_CONTROLPLANES= cp-ha-nova openstack-ha lab-node-1"
+  assert_contains "the host is mapped under the node's name" "$(stub_calls)" "discover-hosts.sh KORC_CONTROLPLANES= cp-ha-nova openstack-ha lab-node-1"
   assert_contains "versions.txt names the commit" "$(cat "$tmp/out/20261019T120000Z/versions.txt")" \
     "commit: $(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   assert_contains "topology.txt holds the free memory before up" "$(cat "$tmp/out/20261019T120000Z/topology.txt")" \
     "before up: 47.2 GiB"
   assert_contains "topology.txt holds the partition handling" "$(cat "$tmp/out/20261019T120000Z/topology.txt")" \
     "cluster_partition_handling:"
-  assert_contains "topology.txt holds the quota" "$(cat "$CALL_LOG")" "describe resourcequota -n openstack-ha"
+  assert_contains "topology.txt holds the quota" "$(stub_calls)" "describe resourcequota -n openstack-ha"
 
   new_case "$tmp"
-  run_lf "$tmp" up -- KUBECTL_FALSE=NovaReady
-  assert_eq "a step that fails stops up with 1" "1" "$?"
+  run run_lf "$tmp" up -- KUBECTL_FALSE=NovaReady
+  assert_eq "a step that fails stops up with 1" "1" "$status"
   assert_contains "it names the step" "$(cat "$tmp/stdout")" "ERROR: up failed at: wait for NovaReady"
-  assert_eq "nothing after it ran" "" "$(grep -F 'patch neutron' "$CALL_LOG" || true)"
+  assert_eq "nothing after it ran" "" "$(stub_calls_matching 'patch neutron')"
 }
 
 # ---------------------------------------------------------------------------
 # Test 5: the namespace openstack
 # ---------------------------------------------------------------------------
-test_openstack_untouched() {
-  echo "Test: up, run and down read the two Secrets in openstack and nothing else there"
+@test "up, run and down read the two Secrets in openstack and nothing else there" {
   local tmp calls
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   new_case "$tmp"
-  run_lf "$tmp" up -- LAB_FAILOVER_RUN=20261019T120000Z
-  run_lf "$tmp" run -- KUBECTL_NS=labelled
-  run_lf "$tmp" down -- KUBECTL_NS=labelled
-  calls="$(grep -E -- '-n openstack( |$)' "$CALL_LOG" | sort -u)"
+  run run_lf "$tmp" up -- LAB_FAILOVER_RUN=20261019T120000Z
+  run run_lf "$tmp" run -- KUBECTL_NS=labelled
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled
+  calls="$(stub_calls_matching '-n openstack( |$)' | sort -u)"
   assert_eq "only the two Secrets are read in openstack" \
     "kubectl get secret ceph-client-cinder -n openstack -o json
 kubectl get secret ceph-client-cinder -n openstack -o name
@@ -538,23 +494,20 @@ kubectl get secret garage-s3-credentials -n openstack -o name" "$calls"
 # ---------------------------------------------------------------------------
 # Test 6: run
 # ---------------------------------------------------------------------------
-test_run() {
-  echo "Test: run executes the suites in order and stops at the first FAIL"
-  local tmp rc summary suites
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "run executes the suites in order and stops at the first FAIL" {
+  local tmp summary suites
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   summary="$tmp/out/20261019T120000Z/summary.tsv"
 
   new_case "$tmp"
-  run_lf "$tmp" run -- KUBECTL_NS=labelled
-  rc=$?
-  assert_eq "run exits 0 when every suite passes" "0" "$rc"
-  suites="$(grep '^chainsaw ' "$CALL_LOG" | awk '{ print $NF }' | xargs -n1 basename | xargs)"
+  run run_lf "$tmp" run -- KUBECTL_NS=labelled
+  assert_eq "run exits 0 when every suite passes" "0" "$status"
+  suites="$(stub_calls_matching '^chainsaw ' | awk '{ print $NF }' | xargs -n1 basename | xargs)"
   assert_eq "it runs the eleven in the table's order" "$ELEVEN" "$suites"
-  assert_contains "it hands chainsaw the lab config and a report path per suite" "$(cat "$CALL_LOG")" \
+  assert_contains "it hands chainsaw the lab config and a report path per suite" "$(stub_calls)" \
     "chainsaw test --config $PROJECT_ROOT/tests/lab-failover/chainsaw-config.yaml --report-path $tmp/out/20261019T120000Z/galera-member-loss $PROJECT_ROOT/tests/lab-failover/galera-member-loss"
   assert_eq "chainsaw sees a KUBECONFIG of mode 0600 on the context" "kubeconfig -rw------- current-context: garden-lab" \
-    "$(grep '^kubeconfig ' "$CALL_LOG" | sort -u)"
+    "$(stub_calls_matching '^kubeconfig ' | sort -u)"
   assert_eq "summary.tsv has a header and eleven rows" "12" "$(wc -l <"$summary" | tr -d ' ')"
   assert_eq "every row passed" "11" "$(awk -F'\t' '$2 == "PASS"' "$summary" | wc -l | tr -d ' ')"
   assert_eq "a row carries the observed lines of evaluate" \
@@ -564,32 +517,31 @@ test_run() {
   assert_eq "the temporary kubeconfig is gone" "" "$(ls "$tmp/tmpdir")"
 
   new_case "$tmp"
-  run_lf "$tmp" run galera-member-loss -- KUBECTL_NS=labelled
+  run run_lf "$tmp" run galera-member-loss -- KUBECTL_NS=labelled
   assert_eq "run galera-member-loss runs one suite" "galera-member-loss" \
     "$(awk -F'\t' 'NR > 1 { print $1 }' "$summary" | xargs)"
   new_case "$tmp"
-  run_lf "$tmp" run -- KUBECTL_NS=labelled LAB_FAILOVER_SCENARIOS="ovn-sb-quorum-loss rabbitmq-node-loss"
+  run run_lf "$tmp" run -- KUBECTL_NS=labelled LAB_FAILOVER_SCENARIOS="ovn-sb-quorum-loss rabbitmq-node-loss"
   assert_eq "LAB_FAILOVER_SCENARIOS names the suites in its order" "ovn-sb-quorum-loss rabbitmq-node-loss" \
     "$(awk -F'\t' 'NR > 1 { print $1 }' "$summary" | xargs)"
 
   new_case "$tmp"
-  run_lf "$tmp" run no-such-suite -- KUBECTL_NS=labelled
-  assert_eq "an unknown scenario exits 2" "2" "$?"
+  run run_lf "$tmp" run no-such-suite -- KUBECTL_NS=labelled
+  assert_eq "an unknown scenario exits 2" "2" "$status"
   assert_contains "it names the scenario" "$(cat "$tmp/stderr")" "unknown scenario 'no-such-suite'"
   # shellcheck disable=SC2086 # one name per line
   assert_contains "it lists the eleven" "$(cat "$tmp/stderr")" "$(printf '  %s\n' $ELEVEN)"
-  assert_eq "an unknown scenario: no call at all" "" "$(cat "$CALL_LOG")"
+  assert_eq "an unknown scenario: no call at all" "" "$(stub_calls)"
   fails "$tmp" "a namespace without the run label" 1 "carries no label lab-failover.c5c3.io/run" run KUBECTL_NS=unlabelled
-  assert_eq "without the label: no chainsaw call" "" "$(grep '^chainsaw ' "$CALL_LOG" || true)"
+  assert_eq "without the label: no chainsaw call" "" "$(stub_calls_matching '^chainsaw ')"
   fails "$tmp" "a plane that is not Ready" 1 "ControlPlane openstack-ha/cp-ha is not Ready/AllReady; no suite runs" run \
     KUBECTL_NS=labelled KUBECTL_FALSE=Ready
-  assert_eq "not Ready: no chainsaw call" "" "$(grep '^chainsaw ' "$CALL_LOG" || true)"
+  assert_eq "not Ready: no chainsaw call" "" "$(stub_calls_matching '^chainsaw ')"
 
   new_case "$tmp"
-  run_lf "$tmp" run -- KUBECTL_NS=labelled CHAINSAW_FAIL_AT=2
-  rc=$?
-  assert_eq "a failing second suite stops run with 1" "1" "$rc"
-  assert_eq "two suites ran" "2" "$(grep -c '^chainsaw ' "$CALL_LOG")"
+  run run_lf "$tmp" run -- KUBECTL_NS=labelled CHAINSAW_FAIL_AT=2
+  assert_eq "a failing second suite stops run with 1" "1" "$status"
+  assert_eq "two suites ran" "2" "$(grep -c '^chainsaw ' "$STUB_DIR/calls.log")"
   assert_eq "the second row is a FAIL with no observed figures" "galera-primary-loss FAIL none" \
     "$(awk -F'\t' 'NR == 3 { print $1, $2, $5 }' "$summary")"
   assert_contains "it prints the nine not run" "$(cat "$tmp/stdout")" \
@@ -599,27 +551,23 @@ test_run() {
 # ---------------------------------------------------------------------------
 # Test 7: down
 # ---------------------------------------------------------------------------
-test_down() {
-  echo "Test: down deletes in order, resumes, and refuses a namespace up did not make"
-  local tmp rc deletes order sorted fixtures
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+@test "down deletes in order, resumes, and refuses a namespace up did not make" {
+  local tmp deletes order sorted fixtures
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/lf.XXXXXX")"
   fixtures="$PROJECT_ROOT/tests/lab-failover/fixtures"
 
   new_case "$tmp"
-  run_lf "$tmp" down
-  rc=$?
-  assert_eq "down without the namespace exits 0" "0" "$rc"
+  run run_lf "$tmp" down
+  assert_eq "down without the namespace exits 0" "0" "$status"
   assert_contains "it says nothing to delete" "$(cat "$tmp/stdout")" "nothing to delete"
-  assert_eq "it deletes nothing" "" "$(mutations)"
+  assert_eq "it deletes nothing" "" "$(stub_calls_matching "$MUTATING")"
 
   fails "$tmp" "a namespace without the run label" 1 "carries no label lab-failover.c5c3.io/run" down KUBECTL_NS=unlabelled
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled
-  rc=$?
-  assert_eq "down exits 0" "0" "$rc"
-  deletes="$(grep '^kubectl delete ' "$CALL_LOG")"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled
+  assert_eq "down exits 0" "0" "$status"
+  deletes="$(stub_calls_matching '^kubectl delete ')"
   assert_eq "it deletes in order, absent-tolerant" \
     "kubectl delete deployment cp-ha-fake-compute -n openstack-ha --ignore-not-found
 kubectl delete pod -n openstack-ha -l app.kubernetes.io/name=chaos-workload --ignore-not-found --wait --timeout=300s
@@ -640,7 +588,7 @@ kubectl delete namespace openstack-ha --ignore-not-found --wait --timeout=600s" 
     "$(wc -w <<<"$order" | tr -d ' ')"
   assert_eq "and in that order" "$sorted" "$order"
   assert_eq "with no tenant targeting openstack-ha the wait returns after one read" "1" \
-    "$(grep -c '^kubectl get openbaotenants ' "$CALL_LOG")"
+    "$(grep -c '^kubectl get openbaotenants ' "$STUB_DIR/calls.log")"
   order="$(order_of "delete deployment cp-ha-fake-compute" "delete pod -n openstack-ha -l app.kubernetes.io/name=chaos-workload" \
     "get job cp-ha-seed -n openstack-ha -o name" "delete job cp-ha-purge" "apply -f $fixtures/06-purge-job.yaml" \
     "wait job/cp-ha-purge -n openstack-ha --for=condition=complete --timeout=600s" "delete job cp-ha-seed" \
@@ -650,59 +598,42 @@ kubectl delete namespace openstack-ha --ignore-not-found --wait --timeout=600s" 
   assert_eq "and in that order" "$sorted" "$order"
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_MISSING="job cp-ha-seed -n openstack-ha"
-  assert_eq "down without the seed Job exits 0" "0" "$?"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_MISSING="job cp-ha-seed -n openstack-ha"
+  assert_eq "down without the seed Job exits 0" "0" "$status"
   assert_contains "it says the plane stored nothing" "$(cat "$tmp/stdout")" \
     "no Job cp-ha-seed, so the plane stored no volume or image"
-  assert_eq "it runs no purge" "" "$(grep -E 'cp-ha-purge|06-purge-job' "$CALL_LOG" || true)"
-  assert_contains "it goes on to the ControlPlane" "$(cat "$CALL_LOG")" "delete controlplane cp-ha"
+  assert_eq "it runs no purge" "" "$(stub_calls_matching 'cp-ha-purge|06-purge-job')"
+  assert_contains "it goes on to the ControlPlane" "$(stub_calls)" "delete controlplane cp-ha"
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_PURGE_FAILS=1
-  assert_eq "a purge that fails stops down with 1" "1" "$?"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_PURGE_FAILS=1
+  assert_eq "a purge that fails stops down with 1" "1" "$status"
   assert_contains "it names the step" "$(cat "$tmp/stdout")" \
     "ERROR: down failed at: delete the volumes and images of cp-ha through its APIs"
   assert_contains "it prints the Job's log" "$(cat "$tmp/stdout")" "ERROR: a volume of cp-ha did not delete:"
   assert_eq "it keeps the seed Job and the ControlPlane for another try" "" \
-    "$(grep -E '^kubectl delete (job cp-ha-seed|controlplane) ' "$CALL_LOG" || true)"
+    "$(stub_calls_matching '^kubectl delete (job cp-ha-seed|controlplane) ')"
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_TENANT_STAYS=1 LF_TEST_WAIT_GONE=0
-  assert_eq "a tenant that stays fails down with 1" "1" "$?"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_TENANT_STAYS=1 LF_TEST_WAIT_GONE=0
+  assert_eq "a tenant that stays fails down with 1" "1" "$status"
   assert_contains "it names the step" "$(cat "$tmp/stdout")" \
     "ERROR: down failed at: wait for the OpenBaoTenants of openstack-ha to be gone"
   assert_contains "it names the tenant that targets openstack-ha, and only that one" "$(cat "$tmp/stdout")" \
     "OpenBaoTenants still target openstack-ha: stale"$'\n'
-  assert_eq "it keeps the namespace" "" "$(grep '^kubectl delete namespace ' "$CALL_LOG" || true)"
+  assert_eq "it keeps the namespace" "" "$(stub_calls_matching '^kubectl delete namespace ')"
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_TENANT_LIST_FAILS=1 LF_TEST_WAIT_GONE=0
-  assert_eq "a tenant list that fails fails down with 1" "1" "$?"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_TENANT_LIST_FAILS=1 LF_TEST_WAIT_GONE=0
+  assert_eq "a tenant list that fails fails down with 1" "1" "$status"
   assert_contains "it says the wait ran out" "$(cat "$tmp/stdout")" "did not hold within 0s"
   assert_contains "it names the error" "$(cat "$tmp/stdout")" "Error from server (Forbidden)"
-  assert_eq "it keeps the namespace on a failed list too" "" "$(grep '^kubectl delete namespace ' "$CALL_LOG" || true)"
+  assert_eq "it keeps the namespace on a failed list too" "" "$(stub_calls_matching '^kubectl delete namespace ')"
 
   new_case "$tmp"
-  run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_NS_STAYS=1
-  rc=$?
-  assert_eq "a namespace that does not go fails down with 1" "1" "$rc"
+  run run_lf "$tmp" down -- KUBECTL_NS=labelled KUBECTL_NS_STAYS=1
+  assert_eq "a namespace that does not go fails down with 1" "1" "$status"
   assert_contains "it names the step" "$(cat "$tmp/stdout")" "ERROR: down failed at: delete namespace openstack-ha"
   assert_contains "it lists what is left" "$(cat "$tmp/stdout")" "persistentvolumeclaim/storage-openstack-db-0"
   assert_eq "the temporary kubeconfig is gone" "" "$(ls "$tmp/tmpdir")"
 }
-
-test_usage
-test_preflight_refusals
-test_preflight_passes
-test_go_ahead
-test_up
-test_openstack_untouched
-test_run
-test_down
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

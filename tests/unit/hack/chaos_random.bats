@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -63,25 +63,20 @@
 # cr_main from running) with a kubectl stub first on PATH, and replace the
 # clock, the sleeps and the checks a test does not cover by plain functions.
 #
-# Usage: bash tests/unit/hack/chaos_random_test.sh
+# Usage: bin/bats tests/unit/hack/chaos_random.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DRAW_PY="$PROJECT_ROOT/tests/chaos-random/draw.py"
 CHAOS_RANDOM_SH="$PROJECT_ROOT/hack/chaos-random.sh"
 CATALOGUE="$PROJECT_ROOT/tests/chaos-random/catalogue.yaml"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+setup() {
+  require_tool yq jq python3
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  yq -o=json "$CATALOGUE" >"$TMP_DIR/catalogue.json"
+}
 
 # draw <catalogue json file> <args...> — Run draw.py with the catalogue on
 # stdin; sets RC, OUT (stdout) and ERR (stderr).
@@ -99,10 +94,7 @@ LAB_ARGS=(--environment lab --window 21600 --pause-min 60 --pause-max 600 --over
 # ---------------------------------------------------------------------------
 # Test 1: the plan
 # ---------------------------------------------------------------------------
-test_the_plan() {
-  echo "Test: a seed replays its plan, and every plan keeps to the draw's rules"
-
-  yq -o=json "$CATALOGUE" >"$TMP_DIR/catalogue.json"
+@test "a seed replays its plan, and every plan keeps to the draw's rules" {
   draw "$TMP_DIR/catalogue.json" --seed 7 "${CI_ARGS[@]}" --workflow "$TMP_DIR/w7a.json"
   cp "$TMP_DIR/w7a.json" "$TMP_DIR/w7a.keep"
   local first="$OUT"
@@ -110,11 +102,9 @@ test_the_plan() {
   assert_eq "seed 7 draws exit 0" "0" "$RC"
   assert_eq "seed 7 draws the same plan twice" "$first" "$OUT"
   if cmp -s "$TMP_DIR/w7a.keep" "$TMP_DIR/w7b.json"; then
-    echo "  PASS: and the same Workflow"
-    PASS=$((PASS + 1))
+    check_passed "and the same Workflow"
   else
-    echo "  FAIL: seed 7 rendered two different Workflows"
-    FAIL=$((FAIL + 1))
+    fail "seed 7 rendered two different Workflows"
   fi
   draw "$TMP_DIR/catalogue.json" --seed 8 "${CI_ARGS[@]}"
   assert_not_contains "seed 8 draws another plan" "$OUT" "$first"
@@ -166,9 +156,7 @@ test_the_plan() {
 # ---------------------------------------------------------------------------
 # Test 2: the Workflow
 # ---------------------------------------------------------------------------
-test_the_workflow() {
-  echo "Test: the Workflow alternates the steps and the pauses under one Serial entry"
-
+@test "the Workflow alternates the steps and the pauses under one Serial entry" {
   cat >"$TMP_DIR/small.json" <<'JSON'
 [
  {"name": "a-pod-kill", "kind": "PodChaos", "environments": ["ci"], "duration": "30s", "recovery": "60s",
@@ -231,9 +219,7 @@ JSON
 # ---------------------------------------------------------------------------
 # Test 3: the exit codes
 # ---------------------------------------------------------------------------
-test_the_exit_codes() {
-  echo "Test: draw.py exits 1 without a step and 2 on an input error"
-
+@test "draw.py exits 1 without a step and 2 on an input error" {
   echo '[{"name": "x", "kind": "PodChaos", "environments": ["lab"], "duration": "30s", "recovery": "60s", "spec": {}}]' \
     >"$TMP_DIR/lab-only.json"
   draw "$TMP_DIR/lab-only.json" --seed 1 "${CI_ARGS[@]}"
@@ -272,8 +258,10 @@ test_the_exit_codes() {
 # The stubs of steps 5 to 9
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir> — A kubectl stub in <dir>/bin that appends its argv to
-# $CALL_LOG and answers from files in <dir> and from the environment:
+# kubectl_rules
+# Declares the kubectl stub anew, without the rules of an earlier call. It
+# answers from files in $STUB_DIR/state and from these variables, which in_cr
+# exports before it calls kubectl_rules:
 #   KUBECTL_VERSION_RC       non-empty: `version` fails
 #   KUBECTL_MISSING_NS       space-separated namespaces `get namespace` misses
 #   KUBECTL_CP_READY         the ControlPlane's Ready status (default True)
@@ -286,78 +274,84 @@ test_the_exit_codes() {
 #   VM_RC                    non-empty: `get --raw` fails
 # and the files pods.json, namespaces.json, soak-job.json, chaos.json,
 # left.txt, stuck.log, vm.<epoch> and vm.default.
-make_stubs() {
-  local dir="$1"
-  mkdir -p "$dir/bin"
-  echo '{"items":[]}' >"$dir/pods.json"
-  echo '{"items":[]}' >"$dir/namespaces.json"
-  echo '{"items":[]}' >"$dir/chaos.json"
-  echo '{"status":"success","data":{"resultType":"vector","result":[]}}' >"$dir/vm.default"
-  : >"$dir/left.txt"
-  : >"$dir/stuck.log"
-  cat >"$dir/bin/kubectl" <<'STUB'
-#!/bin/bash
-dir="$(cd "$(dirname "$0")/.." && pwd)"
-echo "$*" >>"$CALL_LOG"
-args="$*"
-case "$args" in
-  version*)
-    if [ -n "${KUBECTL_VERSION_RC:-}" ]; then echo "The connection to the server localhost:8080 was refused" >&2; exit 1; fi
-    echo "Client Version: v1.35.0" ;;
-  "get --raw "*)
-    if [ -n "${VM_RC:-}" ]; then echo "Error from server (ServiceUnavailable): the server is currently unable to handle the request" >&2; exit 1; fi
+# A call takes the newest rule that matches it, so the general rules come
+# before the specific ones, and a switch comes after the answer it replaces.
+# shellcheck disable=SC2016 # the --exec bodies expand when the stub runs
+kubectl_rules() {
+  local ns init='{"root_token":"s.root"}'
+  rm -rf "$BATS_TEST_TMPDIR/stubs/rules/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl 'create -f -' --exec 'cat >"$STUB_DIR/state/created.json"; exit 0'
+  if [ -n "${KUBECTL_WAIT_FAIL:-}" ]; then
+    stub_on kubectl "wait *${KUBECTL_WAIT_FAIL}*" --rc 1 --err "error: timed out waiting for the condition"
+  fi
+  stub_on kubectl 'apply -f *' --out "applied"
+  if [ -n "${KUBECTL_APPLY_FAIL:-}" ]; then
+    stub_on kubectl "apply -f *${KUBECTL_APPLY_FAIL}*" --rc 1 \
+      --err 'Error from server (BadRequest): error when creating "workflow.json": admission webhook "vworkflow.kb.io" denied the request: spec.templates[1].deadline: Invalid value'
+  fi
+  stub_on kubectl 'get * -A -o json' --out '{"items":[]}'
+  stub_on kubectl 'logs job/chaos-random-stuck *' --exec 'cat "$STUB_DIR/state/stuck.log"; exit 0'
+  stub_on kubectl 'get secret openbao-init-keys *' \
+    --out-raw "$(printf '%s' "${KUBECTL_INIT_OUTPUT:-$init}" | base64 | tr -d '\n')"
+  stub_on kubectl 'get job chaos-random-stuck *' --out-raw "${KUBECTL_STUCK_STATE:-Complete}"
+  stub_on kubectl 'get neutron *' --out-raw '{"syncMode":"log","suspend":true}'
+  stub_on kubectl 'get podchaos,networkchaos -n *-o name'
+  stub_on kubectl 'get podchaos,networkchaos -n *-o json' --exec 'cat "$STUB_DIR/state/chaos.json"; exit 0'
+  stub_on kubectl 'get podchaos,networkchaos,workflownodes.chaos-mesh.org *' --exec 'cat "$STUB_DIR/state/left.txt"; exit 0'
+  stub_on kubectl 'get nodes *' --out-raw kind-control-plane
+  stub_on kubectl 'get namespaces -o json' --exec 'cat "$STUB_DIR/state/namespaces.json"; exit 0'
+  stub_on kubectl 'logs -n *' --exec 'echo "log of $*"'
+  stub_on kubectl 'get pods -n * -o json' --exec 'cat "$STUB_DIR/state/ns-pods.json" 2>/dev/null || echo "{\"items\":[]}"'
+  if [ -n "${KUBECTL_PODS_RC:-}" ]; then
+    stub_on kubectl 'get pods -n * -o json' --rc 1 --err "Error from server (Forbidden): pods is forbidden"
+  fi
+  stub_on kubectl 'get pods -A -o json' --exec 'cat "$STUB_DIR/state/pods.json"; exit 0'
+  stub_on kubectl 'get job dizzy-soak *' --exec 'cat "$STUB_DIR/state/soak-job.json" 2>/dev/null; exit 0'
+  stub_on kubectl 'get workflownodes.chaos-mesh.org *' --exec 'printf "%s" "${3%-*}"'
+  stub_on kubectl 'get workflows.chaos-mesh.org *' --out-raw "${KUBECTL_ACCOMPLISHED:-True}"
+  stub_on kubectl 'get workflows.chaos-mesh.org -A*' --exec 'cat "$STUB_DIR/state/workflows.txt" 2>/dev/null; exit 0'
+  stub_on kubectl 'get controlplane/* -o json' \
+    --out-raw '{"kind":"ControlPlane","metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"DBCredentialsNotReady","message":"waiting"}]}}'
+  stub_on kubectl 'get controlplane *' --out-raw "${KUBECTL_CP_READY:-True}"
+  stub_on kubectl 'get namespace *' --exec 'echo "namespace/$3"'
+  for ns in ${KUBECTL_MISSING_NS:-}; do
+    stub_on kubectl "get namespace $ns" --rc 1 --err "Error from server (NotFound): namespaces \"$ns\" not found"
+    stub_on kubectl "get namespace $ns *" --rc 1 --err "Error from server (NotFound): namespaces \"$ns\" not found"
+  done
+  stub_on kubectl 'get --raw *' --exec '
+    args="$*"
     t="${args##*time=}"
-    if [ -f "$dir/vm.$t" ]; then cat "$dir/vm.$t"; else cat "$dir/vm.default"; fi ;;
-  "get namespace "*)
-    ns="$(echo "$args" | awk '{ print $3 }')"
-    for m in ${KUBECTL_MISSING_NS:-}; do
-      if [ "$m" = "$ns" ]; then echo "Error from server (NotFound): namespaces \"$ns\" not found" >&2; exit 1; fi
-    done
-    echo "namespace/$ns" ;;
-  "get controlplane "*) printf '%s' "${KUBECTL_CP_READY:-True}" ;;
-  "get controlplane/"*" -o json")
-    printf '%s' '{"kind":"ControlPlane","metadata":{"name":"controlplane"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"DBCredentialsNotReady","message":"waiting"}]}}' ;;
-  "get workflows.chaos-mesh.org -A"*) cat "$dir/workflows.txt" 2>/dev/null || true ;;
-  "get workflows.chaos-mesh.org "*) printf '%s' "${KUBECTL_ACCOMPLISHED:-True}" ;;
-  "get workflownodes.chaos-mesh.org "*) node="$(echo "$args" | awk '{ print $3 }')"; printf '%s' "${node%-*}" ;;
-  "get job dizzy-soak "*) cat "$dir/soak-job.json" 2>/dev/null || true ;;
-  "get pods -A -o json") cat "$dir/pods.json" ;;
-  "get pods -n "*" -o json")
-    if [ -n "${KUBECTL_PODS_RC:-}" ]; then echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; fi
-    cat "$dir/ns-pods.json" 2>/dev/null || echo '{"items":[]}' ;;
-  "logs -n "*) echo "log of $args" ;;
-  "get namespaces -o json") cat "$dir/namespaces.json" ;;
-  "get nodes "*) printf '%s' kind-control-plane ;;
-  "get podchaos,networkchaos,workflownodes.chaos-mesh.org "*) cat "$dir/left.txt" ;;
-  "get podchaos,networkchaos -n "*"-o json") cat "$dir/chaos.json" ;;
-  "get podchaos,networkchaos -n "*"-o name") ;;
-  "get neutron "*) printf '%s' '{"syncMode":"log","suspend":true}' ;;
-  "get job chaos-random-stuck "*) printf '%s' "${KUBECTL_STUCK_STATE:-Complete}" ;;
-  "get secret openbao-init-keys "*)
-    init='{"root_token":"s.root"}'
-    printf '%s' "${KUBECTL_INIT_OUTPUT:-$init}" | base64 | tr -d '\n' ;;
-  "logs job/chaos-random-stuck "*) cat "$dir/stuck.log" ;;
-  "get "*" -A -o json") echo '{"items":[]}' ;;
-  "apply -f "*)
-    if [ -n "${KUBECTL_APPLY_FAIL:-}" ] && [[ "$args" == *"$KUBECTL_APPLY_FAIL"* ]]; then
-      echo 'Error from server (BadRequest): error when creating "workflow.json": admission webhook "vworkflow.kb.io" denied the request: spec.templates[1].deadline: Invalid value' >&2
-      exit 1
-    fi
-    echo "applied" ;;
-  "wait "*)
-    if [ -n "${KUBECTL_WAIT_FAIL:-}" ] && [[ "$args" == *"$KUBECTL_WAIT_FAIL"* ]]; then
-      echo "error: timed out waiting for the condition" >&2
-      exit 1
-    fi ;;
-  "create -f -") cat >"$dir/created.json" ;;
-  *) ;;
-esac
-exit 0
-STUB
+    if [ -f "$STUB_DIR/state/vm.$t" ]; then cat "$STUB_DIR/state/vm.$t"; else cat "$STUB_DIR/state/vm.default"; fi
+    exit 0'
+  if [ -n "${VM_RC:-}" ]; then
+    stub_on kubectl 'get --raw *' --rc 1 \
+      --err "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
+  fi
+  stub_on kubectl 'version*' --out "Client Version: v1.35.0"
+  if [ -n "${KUBECTL_VERSION_RC:-}" ]; then
+    stub_on kubectl 'version*' --rc 1 --err "The connection to the server localhost:8080 was refused"
+  fi
+}
+
+# make_stubs <dir> — The kubectl stub and the files it answers from, and the
+# stand-ins in <dir>/bin for the scripts chaos-random.sh calls by their paths,
+# which append a line each to the call log.
+make_stubs() {
+  local dir="$1" state
+  mkdir -p "$dir/bin"
+  kubectl_rules
+  state="$STUB_DIR/state"
+  echo '{"items":[]}' >"$state/pods.json"
+  echo '{"items":[]}' >"$state/namespaces.json"
+  echo '{"items":[]}' >"$state/chaos.json"
+  echo '{"status":"success","data":{"resultType":"vector","result":[]}}' >"$state/vm.default"
+  : >"$state/left.txt"
+  : >"$state/stuck.log"
   # The soak's driver: records the subcommand, and report writes a soak run.
   cat >"$dir/bin/dizzy-soak" <<'STUB'
 #!/bin/bash
-echo "soak $*" >>"$CALL_LOG"
+echo "soak $*" >>"$STUB_DIR/calls.log"
 if [ "$1" = report ]; then
   run="$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$SOAK_OUT/$run/platform"
@@ -367,23 +361,22 @@ exit 0
 STUB
   cat >"$dir/bin/broker-vhost" <<'STUB'
 #!/bin/bash
-echo "broker-vhost $*" >>"$CALL_LOG"
+echo "broker-vhost $*" >>"$STUB_DIR/calls.log"
 STUB
   # setup-database-tenant.sh: records its arguments and the token it got.
   cat >"$dir/bin/db-tenant" <<'STUB'
 #!/bin/bash
-echo "db-tenant $* BAO_TOKEN=${BAO_TOKEN:-}" >>"$CALL_LOG"
+echo "db-tenant $* BAO_TOKEN=${BAO_TOKEN:-}" >>"$STUB_DIR/calls.log"
 STUB
-  chmod +x "$dir/bin/kubectl" "$dir/bin/dizzy-soak" "$dir/bin/broker-vhost" "$dir/bin/db-tenant"
+  chmod +x "$dir/bin/dizzy-soak" "$dir/bin/broker-vhost" "$dir/bin/db-tenant"
 }
 
-# new_case <tmp> — Fresh stubs, output and call log under <tmp>.
+# new_case <tmp> — Fresh stubs and call log, and a fresh output under <tmp>.
 new_case() {
-  rm -rf "$1"
+  rm -rf "$1" "$BATS_TEST_TMPDIR/stubs"
   mkdir -p "$1/out" "$1/reports" "$1/soak-out" "$1/soak-fixture/platform" "$1/tmpdir"
   make_stubs "$1"
-  export CALL_LOG="$1/calls.log" SOAK_OUT="$1/soak-out" SOAK_FIXTURE="$1/soak-fixture"
-  : >"$CALL_LOG"
+  export SOAK_OUT="$1/soak-out" SOAK_FIXTURE="$1/soak-fixture"
 }
 
 # in_cr <tmp> [env_var=value...] — Source the script in the current (sub)shell
@@ -397,7 +390,8 @@ in_cr() {
   for assignment in "$@"; do
     export "${assignment?}"
   done
-  PATH="$tmp/bin:$PATH"
+  kubectl_rules
+  PATH="$STUB_DIR/bin:$PATH"
   TMPDIR="$tmp/tmpdir"
   export PATH TMPDIR
   # shellcheck source=hack/chaos-random.sh
@@ -427,29 +421,27 @@ pod_json() {
 # ---------------------------------------------------------------------------
 # Test 4: the settings, draw and the make targets
 # ---------------------------------------------------------------------------
-test_the_settings() {
-  echo "Test: the settings are checked before any call, and draw needs no cluster"
-
+@test "the settings are checked before any call, and draw needs no cluster" {
   local tmp rc out sub
   tmp="$TMP_DIR/settings"
   new_case "$tmp"
   rc=0
-  out="$(env -u CHAOS_RANDOM_ENV PATH="$tmp/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
+  out="$(env -u CHAOS_RANDOM_ENV PATH="$STUB_DIR/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
   assert_eq "an unset CHAOS_RANDOM_ENV is a usage error" "2" "$rc"
   assert_contains "naming it" "$out" "CHAOS_RANDOM_ENV is not set; it is ci or lab"
   rc=0
-  out="$(env CHAOS_RANDOM_ENV=staging PATH="$tmp/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
+  out="$(env CHAOS_RANDOM_ENV=staging PATH="$STUB_DIR/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
   assert_eq "CHAOS_RANDOM_ENV=staging is a usage error" "2" "$rc"
   assert_contains "naming it" "$out" "CHAOS_RANDOM_ENV must be ci or lab, not 'staging'"
   for case in "CHAOS_RANDOM_SEED=seven|CHAOS_RANDOM_SEED must be a whole number" \
     "CHAOS_RANDOM_WINDOW=0|CHAOS_RANDOM_WINDOW must be a duration" "CHAOS_RANDOM_WINDOW=30x|CHAOS_RANDOM_WINDOW must be a duration" \
     "CHAOS_RANDOM_TAIL=ten|CHAOS_RANDOM_TAIL must be a duration" "CHAOS_RANDOM_WARMUP=-1s|CHAOS_RANDOM_WARMUP must be a duration"; do
     rc=0
-    out="$(env CHAOS_RANDOM_ENV=ci "${case%%|*}" PATH="$tmp/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
-    assert_eq "${case%%|*} is a usage error" "2" "$rc"
+    out="$(env CHAOS_RANDOM_ENV=ci "${case%%|*}" PATH="$STUB_DIR/bin:$PATH" bash "$CHAOS_RANDOM_SH" draw 2>&1)" || rc=$?
+    soft assert_eq "${case%%|*} is a usage error" "2" "$rc"
     assert_contains "naming the setting" "$out" "${case#*|}"
   done
-  assert_eq "no setting error called kubectl" "" "$(cat "$CALL_LOG")"
+  assert_eq "no setting error called kubectl" "" "$(stub_calls)"
 
   assert_eq "the window defaults to 30m on ci and 6h on lab" "1800 21600" \
     "$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_check_settings; a="$CR_WINDOW_S"; CHAOS_RANDOM_ENV=lab; CHAOS_RANDOM_WINDOW=""; cr_check_settings; echo "$a $CR_WINDOW_S") )"
@@ -463,7 +455,7 @@ test_the_settings() {
   assert_eq "the plan of seed 7 on ci over 30 minutes" "7 ci 1800" "$(jq -r '"\(.seed) \(.environment) \(.window)"' <<<"$first")"
   assert_not_contains "and seed 8 another" "$(CHAOS_RANDOM_ENV=ci CHAOS_RANDOM_SEED=8 bash "$CHAOS_RANDOM_SH" draw)" "$first"
   for sub in draw up run report; do
-    assert_eq "make -n chaos-random-$sub calls hack/chaos-random.sh $sub" "hack/chaos-random.sh $sub" \
+    soft assert_eq "make -n chaos-random-$sub calls hack/chaos-random.sh $sub" "hack/chaos-random.sh $sub" \
       "$(make -s -n -C "$PROJECT_ROOT" "chaos-random-$sub" 2>/dev/null)"
   done
 }
@@ -471,9 +463,7 @@ test_the_settings() {
 # ---------------------------------------------------------------------------
 # Test 5: the preflight
 # ---------------------------------------------------------------------------
-test_the_preflight() {
-  echo "Test: the preflight proves every entry of the environment selects a pod"
-
+@test "the preflight proves every entry of the environment selects a pod" {
   local tmp="$TMP_DIR/preflight" rc out
   new_case "$tmp"
   # One pod per entry of a small catalogue.
@@ -525,8 +515,8 @@ YAML
     echo ','
     pod_json openstack openstack-db-0 '{"app.kubernetes.io/name":"mariadb"}'
     echo ']}'
-  } >"$tmp/pods.json"
-  echo '{"items":[{"metadata":{"name":"openstack"}}]}' >"$tmp/namespaces.json"
+  } >"$STUB_DIR/state/pods.json"
+  echo '{"items":[{"metadata":{"name":"openstack"}}]}' >"$STUB_DIR/state/namespaces.json"
 
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_CATALOGUE="$tmp/catalogue.yaml"; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
@@ -540,7 +530,7 @@ YAML
     echo ','
     pod_json openstack openstack-db-0 '{"app.kubernetes.io/name":"mariadb"}'
     echo ']}'
-  } >"$tmp/pods.json"
+  } >"$STUB_DIR/state/pods.json"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_CATALOGUE="$tmp/catalogue.yaml"; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_eq "an entry whose instance label is wrong fails" "1" "$rc"
@@ -557,7 +547,7 @@ YAML
     echo ','
     pod_json openstack openstack-db-0 '{"app.kubernetes.io/name":"mariadb"}'
     echo ']}'
-  } >"$tmp/pods.json"
+  } >"$STUB_DIR/state/pods.json"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_CATALOGUE="$tmp/catalogue.yaml"; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_contains "a NetworkChaos target that only a Job pod matches fails" "$out" \
@@ -571,12 +561,12 @@ YAML
     echo ','
     pod_json openstack libvirt-0 '{"app.kubernetes.io/name":"libvirt"}'
     echo ']}'
-  } >"$tmp/pods.json"
+  } >"$STUB_DIR/state/pods.json"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=lab; CR_CATALOGUE="$tmp/catalogue.yaml"; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_contains "on lab a namespace without chaos-mesh.org/inject is closed" "$out" \
     "FAIL: catalogue entry libvirt-pod-kill selects no pod in lab"
-  echo '{"items":[{"metadata":{"name":"openstack","annotations":{"chaos-mesh.org/inject":"enabled"}}}]}' >"$tmp/namespaces.json"
+  echo '{"items":[{"metadata":{"name":"openstack","annotations":{"chaos-mesh.org/inject":"enabled"}}}]}' >"$STUB_DIR/state/namespaces.json"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=lab; CR_CATALOGUE="$tmp/catalogue.yaml"; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_eq "and open with it" "0" "$rc"
@@ -589,12 +579,12 @@ YAML
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci KUBECTL_CP_READY=False; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_contains "a ControlPlane not Ready fails" "$out" "FAIL: ControlPlane openstack/controlplane is not Ready=True (read 'False')"
-  echo '{"status":{"conditions":[]}}' >"$tmp/soak-job.json"
+  echo '{"status":{"conditions":[]}}' >"$STUB_DIR/state/soak-job.json"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_contains "a running soak fails" "$out" "FAIL: a soak runs (Job dizzy/dizzy-soak)"
-  rm -f "$tmp/soak-job.json"
-  echo "openstack/chaos-random-20261029t220000z" >"$tmp/workflows.txt"
+  rm -f "$STUB_DIR/state/soak-job.json"
+  echo "openstack/chaos-random-20261029t220000z" >"$STUB_DIR/state/workflows.txt"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_check_settings; cr_preflight) 2>&1)" || rc=$?
   assert_contains "a random run's Workflow fails" "$out" "FAIL: a random run's Workflow exists: openstack/chaos-random-20261029t220000z"
@@ -616,9 +606,7 @@ vm_series() {
   printf '{"status":"success","data":{"resultType":"vector","result":[%s]}}\n' "$result"
 }
 
-test_quiet_tail() {
-  echo "Test: quiet-tail counts dizzy's failed operations after the last recovery"
-
+@test "quiet-tail counts dizzy's failed operations after the last recovery" {
   local tmp="$TMP_DIR/quiet" lift=1767225600 from to
   new_case "$tmp"
   mkdir -p "$tmp/run"
@@ -634,30 +622,30 @@ test_quiet_tail() {
   }
   assert_eq "an empty result counts 0 and passes" \
     "true no failed operation between 2026-01-01T00:03:00Z and the churn end 2026-01-01T00:13:00Z" "$(run_quiet)"
-  assert_contains "the queries are instant queries by kind, operation and error kind at both times" "$(cat "$CALL_LOG")" \
+  assert_contains "the queries are instant queries by kind, operation and error kind at both times" "$(stub_calls)" \
     "get --raw /api/v1/namespaces/dizzy/services/dizzy-victoria-metrics-server:8428/proxy/api/v1/query?query=sum%20by%20%28kind%2Coperation%2Cerror_kind%29%20%28dizzy_operation_errors_total%29&time=${from}"
-  vm_series "$from" server create http_500 3 >"$tmp/vm.$from"
-  vm_series "$to" server create http_500 5 volume detach http_409 1 >"$tmp/vm.$to"
+  vm_series "$from" server create http_500 3 >"$STUB_DIR/state/vm.$from"
+  vm_series "$to" server create http_500 5 volume detach http_409 1 >"$STUB_DIR/state/vm.$to"
   assert_eq "a series rising by 2 and a new one by 1 fail with 3 errors, named" \
     "false dizzy counted 3 failed operation(s) between 2026-01-01T00:03:00Z (the last lift 2026-01-01T00:00:00Z plus its recovery) and the churn end 2026-01-01T00:13:00Z: 2 server create http_500, 1 volume detach http_409" \
     "$(run_quiet)"
-  vm_series "$to" server create http_500 3 >"$tmp/vm.$to"
+  vm_series "$to" server create http_500 3 >"$STUB_DIR/state/vm.$to"
   assert_eq "an unchanged count passes" "true" "$(run_quiet | cut -d' ' -f1)"
-  vm_series "$to" server create http_500 3 server delete http_404 2 volume detach http_404 1 >"$tmp/vm.$to"
+  vm_series "$to" server create http_500 3 server delete http_404 2 volume detach http_404 1 >"$STUB_DIR/state/vm.$to"
   assert_eq "the 404 of a delete or a detach is absorbed by dizzy" \
     "true no failed operation between 2026-01-01T00:03:00Z and the churn end 2026-01-01T00:13:00Z; left out as absorbed by dizzy: 2 server delete http_404, 1 volume detach http_404" \
     "$(run_quiet)"
-  vm_series "$to" server create http_404 1 volume detach http_404 1 >"$tmp/vm.$to"
+  vm_series "$to" server create http_404 1 volume detach http_404 1 >"$STUB_DIR/state/vm.$to"
   assert_eq "a 404 elsewhere counts, and an absorbed answer does not hide it" \
     "false dizzy counted 1 failed operation(s) between 2026-01-01T00:03:00Z (the last lift 2026-01-01T00:00:00Z plus its recovery) and the churn end 2026-01-01T00:13:00Z: 1 server create http_404" \
     "$(run_quiet)"
-  vm_series "$to" volume attach http_400 2 >"$tmp/vm.$to"
+  vm_series "$to" volume attach http_400 2 >"$STUB_DIR/state/vm.$to"
   assert_eq "a 400 of a volume attach counts: dizzy records a confirmed repeat as a success" \
     "false dizzy counted 2 failed operation(s) between 2026-01-01T00:03:00Z (the last lift 2026-01-01T00:00:00Z plus its recovery) and the churn end 2026-01-01T00:13:00Z: 2 volume attach http_400" \
     "$(run_quiet)"
-  vm_series "$to" port attach http_400 1 >"$tmp/vm.$to"
+  vm_series "$to" port attach http_400 1 >"$STUB_DIR/state/vm.$to"
   assert_eq "a 400 of another attach counts" "false" "$(run_quiet | cut -d' ' -f1)"
-  echo '{"status":"error","errorType":"bad_data","error":"cannot parse query"}' >"$tmp/vm.$to"
+  echo '{"status":"error","errorType":"bad_data","error":"cannot parse query"}' >"$STUB_DIR/state/vm.$to"
   assert_eq '"status":"error" fails with the message' \
     "false the query at 2026-01-01T00:13:00Z answered status error: cannot parse query" "$(run_quiet)"
   assert_eq "a failed kubectl get --raw fails with its message" \
@@ -670,43 +658,39 @@ test_quiet_tail() {
 # ---------------------------------------------------------------------------
 # Test 7: stuck-resources and stuck-objects
 # ---------------------------------------------------------------------------
-test_stuck_checks() {
-  echo "Test: stuck-resources and stuck-objects find what a run left behind"
-
+@test "stuck-resources and stuck-objects find what a run left behind" {
   local tmp="$TMP_DIR/stuck" script
   new_case "$tmp"
-  mkdir -p "$tmp/run" "$tmp/os/bin"
+  mkdir -p "$tmp/run" "$tmp/os"
   script="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_stuck_job) | jq -r '.spec.template.spec.containers[0].command[2]')"
   assert_eq "the Job runs on the tempest image with no token, the K-ORC Secret and a 300 s deadline" \
     "ghcr.io/c5c3/tempest:2026.1 false k-orc-clouds-yaml 300 admin true" \
     "$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_stuck_job) | jq -r '.spec as $s | $s.template.spec | "\(.containers[0].image) \(.automountServiceAccountToken) \(.volumes[0].secret.secretName) \($s.activeDeadlineSeconds) \(.containers[0].env[0].value) \(.securityContext.runAsNonRoot)"')"
   # The listing, against an openstack CLI that answers from OS_FIXTURE.
-  cat >"$tmp/os/bin/openstack" <<'STUB'
-#!/bin/bash
+  stub_script openstack <<'STUB'
 case "$1 $2" in
   "server list") cat "$OS_FIXTURE/servers.json" ;;
   "volume list") cat "$OS_FIXTURE/volumes.json" ;;
   "image list") cat "$OS_FIXTURE/images.json" ;;
 esac
 STUB
-  chmod +x "$tmp/os/bin/openstack"
   echo '[{"ID": "s1", "Name": "ci-random-a", "Status": "ACTIVE"}, {"ID": "s2", "Name": "ci-random-b", "Status": "BUILD"}]' >"$tmp/os/servers.json"
   echo '[{"ID": "v1", "Name": "", "Status": "available"}, {"ID": "v2", "Name": "data", "Status": "error_deleting"}, {"ID": "v3", "Name": "root", "Status": "in-use"}]' >"$tmp/os/volumes.json"
   echo '[{"ID": "i1", "Name": "chaos-random", "Status": "active"}]' >"$tmp/os/images.json"
-  OS_FIXTURE="$tmp/os" PATH="$tmp/os/bin:$PATH" bash -c "$script" >"$tmp/stuck.log" 2>&1
+  OS_FIXTURE="$tmp/os" with_stubs bash -c "$script" >"$STUB_DIR/state/stuck.log" 2>&1
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_check_stuck_resources) >/dev/null 2>&1
   assert_eq "a server in BUILD and a volume in error_deleting fail stuck-resources" \
     "false server ci-random-b s2 BUILD; volume data v2 error_deleting" "$(check_in "$tmp/run" stuck-resources)"
   echo '[{"ID": "s1", "Name": "ci-random-a", "Status": "ACTIVE"}]' >"$tmp/os/servers.json"
   echo '[{"ID": "v1", "Name": "", "Status": "available"}]' >"$tmp/os/volumes.json"
-  OS_FIXTURE="$tmp/os" PATH="$tmp/os/bin:$PATH" bash -c "$script" >"$tmp/stuck.log" 2>&1
+  OS_FIXTURE="$tmp/os" with_stubs bash -c "$script" >"$STUB_DIR/state/stuck.log" 2>&1
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_check_stuck_resources) >/dev/null 2>&1
   assert_eq "ACTIVE and available pass" "true 1 servers, 1 volumes, 1 images, each in a steady state" \
     "$(check_in "$tmp/run" stuck-resources)"
-  assert_eq "the Job was created from the manifest" "chaos-random-stuck" "$(jq -r '.metadata.name' "$tmp/created.json")"
-  printf 'LISTED server 1\nERROR: openstack volume list --all-projects failed: Unable to establish connection to http://controlplane-cinder:8776\n' >"$tmp/stuck.log"
+  assert_eq "the Job was created from the manifest" "chaos-random-stuck" "$(jq -r '.metadata.name' "$STUB_DIR/state/created.json")"
+  printf 'LISTED server 1\nERROR: openstack volume list --all-projects failed: Unable to establish connection to http://controlplane-cinder:8776\n' >"$STUB_DIR/state/stuck.log"
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci KUBECTL_STUCK_STATE=Failed; CR_DIR="$tmp/run"; cr_check_stuck_resources) >/dev/null 2>&1
   assert_eq "a failed Job fails the check with its last log line" \
@@ -717,19 +701,19 @@ STUB
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_check_stuck_objects) >/dev/null 2>&1
   assert_eq "a clean plane passes stuck-objects" "true" "$(check_in "$tmp/run" stuck-objects | cut -d' ' -f1)"
-  echo "workflownode.chaos-mesh.org/s03-mariadb-pod-kill-x7k2p" >"$tmp/left.txt"
+  echo "workflownode.chaos-mesh.org/s03-mariadb-pod-kill-x7k2p" >"$STUB_DIR/state/left.txt"
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_check_stuck_objects) >/dev/null 2>&1
   assert_eq "a left WorkflowNode fails stuck-objects" \
     "false left in openstack: workflownode.chaos-mesh.org/s03-mariadb-pod-kill-x7k2p" "$(check_in "$tmp/run" stuck-objects)"
-  : >"$tmp/left.txt"
+  : >"$STUB_DIR/state/left.txt"
   {
     echo '{"items":['
     pod_json openstack nova-api-0 '{}' Running 2026-01-01T00:00:00Z
     echo ','
     pod_json kube-system coredns-0 '{}' Running 2026-01-01T00:00:00Z
     echo ']}'
-  } >"$tmp/pods.json"
+  } >"$STUB_DIR/state/pods.json"
   : >"$tmp/run/checks.jsonl"
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_check_stuck_objects) >/dev/null 2>&1
   assert_eq "a pod of a sampled namespace terminating for more than 300 s fails it, kube-system is not sampled" \
@@ -739,9 +723,7 @@ STUB
 # ---------------------------------------------------------------------------
 # Test 8: the soak's tables judged again, and the JUnit file
 # ---------------------------------------------------------------------------
-test_rejudge_and_junit() {
-  echo "Test: the targets are exempt from no-restarts, operator-leak and memory-growth, and the JUnit file names each check"
-
+@test "the targets are exempt from no-restarts, operator-leak and memory-growth, and the JUnit file names each check" {
   local tmp="$TMP_DIR/rejudge" i ts p
   new_case "$tmp"
   mkdir -p "$tmp/run/soak/platform"
@@ -864,9 +846,7 @@ skip_late_checks() {
   cr_check_stuck_objects() { :; }
 }
 
-test_run_and_up() {
-  echo "Test: run stops the soak on a refused Workflow and on a soak that outlives the churn, and up names its stage"
-
+@test "run stops the soak on a refused Workflow and on a soak that outlives the churn, and up names its stage" {
   local tmp="$TMP_DIR/run" rc out dir
   new_case "$tmp"
   echo '{"verdict": "PASS", "checks": [{"name": "dizzy-exit", "pass": true, "detail": "dizzy exited 0"}]}' >"$tmp/soak-fixture/verdict.json"
@@ -879,14 +859,14 @@ test_run_and_up() {
     "false kubectl apply refused the Workflow: Error from server (BadRequest): error when creating \"workflow.json\": admission webhook \"vworkflow.kb.io\" denied the request: spec.templates[1].deadline: Invalid value" \
     "$(check_in "$dir" workflow)"
   assert_eq "and the soak is started once and stopped" "soak start soak stop soak report" \
-    "$(grep '^soak ' "$CALL_LOG" | paste -sd ' ' -)"
+    "$(stub_calls_matching '^soak ' | paste -sd ' ' -)"
   assert_eq "the soak's own checks still count" "true dizzy exited 0" "$(check_in "$dir" dizzy-exit)"
   assert_contains "the soak ran with the seed and the kind scenario" "$out" "run "
   assert_eq "the run directory holds the plan, the Workflow and the verdict" "plan.json random-verdict.json report.md workflow.json" \
     "$(cd "$dir" && ls plan.json random-verdict.json report.md workflow.json | paste -sd ' ' -)"
 
   new_case "$tmp"
-  echo '{"status":{"conditions":[]}}' >"$tmp/soak-job.json"
+  echo '{"status":{"conditions":[]}}' >"$STUB_DIR/state/soak-job.json"
   echo 1767225600 >"$tmp/clock"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci CHAOS_RANDOM_SEED=7 CHAOS_RANDOM_WARMUP=0s CHAOS_RANDOM_TAIL=0s CLOCK_FILE="$tmp/clock" CLOCK_STEP=100
@@ -895,8 +875,8 @@ test_run_and_up() {
   assert_eq "a soak Job still running 600 s after the churn end fails the run" "1" "$rc"
   assert_eq "dizzy-exit fails with the bound" "false the soak Job did not finish within 600 s of the churn end" \
     "$(check_in "$dir" dizzy-exit)"
-  assert_eq "the soak is stopped" "soak start soak stop soak report" "$(grep '^soak ' "$CALL_LOG" | paste -sd ' ' -)"
-  assert_contains "the Workflow was applied and deleted" "$(cat "$CALL_LOG")" "delete workflows.chaos-mesh.org chaos-random-"
+  assert_eq "the soak is stopped" "soak start soak stop soak report" "$(stub_calls_matching '^soak ' | paste -sd ' ' -)"
+  assert_contains "the Workflow was applied and deleted" "$(stub_calls)" "delete workflows.chaos-mesh.org chaos-random-"
 
   new_case "$tmp"
   rc=0
@@ -906,33 +886,33 @@ test_run_and_up() {
   assert_contains "and the conditions of the named object" "$out" \
     "ControlPlane/controlplane:
   Ready=False DBCredentialsNotReady: waiting"
-  assert_not_contains "and applies nothing after it" "$(cat "$CALL_LOG")" "ovnchassis.yaml"
-  assert_contains "after the central, the vhost and the node's chassis label" "$(cat "$CALL_LOG")" \
+  assert_not_contains "and applies nothing after it" "$(stub_calls)" "ovnchassis.yaml"
+  assert_contains "after the central, the vhost and the node's chassis label" "$(stub_calls)" \
     "label node kind-control-plane openstack.c5c3.io/chassis=true --overwrite"
   # The plane's DB credentials exist only once its database-engine tenant is
   # onboarded: the job's deploy-infra leaves that to up, and a run without it
   # waited 1800 s on a ControlPlane that could not turn Ready.
   assert_eq "up onboards the tenant between the MariaDB and the ControlPlane's Ready" \
     "apply controlplane.yaml|wait mariadb --for=create|wait mariadb --for=condition=Ready|db-tenant openstack controlplane BAO_TOKEN=s.root|wait controlplane/controlplane" \
-    "$(awk '/^apply -f .*controlplane\.yaml$/ { print "apply controlplane.yaml" }
+    "$(stub_calls | sed 's/^kubectl //' | awk '/^apply -f .*controlplane\.yaml$/ { print "apply controlplane.yaml" }
       /^wait mariadb\/openstack-db / { print "wait mariadb " $5 }
       /^db-tenant / { print }
-      /^wait controlplane\/controlplane / { print "wait controlplane/controlplane" }' "$CALL_LOG" | paste -sd '|' -)"
+      /^wait controlplane\/controlplane / { print "wait controlplane/controlplane" }' | paste -sd '|' -)"
 
   new_case "$tmp"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci KUBECTL_WAIT_FAIL=mariadb/openstack-db; cr_cmd_up) 2>&1)" || rc=$?
   assert_eq "up exits 1 when the MariaDB does not get Ready" "1" "$rc"
   assert_contains "naming the stage and its bound" "$out" "up: mariadb not ready within 600 s"
-  assert_not_contains "and onboards nothing" "$(cat "$CALL_LOG")" "db-tenant"
+  assert_not_contains "and onboards nothing" "$(stub_calls)" "db-tenant"
 
   new_case "$tmp"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci KUBECTL_INIT_OUTPUT='{"keys":[]}'; cr_cmd_up) 2>&1)" || rc=$?
   assert_eq "up exits 1 on an init-output without a root token" "1" "$rc"
   assert_contains "naming the Secret" "$out" "up: Secret shared-services/openbao-init-keys carries no root_token"
-  assert_not_contains "and onboards nothing" "$(cat "$CALL_LOG")" "db-tenant"
-  assert_not_contains "nor waits for the ControlPlane" "$(cat "$CALL_LOG")" "wait controlplane/controlplane"
+  assert_not_contains "and onboards nothing" "$(stub_calls)" "db-tenant"
+  assert_not_contains "nor waits for the ControlPlane" "$(stub_calls)" "wait controlplane/controlplane"
   rc=0
   out="$( (in_cr "$tmp" CHAOS_RANDOM_ENV=lab; cr_cmd_up) 2>&1)" || rc=$?
   assert_contains "up refuses lab" "$out" "up brings up the kind plane; it runs with CHAOS_RANDOM_ENV=ci only"
@@ -953,13 +933,11 @@ test_run_and_up() {
 # ---------------------------------------------------------------------------
 # Test 10: the pod logs
 # ---------------------------------------------------------------------------
-test_pod_logs() {
-  echo "Test: run keeps the log of every container in the ControlPlane's namespace"
-
+@test "run keeps the log of every container in the ControlPlane's namespace" {
   local tmp="$TMP_DIR/logs" out rc
   new_case "$tmp"
   mkdir -p "$tmp/run"
-  cat >"$tmp/ns-pods.json" <<'JSON'
+  cat >"$STUB_DIR/state/ns-pods.json" <<'JSON'
 {"items": [
   {"metadata": {"name": "controlplane-nova-api-0"},
    "status": {"initContainerStatuses": [{"name": "wait-db", "restartCount": 0}],
@@ -985,31 +963,3 @@ JSON
   assert_contains "it is a warning with kubectl's message" "$out" \
     "WARNING: cannot list the pods of openstack for their logs: Error from server (Forbidden): pods is forbidden"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v yq >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-  echo "SKIP: yq, jq or python3 not installed (every check of this file skipped)"
-  echo ""
-  echo "Results: 0 passed, 0 failed, 1 skipped"
-  exit 0
-fi
-
-test_the_plan
-test_the_workflow
-test_the_exit_codes
-test_the_settings
-test_the_preflight
-test_quiet_tail
-test_stuck_checks
-test_rejudge_and_junit
-test_run_and_up
-test_pod_logs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

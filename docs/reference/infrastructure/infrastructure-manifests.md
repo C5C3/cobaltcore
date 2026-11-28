@@ -4065,7 +4065,7 @@ kubectl exec -it -n openstack "$(kubectl get pod -n openstack -l app.kubernetes.
   --field-selector spec.nodeName=<host> -o name)" -c libvirtd -- virsh console <instance name>
 ```
 
-`tests/unit/hack/lab_chaos_test.sh` pins the runner against stubbed CLIs.
+`tests/unit/hack/lab_chaos.bats` pins the runner against stubbed CLIs.
 The session's `record.md` goes into this subsection, in place of the next
 line, and each FAIL with a product cause gets its own issue.
 
@@ -4269,7 +4269,7 @@ suite. The raw outputs go to comments on
 
 No lab run of the failover suites is recorded yet.
 
-**Pinned by:** `tests/unit/hack/lab_failover_test.sh`,
+**Pinned by:** `tests/unit/hack/lab_failover.bats`,
 `tests/unit/ci/lab_failover_lib.bats`,
 `tests/unit/ci/lab_failover_suites.bats` and
 `tests/unit/docs/infrastructure_manifests_lab_failover_runs_test.sh`.
