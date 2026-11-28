@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,42 +16,30 @@
 # of the mount source and of gen.conf inside it, then exits non-zero so the
 # script stops there. No image is pulled and no container runs.
 #
-# Usage: bash tests/unit/hack/gen_option_catalog_workdir_perms_test.sh
+# Usage: bin/bats tests/unit/hack/gen_option_catalog_workdir_perms.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 GEN_CATALOG_SH="$PROJECT_ROOT/hack/gen-option-catalog.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_stubs <dir>
-# Writes yq and docker shims into <dir>:
+# make_stubs
+# Declares the yq and docker stubs:
 #   yq     — resolves any source-ref lookup to a fixed ref.
 #   docker — `docker image inspect` succeeds so nothing is pulled;
 #            `docker run` records `ls`-style permission strings of the -v
 #            mount source and its gen.conf to $PERM_LOG, then exits 1 so the
 #            script under test stops after the recording.
 make_stubs() {
-  local dir="$1"
-
-  cat > "$dir/yq" <<'EOF'
-#!/bin/bash
+  stub_script yq <<'EOF'
 echo "stable/2026.1"
 EOF
 
-  cat > "$dir/docker" <<'EOF'
-#!/bin/bash
+  stub_script docker <<'EOF'
 if [ "$1" = "image" ]; then
   exit 0
 fi
@@ -72,8 +60,6 @@ if [ "$1" = "run" ]; then
 fi
 exit 0
 EOF
-
-  chmod +x "$dir/yq" "$dir/docker"
 }
 
 # run_script <perm-log>
@@ -82,29 +68,26 @@ EOF
 # exit non-zero because the docker stub aborts the generator run.
 run_script() {
   local perm_log="$1"
-  local stub_dir src_dir
-  stub_dir="$(mktemp -d)"
-  src_dir="$(mktemp -d)"
-  make_stubs "$stub_dir"
+  local src_dir
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")"
+  make_stubs
   mkdir -p "$src_dir/config-generator"
   cat > "$src_dir/config-generator/keystone.conf" <<'EOF'
 [DEFAULT]
 namespace = keystone
 EOF
 
-  PATH="$stub_dir:$PATH" PERM_LOG="$perm_log" SOURCE_DIR="$src_dir" \
-    bash "$GEN_CATALOG_SH" keystone 2026.1 ghcr.io/c5c3/keystone:test >/dev/null 2>&1
-  rm -rf "$stub_dir" "$src_dir"
+  PERM_LOG="$perm_log" SOURCE_DIR="$src_dir" run with_stubs \
+    bash "$GEN_CATALOG_SH" keystone 2026.1 ghcr.io/c5c3/keystone:test
 }
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_workdir_world_searchable() {
-  echo "Test: bind-mounted work directory is world-searchable"
+@test "bind-mounted work directory is world-searchable" {
   local perm_log
-  perm_log="$(mktemp)"
+  perm_log="$(mktemp "$BATS_TEST_TMPDIR/perm.XXXXXX")"
   run_script "$perm_log"
 
   local dir_perm conf_perm
@@ -114,14 +97,4 @@ test_workdir_world_searchable() {
   assert_not_empty "docker stub recorded the mount source permissions" "$dir_perm"
   assert_eq "work directory grants other r-x" "r-x" "${dir_perm:7:3}"
   assert_eq "gen.conf grants other read" "r" "${conf_perm:7:1}"
-  rm -f "$perm_log"
 }
-
-test_workdir_world_searchable
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

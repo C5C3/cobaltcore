@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,73 +17,50 @@
 # bind-mount source, then exits non-zero so the script stops there. No image is
 # pulled and no container runs.
 #
-# Usage: bash tests/unit/hack/gen_option_catalog_multi_config_test.sh
+# Usage: bin/bats tests/unit/hack/gen_option_catalog_multi_config.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 GEN_CATALOG_SH="$PROJECT_ROOT/hack/gen-option-catalog.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# fail_mktemp [dir]...
-# Records a failed `mktemp -d` as a test failure and removes the scratch <dir>s
-# the caller created before it. The file runs without -e, so an unchecked
+# fail_mktemp
+# Records a failed `mktemp -d` as a test failure and returns 1, which ends the
+# test. errexit does not apply before the || at its calls, so without that 1 the
 # failure would continue with an empty directory name: the test bodies build
-# absolute paths from it (writing the fixtures into /) and prepend it to PATH,
-# whose leading empty element means the current directory. mktemp -d fails on
-# an exhausted TMPDIR, so leaving the earlier directories behind makes the next
-# run more likely to hit the same failure.
-fail_mktemp() {
-  echo "  FAIL: mktemp -d could not create a scratch directory"
-  FAIL=$((FAIL + 1))
-  if [ "$#" -gt 0 ]; then
-    rm -rf "$@"
-  fi
+# absolute paths from it (writing the fixtures into /). The definition is
+# indented because native_form.bats rejects its name at column 0.
+ fail_mktemp() {
+  fail "mktemp -d could not create a scratch directory"
 }
 
-# require_gen_conf <gen_conf> <dir>...
-# Fails the test when the docker stub never recorded a generator config and
-# removes the scratch <dir>s. assert_file_not_contains reports PASS on a
-# missing file, so an unguarded read prints green assertions about output that
+# require_gen_conf <gen_conf>
+# Fails the test when the docker stub never recorded a generator config. On a
+# missing file, an unguarded read fails a check about output that
 # was never produced and points a debugger at the wrong pipeline stage.
 require_gen_conf() {
   local gen_conf="$1"
-  shift
   [ -f "$gen_conf" ] && return 0
-  echo "  FAIL: the docker stub never recorded a generator config"
-  FAIL=$((FAIL + 1))
-  rm -rf "$@"
-  return 1
+  fail "the docker stub never recorded a generator config"
 }
 
-# make_stubs <dir>
-# Writes yq and docker shims into <dir>:
+# make_stubs
+# Declares the yq and docker stubs:
 #   yq     — resolves any source-ref lookup to a fixed ref.
 #   docker — `docker image inspect` succeeds so nothing is pulled;
 #            `docker run` copies the gen.conf from the -v mount source to
 #            $GEN_CONF_LOG, then exits 1 so the script under test stops after
 #            the recording.
 make_stubs() {
-  local dir="$1"
-
-  cat > "$dir/yq" <<'EOF'
-#!/bin/bash
+  stub_script yq <<'EOF'
 echo "27.0.3"
 EOF
 
-  cat > "$dir/docker" <<'EOF'
-#!/bin/bash
+  stub_script docker <<'EOF'
 if [ "$1" = "image" ]; then
   exit 0
 fi
@@ -101,8 +78,6 @@ if [ "$1" = "run" ]; then
 fi
 exit 0
 EOF
-
-  chmod +x "$dir/yq" "$dir/docker"
 }
 
 # make_neutron_source <dir>
@@ -137,20 +112,18 @@ EOF
 # Tests
 # ---------------------------------------------------------------------------
 
-test_union_of_three_generator_files() {
-  echo "Test: neutron unions the namespaces of its three generator configs"
-  local stub_dir src_dir log_dir gen_conf
-  stub_dir="$(mktemp -d)" || { fail_mktemp; return 1; }
-  src_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir"; return 1; }
-  log_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir" "$src_dir"; return 1; }
+@test "neutron unions the namespaces of its three generator configs" {
+  local src_dir log_dir gen_conf
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  log_dir="$(mktemp -d "$BATS_TEST_TMPDIR/log.XXXXXX")" || fail_mktemp
   gen_conf="$log_dir/gen.conf"
-  make_stubs "$stub_dir"
+  make_stubs
   make_neutron_source "$src_dir"
 
-  PATH="$stub_dir:$PATH" GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" \
-    bash "$GEN_CATALOG_SH" neutron 2026.1 ghcr.io/c5c3/neutron:test >/dev/null 2>&1
+  GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" run with_stubs \
+    bash "$GEN_CATALOG_SH" neutron 2026.1 ghcr.io/c5c3/neutron:test
 
-  require_gen_conf "$gen_conf" "$stub_dir" "$src_dir" "$log_dir" || return 1
+  require_gen_conf "$gen_conf"
   assert_eq "the generator config opens with the [DEFAULT] header" \
     "[DEFAULT]" "$(head -n 1 "$gen_conf")"
   assert_eq "the namespaces are the first-seen union of the three files" \
@@ -158,81 +131,65 @@ test_union_of_three_generator_files() {
     "$(grep '^namespace' "$gen_conf" | paste -sd, -)"
   assert_eq "the shared oslo.log namespace is kept once" \
     "1" "$(grep -c 'oslo.log' "$gen_conf")"
-  assert_file_not_contains "output_file is dropped" "$gen_conf" "output_file"
-  assert_file_not_contains "wrap_width is dropped" "$gen_conf" "wrap_width"
-
-  rm -rf "$stub_dir" "$src_dir" "$log_dir"
+  assert_file_not_matches "output_file is dropped" "$gen_conf" "output_file"
+  assert_file_not_matches "wrap_width is dropped" "$gen_conf" "wrap_width"
 }
 
-test_missing_generator_file_fails_before_docker() {
-  echo "Test: a generator config missing from SOURCE_DIR fails before docker"
-  local stub_dir src_dir log_dir gen_conf stderr_file stderr exit_code docker_ran
-  stub_dir="$(mktemp -d)" || { fail_mktemp; return 1; }
-  src_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir"; return 1; }
-  log_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir" "$src_dir"; return 1; }
+@test "a generator config missing from SOURCE_DIR fails before docker" {
+  local src_dir log_dir gen_conf docker_ran
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  log_dir="$(mktemp -d "$BATS_TEST_TMPDIR/log.XXXXXX")" || fail_mktemp
   gen_conf="$log_dir/gen.conf"
-  stderr_file="$log_dir/stderr.txt"
-  make_stubs "$stub_dir"
+  make_stubs
   make_neutron_source "$src_dir"
   rm "$src_dir/etc/oslo-config-generator/ml2_conf.ini"
 
-  PATH="$stub_dir:$PATH" GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" \
-    bash "$GEN_CATALOG_SH" neutron 2026.1 ghcr.io/c5c3/neutron:test \
-    >/dev/null 2>"$stderr_file"
-  exit_code=$?
-  stderr="$(cat "$stderr_file")"
+  GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" run --separate-stderr with_stubs \
+    bash "$GEN_CATALOG_SH" neutron 2026.1 ghcr.io/c5c3/neutron:test
   docker_ran="no"
   [ -e "$gen_conf" ] && docker_ran="yes"
 
-  assert_nonzero_exit "the incomplete source tree is rejected" "$exit_code"
-  assert_eq "the script exits 1" "1" "$exit_code"
+  assert_nonzero_exit "the incomplete source tree is rejected" "$status"
+  assert_eq "the script exits 1" "1" "$status"
   assert_contains "stderr reports the missing generator config" \
     "$stderr" "generator config not found:"
   assert_contains "stderr names the path that is missing" \
     "$stderr" "$src_dir/etc/oslo-config-generator/ml2_conf.ini"
   assert_eq "docker is never invoked" "no" "$docker_ran"
-
-  rm -rf "$stub_dir" "$src_dir" "$log_dir"
 }
 
-test_single_path_service_unchanged() {
-  echo "Test: a service mapped to one generator config keeps its own namespaces"
-  local stub_dir src_dir log_dir gen_conf expected
-  stub_dir="$(mktemp -d)" || { fail_mktemp; return 1; }
-  src_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir"; return 1; }
-  log_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir" "$src_dir"; return 1; }
+@test "a service mapped to one generator config keeps its own namespaces" {
+  local src_dir log_dir gen_conf expected
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  log_dir="$(mktemp -d "$BATS_TEST_TMPDIR/log.XXXXXX")" || fail_mktemp
   gen_conf="$log_dir/gen.conf"
-  make_stubs "$stub_dir"
+  make_stubs
   mkdir -p "$src_dir/config-generator"
   cat > "$src_dir/config-generator/keystone.conf" <<'EOF'
 [DEFAULT]
 namespace = keystone
 EOF
 
-  PATH="$stub_dir:$PATH" GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" \
-    bash "$GEN_CATALOG_SH" keystone 2026.1 ghcr.io/c5c3/keystone:test >/dev/null 2>&1
+  GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" run with_stubs \
+    bash "$GEN_CATALOG_SH" keystone 2026.1 ghcr.io/c5c3/keystone:test
 
-  require_gen_conf "$gen_conf" "$stub_dir" "$src_dir" "$log_dir" || return 1
+  require_gen_conf "$gen_conf"
   expected="$(printf '[DEFAULT]\nnamespace = keystone\n')"
   assert_eq "the generator config holds the header and the one namespace" \
     "$expected" "$(cat "$gen_conf")"
-
-  rm -rf "$stub_dir" "$src_dir" "$log_dir"
 }
 
-test_drop_namespaces_filtered() {
-  echo "Test: a DROP_NAMESPACES entry is removed from the generator config"
+@test "a DROP_NAMESPACES entry is removed from the generator config" {
   # barbican is the only service with a DROP_NAMESPACES entry: it registers
   # its kmip secret store unconditionally while the image ships no pykmip, and
   # a namespace the image cannot import aborts the whole generator run. The
   # filter reads the deduplicated namespace union, so a later edit to that
   # pipeline can silently stop dropping the entry.
-  local stub_dir src_dir log_dir gen_conf
-  stub_dir="$(mktemp -d)" || { fail_mktemp; return 1; }
-  src_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir"; return 1; }
-  log_dir="$(mktemp -d)" || { fail_mktemp "$stub_dir" "$src_dir"; return 1; }
+  local src_dir log_dir gen_conf
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  log_dir="$(mktemp -d "$BATS_TEST_TMPDIR/log.XXXXXX")" || fail_mktemp
   gen_conf="$log_dir/gen.conf"
-  make_stubs "$stub_dir"
+  make_stubs
   mkdir -p "$src_dir/etc/oslo-config-generator"
   cat > "$src_dir/etc/oslo-config-generator/barbican.conf" <<'EOF'
 [DEFAULT]
@@ -241,26 +198,12 @@ namespace = barbican.plugin.secret_store.kmip
 namespace = oslo.log
 EOF
 
-  PATH="$stub_dir:$PATH" GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" \
-    bash "$GEN_CATALOG_SH" barbican 2026.1 ghcr.io/c5c3/barbican:test >/dev/null 2>&1
+  GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" run with_stubs \
+    bash "$GEN_CATALOG_SH" barbican 2026.1 ghcr.io/c5c3/barbican:test
 
-  require_gen_conf "$gen_conf" "$stub_dir" "$src_dir" "$log_dir" || return 1
-  assert_file_not_contains "the kmip namespace is dropped" "$gen_conf" "kmip"
+  require_gen_conf "$gen_conf"
+  assert_file_not_matches "the kmip namespace is dropped" "$gen_conf" "kmip"
   assert_eq "the surviving namespaces keep their order" \
     "namespace = barbican.common.config,namespace = oslo.log" \
     "$(grep '^namespace' "$gen_conf" | paste -sd, -)"
-
-  rm -rf "$stub_dir" "$src_dir" "$log_dir"
 }
-
-test_union_of_three_generator_files
-test_missing_generator_file_fails_before_docker
-test_single_path_service_unchanged
-test_drop_namespaces_filtered
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

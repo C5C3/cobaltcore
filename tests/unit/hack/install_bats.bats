@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,20 +26,11 @@
 # commit holds a load.bash, so no network is used and the real bin/ stays
 # untouched.
 #
-# Usage: bash tests/unit/hack/install_bats_test.sh
+# Usage: bin/bats tests/unit/hack/install_bats.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 MAKEFILE="$PROJECT_ROOT/Makefile"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -79,27 +70,18 @@ make_library() {
 # which git serves by ID. SUPPORT_COMMIT, ASSERT_COMMIT and FILE_COMMIT are
 # the commits of the library repositories under $TREE/libs.
 make_tree() {
-  # The file runs without -e, so an unchecked failure would continue with an
-  # empty TREE and write into /.
-  TREE="$(mktemp -d)" || {
-    echo "mktemp -d could not create a scratch tree" >&2
-    exit 1
-  }
+  TREE="$(mktemp -d "$BATS_TEST_TMPDIR/tree.XXXXXX")"
   cp "$MAKEFILE" "$TREE/Makefile"
   mkdir -p "$TREE/upstream/bin"
   git -C "$TREE/upstream" init -q
   printf '#!/bin/sh\necho "Bats 9.9.9"\n' > "$TREE/upstream/bin/bats"
   chmod +x "$TREE/upstream/bin/bats"
-  COMMIT="$(commit_upstream "stub bats 9.9.9")" || {
-    echo "could not commit the stub bats in $TREE/upstream" >&2
-    exit 1
-  }
+  COMMIT="$(commit_upstream "stub bats 9.9.9")" ||
+    fail "could not commit the stub bats in $TREE/upstream"
   SUPPORT_COMMIT="$(make_library bats-support)" &&
     ASSERT_COMMIT="$(make_library bats-assert)" &&
-    FILE_COMMIT="$(make_library bats-file)" || {
-    echo "could not commit the stub libraries in $TREE/libs" >&2
-    exit 1
-  }
+    FILE_COMMIT="$(make_library bats-file)" ||
+    fail "could not commit the stub libraries in $TREE/libs"
 }
 
 # run_install [VAR=value ...]
@@ -135,8 +117,7 @@ leftover_temp_dirs() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_installs_the_pinned_commit() {
-  echo "Test: install-bats installs the pinned commit, links bin/bats and writes the stamp"
+@test "install-bats installs the pinned commit, links bin/bats and writes the stamp" {
   local code
   make_tree
   code="$(run_install)"
@@ -151,141 +132,9 @@ test_installs_the_pinned_commit() {
   assert_contains "stdout says what it installs" \
     "$(cat "$TREE/stdout")" "Installing bats-core v9.9.9 into $TREE/bin..."
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
 }
 
-test_a_second_run_needs_no_repository() {
-  echo "Test: a second install-bats run with the stamp in place exits 0 without output or repository"
-  local code
-  make_tree
-  run_install >/dev/null
-  code="$(run_install BATS_REPO="$TREE/missing")"
-
-  assert_eq "the target exits 0" "0" "$code"
-  assert_eq "stdout is empty" "" "$(cat "$TREE/stdout")"
-  assert_eq "stderr is empty" "" "$(cat "$TREE/stderr")"
-  rm -rf "$TREE"
-}
-
-test_a_new_commit_replaces_the_install() {
-  echo "Test: a new commit in BATS_COMMIT replaces the install and the stamp"
-  local code new_commit
-  make_tree
-  run_install >/dev/null
-  echo marker > "$TREE/upstream/marker"
-  new_commit="$(commit_upstream "add a marker")"
-  code="$(run_install BATS_COMMIT="$new_commit")"
-
-  assert_eq "the target exits 0" "0" "$code"
-  assert_eq "the stamp holds the new commit" \
-    "$new_commit" "$(cat "$TREE/bin/bats-core/.bats-commit" 2>/dev/null)"
-  if [ -f "$TREE/bin/bats-core/marker" ]; then
-    echo "  PASS: bin/bats-core holds the tree of the new commit"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: bin/bats-core lacks the marker of the new commit"
-    FAIL=$((FAIL + 1))
-  fi
-  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
-}
-
-test_a_missing_repository_fails_without_leftovers() {
-  echo "Test: a BATS_REPO that does not exist fails install-bats and leaves no directory"
-  local code
-  make_tree
-  code="$(run_install BATS_REPO="$TREE/missing")"
-
-  assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_contains "stderr says the fetch failed" \
-    "$(cat "$TREE/stderr")" \
-    "install-bats: could not fetch bats-core $COMMIT from $TREE/missing"
-  if [ -e "$TREE/bin/bats-core" ]; then
-    echo "  FAIL: bin/bats-core exists after a failed fetch"
-    FAIL=$((FAIL + 1))
-  else
-    echo "  PASS: bin/bats-core does not exist"
-    PASS=$((PASS + 1))
-  fi
-  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
-}
-
-test_a_version_mismatch_fails_and_installs_nothing() {
-  echo "Test: a checkout that reports another version than BATS_VERSION fails install-bats"
-  local code
-  make_tree
-  code="$(run_install BATS_VERSION=v9.9.8)"
-
-  assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_contains "stderr names the reported and the pinned version" \
-    "$(cat "$TREE/stderr")" \
-    "install-bats: commit $COMMIT reports 'Bats 9.9.9', BATS_VERSION says v9.9.8"
-  if [ -e "$TREE/bin/bats-core" ] || [ -L "$TREE/bin/bats" ]; then
-    echo "  FAIL: bin/bats-core or bin/bats exists after a failed version check"
-    FAIL=$((FAIL + 1))
-  else
-    echo "  PASS: neither bin/bats-core nor bin/bats exists"
-    PASS=$((PASS + 1))
-  fi
-  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
-}
-
-test_a_failed_update_keeps_the_older_install() {
-  echo "Test: a failed update leaves the older install and its stamp as they were"
-  local code new_commit
-  make_tree
-  run_install >/dev/null
-  echo marker > "$TREE/upstream/marker"
-  new_commit="$(commit_upstream "add a marker")"
-  code="$(run_install BATS_COMMIT="$new_commit" BATS_VERSION=v9.9.8)"
-
-  assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_eq "the stamp still holds the older commit" \
-    "$COMMIT" "$(cat "$TREE/bin/bats-core/.bats-commit" 2>/dev/null)"
-  assert_eq "bin/bats still runs the older install" \
-    "Bats 9.9.9" "$("$TREE/bin/bats" --version 2>&1)"
-  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
-}
-
-test_a_bats_outside_localbin_stays_untouched() {
-  echo "Test: install-bats links bin/bats and leaves a BATS outside LOCALBIN as it was"
-  local code
-  make_tree
-  mkdir -p "$TREE/system"
-  printf '#!/bin/sh\necho "Bats 1.0.0"\n' > "$TREE/system/bats"
-  chmod +x "$TREE/system/bats"
-  code="$(run_install BATS="$TREE/system/bats")"
-
-  assert_eq "the target exits 0" "0" "$code"
-  assert_eq "the BATS outside LOCALBIN still runs as before" \
-    "Bats 1.0.0" "$("$TREE/system/bats" --version 2>&1)"
-  assert_eq "bin/bats runs the install" \
-    "Bats 9.9.9" "$("$TREE/bin/bats" --version 2>&1)"
-  rm -rf "$TREE"
-}
-
-test_a_localbin_that_cannot_be_created_fails_as_an_install_error() {
-  echo "Test: a LOCALBIN that cannot be created fails install-bats with the install message, not the fetch message"
-  local code
-  make_tree
-  # A regular file as parent makes mkdir -p fail for any user, root included.
-  : > "$TREE/blocker"
-  code="$(run_install LOCALBIN="$TREE/blocker/bin")"
-
-  assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_contains "stderr names LOCALBIN" \
-    "$(cat "$TREE/stderr")" \
-    "install-bats: could not install bats-core into $TREE/blocker/bin"
-  assert_not_contains "stderr does not blame the fetch" \
-    "$(cat "$TREE/stderr")" "could not fetch"
-  rm -rf "$TREE"
-}
-
-test_installs_each_library_with_its_stamp() {
-  echo "Test: install-bats installs each library at its commit with its stamp and load.bash"
+@test "install-bats installs each library at its commit with its stamp and load.bash" {
   local code lib commit version
   make_tree
   code="$(run_install)"
@@ -297,24 +146,31 @@ test_installs_each_library_with_its_stamp() {
     version="${commit#*:}"
     commit="${commit%%:*}"
     lib="${lib%%:*}"
-    assert_eq "the stamp of $lib holds its commit" \
+    soft assert_eq "the stamp of $lib holds its commit" \
       "$commit" "$(cat "$TREE/bin/$lib/.bats-commit" 2>/dev/null)"
     if [ -f "$TREE/bin/$lib/load.bash" ]; then
-      echo "  PASS: bin/$lib holds load.bash"
-      PASS=$((PASS + 1))
+      check_passed "bin/$lib holds load.bash"
     else
-      echo "  FAIL: bin/$lib holds no load.bash"
-      FAIL=$((FAIL + 1))
+      soft fail "bin/$lib holds no load.bash"
     fi
-    assert_contains "stdout says it installs $lib" \
+    soft assert_contains "stdout says it installs $lib" \
       "$(cat "$TREE/stdout")" "Installing $lib $version into $TREE/bin..."
   done
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
 }
 
-test_a_second_run_needs_no_library_repository() {
-  echo "Test: a second install-bats run with every stamp in place needs none of the four repositories"
+@test "a second install-bats run with the stamp in place exits 0 without output or repository" {
+  local code
+  make_tree
+  run_install >/dev/null
+  code="$(run_install BATS_REPO="$TREE/missing")"
+
+  assert_eq "the target exits 0" "0" "$code"
+  assert_eq "stdout is empty" "" "$(cat "$TREE/stdout")"
+  assert_eq "stderr is empty" "" "$(cat "$TREE/stderr")"
+}
+
+@test "a second install-bats run with every stamp in place needs none of the four repositories" {
   local code
   make_tree
   run_install >/dev/null
@@ -324,11 +180,9 @@ test_a_second_run_needs_no_library_repository() {
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "stdout is empty" "" "$(cat "$TREE/stdout")"
   assert_eq "stderr is empty" "" "$(cat "$TREE/stderr")"
-  rm -rf "$TREE"
 }
 
-test_a_new_commit_replaces_a_library() {
-  echo "Test: a new commit in BATS_ASSERT_COMMIT replaces bin/bats-assert and its stamp"
+@test "a new commit in BATS_ASSERT_COMMIT replaces bin/bats-assert and its stamp" {
   local code new_commit
   make_tree
   run_install >/dev/null
@@ -340,20 +194,16 @@ test_a_new_commit_replaces_a_library() {
   assert_eq "the stamp holds the new commit" \
     "$new_commit" "$(cat "$TREE/bin/bats-assert/.bats-commit" 2>/dev/null)"
   if [ -f "$TREE/bin/bats-assert/marker" ]; then
-    echo "  PASS: bin/bats-assert holds the tree of the new commit"
-    PASS=$((PASS + 1))
+    check_passed "bin/bats-assert holds the tree of the new commit"
   else
-    echo "  FAIL: bin/bats-assert lacks the marker of the new commit"
-    FAIL=$((FAIL + 1))
+    fail "bin/bats-assert lacks the marker of the new commit"
   fi
   assert_eq "stdout names only the replaced library" \
     "Installing bats-assert v0.0.2 into $TREE/bin..." "$(cat "$TREE/stdout")"
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
 }
 
-test_a_missing_library_repository_fails_and_keeps_bats_core() {
-  echo "Test: a missing library repository fails install-bats, leaves no directory of it and keeps bats-core"
+@test "a missing library repository fails install-bats, leaves no directory of it and keeps bats-core" {
   local code
   make_tree
   code="$(run_install BATS_FILE_REPO="$TREE/missing")"
@@ -363,16 +213,13 @@ test_a_missing_library_repository_fails_and_keeps_bats_core() {
     "$(cat "$TREE/stderr")" \
     "install-bats: could not fetch bats-file $FILE_COMMIT from $TREE/missing"
   if [ -e "$TREE/bin/bats-file" ]; then
-    echo "  FAIL: bin/bats-file exists after a failed fetch"
-    FAIL=$((FAIL + 1))
+    fail "bin/bats-file exists after a failed fetch"
   else
-    echo "  PASS: bin/bats-file does not exist"
-    PASS=$((PASS + 1))
+    check_passed "bin/bats-file does not exist"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
   assert_eq "bin/bats still runs the installed bats-core" \
     "Bats 9.9.9" "$("$TREE/bin/bats" --version 2>&1)"
-  rm -rf "$TREE"
 
   # A library before the last one must end the target as well, not only
   # its own install.
@@ -384,17 +231,13 @@ test_a_missing_library_repository_fails_and_keeps_bats_core() {
     "$(cat "$TREE/stderr")" \
     "install-bats: could not fetch bats-support $SUPPORT_COMMIT from $TREE/missing"
   if [ -e "$TREE/bin/bats-assert" ] || [ -e "$TREE/bin/bats-file" ]; then
-    echo "  FAIL: a library after bats-support was installed after its fetch failed"
-    FAIL=$((FAIL + 1))
+    fail "a library after bats-support was installed after its fetch failed"
   else
-    echo "  PASS: no library after bats-support was installed"
-    PASS=$((PASS + 1))
+    check_passed "no library after bats-support was installed"
   fi
-  rm -rf "$TREE"
 }
 
-test_a_library_commit_without_load_bash_fails() {
-  echo "Test: a library commit that holds no load.bash fails install-bats and keeps the older install"
+@test "a library commit that holds no load.bash fails install-bats and keeps the older install" {
   local code new_commit
   make_tree
   run_install >/dev/null
@@ -409,33 +252,108 @@ test_a_library_commit_without_load_bash_fails() {
   assert_eq "the stamp still holds the older commit" \
     "$ASSERT_COMMIT" "$(cat "$TREE/bin/bats-assert/.bats-commit" 2>/dev/null)"
   if [ -f "$TREE/bin/bats-assert/load.bash" ]; then
-    echo "  PASS: bin/bats-assert still holds the older load.bash"
-    PASS=$((PASS + 1))
+    check_passed "bin/bats-assert still holds the older load.bash"
   else
-    echo "  FAIL: bin/bats-assert lost its load.bash"
-    FAIL=$((FAIL + 1))
+    fail "bin/bats-assert lost its load.bash"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
-  rm -rf "$TREE"
 }
 
-test_installs_the_pinned_commit
-test_installs_each_library_with_its_stamp
-test_a_second_run_needs_no_repository
-test_a_second_run_needs_no_library_repository
-test_a_new_commit_replaces_a_library
-test_a_missing_library_repository_fails_and_keeps_bats_core
-test_a_library_commit_without_load_bash_fails
-test_a_new_commit_replaces_the_install
-test_a_missing_repository_fails_without_leftovers
-test_a_version_mismatch_fails_and_installs_nothing
-test_a_failed_update_keeps_the_older_install
-test_a_bats_outside_localbin_stays_untouched
-test_a_localbin_that_cannot_be_created_fails_as_an_install_error
+@test "a new commit in BATS_COMMIT replaces the install and the stamp" {
+  local code new_commit
+  make_tree
+  run_install >/dev/null
+  echo marker > "$TREE/upstream/marker"
+  new_commit="$(commit_upstream "add a marker")"
+  code="$(run_install BATS_COMMIT="$new_commit")"
 
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+  assert_eq "the target exits 0" "0" "$code"
+  assert_eq "the stamp holds the new commit" \
+    "$new_commit" "$(cat "$TREE/bin/bats-core/.bats-commit" 2>/dev/null)"
+  if [ -f "$TREE/bin/bats-core/marker" ]; then
+    check_passed "bin/bats-core holds the tree of the new commit"
+  else
+    fail "bin/bats-core lacks the marker of the new commit"
+  fi
+  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
+}
+
+@test "a BATS_REPO that does not exist fails install-bats and leaves no directory" {
+  local code
+  make_tree
+  code="$(run_install BATS_REPO="$TREE/missing")"
+
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_contains "stderr says the fetch failed" \
+    "$(cat "$TREE/stderr")" \
+    "install-bats: could not fetch bats-core $COMMIT from $TREE/missing"
+  if [ -e "$TREE/bin/bats-core" ]; then
+    fail "bin/bats-core exists after a failed fetch"
+  else
+    check_passed "bin/bats-core does not exist"
+  fi
+  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
+}
+
+@test "a checkout that reports another version than BATS_VERSION fails install-bats" {
+  local code
+  make_tree
+  code="$(run_install BATS_VERSION=v9.9.8)"
+
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_contains "stderr names the reported and the pinned version" \
+    "$(cat "$TREE/stderr")" \
+    "install-bats: commit $COMMIT reports 'Bats 9.9.9', BATS_VERSION says v9.9.8"
+  if [ -e "$TREE/bin/bats-core" ] || [ -L "$TREE/bin/bats" ]; then
+    fail "bin/bats-core or bin/bats exists after a failed version check"
+  else
+    check_passed "neither bin/bats-core nor bin/bats exists"
+  fi
+  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
+}
+
+@test "a failed update leaves the older install and its stamp as they were" {
+  local code new_commit
+  make_tree
+  run_install >/dev/null
+  echo marker > "$TREE/upstream/marker"
+  new_commit="$(commit_upstream "add a marker")"
+  code="$(run_install BATS_COMMIT="$new_commit" BATS_VERSION=v9.9.8)"
+
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_eq "the stamp still holds the older commit" \
+    "$COMMIT" "$(cat "$TREE/bin/bats-core/.bats-commit" 2>/dev/null)"
+  assert_eq "bin/bats still runs the older install" \
+    "Bats 9.9.9" "$("$TREE/bin/bats" --version 2>&1)"
+  assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
+}
+
+@test "install-bats links bin/bats and leaves a BATS outside LOCALBIN as it was" {
+  local code
+  make_tree
+  mkdir -p "$TREE/system"
+  printf '#!/bin/sh\necho "Bats 1.0.0"\n' > "$TREE/system/bats"
+  chmod +x "$TREE/system/bats"
+  code="$(run_install BATS="$TREE/system/bats")"
+
+  assert_eq "the target exits 0" "0" "$code"
+  assert_eq "the BATS outside LOCALBIN still runs as before" \
+    "Bats 1.0.0" "$("$TREE/system/bats" --version 2>&1)"
+  assert_eq "bin/bats runs the install" \
+    "Bats 9.9.9" "$("$TREE/bin/bats" --version 2>&1)"
+}
+
+@test "a LOCALBIN that cannot be created fails install-bats with the install message, not the fetch message" {
+  local code
+  make_tree
+  # A regular file as parent makes mkdir -p fail for any user, root included.
+  : > "$TREE/blocker"
+  code="$(run_install LOCALBIN="$TREE/blocker/bin")"
+
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_contains "stderr names LOCALBIN" \
+    "$(cat "$TREE/stderr")" \
+    "install-bats: could not install bats-core into $TREE/blocker/bin"
+  assert_not_contains "stderr does not blame the fetch" \
+    "$(cat "$TREE/stderr")" "could not fetch"
+}
