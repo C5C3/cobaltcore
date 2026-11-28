@@ -90,6 +90,20 @@ func newDeployTestReconciler(s *runtime.Scheme, objs ...client.Object) *Keystone
 	}
 }
 
+// The API Deployment records the cap sizing its spec computes, on the object
+// and not the pod template, so the database step can tell whether the running
+// fleet is the one the cap was sized for without rolling a pod.
+func TestBuildKeystoneDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := deployTestKeystone()
+	ks.Spec.Autoscaling = &keystonev1alpha1.AutoscalingSpec{MaxReplicas: 6}
+
+	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil)
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "34"))
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+}
+
 // readyDeployment returns a Deployment that matches what buildKeystoneDeployment
 // would produce, but with status indicating it is available and ready.
 func readyDeployment(ks *keystonev1alpha1.Keystone, configMapName string) *appsv1.Deployment {

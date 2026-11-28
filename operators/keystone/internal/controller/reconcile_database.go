@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -45,10 +46,13 @@ const keystoneProcessExtraConnections int32 = 1
 // keystoneMaxUserConnections sizes the SQL user's max_user_connections cap for
 // the CR's own topology. The API floor is pods × processes × (threads +
 // keystoneProcessExtraConnections), with pods being the autoscaling ceiling when
-// an HPA owns the replica count. On top of it comes one surge pod, because the
-// rollout strategy (maxSurge=1, maxUnavailable=0) runs a full extra pod's workers
-// alongside the fleet during an update, and two transient job connections (a
-// db_sync variant and the trust-flush CronJob may overlap).
+// an HPA owns the replica count. On top of it come two extra pods, because the
+// rollout strategy (maxSurge=1, maxUnavailable=0) runs a full surge pod's workers
+// alongside the fleet during an update, and the old pod the surge replaces is
+// Terminating and keeps its connections at least through its preStop sleep while
+// the next surge pod starts; and two transient job connections (a db_sync
+// variant and the trust-flush CronJob may overlap). The default topology
+// (3 replicas × 2 processes × 1 thread) sizes to (3+2)×2×(1+1)+2 = 22.
 //
 // A cap below the fleet's demand does not degrade gracefully: the process that
 // opens the connection past it gets MySQL error 1226, GET /v3/auth/tokens answers
@@ -57,12 +61,14 @@ const keystoneProcessExtraConnections int32 = 1
 // 10 applies, which the default topology (3 replicas × 2 processes × 1 thread)
 // can exceed: its six processes hold up to 12 connections.
 func keystoneMaxUserConnections(keystone *keystonev1alpha1.Keystone) int32 {
-	pods := deployment.EffectiveReplicas(&keystone.Spec.Deployment)
-	if keystone.Spec.Autoscaling != nil {
-		pods = keystone.Spec.Autoscaling.MaxReplicas
-	}
 	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI)
-	return (pods+1)*processes*(threads+keystoneProcessExtraConnections) + 2
+	return (deployment.EffectiveMaxReplicas(&keystone.Spec.Deployment, keystone.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(threads+keystoneProcessExtraConnections) + 2
+}
+
+// keystoneConnectionCapSizing is the sizing string the API Deployment carries
+// in deployment.SQLConnectionCapAnnotation: the cap the spec sizes, in decimal.
+func keystoneConnectionCapSizing(keystone *keystonev1alpha1.Keystone) string {
+	return strconv.Itoa(int(keystoneMaxUserConnections(keystone)))
 }
 
 // Condition and event reason constants for the expand-migrate-contract upgrade
@@ -105,21 +111,30 @@ const conditionReasonImageReleaseMismatch = "ImageReleaseMismatch"
 func (r *KeystoneReconciler) reconcileDatabase(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	// A lower cap reaches the SQL user only once the API Deployment runs the
+	// fleet it was sized for; until then the flow keeps the higher live value.
+	settled, err := deployment.FleetSettled(ctx, children, keystone.Namespace, keystoneConnectionCapSizing(keystone),
+		[]deployment.FleetMember{{Name: subResourceName(keystone), Pods: deployment.EffectiveMaxReplicas(&keystone.Spec.Deployment, keystone.Spec.Autoscaling)}})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              keystone,
-		InstanceName:       keystone.Name,
-		Namespace:          keystone.Namespace,
-		Database:           &keystone.Spec.Database,
-		Conditions:         &keystone.Status.Conditions,
-		Generation:         keystone.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: keystoneMaxUserConnections(keystone),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               keystone,
+		InstanceName:        keystone.Name,
+		Namespace:           keystone.Namespace,
+		Database:            &keystone.Spec.Database,
+		Conditions:          &keystone.Status.Conditions,
+		Generation:          keystone.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  keystoneMaxUserConnections(keystone),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

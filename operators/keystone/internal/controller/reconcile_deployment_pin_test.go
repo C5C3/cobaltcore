@@ -23,6 +23,8 @@ import (
 )
 
 const pinKeystoneDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -187,6 +189,8 @@ status: {}
 `
 
 const pinKeystoneDeploymentDynamicCredentialsGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -353,6 +357,8 @@ status: {}
 `
 
 const pinKeystoneDeploymentDBTLSDomainsGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -543,6 +549,8 @@ status: {}
 `
 
 const pinKeystoneDeploymentFederationGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "22"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -798,6 +806,8 @@ status: {}
 `
 
 const pinKeystoneDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "30"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
