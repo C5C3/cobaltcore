@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -137,6 +138,21 @@ func TestReconcileWorkers_MountsTheSharedWorkloadVolumes(t *testing.T) {
 	g.Expect(deploy.Spec.Template.Spec.Containers[0].VolumeMounts).To(Equal(mounts))
 	g.Expect(deploy.Spec.Template.Annotations).To(Equal(neutronPodAnnotations("dsn", "auth", "amqp", "ovn", "nova")),
 		"a rotated credential has to roll the workers too")
+}
+
+// Both worker Deployments pool connections under the API's SQL user, so each
+// records the cap sizing on the object, where it rolls no pod.
+func TestBuildWorkerDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	neutron := validNeutron()
+	neutron.Spec.Workers.Deployment.Replicas = 1
+	for _, w := range neutronWorkers {
+		t.Run(w.component, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			deploy := buildWorkerDeployment(neutron, w.component, w.command, deploymentConfigMapName, "", "", "", "", "")
+			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+			g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
+		})
+	}
 }
 
 // TestReconcileWorkers_WaitsForBothDeployments covers the readiness gate: one

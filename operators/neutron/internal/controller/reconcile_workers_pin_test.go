@@ -21,6 +21,8 @@ import (
 // neither a port nor a probe: nothing dials it, and its work is a queue rather
 // than a request.
 const pinPeriodicWorkersGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: periodic-workers
     app.kubernetes.io/instance: neutron
@@ -143,6 +145,8 @@ status: {}
 // label and selector, and the binary — which is what the two goldens side by
 // side make visible.
 const pinOVNMaintenanceWorkerGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: ovn-maintenance-worker
     app.kubernetes.io/instance: neutron

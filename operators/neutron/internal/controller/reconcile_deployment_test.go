@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -141,6 +142,18 @@ func TestReconcileDeployment_ApplyFailureWrapsTheError(t *testing.T) {
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring Deployment:")))
+}
+
+// The API Deployment records the cap sizing its spec computes, on the object
+// and not the pod template, so the database step can tell whether the running
+// fleet is the one the cap was sized for without rolling a pod.
+func TestBuildNeutronDeployment_StampsTheConnectionCapSizing(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	deploy := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "")
+
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "102"))
+	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
 // TestBuildNeutronDeployment_UWSGICommand pins the launch mode: the image ships
