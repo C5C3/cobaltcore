@@ -152,7 +152,7 @@ found; install Nix or rerun with BUILD_IMAGE=false
 TEMPEST_IMAGE=ghcr.io/c5c3/tempest:<release>`. The flake builds images for those two
 Linux systems only, so on any other host (macOS) it exits 1 before Nix runs, naming
 the host and the same `BUILD_IMAGE=false` rerun.
-`tests/unit/hack/run_tempest_build_image_test.sh` pins the build with stub `nix`,
+`tests/unit/hack/run_tempest_build_image.bats` pins the build with stub `nix`,
 `docker` and `uname` commands.
 
 ## Test Configuration

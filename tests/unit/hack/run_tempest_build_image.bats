@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,37 +18,26 @@
 # from running) with errexit in effect, and with REPO_ROOT pointed at a
 # scratch directory.
 #
-# Usage: bash tests/unit/hack/run_tempest_build_image_test.sh
+# Usage: bin/bats tests/unit/hack/run_tempest_build_image.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SCRIPT="$PROJECT_ROOT/hack/run-tempest.sh"
 
-PASS=0
-FAIL=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
 # Two command directories: one with a nix stub, one without.
-STUBS="$TMP_DIR/stubs"
-NO_NIX="$TMP_DIR/no-nix"
-mkdir -p "$STUBS" "$NO_NIX"
-for tool in cat chmod date dirname; do
-  ln -s "$(command -v "$tool")" "$STUBS/$tool"
-  ln -s "$(command -v "$tool")" "$NO_NIX/$tool"
-done
-
+#
 # nix logs its arguments and writes, at the --out-link path, an executable
 # that prints "stream".
-cat >"$STUBS/nix" <<'STUB'
-#!/bin/bash
-echo "nix $*" >>"$CALL_LOG"
+# docker logs its arguments, and what docker load reads from stdin.
+# uname answers -s and -m from UNAME_S and UNAME_M.
+# Its calls stay out of calls.log.
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  NO_NIX="$TMP_DIR/no-nix"
+  mkdir -p "$NO_NIX" "$TMP_DIR/repo"
+
+  stub_script nix <<'STUB'
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --out-link ]; then
     printf '#!/bin/bash\necho stream\n' >"$2"
@@ -57,35 +46,44 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 STUB
-# docker logs its arguments, and what docker load reads from stdin.
-cat >"$STUBS/docker" <<'STUB'
-#!/bin/bash
+  stub_script --no-log docker <<'STUB'
 if [ "$1" = load ]; then
-  echo "docker load <<< $(cat)" >>"$CALL_LOG"
+  echo "docker load <<< $(cat)" >>"$STUB_DIR/calls.log"
 else
-  echo "docker $*" >>"$CALL_LOG"
+  echo "docker $*" >>"$STUB_DIR/calls.log"
 fi
 STUB
-# uname answers -s and -m from UNAME_S and UNAME_M.
-cat >"$STUBS/uname" <<'STUB'
-#!/bin/bash
+  stub_script --no-log uname <<'STUB'
 case "$1" in
   -s) echo "$UNAME_S" ;;
   -m) echo "$UNAME_M" ;;
 esac
 STUB
-chmod +x "$STUBS/nix" "$STUBS/docker" "$STUBS/uname"
-cp "$STUBS/docker" "$STUBS/uname" "$NO_NIX/"
+
+  STUBS="$STUB_DIR/bin"
+  local tool
+  for tool in cat chmod date dirname; do
+    ln -s "$(command -v "$tool")" "$STUBS/$tool"
+    ln -s "$(command -v "$tool")" "$NO_NIX/$tool"
+  done
+  cp "$STUBS/docker" "$STUBS/uname" "$NO_NIX/"
+}
 
 # build_image <path> <uname -s> <uname -m> runs build_tempest_image for
-# RELEASE=2026.2 with <path> as PATH and sets OUTPUT, RC and CALLS. The
-# substitution is not tested by || or if, which would switch off the
-# script's set -e inside it.
+# RELEASE=2026.2 with <path> as PATH and sets CALLS. Its output and status
+# are those of run, which does not test the call by || or if: that would
+# switch off the script's set -e inside it.
 build_image() {
+  export UNAME_S="$2" UNAME_M="$3"
+  stub_calls_clear
+  run source_and_build "$1"
+  CALLS="$(stub_calls)"
+}
+
+# source_and_build <path> is the subshell of build_image.
+source_and_build() {
   local path="$1"
-  export CALL_LOG="$TMP_DIR/calls.log" UNAME_S="$2" UNAME_M="$3"
-  : >"$CALL_LOG"
-  OUTPUT=$(
+  (
     PATH="$path"
     RELEASE=2026.2
     unset TEMPEST_IMAGE
@@ -94,63 +92,40 @@ build_image() {
     REPO_ROOT="$TMP_DIR/repo"
     build_tempest_image 2>&1
   )
-  RC=$?
-  CALLS="$(cat "$CALL_LOG")"
 }
 
-test_linux_builds_loads_and_tags() {
-  echo "Test: on x86_64-linux the image is built from the flake, loaded and tagged"
-  mkdir -p "$TMP_DIR/repo"
-
+@test "on x86_64-linux the image is built from the flake, loaded and tagged" {
   build_image "$STUBS" Linux x86_64
 
-  assert_eq "build_tempest_image exits 0" "0" "$RC"
+  assert_eq "build_tempest_image exits 0" "0" "$status"
   assert_eq "nix builds, docker loads the stream and tags the release image" \
     "nix --extra-experimental-features nix-command flakes build $TMP_DIR/repo#packages.x86_64-linux.tempest-2026_2-image --out-link $TMP_DIR/repo/result-tempest
 docker load <<< stream
 docker tag tempest:2026.2 c5c3/tempest:local" "$CALLS"
 }
 
-test_aarch64_linux_builds_its_own_attribute() {
-  echo "Test: on aarch64-linux the aarch64-linux attribute is built"
-
+@test "on aarch64-linux the aarch64-linux attribute is built" {
   build_image "$STUBS" Linux aarch64
 
-  assert_eq "build_tempest_image exits 0" "0" "$RC"
+  assert_eq "build_tempest_image exits 0" "0" "$status"
   assert_contains "the aarch64-linux attribute is built" "$CALLS" \
     "$TMP_DIR/repo#packages.aarch64-linux.tempest-2026_2-image"
 }
 
-test_other_hosts_get_the_published_image() {
-  echo "Test: on macOS the build stops before nix with the published image named"
-
+@test "on macOS the build stops before nix with the published image named" {
   build_image "$STUBS" Darwin arm64
 
-  assert_eq "build_tempest_image exits 1" "1" "$RC"
-  assert_contains "the hint names the host and the published image" "$OUTPUT" \
+  assert_eq "build_tempest_image exits 1" "1" "$status"
+  assert_contains "the hint names the host and the published image" "$output" \
     "on Darwin-arm64 rerun with BUILD_IMAGE=false TEMPEST_IMAGE=ghcr.io/c5c3/tempest:2026.2"
   assert_eq "neither nix nor docker runs" "" "$CALLS"
 }
 
-test_missing_nix_is_named() {
-  echo "Test: without nix on PATH the build stops before docker"
-
+@test "without nix on PATH the build stops before docker" {
   build_image "$NO_NIX" Linux x86_64
 
-  assert_eq "build_tempest_image exits 1" "1" "$RC"
-  assert_contains "the message names nix and the published image" "$OUTPUT" \
+  assert_eq "build_tempest_image exits 1" "1" "$status"
+  assert_contains "the message names nix and the published image" "$output" \
     "run-tempest.sh: nix not found; install Nix or rerun with BUILD_IMAGE=false TEMPEST_IMAGE=ghcr.io/c5c3/tempest:2026.2"
   assert_eq "docker never runs" "" "$CALLS"
 }
-
-test_linux_builds_loads_and_tags
-test_aarch64_linux_builds_its_own_attribute
-test_other_hosts_get_the_published_image
-test_missing_nix_is_named
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
