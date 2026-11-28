@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,31 +17,23 @@
 #     anything is applied to the cluster.
 #
 # The pin gates in front of the clone are covered by
-# tests/unit/hack/ci_deploy_korc_commit_pin_test.sh; the fixtures here pass
+# tests/unit/hack/ci_deploy_korc_commit_pin.bats; the fixtures here pass
 # them so every case reaches the clone.
 #
-# Usage: bash tests/unit/hack/ci_deploy_korc_clone_auth_test.sh
+# Usage: bin/bats tests/unit/hack/ci_deploy_korc_clone_auth.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_KORC_SH="$PROJECT_ROOT/hack/ci-deploy-korc.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-STUB_DIR="$TMP_DIR/bin"
-GIT_LOG="$TMP_DIR/git.log"
-KUBECTL_LOG="$TMP_DIR/kubectl.log"
-CLONE_COUNT="$TMP_DIR/clone-count"
+setup() {
+  TMP_DIR="$BATS_TEST_TMPDIR"
+  GIT_LOG="$TMP_DIR/git.log"
+  make_fixtures
+  make_stubs
+  CLONE_COUNT="$STUB_DIR/state/clone-count"
+}
 
 KORC_URL="https://github.com/k-orc/openstack-resource-controller"
 
@@ -80,13 +72,10 @@ EOF
 }
 
 make_stubs() {
-  mkdir -p "$STUB_DIR"
-
   # git: records its argv and the auth-relevant environment, one line per
   # call. The first GIT_STUB_FAIL_CLONES clone calls fail like a rejected
   # clone (exit 128); the count lives in CLONE_COUNT across calls.
-  cat >"$STUB_DIR/git" <<'STUB'
-#!/bin/bash
+  stub_script git <<'STUB'
 {
   printf 'git %s' "$*"
   printf ' | GIT_TERMINAL_PROMPT=%s' "${GIT_TERMINAL_PROMPT-unset}"
@@ -108,20 +97,11 @@ exit 0
 STUB
 
   # kubectl: records its argv and succeeds.
-  cat >"$STUB_DIR/kubectl" <<'STUB'
-#!/bin/bash
-echo "kubectl $*" >>"$KUBECTL_LOG"
-exit 0
-STUB
+  stub_on kubectl '*'
 
   # sleep: the backoff is asserted through the ::warning:: lines, not waited
   # for.
-  cat >"$STUB_DIR/sleep" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-
-  chmod +x "$STUB_DIR"/git "$STUB_DIR"/kubectl "$STUB_DIR"/sleep
+  stub_on sleep '*'
 }
 
 # run_deploy [VAR=value ...]
@@ -132,25 +112,23 @@ STUB
 # kubectl calls in GIT_CALLS and KUBECTL_CALLS.
 run_deploy() {
   RC=0
-  rm -f "$GIT_LOG" "$KUBECTL_LOG" "$CLONE_COUNT"
+  rm -f "$GIT_LOG" "$CLONE_COUNT"
+  stub_calls_clear
   OUTPUT="$(
     unset GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_STUB_FAIL_CLONES
     for assignment in "$@"; do
       export "${assignment?}"
     done
     KORC_SOURCE="$TMP_DIR/source.yaml" KORC_RELEASE="$TMP_DIR/release.yaml" \
-      PATH="$STUB_DIR:$PATH" GIT_LOG="$GIT_LOG" KUBECTL_LOG="$KUBECTL_LOG" CLONE_COUNT="$CLONE_COUNT" \
-      bash "$DEPLOY_KORC_SH" 2>&1
+      GIT_LOG="$GIT_LOG" CLONE_COUNT="$CLONE_COUNT" \
+      with_stubs bash "$DEPLOY_KORC_SH" 2>&1
   )" || RC=$?
 
   GIT_CALLS=""
   if [ -f "$GIT_LOG" ]; then
     GIT_CALLS="$(cat "$GIT_LOG")"
   fi
-  KUBECTL_CALLS=""
-  if [ -f "$KUBECTL_LOG" ]; then
-    KUBECTL_CALLS="$(cat "$KUBECTL_LOG")"
-  fi
+  KUBECTL_CALLS="$(stub_calls_matching '^kubectl ')"
 }
 
 # git_calls <subcommand-prefix>
@@ -159,15 +137,10 @@ git_calls() {
   printf '%s\n' "$GIT_CALLS" | grep "^git $1" || true
 }
 
-make_fixtures
-make_stubs
-
 # ---------------------------------------------------------------------------
 # Test 1: GITHUB_TOKEN covers the clone and the checkout
 # ---------------------------------------------------------------------------
-test_token_covers_clone_and_checkout() {
-  echo "Test: GITHUB_TOKEN reaches the clone and the detached checkout as the github.com-scoped header"
-
+@test "GITHUB_TOKEN reaches the clone and the detached checkout as the github.com-scoped header" {
   local token="ghs_testtoken1234567890"
   local expected_value
   expected_value="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"
@@ -198,9 +171,7 @@ test_token_covers_clone_and_checkout() {
 # ---------------------------------------------------------------------------
 # Test 2: without a token the clone is anonymous
 # ---------------------------------------------------------------------------
-test_anonymous_without_token() {
-  echo "Test: without GITHUB_TOKEN the clone is anonymous and never prompts"
-
+@test "without GITHUB_TOKEN the clone is anonymous and never prompts" {
   run_deploy
 
   local clone
@@ -215,9 +186,7 @@ test_anonymous_without_token() {
 # ---------------------------------------------------------------------------
 # Test 3: a failing clone is retried
 # ---------------------------------------------------------------------------
-test_failed_clone_is_retried() {
-  echo "Test: a clone that fails twice is retried with a backoff and the deploy goes on"
-
+@test "a clone that fails twice is retried with a backoff and the deploy goes on" {
   run_deploy "GIT_STUB_FAIL_CLONES=2"
 
   assert_eq "deploy exits 0 once the third clone succeeds" "0" "$RC"
@@ -233,9 +202,7 @@ test_failed_clone_is_retried() {
 # ---------------------------------------------------------------------------
 # Test 4: a clone that never succeeds fails the step before any apply
 # ---------------------------------------------------------------------------
-test_unreachable_source_fails_before_apply() {
-  echo "Test: a clone that never succeeds fails with ::error:: before anything is applied"
-
+@test "a clone that never succeeds fails with ::error:: before anything is applied" {
   run_deploy "GIT_STUB_FAIL_CLONES=99"
 
   assert_nonzero_exit "deploy fails" "$RC"
@@ -245,18 +212,3 @@ test_unreachable_source_fails_before_apply() {
   assert_eq "nothing is checked out" "" "$(git_calls "-C .* checkout --detach")"
   assert_eq "nothing is applied to the cluster" "" "$KUBECTL_CALLS"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_token_covers_clone_and_checkout
-test_anonymous_without_token
-test_failed_clone_is_retried
-test_unreachable_source_fails_before_apply
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

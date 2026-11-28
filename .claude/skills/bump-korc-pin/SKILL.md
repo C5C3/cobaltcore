@@ -89,8 +89,8 @@ reads provenance from the digest.
 4. Verify:
 
    ```bash
-   bash tests/unit/hack/ci_deploy_korc_commit_pin_test.sh
-   bash tests/unit/hack/ci_deploy_korc_main_image_test.sh
+   bin/bats tests/unit/hack/ci_deploy_korc_commit_pin.bats
+   bin/bats tests/unit/hack/ci_deploy_korc_main_image.bats
    bash tests/unit/deploy/korc_pin_lockstep_test.sh
    bash tests/unit/deploy/korc_flux_source_test.sh
    bash tests/unit/deploy/kind_base_korc_suspend_test.sh
