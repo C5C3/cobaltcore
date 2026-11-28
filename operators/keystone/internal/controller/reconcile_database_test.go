@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,6 +35,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -312,15 +314,15 @@ func TestKeystoneMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name:    "default topology",
-			want:    18,
-			because: "3 API pods plus one surge run 2 uWSGI processes each holding two connections, and two Jobs may overlap",
+			want:    22,
+			because: "3 API pods plus a surge and a Terminating pod run 2 uWSGI processes each holding two connections, and two Jobs may overlap",
 		},
 		{
 			name: "autoscaling raises the pod ceiling",
 			mutate: func(k *keystonev1alpha1.Keystone) {
 				k.Spec.Autoscaling = &keystonev1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    26,
+			want:    30,
 			because: "an HPA owns the replica count, so the cap is sized for its ceiling rather than for spec.deployment.replicas",
 		},
 		{
@@ -328,14 +330,14 @@ func TestKeystoneMaxUserConnections(t *testing.T) {
 			mutate: func(k *keystonev1alpha1.Keystone) {
 				k.Spec.UWSGI = &keystonev1alpha1.UWSGISpec{Processes: 4, Threads: 2}
 			},
-			want:    50,
+			want:    62,
 			because: "a process holds one connection per thread and one more behind them",
 		},
 		{
 			name:    "single replica",
 			mutate:  func(k *keystonev1alpha1.Keystone) { k.Spec.Deployment.Replicas = 1 },
-			want:    10,
-			because: "the surge pod doubles a single-replica fleet during a rollout",
+			want:    14,
+			because: "the surge pod and a Terminating pod add two pods to a single-replica fleet during a rollout",
 		},
 	}
 
@@ -369,8 +371,69 @@ func TestReconcileDatabase_Managed_SizesUserConnectionCap(t *testing.T) {
 
 	user := &mariadbv1alpha1.User{}
 	g.Expect(r.Get(context.Background(), mariaDBResourceKey(ks), user)).To(Succeed())
-	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(18)),
-		"3 API pods plus one surge run 2 uWSGI processes each holding two connections, and two Jobs may overlap")
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(22)),
+		"3 API pods plus a surge and a Terminating pod run 2 uWSGI processes each holding two connections, and two Jobs may overlap")
+}
+
+// liveUser is the Keystone's User CR as an earlier pass left it, carrying
+// liveCap as its connection cap.
+func liveUser(ks *keystonev1alpha1.Keystone, liveCap int32) *mariadbv1alpha1.User {
+	return &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: ks.Name, Namespace: ks.Namespace},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the API Deployment reports no Terminating pod.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	ks := managedKeystone()
+	api := testutil.SettledDeployment(ks.Namespace, subResourceName(ks), "22", 3)
+	api.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newDBTestReconciler(dbTestScheme(), ks, readyMariaDBCluster(ks), readyDatabase(ks), liveUser(ks, 30), api)
+
+	pass := func() int32 {
+		_, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		user := &mariadbv1alpha1.User{}
+		g.Expect(r.Get(ctx, mariaDBResourceKey(ks), user)).To(Succeed())
+		return user.Spec.MaxUserConnections
+	}
+	g.Expect(pass()).To(Equal(int32(30)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
+	api.Status.TerminatingReplicas = nil
+	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
+	g.Expect(pass()).To(Equal(int32(22)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := dbTestScheme()
+	ks := managedKeystone()
+	boom := errors.New("apiserver unavailable")
+	r := newDBTestReconciler(s)
+	r.Client = fake.NewClientBuilder().WithScheme(s).
+		WithObjects(ks, readyMariaDBCluster(ks), readyDatabase(ks), liveUser(ks, 30)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), mariaDBResourceKey(ks), user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(30)), "no User was applied")
 }
 
 // TestReconcileDatabase_DynamicManaged_CreatesDatabaseButNoUserGrant verifies

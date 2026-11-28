@@ -1553,14 +1553,26 @@ schema matches the expected Alembic migration head. See
 | `Grant` | `keystone` | Privileges: `ALL PRIVILEGES`, Database: `keystone`, Table: `*`, Username: `keystone` |
 
 The `User`'s `max_user_connections` cap is
-`(pods + 1) x processes x (threads + 1) + 2`: `pods` is the autoscaling ceiling
-when an HPA owns the replica count, the `+ 1` on it is the surge pod a rollout
-adds, and the trailing 2 covers Jobs that overlap the fleet. A uWSGI process
-holds one pooled connection per thread and one more behind them. The default
-topology (3 replicas, 2 processes, 1 thread) sizes to 18. Left unsized, the
-mariadb-operator CRD default of 10 applied, which that topology can exceed with
-12 connections; the process past the cap gets MySQL error 1226 and token
-validation answers HTTP 500.
+`(pods + 2) x processes x (threads + 1) + 2`: `pods` is the autoscaling ceiling
+when an HPA owns the replica count, the `+ 2` on it is the surge pod a rollout
+adds and one old pod that is still Terminating, and the trailing 2 covers Jobs
+that overlap the fleet. A uWSGI process holds one pooled connection per thread
+and one more behind them. The default topology (3 replicas, 2 processes, 1
+thread) sizes to 22. Left unsized, the mariadb-operator CRD default of 10
+applied, which that topology can exceed with 12 connections; the process past
+the cap gets MySQL error 1226 and token validation answers HTTP 500.
+
+The cap rises in the pass that sizes it. It is lowered only once the API
+Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
+annotation, has finished its rollout, runs no more pods than the formula counts,
+and reports no Terminating pod; until then the operator keeps the higher live
+value on the `User` and logs `holding the SQL user's connection cap until the
+fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 **db_sync Job:**
 

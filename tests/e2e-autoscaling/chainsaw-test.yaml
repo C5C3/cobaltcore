@@ -45,7 +45,7 @@
 #   4.   The behavior block reaches the Keystone child and its HPA, all seven
 #        HPAs target 150% CPU, the budgets follow the HPA minimum except
 #        Placement's, which its sizing sets to maxUnavailable: 1, and the
-#        Keystone cap is sized from maxReplicas: (3+1)×2×(1+1)+2 = 18.
+#        Keystone cap is sized from maxReplicas: (3+2)×2×(1+1)+2 = 22.
 #   5.   The verticalAutoscaling blocks reach the children, every opted-in
 #        workload has its VPA and no HPA-scaled one has, the Raft VPAs carry
 #        the request floor, the recommender serves the Northbound database,
@@ -308,10 +308,10 @@ spec:
           assert_eq "Placement child spec.podDisruptionBudget.maxUnavailable" 1 \
             "$(kubectl get placement cp-autoscaling-placement -n "${NS}" -o jsonpath='{.spec.podDisruptionBudget.maxUnavailable}')"
 
-          # keystoneMaxUserConnections: (pods+1) × processes × (threads+1) + 2
+          # keystoneMaxUserConnections: (pods+2) × processes × (threads+1) + 2
           # with pods = maxReplicas 3, two processes and one thread. Sized from
-          # the one projected replica it would be 10.
-          assert_eq "User ${KEYSTONE} spec.maxUserConnections" 18 \
+          # the one projected replica it would be 14.
+          assert_eq "User ${KEYSTONE} spec.maxUserConnections" 22 \
             "$(kubectl get users.k8s.mariadb.com "${KEYSTONE}" -n "${NS}" -o jsonpath='{.spec.maxUserConnections}')"
   # ── Step 5: the opt-in VerticalPodAutoscalers ───────────────────────────
   - name: vertical-autoscaling
