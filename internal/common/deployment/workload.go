@@ -28,6 +28,10 @@ type WorkloadParams struct {
 	// the full common label set, a superset of SelectorLabels.
 	Labels map[string]string
 
+	// Annotations are stamped on the Deployment object verbatim, never on the
+	// pod template, so a change to them rolls no pod. Nil stays nil.
+	Annotations map[string]string
+
 	// SelectorLabels are the immutable pod selector: they become
 	// .spec.selector.matchLabels and the label selector of the default topology
 	// spread constraint and of the default hostname anti-affinity term.
@@ -98,9 +102,10 @@ type ContainerParams struct {
 //     RestrictedSecurityContext, and the preStop sleep hook from
 //     PreStopSleepCommand.
 //
-// Everything else — image, image pull policy, command, env, ports, probes,
-// volumes, and mounts — comes from p and is rendered verbatim, nilness included, so a service that
-// has no startup probe or no volumes renders none.
+// Everything else — the Deployment's annotations, image, image pull policy,
+// command, env, ports, probes, volumes, and mounts — comes from p and is
+// rendered verbatim, nilness included, so a service that has no startup probe
+// or no volumes renders none.
 //
 // p.Deployment must be non-nil; every caller passes &cr.Spec.Deployment. The
 // builder does not nil-check it, matching the contract of the knob helpers it
@@ -112,9 +117,10 @@ type ContainerParams struct {
 func BuildWorkload(p WorkloadParams) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      p.Name,
-			Namespace: p.Namespace,
-			Labels:    p.Labels,
+			Name:        p.Name,
+			Namespace:   p.Namespace,
+			Labels:      p.Labels,
+			Annotations: p.Annotations,
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: DeploymentReplicas(p.Deployment, p.Autoscaling),
