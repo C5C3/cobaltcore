@@ -114,7 +114,7 @@ fi
 version="${BASH_REMATCH[2]}"
 
 # The keeper shape <version>-r<N> has two more copies, which
-# tests/unit/hack/ci_tag_libvirt_keeper_test.sh keeps equal to this one: the
+# tests/unit/hack/ci_tag_libvirt_keeper.bats keeps equal to this one: the
 # Nix keeper entry of DEFAULT_KEEP_PATTERNS in hack/ghcr-prune-stale-versions.py
 # and allowedVersions of the lab libvirt image in renovate.json. A release
 # candidate (12.2.0-rc1) or any other suffix fits neither, so such a version
