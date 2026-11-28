@@ -2620,7 +2620,7 @@ signature.
 
 | Test | Covers |
 | --- | --- |
-| `tests/unit/hack/ci_cosign_sign_test.sh` | `hack/ci-cosign-sign.sh` under a stubbed `cosign`: the sign and verify arguments for a branch and a tag, the retries and their limit, the verify that never runs after a failed sign, and the usage and environment errors |
+| `tests/unit/hack/ci_cosign_sign.bats` | `hack/ci-cosign-sign.sh` under a stubbed `cosign`: the sign and verify arguments for a branch and a tag, the retries and their limit, the verify that never runs after a failed sign, and the usage and environment errors |
 | `tests/unit/hack/ci_helm_push.bats` | The `digest` and `ref` outputs of `hack/ci-helm-push.sh`, and the exit 1 when helm prints no `Pushed` or `Digest` line |
 | `tests/unit/ci/operator_image_jobs.bats` | The `--metadata-file` of the manifest step and the `digest` it writes, and the failure without one |
 | `tests/unit/ci/publish_signing.bats` | `id-token: write` on the three jobs alone and not in the workflow-level permissions, their `Setup Docker registry` and sign steps in order, `setup-buildx: 'false'` in the two chart jobs, no `cosign` command in `ci.yaml`, the push-only condition, and the `target_cluster_chart` paths |
@@ -2700,7 +2700,7 @@ values: an `extraVolumes` entry `coverage`, a hostPath of that directory with
 `type: Directory`, so a missing directory fails the pod at start; an
 `extraVolumeMounts` entry at `/coverage`; and `extraEnv` with `GOCOVERDIR=/coverage`.
 The banner line `E2E coverage` shows the value.
-`tests/unit/hack/ci_deploy_operator_coverage_test.sh` covers it with stub `helm`,
+`tests/unit/hack/ci_deploy_operator_coverage.bats` covers it with stub `helm`,
 `kubectl`, `kind` and `docker` binaries.
 
 Usage:
