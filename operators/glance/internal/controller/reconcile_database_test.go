@@ -31,6 +31,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -224,37 +225,37 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 		// perPod = processes × (threads + 5).
 		{
 			name:    "uwsgi default topology",
-			want:    50,
-			because: "3 API pods plus one surge run 2 processes of 1 thread plus the import pool, and two Jobs may overlap",
+			want:    62,
+			because: "3 API pods plus a surge and a Terminating pod run 2 processes of 1 thread plus the import pool, and two Jobs may overlap",
 		},
 		{
 			name: "uwsgi autoscaling raises the pod ceiling",
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.Autoscaling = &glancev1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    74,
-			because: "an HPA owns the replica count, so the cap is sized for its ceiling: (5+1)*12+2",
+			want:    86,
+			because: "an HPA owns the replica count, so the cap is sized for its ceiling: (5+2)*12+2",
 		},
 		{
 			name: "uwsgi processes multiply threads plus the import pool",
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.APIServer = apiServer(&glancev1alpha1.UWSGISpec{Processes: 4, Threads: 2})
 			},
-			want:    114,
-			because: "(3+1)*4*(2+5)+2",
+			want:    142,
+			because: "(3+2)*4*(2+5)+2",
 		},
 		{
 			name:    "uwsgi single replica",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.Deployment.Replicas = 1 },
-			want:    26,
-			because: "the surge pod doubles a single-replica fleet during a rollout",
+			want:    38,
+			because: "the surge pod and a Terminating pod add two pods to a single-replica fleet during a rollout",
 		},
 		{
 			name: "uwsgi ignores the inert workers field",
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.APIServer = decodeAPIServer(`{"workers": 8}`)
 			},
-			want:    50,
+			want:    62,
 			because: "uWSGI runs its own processes and the operator renders no [DEFAULT] workers",
 		},
 		{
@@ -264,14 +265,14 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 				gl.Status.InstalledRelease = "2026.1"
 				gl.Status.TargetRelease = "2026.2"
 			},
-			want:    50,
+			want:    62,
 			because: "the old and the new pods both run under uWSGI, so the upgrade adds no other figure",
 		},
 		// Zero inputs fall back to the defaults.
 		{
 			name:    "zero replicas fall back to the default",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.Deployment.Replicas = 0 },
-			want:    50,
+			want:    62,
 			because: "an unset replica count is the default of 3, never a fleet of zero",
 		},
 		{
@@ -279,27 +280,27 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.APIServer = apiServer(&glancev1alpha1.UWSGISpec{Processes: 0, Threads: 0})
 			},
-			want:    50,
+			want:    62,
 			because: "the command renders 2 processes and 1 thread for non-positive counts, and the cap follows it",
 		},
 		// Absent inputs fall back to the defaults.
 		{
 			name:    "uwsgi nil apiServer",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.APIServer = nil },
-			want:    50,
+			want:    62,
 			because: "an absent apiServer block runs the default 2 processes of 1 thread",
 		},
 		// Releases do not size the cap.
 		{
 			name:    "unparseable installed release",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Status.InstalledRelease = "garbage" },
-			want:    50,
+			want:    62,
 			because: "the status releases do not size the cap",
 		},
 		{
 			name:    "empty spec release sizes as uwsgi",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.OpenStackRelease = "" },
-			want:    50,
+			want:    62,
 			because: "an empty release launches uWSGI too, so the cap never collapses to the Job headroom",
 		},
 	}
@@ -326,11 +327,11 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 		mutate func(*glancev1alpha1.Glance)
 		want   int32
 	}{
-		{name: "at 2026.1", want: 50},
+		{name: "at 2026.1", want: 62},
 		{
 			name:   "at 2026.2",
 			mutate: func(gl *glancev1alpha1.Glance) { atRelease(gl, "2026.2") },
-			want:   50,
+			want:   62,
 		},
 	}
 
@@ -351,6 +352,67 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 			g.Expect(user.Spec.MaxUserConnections).To(Equal(tc.want))
 		})
 	}
+}
+
+// liveGlanceUser is the Glance's User CR as an earlier pass left it, carrying
+// liveCap as its connection cap.
+func liveGlanceUser(liveCap int32) *mariadbv1alpha1.User {
+	return &mariadbv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-glance", Namespace: "default"},
+		Spec:       mariadbv1alpha1.UserSpec{MaxUserConnections: liveCap},
+	}
+}
+
+// A pod on its way out still holds its connections, so a cap sized lower than
+// the live one must wait until the API Deployment reports no Terminating pod.
+func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	glance := managedGlance()
+	api := testutil.SettledDeployment("default", subResourceName(glance), "62", 3)
+	api.Status.TerminatingReplicas = ptr.To[int32](1)
+	r := newDBTestReconciler(dbTestScheme(), glance, readyMariaDBCluster(), readyGlanceDatabase(), liveGlanceUser(86), api)
+
+	pass := func() int32 {
+		_, err := r.reconcileDatabase(ctx, r.Client, glance, "test-glance-config-abc")
+		g.Expect(err).NotTo(HaveOccurred())
+		user := &mariadbv1alpha1.User{}
+		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-glance"}, user)).To(Succeed())
+		return user.Spec.MaxUserConnections
+	}
+	g.Expect(pass()).To(Equal(int32(86)))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
+	api.Status.TerminatingReplicas = nil
+	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
+	g.Expect(pass()).To(Equal(int32(62)))
+}
+
+// A fleet that cannot be read must not be taken for a settled one: the step
+// fails before the provisioning flow applies anything.
+func TestReconcileDatabase_FleetReadErrorStopsProvisioning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := dbTestScheme()
+	glance := managedGlance()
+	boom := errors.New("apiserver unavailable")
+	r := newDBTestReconciler(s)
+	r.Client = fake.NewClientBuilder().WithScheme(s).
+		WithObjects(glance, readyMariaDBCluster(), readyGlanceDatabase(), liveGlanceUser(86)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, glance, "test-glance-config-abc")
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(HavePrefix("checking the fleet before sizing the connection cap:"))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-glance"}, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(86)), "no User was applied")
 }
 
 // TestReconcileDatabase_UserApplyErrorPropagates verifies that a failed apply of

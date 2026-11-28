@@ -6,6 +6,8 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -66,10 +68,13 @@ func glanceConnectionsPerPod(glance *glancev1alpha1.Glance) int32 {
 }
 
 // glanceMaxUserConnections sizes the SQL user's max_user_connections cap for
-// the CR's own topology: (pods + 1) × glanceConnectionsPerPod + 2. pods is the
-// autoscaling ceiling when an HPA owns the replica count, and the extra pod is
-// the rollout surge (maxSurge=1, maxUnavailable=0). The defaults size to 50
-// ((3+1)×2×(1+5)+2).
+// the CR's own topology: (pods + deployment.RollingUpdateReserve) ×
+// glanceConnectionsPerPod + 2. pods is the autoscaling ceiling when an HPA owns
+// the replica count. The two extra pods are the rollout surge (maxSurge=1,
+// maxUnavailable=0) and the old pod the surge replaces, which is Terminating
+// and keeps its connections at least through its preStop sleep while the next
+// surge pod starts. The defaults size to 62
+// ((3+2)×2×(1+5)+2).
 //
 // The trailing 2 covers one migration Job (db-sync, or the one active expand,
 // migrate or contract phase Job) plus an overlapping {name}-db-purge CronJob
@@ -81,11 +86,13 @@ func glanceConnectionsPerPod(glance *glancev1alpha1.Glance) int32 {
 // start-up --need-app crash-loops its pod, and under load the request answers
 // HTTP 500, a failed upload, import or snapshot.
 func glanceMaxUserConnections(glance *glancev1alpha1.Glance) int32 {
-	pods := deployment.EffectiveReplicas(&glance.Spec.Deployment)
-	if glance.Spec.Autoscaling != nil {
-		pods = glance.Spec.Autoscaling.MaxReplicas
-	}
-	return (pods+1)*glanceConnectionsPerPod(glance) + 2
+	return (deployment.EffectiveMaxReplicas(&glance.Spec.Deployment, glance.Spec.Autoscaling)+deployment.RollingUpdateReserve)*glanceConnectionsPerPod(glance) + 2
+}
+
+// glanceConnectionCapSizing is the sizing string the API Deployment carries in
+// deployment.SQLConnectionCapAnnotation: the cap the spec sizes, in decimal.
+func glanceConnectionCapSizing(glance *glancev1alpha1.Glance) string {
+	return strconv.Itoa(int(glanceMaxUserConnections(glance)))
 }
 
 // reconcileDatabase provisions and migrates the Glance database schema and
@@ -98,21 +105,30 @@ func glanceMaxUserConnections(glance *glancev1alpha1.Glance) int32 {
 // installs and patch bumps stay on the single-pass glance-manage db sync path.
 // Both run only once a rendered config exists.
 func (r *GlanceReconciler) reconcileDatabase(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, configMapName string) (ctrl.Result, error) {
+	// A lower cap reaches the SQL user only once the API Deployment runs the
+	// fleet it was sized for; until then the flow keeps the higher live value.
+	settled, err := deployment.FleetSettled(ctx, children, glance.Namespace, glanceConnectionCapSizing(glance),
+		[]deployment.FleetMember{{Name: subResourceName(glance), Pods: deployment.EffectiveMaxReplicas(&glance.Spec.Deployment, glance.Spec.Autoscaling)}})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("checking the fleet before sizing the connection cap: %w", err)
+	}
+
 	// Managed/brownfield provisioning: MariaDB cluster gate, Database/User/Grant
 	// ensure, Dynamic-credentials skip of the User/Grant. A non-zero result means
 	// the flow set a not-ready condition and we must return it unchanged.
 	res, err := database.ReconcileProvision(ctx, database.ProvisionFlowParams{
-		Client:             children,
-		Scheme:             r.Scheme,
-		Owner:              glance,
-		InstanceName:       glance.Name,
-		Namespace:          glance.Namespace,
-		Database:           &glance.Spec.Database,
-		Conditions:         &glance.Status.Conditions,
-		Generation:         glance.Generation,
-		ConditionType:      "DatabaseReady",
-		RequeueAfter:       RequeueDatabaseWait,
-		MaxUserConnections: glanceMaxUserConnections(glance),
+		Client:              children,
+		Scheme:              r.Scheme,
+		Owner:               glance,
+		InstanceName:        glance.Name,
+		Namespace:           glance.Namespace,
+		Database:            &glance.Spec.Database,
+		Conditions:          &glance.Status.Conditions,
+		Generation:          glance.Generation,
+		ConditionType:       "DatabaseReady",
+		RequeueAfter:        RequeueDatabaseWait,
+		MaxUserConnections:  glanceMaxUserConnections(glance),
+		HoldUserConnections: !settled,
 	})
 	if err != nil || !res.IsZero() {
 		return res, err

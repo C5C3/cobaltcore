@@ -22,6 +22,8 @@ import (
 )
 
 const pinGlanceDeploymentDefaultGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "62"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -194,6 +196,8 @@ status: {}
 `
 
 const pinGlanceDeploymentImageCacheGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "62"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -434,6 +438,8 @@ status: {}
 `
 
 const pinGlanceDeploymentDBTLSGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "62"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -625,6 +631,8 @@ status: {}
 `
 
 const pinGlanceDeploymentAutoscalingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "86"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -799,6 +807,8 @@ status: {}
 `
 
 const pinGlanceDeploymentUnboundedStagingGolden = `metadata:
+  annotations:
+    cobaltcore.c5c3.io/sql-connection-cap: "62"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance

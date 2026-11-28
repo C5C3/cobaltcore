@@ -179,27 +179,29 @@ table, condition reasons, events, and abort semantics.
 ### Connection cap
 
 The operator sets the MariaDB `User`'s `max_user_connections` to a cap sized
-for the CR's own topology. It owns the field and applies the computed figure on
-every reconcile, so a value edited on the `User` by hand is reset; the cap
-rises only with the counts in the formula below. The mariadb-operator default
-of 10 is too small for the default fleet: three 2026.1 pods of two uWSGI
-processes hold up to 36 connections. A cap below the fleet's demand does not
-degrade gracefully. The process that opens the connection past it gets MySQL
-error 1226: at start-up its pod crash-loops, and under load the upload, import
-or snapshot it serves answers HTTP 500.
+for the CR's own topology. It owns the field, and once the fleet has settled it
+applies the computed figure on every reconcile, so a value edited on the `User`
+by hand is reset; while a rollout or a scale-down is in flight, a live value
+above the figure is kept. The cap rises only with the counts in the formula
+below. The mariadb-operator default of 10 is too small for the default fleet:
+three 2026.1 pods of two uWSGI processes hold up to 36 connections. A cap below
+the fleet's demand does not degrade gracefully. The process that opens the
+connection past it gets MySQL error 1226: at start-up its pod crash-loops, and
+under load the upload, import or snapshot it serves answers HTTP 500.
 
 ```text
-(apiPods + 1) x perPod + 2
+(apiPods + 2) x perPod + 2
 
 perPod = uwsgiProcesses x (uwsgiThreads + 5)
 ```
 
-The defaults size to 50 ((3 + 1) x 2 x (1 + 5) + 2). `apiPods` is the
-autoscaling ceiling when an HPA owns the count, and the `+ 1` beside it is the
-rolling-update surge. Each request thread holds one connection, and the `+ 5` is
-what the per-process async import pool added on top while `web-download` imports
-ran. A heavier import mix pushes that term toward `[wsgi] task_pool_threads`,
-which defaults to 16 per process.
+The defaults size to 62 ((3 + 2) x 2 x (1 + 5) + 2). `apiPods` is the
+autoscaling ceiling when an HPA owns the count, and the `+ 2` beside it is the
+rolling-update surge pod plus one old pod that is still Terminating. Each
+request thread holds one connection, and the `+ 5` is what the per-process async
+import pool added on top while `web-download` imports ran. A heavier import mix
+pushes that term toward `[wsgi] task_pool_threads`, which defaults to 16 per
+process.
 
 `perPod` is computed from `spec.apiServer.uwsgi` alone: `glanceConnectionsPerPod`
 (`operators/glance/internal/controller/reconcile_database.go`) takes no release,
@@ -207,6 +209,18 @@ so the cap does not move across a release transition. The trailing `+ 2` is
 headroom for one migration Job (db-sync, or the active expand, migrate or
 contract Job) overlapping a `{name}-db-purge` run. The `cache-maintenance`
 sidecar opens no database connection.
+
+The cap rises in the pass that sizes it. It is lowered only once the API
+Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
+annotation, has finished its rollout, runs no more pods than the formula counts,
+and reports no Terminating pod; until then the operator keeps the higher live
+value on the `User` and logs `holding the SQL user's connection cap until the
+fleet settles`.
+The Terminating check reads `status.terminatingReplicas`, which a cluster
+reports only with the feature gate `DeploymentReplicaSetTerminatingReplicas`
+on, the default from Kubernetes 1.35. Without it, the hold ends once the
+rollout has finished and the replica count is down, while a pod on its way out
+can still hold its connections.
 
 The operator renders neither `[database] max_pool_size` nor `max_overflow`: the
 thread count bounds demand, and an overflow pin would queue requests in any
