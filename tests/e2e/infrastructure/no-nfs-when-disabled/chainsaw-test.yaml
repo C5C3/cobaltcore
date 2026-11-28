@@ -12,7 +12,7 @@
 #   The only producers of those four resources are the manifests under
 #   deploy/overlays/kind/nfs/, applied by the single `kubectl apply -k deploy/overlays/kind/nfs`
 #   that sits inside the WITH_NFS=true gate of hack/deploy-infra.sh. The shell
-#   unit tests (tests/unit/hack/deploy_infra_nfs_flag_test.sh,
+#   unit tests (tests/unit/hack/deploy_infra_nfs_flag.bats,
 #   tests/unit/deploy/nfs_overlay_test.sh) exercise that gate and the overlay
 #   render at the source level. Neither asserts "a default cluster has no NFS
 #   footprint", so a regression that moves the apply outside the gate, or a

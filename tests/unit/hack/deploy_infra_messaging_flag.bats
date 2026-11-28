@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,12 +13,6 @@
 # non-zero with the broker named in the error and the describe output dumped,
 # and the success path has to return without asking for diagnostics.
 #
-# Implementation: bash + tests/lib/assertions.sh, matching the sibling
-# tests/unit/hack/deploy_infra_nfs_flag_test.sh and
-# tests/unit/hack/deploy_infra_gateway_wait_test.sh. The repo has zero .bats
-# files and no bats binary on CI, so introducing one would add an undeclared
-# dependency.
-#
 # Strategy: hybrid. Source the script in a subshell (the
 # `BASH_SOURCE[0] == ${0}` guard at the bottom of deploy-infra.sh keeps main()
 # from auto-running) to read the resolved flag default and to drive
@@ -26,21 +20,12 @@
 # and date; grep the script source for the strict gate and the gate-before-
 # action order.
 #
-# Usage: bash tests/unit/hack/deploy_infra_messaging_flag_test.sh
+# Usage: bin/bats tests/unit/hack/deploy_infra_messaging_flag.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 SETUP_ACTION="$PROJECT_ROOT/.github/actions/setup-e2e-infra/action.yaml"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -95,29 +80,12 @@ sleep() { :; }
 SHIM
 }
 
-# assert_file_contains_literal DESCRIPTION FILE LITERAL
-# Same contract as assert_file_contains, but matches with grep -F so the `${}`
-# and `()` in the pinned lines need no escaping.
-assert_file_contains_literal() {
-  local description="$1" file="$2" literal="$3"
-  if grep -qF -- "$literal" "$file"; then
-    echo "  PASS: $description"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $description (literal not found in $file)"
-    echo "    expected line: $literal"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
 # ---------------------------------------------------------------------------
 # Test 1: WITH_MESSAGING defaults to false
 # The Quick Start needs no broker, and one RabbitmqCluster on a 4-vCPU kind
 # node is CPU nobody asked for.
 # ---------------------------------------------------------------------------
-test_default_is_false() {
-  echo "Test: WITH_MESSAGING defaults to false"
-
+@test "WITH_MESSAGING defaults to false" {
   local resolved
   resolved="$(unset WITH_MESSAGING; resolve_with_messaging)"
   assert_eq "WITH_MESSAGING defaults to false" "false" "$resolved"
@@ -128,9 +96,7 @@ test_default_is_false() {
 # A typo like WITH_MESSAGING=yes must not install the broker, because the gate
 # site uses the strict `== "true"` comparison.
 # ---------------------------------------------------------------------------
-test_non_true_value_does_not_trigger_install() {
-  echo "Test: WITH_MESSAGING=yes passes through but does not trigger install"
-
+@test "WITH_MESSAGING=yes passes through but does not trigger install" {
   local resolved
   resolved="$(resolve_with_messaging WITH_MESSAGING=yes)"
   assert_eq "WITH_MESSAGING=yes is preserved verbatim" "yes" "$resolved"
@@ -149,9 +115,7 @@ test_non_true_value_does_not_trigger_install() {
 # The broker is applied in one place. A second gate would mean a second apply
 # path nothing here covers.
 # ---------------------------------------------------------------------------
-test_single_strict_gate() {
-  echo "Test: deploy-infra.sh has exactly one strict WITH_MESSAGING gate"
-
+@test "deploy-infra.sh has exactly one strict WITH_MESSAGING gate" {
   local gate_count
   gate_count="$(grep -cF '"${WITH_MESSAGING}" == "true"' "$DEPLOY_INFRA_SH" || true)"
   assert_eq "deploy-infra.sh has exactly 1 strict WITH_MESSAGING==true gate" \
@@ -162,13 +126,11 @@ test_single_strict_gate() {
 # Test 4: the configuration banner reports the flag
 # The banner is the one place an operator sees which opt-ins a run resolved to.
 # ---------------------------------------------------------------------------
-test_banner_includes_messaging_line() {
-  echo "Test: the configuration banner reports WITH_MESSAGING"
-
-  assert_file_contains "the banner has a message bus line" \
+@test "the configuration banner reports WITH_MESSAGING" {
+  assert_file_matches "the banner has a message bus line" \
     "$DEPLOY_INFRA_SH" 'Message bus'
 
-  assert_file_contains "the banner names the variable that turns it on" \
+  assert_file_matches "the banner names the variable that turns it on" \
     "$DEPLOY_INFRA_SH" 'set WITH_MESSAGING=true'
 }
 
@@ -178,9 +140,7 @@ test_banner_includes_messaging_line() {
 # namespace, which Step 5 has settled by the time it applies its own overlay.
 # Waiting before applying would time out on an object that does not exist.
 # ---------------------------------------------------------------------------
-test_apply_and_wait_follow_step_5() {
-  echo "Test: the messaging apply precedes its wait, and both follow Step 5"
-
+@test "the messaging apply precedes its wait, and both follow Step 5" {
   local infra_line apply_line wait_line
   infra_line="$(grep -nF 'kubectl apply -k "${OVERLAY_ROOT}/infrastructure"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   apply_line="$(grep -nF 'kubectl apply -k "${REPO_ROOT}/deploy/bases/messaging"' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
@@ -206,10 +166,8 @@ test_apply_and_wait_follow_step_5() {
 # Without the passthrough a CI job could set WITH_MESSAGING on the job and
 # still get the false default inside the deploy step.
 # ---------------------------------------------------------------------------
-test_setup_action_threads_the_flag() {
-  echo "Test: setup-e2e-infra threads WITH_MESSAGING into deploy-infra.sh"
-
-  assert_file_contains_literal "WITH_MESSAGING reaches deploy-infra.sh" \
+@test "setup-e2e-infra threads WITH_MESSAGING into deploy-infra.sh" {
+  assert_file_contains_fixed "WITH_MESSAGING reaches deploy-infra.sh" \
     "$SETUP_ACTION" \
     'WITH_MESSAGING: ${{ env.WITH_MESSAGING }}'
 }
@@ -220,12 +178,9 @@ test_setup_action_threads_the_flag() {
 # a transport_url that connects to nothing, so the timeout has to exit 1 and
 # leave the describe output behind.
 # ---------------------------------------------------------------------------
-test_wait_times_out_with_diagnostics() {
-  echo "Test: wait_for_rabbitmqcluster exits 1 with diagnostics on timeout"
-
+@test "wait_for_rabbitmqcluster exits 1 with diagnostics on timeout" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/wait.XXXXXX")"
 
   STUB_CLOCK="$tmp/clock"
   printf '%s' "0" >"$STUB_CLOCK"
@@ -242,11 +197,9 @@ kubectl() {
   return 0
 }"
 
-  local output exit_code
-  output="$(run_wait "$shims" shared-rabbitmq openstack 300)"
-  exit_code=$?
+  run run_wait "$shims" shared-rabbitmq openstack 300
 
-  assert_eq "wait_for_rabbitmqcluster exits 1 on timeout" "1" "$exit_code"
+  assert_eq "wait_for_rabbitmqcluster exits 1 on timeout" "1" "$status"
   assert_contains "the timeout names the broker and the budget" "$output" \
     "ERROR: RabbitmqCluster openstack/shared-rabbitmq did not report AllReplicasReady within 300s"
   assert_contains "the describe output is dumped" "$output" "DESCRIBE-STUB"
@@ -255,12 +208,9 @@ kubectl() {
 # ---------------------------------------------------------------------------
 # Test 8: the wait returns as soon as AllReplicasReady is True
 # ---------------------------------------------------------------------------
-test_wait_returns_on_ready() {
-  echo "Test: wait_for_rabbitmqcluster returns 0 when AllReplicasReady=True"
-
+@test "wait_for_rabbitmqcluster returns 0 when AllReplicasReady=True" {
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/wait.XXXXXX")"
 
   STUB_CLOCK="$tmp/clock"
   printf '%s' "0" >"$STUB_CLOCK"
@@ -276,32 +226,11 @@ kubectl() {
   return 0
 }"
 
-  local output exit_code
-  output="$(run_wait "$shims" shared-rabbitmq openstack 300)"
-  exit_code=$?
+  run run_wait "$shims" shared-rabbitmq openstack 300
 
-  assert_eq "wait_for_rabbitmqcluster exits 0 on a ready broker" "0" "$exit_code"
+  assert_eq "wait_for_rabbitmqcluster exits 0 on a ready broker" "0" "$status"
   assert_contains "the success is logged" "$output" \
     "RabbitmqCluster/shared-rabbitmq reports AllReplicasReady."
   assert_not_contains "no diagnostics are dumped on the happy path" \
     "$output" "DESCRIBE-STUB"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_default_is_false
-test_non_true_value_does_not_trigger_install
-test_single_strict_gate
-test_banner_includes_messaging_line
-test_apply_and_wait_follow_step_5
-test_setup_action_threads_the_flag
-test_wait_times_out_with_diagnostics
-test_wait_returns_on_ready
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

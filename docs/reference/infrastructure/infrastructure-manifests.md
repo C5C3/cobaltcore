@@ -3543,7 +3543,7 @@ kustomization is local, so `kubectl apply -k` needs no `--load-restrictor`.
 | Toolbox | the Deployment `rook-ceph-tools`, Rook's `deploy/examples/toolbox.yaml` of `v1.21.0` with the cluster's image and 10m CPU and 64Mi requested, 256Mi limit. It runs as UID 2016 with every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile, and mounts no ServiceAccount token |
 | Namespace | `rook-ceph`, with `pod-security.kubernetes.io/enforce: privileged` and `apiserver-proxy.networking.gardener.cloud/inject: disable`, and no `chaos-mesh.org/inject` annotation: Ceph faults are not a lab scope |
 | The deploy waits for | the HelmRelease `rook-ceph` (Phase 3), the three CRDs (Step 5), the CephCluster `Ready` with `HEALTH_OK` and at least one ready OSD per device, then the stores, the PushSecrets and the ExternalSecrets of the hand-off (after Step 8) |
-| Pinned by | `tests/unit/deploy/metal_stack_ceph_test.sh`, `tests/unit/hack/deploy_infra_ceph_flag_test.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_ceph_test.sh`, `tests/unit/hack/deploy_infra_ceph_flag.bats` |
 
 The health wait logs `Ceph: phase Ready, HEALTH_OK, 9 of 9 OSDs ready, fsid <fsid>`;
 the fsid is the default `rbd_secret_uuid` of #1341. On a timeout it exits 1
