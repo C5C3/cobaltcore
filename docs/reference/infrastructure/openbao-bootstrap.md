@@ -29,7 +29,7 @@ The production stack (`deploy/bases/eso-store/`, included by `deploy/bases/opera
 **no** ExternalSecret resources — its kustomization renders only
 `clustersecretstore.yaml`. The per-ControlPlane admin and database
 ExternalSecrets are operator-projected, and the standalone `keystone-admin`,
-`mariadb-root-password`, and `keystone-db` ExternalSecrets survive only as kind
+`mariadb-root-password`, and `keystone-db` ExternalSecrets remain as kind
 overlay shims (`deploy/overlays/kind/infrastructure/`).
 
 The `{cp}-keystone-admin-credentials` ExternalSecret is created
@@ -120,14 +120,14 @@ Keystone database credentials live at per-control-plane paths
 path. For standalone Keystone instances the **kind overlay** additionally ships
 a `keystone-db` ExternalSecret pinned to the default identity's path
 (`deploy/bases/devstack/infrastructure/keystone-db-externalsecret.yaml`); outside kind a
-standalone instance has to materialise the Secret itself.
+standalone instance has to create the Secret itself.
 
 ## Script Execution Order
 
 The bootstrap scripts **must** be executed in the following order. Each script depends
 on the successful completion of the previous step:
 
-![The order the five OpenBao bootstrap scripts run in, each needing what the one before it wrote: init-unseal.sh initializes the Shamir keys and unseals every replica, setup-secret-engines.sh enables the KV v2 and PKI engines, setup-auth.sh configures the Kubernetes auth method and AppRole, setup-policies.sh applies the 12 least-privilege HCL policies, and write-bootstrap-secrets.sh generates and seeds the initial passwords.](../../diagrams/secrets-openbao-bootstrap-order.svg)
+![The order the five OpenBao bootstrap scripts run in, each needing what the one before it wrote: init-unseal.sh initializes the Shamir keys and unseals every replica, setup-secret-engines.sh enables the KV v2 and PKI engines, setup-auth.sh configures the Kubernetes auth method and AppRole, setup-policies.sh applies the 20 least-privilege HCL policies, and write-bootstrap-secrets.sh generates and seeds the initial passwords.](../../diagrams/secrets-openbao-bootstrap-order.svg)
 
 **Dependency rationale:**
 
@@ -142,24 +142,25 @@ on the successful completion of the previous step:
 
 ## Environment Setup
 
-All bootstrap scripts execute `bao` CLI commands inside the `openbao-0` pod via
-`kubectl exec`. No direct network connection to OpenBao is required from the operator
-workstation.
+Scripts that configure OpenBao execute `bao` CLI commands inside the `openbao-0` pod via
+`kubectl exec`. The `setup-eso-tenant.sh` script is an exception: it applies Kubernetes
+resources and does not call OpenBao. The workstation does not need a direct network
+connection to OpenBao.
 
 ### Required Environment Variables
 
 | Variable | Required By | Description |
 | --- | --- | --- |
-| `BAO_TOKEN` | All scripts except `init-unseal.sh` | Root token obtained from `init-unseal.sh` output |
+| `BAO_TOKEN` | OpenBao scripts that call `bao`, except `init-unseal.sh` | Root token obtained from `init-unseal.sh` output |
 
-The `init-unseal.sh` script does not require `BAO_TOKEN` — it produces the root token
-as output. All subsequent scripts require the root token to be set as `BAO_TOKEN` in the
-shell environment.
+The `init-unseal.sh` script does not require `BAO_TOKEN`; it produces the root token
+as output. Set `BAO_TOKEN` for subsequent scripts that call `bao`. The
+`setup-eso-tenant.sh` script only applies Kubernetes resources and does not require it.
 
 ### Internal Script Variables
 
-Each script sets the following variables internally via `kubectl exec` environment
-injection:
+Scripts that call `bao` set the following variables internally via `kubectl exec`
+environment injection:
 
 | Variable | Value | Purpose |
 | --- | --- | --- |
@@ -173,7 +174,7 @@ Defaults are set in `deploy/bases/shared-openbao/bootstrap/common.sh` and forwar
 `kube_exec` and `kube_exec_stdin` in `init-unseal.sh`, and `openbao_kube_exec`
 and `openbao_kube_exec_stdin` in `hack/deploy-infra.sh`). The `_stdin` variants
 add `kubectl exec -i` so secret material — an unseal share, a policy body — is
-piped in rather than passed as an argument, where it would land both in the API
+piped in instead of passed as an argument, where it would appear both in the API
 server's audit log (as a `command=` query parameter) and in
 `/proc/<pid>/cmdline` inside the container. Operators wishing to run `bao` from
 outside the pod must export both vars to a copy of the client keypair extracted
@@ -264,7 +265,7 @@ the Barbican KV v2 mount.
 | KV v2 | `kv-v2/` | `version=2` |
 | PKI | `pki/` | `max-lease-ttl=87600h` (10 years) |
 | database | `database/mariadb/` | mount only; per-tenant connections/roles are added later by `setup-database-tenant.sh` |
-| KV v2 | `barbican/` | `version=2`, enabled by `enable_barbican_kv`; the mount for the Barbican brownfield secret-store leg, where Barbican attaches to this shared instance instead of a dedicated one |
+| KV v2 | `barbican/` | `version=2`, enabled by `enable_barbican_kv`; the mount for Barbican's brownfield deployment, where it attaches to this shared instance instead of a dedicated one |
 
 **Idempotency:** The script reads `bao secrets list -format=json` once, before the
 first enable. It skips the enable of each engine whose mount path is already in that
@@ -299,9 +300,10 @@ database.
 
 **Usage:** `setup-database-tenant.sh <namespace> <controlplane>`
 
-It resolves each leg's MariaDB name, schema list, and root credential from the
-live ControlPlane and MariaDB CRs, then writes one connection+role pair per leg.
-The **Keystone** leg is **always** provisioned, on the schema from
+It resolves each service's MariaDB name, schema list, and root credential from
+the live ControlPlane and MariaDB CRs, then writes a connection+role pair for
+each configured service. The **Keystone** connection and role are **always**
+provisioned, on the schema from
 `spec.infrastructure.database.database` (default `keystone`):
 
 | Object | Path |
@@ -309,22 +311,22 @@ The **Keystone** leg is **always** provisioned, on the schema from
 | Connection | `database/mariadb/config/keystone-{namespace}` |
 | Role | `database/mariadb/roles/keystone-{namespace}` |
 
-The optional legs come from the `SERVICE_TENANTS` table in the script, one row
+The optional service roles come from the `SERVICE_TENANTS` table in the script, one row
 per engine role, as three space-separated fields:
 
 | Field | Meaning |
 | --- | --- |
 | `<role>` | The first half of the role name `<role>-{namespace}`, and of the auth-role and policy names in `setup-auth.sh` and `deploy/bases/shared-openbao/policies/<role>-db-dynamic.hcl` |
-| `<spec-service>` | The `spec.services.<name>` block that gates the leg |
+| `<spec-service>` | The `spec.services.<name>` block that gates the role entry |
 | `<schemas>` | The comma-separated schema list the role grants on |
 
-Two rules skip a leg, both keyed on `<spec-service>`: the live ControlPlane
+Two rules skip a role entry, both keyed on `<spec-service>`: the live ControlPlane
 declares no such block, or the block declares a dedicated database
 (`spec.services.<spec-service>.dedicatedBackingServices.database`), which is
 `Static`-only and has no engine role. A service that owns two engine roles is two
 rows gated on the same block, so a skip removes both.
 
-Every optional leg writes the same pair of objects under its own `<role>`:
+Each optional role entry writes the same pair of objects under its own `<role>`:
 
 | Object | Path |
 | --- | --- |
@@ -338,7 +340,7 @@ list order, inside the one `creation_statements` value.
 
 `{namespace}` is that service's own namespace, taken from
 `spec.services.<spec-service>.namespace.name` and defaulting to the
-ControlPlane's own. Each leg is keyed and root-resolved in that namespace
+ControlPlane's own. Each role entry is keyed and root-resolved in that namespace
 independently of Keystone, against the MariaDB named by
 `spec.infrastructure.database.clusterRef.name` (default `openstack-db`). The role
 names stay in sync with `dbDynamicRoleFor` in
@@ -379,7 +381,7 @@ compares that chain with the Static one.
 ### setup-eso-tenant.sh
 
 **Purpose:** Provision the in-cluster half of a **standalone** (non-ControlPlane)
-Keystone/Horizon namespace's per-tenant OpenBao identity — the objects that let
+Keystone/Horizon namespace's per-tenant OpenBao identity: the objects that let
 that namespace's ExternalSecrets and PushSecrets reach OpenBao as the
 `eso-tenant` role instead of the shared cluster identity. It is the **manual**
 onboarding path for standalone CRs; a ControlPlane of **any** mode (Managed or
@@ -391,9 +393,9 @@ plane onto the store (`reconcileESOTenantStore`). It is the ESO counterpart to
 **File:** `deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh`
 
 **Requires:** `kubectl` access to the tenant's cluster; cert-manager and the
-`openbao-ca-issuer` ClusterIssuer. It does **not** talk to OpenBao directly —
-the OpenBao side (the `eso-tenant` role and policy) is created once at bootstrap
-by `setup-auth.sh` / `setup-policies.sh`.
+`openbao-ca-issuer` ClusterIssuer. The script does not call OpenBao. The
+`eso-tenant` role and policy are created once at bootstrap by `setup-auth.sh` /
+`setup-policies.sh`.
 
 **Usage:** `setup-eso-tenant.sh <namespace>`
 
@@ -414,8 +416,9 @@ reports `Ready`, set the **standalone** Keystone/Horizon CR's
 route it through the per-tenant identity. On a cluster bootstrapped before this
 feature, re-run `setup-auth.sh` / `setup-policies.sh` first so the `eso-tenant`
 role and policy exist — otherwise ESO's pushes 403 and `FernetKeysReady` /
-`CredentialKeysReady` degrade. Setting `spec.secretStoreRef` on a **ControlPlane**
-is the opt-out override for a self-managed store, not an onboarding step. See the
+`CredentialKeysReady` degrade. Setting `spec.secretStoreRef` on a
+**ControlPlane** selects a self-managed store; without it, the c5c3 operator
+configures the per-tenant store. See the
 [multi-tenant deployment guide](../../guides/multi-tenant-deployment.md#per-controlplane-secret-stores-and-openbao-identities)
 for the full procedure.
 
@@ -458,12 +461,12 @@ credentials at `database/mariadb/creds/keystone-{namespace}`,
 `database/mariadb/creds/cinder-{namespace}`,
 `database/mariadb/creds/nova-api-{namespace}`, and
 `database/mariadb/creds/nova-cell-{namespace}` respectively. All seven roles
-deliberately bind `namespaces="*"` so any ControlPlane namespace may
+bind `namespaces="*"` so any ControlPlane namespace may
 authenticate; the fixed SA name is what tells them apart (a `glance-db-creds`
 token can never read a Keystone creds path, or vice versa), and cross-tenant
 isolation is enforced by each policy, which templates the readable path to the caller's own
-`service_account_namespace` (an exact match — a token minted in one namespace
-cannot read another namespace's path).
+`service_account_namespace`. The policy requires an exact match, so a token
+minted in one namespace cannot read another namespace's path.
 
 Two further roles serve the [MariaDBDatabase](../c5c3/mariadbdatabase-crd.md)
 orders. `order-db` is the generators' role, bound to the `order-db-creds`
@@ -492,10 +495,10 @@ Unlike the `eso-<cluster>` roles, the `keystone-db`, `glance-db`,
 `placement-db`, `neutron-db`, `cinder-db`, `nova-api-db`, and `nova-cell-db`
 token TTLs are pinned to the database engine's `max_ttl` (`DB_CREDS_MAX_TTL`,
 72h): OpenBao revokes a dynamic-secret lease together with the auth token that
-minted it, so a token shorter than the lease silently caps the effective
-credential lifetime at the token's — with an eso-style 1h token, every issued DB
-credential died after ~1h while the ExternalSecret refresh only re-mints every
-24h, dropping the ephemeral MySQL user under a running service. The longer-lived
+minted it, so the token TTL caps the credential lifetime. With an ESO-style 1h
+token, every issued DB credential expired after about one hour, while the
+ExternalSecret refreshed every 24h. The ephemeral MySQL user then disappeared
+under a running service. The longer-lived
 token is bounded by the read-only `keystone-db-dynamic` / `glance-db-dynamic` /
 `placement-db-dynamic` / `neutron-db-dynamic` / `cinder-db-dynamic` /
 `nova-api-db-dynamic` / `nova-cell-db-dynamic` policy.
@@ -553,7 +556,7 @@ the rest: `auth/kubernetes/<mount>/config` with the API server and CA of each
 cluster, a store `server` that the cluster reaches, and a client certificate of
 `openbao-ca` for each store.
 
-**Note:** The management cluster mount is fully configured — the script explicitly writes
+**Note:** The management cluster mount is fully configured. The script explicitly writes
 `auth/kubernetes/management/config` with the in-cluster Kubernetes API endpoint and CA
 certificate. This requires the OpenBao service account to have the `system:auth-delegator`
 ClusterRole (created by the Helm chart when `server.authDelegator.enabled=true`, the
@@ -568,13 +571,13 @@ their Kubernetes host and CA configuration is deferred until those clusters are 
 | `approle/` | `barbican` | `barbican-secretstore` | 1h | 4h | `720h` (30 days) |
 
 The `barbican` role is the identity Barbican's `vault_plugin` logs in with on the
-brownfield leg. Minting a secret ID stays out of bootstrap: for a managed deployment that
+brownfield deployment. Minting a secret ID stays out of bootstrap: for a managed deployment that
 is runtime work owned by the barbican-operator, and the brownfield e2e mints one at test
 time with the root-token `bao` exec it already has.
 
 A secret ID carries no use count and no CIDR bound, so `secret_id_ttl` is the only thing
-that bounds a leaked one. On the `barbican` role it is 30 days rather than the year the
-older `provisioner` role uses, matching the `barbican` role of the proving instance
+that bounds a leaked one. The `barbican` role uses a 30-day TTL; the older
+`provisioner` role uses one year. The 30-day TTL matches the `barbican` role of the proving instance
 ([OpenBao Proving Instance](./infrastructure-manifests.md#openbao-proving-instance)).
 
 **Managed secret-ID rotation.** The `BarbicanSecretStore` controller generates
@@ -592,9 +595,9 @@ and update the referenced credentials Secret yourself. See
 [Attach an External OpenBao to Barbican](../../guides/barbican/attach-external-openbao.md#_2-credentials-and-optional-ca-bundle)
 for the external credential contract and replacement procedure.
 
-`secret_id_num_uses` is deliberately left unset on the role. castellan's Vault key manager
-re-logs in whenever its cached token ages out (`token_ttl` is 1h), so a use cap would
-expire the credential mid-operation rather than bound it.
+`secret_id_num_uses` is left unset on the role. castellan's Vault key manager
+re-logs in whenever its cached token ages out (`token_ttl` is 1h), so a use cap could
+expire the credential during an operation without limiting its lifetime.
 
 **Idempotency:** The script reads `bao auth list -format=json` once, before the first
 enable. It skips the enable of each auth method whose mount path is already in that
@@ -617,8 +620,8 @@ change. The `KUBERNETES_MANAGEMENT_ACCESSOR` placeholder in the templated
 policies is substituted with the live `kubernetes/management` auth-mount accessor
 at apply time.
 
-Eight policies are **namespace-templated** rather than statically scoped, so a
-single policy backs every tenant while confining each token to its own namespace:
+Eight policies are **namespace-templated**, so one policy backs every tenant while
+confining each token to its own namespace:
 
 - `keystone-db-dynamic` — read on the caller's own dynamic Keystone DB-credential path.
 - `glance-db-dynamic` — read on the caller's own dynamic Glance DB-credential path.
@@ -634,10 +637,10 @@ single policy backs every tenant while confining each token to its own namespace
   admin bootstrap, admin application-credential, and service-account backup
   paths. Every path is scoped to the caller's own `service_account_namespace`,
   so a tenant token cannot touch another tenant's Keystone key material. It
-  deliberately grants **no** `infrastructure/*` access — the static
+  grants **no** `infrastructure/*` access — the static
   infrastructure ExternalSecrets stay on the shared cluster store.
 
-**Idempotency:** `bao policy write` is an upsert operation — it creates a new policy
+**Idempotency:** `bao policy write` is an upsert operation: it creates a new policy
 or overwrites an existing one with the same name. Re-running with the same policy
 content is inherently idempotent.
 
@@ -673,8 +676,8 @@ External identity would write a generated admin password that nothing reads. See
 `kv-v2/openstack/keystone/{ns}/{name}/db` is **no longer written**. Managed-mode
 ControlPlanes now draw short-lived, engine-issued credentials from the MariaDB
 `database` engine (`database/mariadb/creds/keystone-{ns}`), so no long-lived
-static DB password is seeded at rest. Only the single standalone credential above
-remains.
+static DB password is seeded at rest. The script seeds only the standalone
+database credential above.
 
 **Password generation:** Each password is generated **inside the OpenBao pod** using
 `openssl rand -base64 32` via `sh -c` within `kubectl exec`, producing a 32-byte
@@ -695,21 +698,21 @@ outputs only status messages (e.g., `Writing kv-v2/bootstrap/openstack/controlpl
 
 **Idempotency:** Before writing each secret, the script checks `bao kv get` for the
 path. If the secret already exists, the write is skipped to prevent overwriting
-existing credentials. This is critical — overwriting would create a mismatch between
+existing credentials. Overwriting would create a mismatch between
 the credentials stored in OpenBao and those already provisioned to consuming services.
 The script writes only when `bao` reports the path missing (`No value found at`). A
 read that fails for any other reason, such as a dropped `kubectl exec` or an OpenBao
 error, says nothing about the path. The script retries it twice, 2 seconds apart, and
 on a third failure logs the error and exits 1.
 
-**ESO PushSecret adoption marker:** After seeding, the script stamps
-`custom_metadata.managed-by=external-secrets` onto the per-ControlPlane admin
+**ESO PushSecret adoption marker:** After seeding, the script writes
+`custom_metadata.managed-by=external-secrets` on the per-ControlPlane admin
 paths via `bao kv metadata put`. ESO refuses to push to a pre-existing secret
 whose metadata lacks this marker (it fails with "secret not managed by
-external-secrets"), so without the stamp the scheduled admin-password rotation
+external-secrets"), so without this marker the scheduled admin-password rotation
 backup PushSecret (per-CR RemoteKey `bootstrap/{namespace}/{keystone}/admin`)
-could never mirror a rotated password back into OpenBao. The stamp runs
-unconditionally — it also adopts paths a prior deploy created without the
+could never mirror a rotated password back into OpenBao. The metadata update runs
+on every run. This also adopts paths a prior deploy created without the
 marker — and `bao kv metadata put` touches only metadata, leaving the stored
 password versions untouched.
 
@@ -862,8 +865,8 @@ All secrets are stored under the `kv-v2/` mount point (KV version 2 engine).
 `dbCredentialRemoteKeyFor`) is **no longer seeded** (#439): managed-mode
 ControlPlanes draw short-lived, engine-issued credentials from
 `database/mariadb/creds/keystone-{ns}` instead. The static path derivation is
-retained only for the `credentialsMode: Static` opt-out (brownfield migration),
-whose KV path must then be seeded manually — see
+retained only for the `credentialsMode: Static` opt-out (brownfield migration).
+Seed that KV path manually; see
 `docs/guides/keystone/migrate-keystone-db-to-dynamic-credentials.md`.
 
 ### OpenBao paths per ControlPlane mode
@@ -911,7 +914,7 @@ store's mTLS client certificate. Neither `setup-eso-tenant.sh` nor
 `setup-database-tenant.sh` is needed: the c5c3 operator provisions the per-tenant
 store itself, and an External-mode ControlPlane has no managed database. The
 app-credential and declared service-account paths above are still created on the
-operator's first push, exactly as in Managed mode.
+operator's first push, as in Managed mode.
 
 ### ESO Integration
 
@@ -926,8 +929,8 @@ infrastructure ExternalSecrets listed below; the second hosts the Garage ones th
 sit next to the object store. Per-ControlPlane Keystone key material is
 no longer read or written through this shared store; each ControlPlane uses its
 own namespaced `openbao-tenant-store` (backed by the per-tenant `eso-tenant`
-identity, provisioned by `setup-eso-tenant.sh`). The exact allowed namespace is
-deployment-specific.
+identity, provisioned by `setup-eso-tenant.sh`). Allowed namespaces depend on
+the deployment.
 
 | ExternalSecret | Namespace | Remote Path | Remote Property | K8s Secret Name | K8s Secret Key |
 | --- | --- | --- | --- | --- | --- |
@@ -962,9 +965,9 @@ stage-(a) per-ControlPlane static path is seeded anymore.
 ExternalSecrets are **development shims** under
 `deploy/bases/devstack/infrastructure/`, shared by the kind and metal-stack overlays
 (`keystone-admin-externalsecret.yaml`, `mariadb-root-password-externalsecret.yaml`,
-`keystone-db-externalsecret.yaml`). They keep the standalone flows — the Quick
-Start and the keystone/infrastructure e2e, tempest, and chaos suites that
-reference plain Secret names — working, and are **not** deployed in production.
+`keystone-db-externalsecret.yaml`). They support the standalone Quick Start and
+the keystone/infrastructure e2e, Tempest, and chaos suites, which reference
+plain Secret names. These shims are **not** deployed in production.
 A deployment that composes the reusable stages without the devstack base must
 supply the standalone Keystone credentials and the MariaDB root Secret itself.
 
@@ -975,8 +978,8 @@ path. The ClusterSecretStore already sets `path: kv-v2`, so ExternalSecrets use
 **Note:** The `mariadb-root-password` ExternalSecret maps the OpenBao key
 `root-password` to the Kubernetes Secret key `password`. The MariaDB CR
 references this Secret with `rootPasswordSecretKeyRef.key: password`, which
-reads the exact key specified — the MariaDB CRD uses a standard
-`SecretKeySelector` with no key remapping.
+reads the key specified. The MariaDB CRD uses a standard `SecretKeySelector`
+with no key remapping.
 
 ## OpenBao HelmRelease
 
@@ -1087,6 +1090,8 @@ table summarizes the idempotency mechanism for each script:
 | `setup-auth.sh` | `bao auth list` path check | Skips auth enable if mount path already exists; role write is upsert |
 | `setup-policies.sh` | `bao policy write` upsert semantics | Overwrites existing policy with same content (no-op if unchanged) |
 | `write-bootstrap-secrets.sh` | `bao kv get` existence check | Skips secret write if path already contains data |
+| `setup-database-tenant.sh` | OpenBao connection and role upserts | Re-running reconciles the connection and roles to their current values |
+| `setup-eso-tenant.sh` | `kubectl apply` | Reapplies the ServiceAccount, Certificate, and SecretStore manifests |
 
 **Critical invariant:** `write-bootstrap-secrets.sh` never overwrites existing secrets.
 This prevents credential rotation from being accidentally triggered by a re-run. To
@@ -1156,7 +1161,7 @@ kubectl get secretstore openbao-tenant-store -n <namespace> -o jsonpath='{.statu
 ```
 
 For a per-tenant store, a `403`/permission-denied on push usually means the
-`eso-tenant` role or the `eso-tenant` policy is missing — re-run `setup-auth.sh`
+`eso-tenant` role or the `eso-tenant` policy is missing: re-run `setup-auth.sh`
 and `setup-policies.sh` (bootstrap predating this feature does not create them).
 
 Common causes:
@@ -1169,8 +1174,8 @@ Common causes:
   `spec.provider.vault.tls.certSecretRef` / `keySecretRef` point at it. With
   `tls_require_and_verify_client_cert = true` on the listener, an absent or
   mis-referenced client cert appears as a generic TLS handshake error in the
-  ESO controller log (`remote error: tls: bad certificate` or similar), not as
-  an HTTP 401/403.
+  ESO controller log (`remote error: tls: bad certificate` or similar), before
+  the request can receive an HTTP 401/403.
 
 ### Keys of deleted orders stay in the KV store
 
@@ -1348,7 +1353,7 @@ kubectl exec -n shared-services openbao-0 -- \
 ```
 
 If the first command unexpectedly returns `http_code=200`, the listener is not
-enforcing client-cert auth — re-check
+enforcing client-cert auth: re-check
 `deploy/bases/shared-openbao/helmrelease.yaml` for `tls_client_ca_file` and
 `tls_require_and_verify_client_cert = true`, and that the HelmRelease has
 reconciled (`kubectl get helmrelease openbao -n shared-services`).

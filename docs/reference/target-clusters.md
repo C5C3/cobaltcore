@@ -94,14 +94,13 @@ Three parts of that Secret are contractual, and two more are optional:
 | Data key `assignedNamespaces` | Optional, and only beside `namespaces`. A comma-separated list of DNS-1123 names of the namespaces a ControlPlane assigns to service owners on this cluster. The c5c3-operator's cache covers them for the seven order kinds and Secrets; every other operator's cache stays off them, so the access chart's assigned Roles are all those namespaces need. An empty value, an entry that is no label, a namespace also under `namespaces`, or the key without `namespaces` refuses the engagement |
 
 Any number of clusters may be registered at the same time, and each CR resolves
-its own by name. Writing a new kubeconfig into the Secret reconnects: the
-provider hashes the kubeconfig together with the `namespaces` and
-`assignedNamespaces` values, sees the hash change, drops the existing
-connection, and engages a fresh one. Editing any of the three re-engages the
-cluster, which is also the only way its cache's namespaces change, since they
-are fixed when the cache is built. Only the c5c3-operator hashes the
-`assignedNamespaces` value: every other operator builds the same cache whatever
-it says, so an edit of that key alone leaves their engaged cluster as it is.
+its own by name. Changing the kubeconfig or `namespaces` value reconnects every
+operator: the provider hashes those values, drops the existing connection, and
+engages a fresh one. The cache's namespaces are fixed when it is built, so a
+scope change needs a new engagement. Only the c5c3-operator hashes the
+`assignedNamespaces` value, because only its cache includes those namespaces.
+Changing that value alone re-engages the c5c3-operator; every other operator
+keeps its existing cluster and cache.
 Deleting the Secret deregisters the cluster.
 
 Engagement is asynchronous. A CR created moments before its cluster engages
@@ -138,24 +137,28 @@ management cluster's own nodes. A standalone webhook release
 `--enable-controllers=false`) engages nothing either: it runs no reconciler and
 reads no registration Secret.
 
-## Registration does not validate credentials
+## Registration cache synchronization
 
-A kubeconfig that does not parse never engages, and the cluster name stays
-unresolvable. A kubeconfig that parses but carries credentials the target
-rejects engages silently: nothing logs in at registration time. The failure
-surfaces on the first child write, as the target API server's own error.
+The provider parses the kubeconfig, starts the target cache, and waits for its
+informers to sync before engaging the cluster. If the target rejects the
+credentials or they cannot list and watch the kinds in scope, cache sync fails,
+the provider leaves the cluster disengaged, and the registration reconcile
+retries. CRs that name it report `TargetClusterUnavailable` until cache sync
+succeeds.
 
-```text
-the server has asked for the client to provide credentials
-```
+A successful cache sync proves only the cache's list and watch access. It does
+not verify create, update, patch, or delete permissions for projected children,
+or access to other target APIs such as `services/proxy` and
+`pods/portforward`. Missing grants surface when the corresponding operation
+runs, with the target API server's error.
 
-A wrong token therefore shows up on the first CR that uses the cluster, not when
-the Secret is applied.
-
-A kubeconfig whose user carries an `exec` or an `auth-provider` block is refused
-outright, with the cluster left unresolvable. Both are credential *plugins*, and
-honoring one would have client-go run the named binary inside the operator's own
-pod. A target cluster authenticates with a bearer token or a client certificate.
+A kubeconfig with `exec` or `auth-provider` credentials is refused outright,
+with the cluster left unresolvable. These plugins would have client-go run a
+named binary inside the operator's pod. File-backed fields (`tokenFile`,
+`client-certificate`, `client-key`, and `certificate-authority`) are refused
+too: client-go resolves those paths on the operator pod's filesystem. Use
+credentials inline in the kubeconfig, such as a bearer token or
+client-certificate data.
 
 ## Rotating and revoking the target token
 
