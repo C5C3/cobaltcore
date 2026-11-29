@@ -327,7 +327,7 @@ pushes the result ([Operator images](../reference/ci-cd/nix-image-build.md#opera
 
 ### Re-cutting the openstack-hypervisor-operator patch
 
-The four patches under `images/openstack-hypervisor-operator/patches/` are cut
+The five patches under `images/openstack-hypervisor-operator/patches/` are cut
 against the pinned upstream commit, each as one commit on top of the ones before:
 
 | Patch | Subject | Test command |
@@ -336,6 +336,7 @@ against the pinned upstream commit, each as one commit on top of the ones before
 | `0002-hypervisor-make-the-high-availability-default-configurable.patch` | `Hypervisor: make the default of spec.highAvailability configurable` | `go test -count=1 -run '^TestHypervisorCreatedWithDefaultHighAvailability$' ./internal/controller/` |
 | `0003-traits-report-traitsupdated-when-nothing-differs.patch` | `Traits: report TraitsUpdated when no custom trait differs` | `go test -count=1 -run '^TestTraitsInSyncSetsTraitsUpdated$' ./internal/controller/` |
 | `0004-openstack-select-the-catalog-interface-with-os-interface.patch` | `openstack: select the catalog interface with OS_INTERFACE` | `go test -count=1 -run '^TestServiceClientInterface$' ./internal/openstack/` |
+| `0005-openstack-read-the-ca-bundle-from-os-cacert.patch` | `openstack: read the CA bundle from OS_CACERT` | `go test -count=1 -run '^TestProviderClientCACert$' ./internal/openstack/` |
 
 When a Renovate PR moves the `rev` of `images/openstack-hypervisor-operator/source.json`
 to a commit on which one of them no longer applies, `build-hvo` fails in the patch
@@ -343,8 +344,8 @@ phase of the Nix build and nothing is published. If upstream now carries a patch
 change, delete that patch on the Renovate branch together with its checks in
 `images/openstack-hypervisor-operator/patch-checks.sh`: for 0001
 `check_live_migrate_opts` and the `TestLiveMigrateAutoBody` run, for 0002 and 0003
-the test's name in the controller `go test` run and its `require_pass`, for 0004 the
-`TestServiceClientInterface` run and its `require_pass`. Each test passes only while
+the test's name in the controller `go test` run and its `require_pass`, for 0004 and
+0005 the same in the `./internal/openstack/` run. Each test passes only while
 upstream ships it. With no patch left, `patches/` can go too. Otherwise re-cut the patches in order in a scratch clone that holds
 both the old and the new commit, so a three-way apply finds the blobs each patch
 was cut from:
@@ -358,8 +359,8 @@ git apply --3way <repo>/images/openstack-hypervisor-operator/patches/0001-*.patc
 # resolve the conflicts, then prove the test still passes
 go test -count=1 -run '^TestLiveMigrateAutoBody$' ./internal/controller/eviction/
 git commit -am "Eviction: let Nova choose block migration"
-# the same for 0002, 0003 and 0004, each with its test command and subject from the table
-git format-patch -4 --no-signature -o /tmp/hvo-patches
+# the same for 0002 to 0005, each with its test command and subject from the table
+git format-patch -5 --no-signature -o /tmp/hvo-patches
 ```
 
 `git am -3` does not take the checked-in files: each carries the house header instead

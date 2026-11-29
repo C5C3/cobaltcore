@@ -26,9 +26,9 @@
 # Its -run expression does not match the package's Ginkgo entry point
 # (TestControllers in suite_test.go), so no envtest binary is needed, and the
 # space after each test name keeps a subtest's PASS line from matching. The
-# third go test is patch 0004's check; its -run expression does not match the
-# openstack package's Ginkgo entry point (TestOpenstack in suite_test.go), so
-# that suite does not run either.
+# third go test is the check of patches 0004 and 0005, one test each; its -run
+# expression does not match the openstack package's Ginkgo entry point
+# (TestOpenstack in suite_test.go), so that suite does not run either.
 #
 # Once upstream carries a change, drop its patch together with its checks
 # here; a later patch adds its file under patches/ and its check here.
@@ -78,13 +78,14 @@ main() {
   go test -count=1 -v \
     -run '^(TestHypervisorCreatedWithDefaultHighAvailability|TestTraitsInSyncSetsTraitsUpdated)$' \
     ./internal/controller/ 2>&1 | tee "$TMPDIR/patch-0002-0003.log" || status=1
-  go test -count=1 -v -run '^TestServiceClientInterface$' ./internal/openstack/ \
-    2>&1 | tee "$TMPDIR/patch-0004.log" || status=1
+  go test -count=1 -v -run '^(TestServiceClientInterface|TestProviderClientCACert)$' \
+    ./internal/openstack/ 2>&1 | tee "$TMPDIR/patch-0004-0005.log" || status=1
 
   require_pass "$TMPDIR/patch-0001.log" TestLiveMigrateAutoBody
   require_pass "$TMPDIR/patch-0002-0003.log" TestHypervisorCreatedWithDefaultHighAvailability
   require_pass "$TMPDIR/patch-0002-0003.log" TestTraitsInSyncSetsTraitsUpdated
-  require_pass "$TMPDIR/patch-0004.log" TestServiceClientInterface
+  require_pass "$TMPDIR/patch-0004-0005.log" TestServiceClientInterface
+  require_pass "$TMPDIR/patch-0004-0005.log" TestProviderClientCACert
 
   if [ "$status" -ne 0 ]; then
     echo "patch-checks: a go test run exited non-zero after its tests passed (see $TMPDIR/patch-*.log)" >&2
