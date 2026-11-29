@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -32,8 +33,8 @@ const (
 	// registration's consumer Secret carries no password on the Nova's cluster yet.
 	reasonWaitingForHypervisorOperatorCredentials = "WaitingForHypervisorOperatorCredentials"
 	// reasonHypervisorOperatorError reports a Kubernetes-level failure reading
-	// the credentials, or writing or deleting the auth Secret or one of its
-	// mirrors.
+	// the credentials or the endpoint CA bundle, or writing or deleting the auth
+	// Secret or one of its mirrors.
 	reasonHypervisorOperatorError = "HypervisorOperatorError"
 )
 
@@ -52,8 +53,8 @@ func novaHypervisorOperatorCredentialsSecretName(cp *c5c3v1alpha1.ControlPlane) 
 }
 
 // desiredNovaHypervisorOperatorAuthSecret builds the auth Secret in the Nova
-// namespace. PURE builder: the caller applies it. Each key feeds one value of
-// the openstack-hypervisor-operator chart:
+// namespace. PURE builder: the caller applies it. Each of these keys feeds one
+// value of the openstack-hypervisor-operator chart:
 //
 //	auth_url             controllerManager.manager.env.osAuthUrl
 //	username             controllerManager.manager.env.osUsername
@@ -65,7 +66,12 @@ func novaHypervisorOperatorCredentialsSecretName(cp *c5c3v1alpha1.ControlPlane) 
 //
 // auth_url is the Keystone URL the catalog advertises: the public one once
 // Keystone is published, the in-cluster one before.
-func desiredNovaHypervisorOperatorAuthSecret(cp *c5c3v1alpha1.ControlPlane, password []byte) *corev1.Secret {
+//
+// A non-empty endpointCA becomes an eighth key, ca.crt. The chart has no value
+// for it: the release mounts the key and names the file in OS_CACERT.
+func desiredNovaHypervisorOperatorAuthSecret(
+	cp *c5c3v1alpha1.ControlPlane, password, endpointCA []byte,
+) *corev1.Secret {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      novaHypervisorOperatorAuthSecretName(cp),
@@ -82,13 +88,17 @@ func desiredNovaHypervisorOperatorAuthSecret(cp *c5c3v1alpha1.ControlPlane, pass
 			"password":            password,
 		},
 	}
+	if len(endpointCA) > 0 {
+		secret.Data[database.TLSCAFileName] = endpointCA
+	}
 	stampControlPlaneChildLabels(secret, cp)
 	return secret
 }
 
 // reconcileNovaHypervisorOperator drives the hypervisor operator's account
 // while spec.services.nova.hypervisorOperator is set. It applies the
-// registration, waits for its password, writes the auth Secret beside the Nova
+// registration, waits for its password and for the endpoint CA bundle when the
+// ControlPlane names one, writes the auth Secret beside the Nova
 // and copies it into every target. targets are the compute-contract mirror
 // targets reconcileNova already resolved. While halt is true the caller returns
 // res and err verbatim; every condition is on NovaReady.
@@ -136,7 +146,20 @@ func (r *ControlPlaneReconciler) reconcileNovaHypervisorOperator(
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
 
-	if err := r.ensureUnownedOrOwned(ctx, source, cp, desiredNovaHypervisorOperatorAuthSecret(cp, password)); err != nil {
+	// Read before any write: a bundle that went missing since the delivery must
+	// not rewrite the auth Secret without its ca.crt.
+	endpointCA, waitMessage, err := r.readNovaRemoteEndpointCA(ctx, cp)
+	if err != nil {
+		fail(reasonHypervisorOperatorError, err.Error())
+		return ctrl.Result{}, true, err
+	}
+	if waitMessage != "" {
+		fail(reasonWaitingForRemoteEndpointCA, novaEndpointCAField+": "+waitMessage)
+		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
+	}
+
+	if err := r.ensureUnownedOrOwned(ctx, source, cp,
+		desiredNovaHypervisorOperatorAuthSecret(cp, password, endpointCA)); err != nil {
 		fail(reasonHypervisorOperatorError, err.Error())
 		return ctrl.Result{}, true, fmt.Errorf("writing the hypervisor operator auth Secret into namespace %q: %w",
 			novaNS, err)
@@ -148,7 +171,7 @@ func (r *ControlPlaneReconciler) reconcileNovaHypervisorOperator(
 			fail(commonmulticluster.TargetClusterUnavailable, err.Error())
 			return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 		}
-		mirror := desiredNovaHypervisorOperatorAuthSecret(cp, password)
+		mirror := desiredNovaHypervisorOperatorAuthSecret(cp, password, endpointCA)
 		mirror.Namespace = target.Namespace
 		mirror.Labels[novav1alpha1.ComputeConfigMirrorLabel] = "true"
 		if err := r.ensureUnownedOrOwned(ctx, delivery, cp, mirror); err != nil {

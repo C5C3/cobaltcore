@@ -694,7 +694,7 @@ func TestReconcileNova_UnsetDeletesTheHypervisorOperatorAccountWithOptIn(t *test
 	// recognizes its own objects by.
 	registration := desiredNovaHypervisorOperatorRegistration(cp)
 	stampControlPlaneChildLabels(registration, cp)
-	auth := desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret"))
+	auth := desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret"), nil)
 	r := newNovaTestReconciler(t, cp, readyNovaRegistration(cp), registration, auth)
 	ctx := context.Background()
 

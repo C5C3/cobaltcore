@@ -1525,8 +1525,8 @@ rollout too.
 
 **The auth Secret.** Once the account is provisioned, the ControlPlane writes
 `{controlplane.Name}-nova-hypervisor-operator-auth` (type `Opaque`) into the
-Nova namespace on the Nova's cluster. Each key feeds one value of the
-hypervisor operator's Helm chart:
+Nova namespace on the Nova's cluster. Each key but `ca.crt` feeds one value of
+the hypervisor operator's Helm chart:
 
 | Key | Value | Chart value |
 | --- | --- | --- |
@@ -1537,6 +1537,14 @@ hypervisor operator's Helm chart:
 | `project_domain_name` | The admin domain, as above | `controllerManager.manager.env.osProjectDomainName` |
 | `region_name` | `spec.region` (`RegionOne` when unset) | `controllerManager.manager.env.osRegionName` |
 | `password` | Key `password` of the registration's consumer Secret `{controlplane.Name}-nova-hypervisor-operator-credentials` | `secret.servicePassword` |
+| `ca.crt` | Only while `services.nova.remoteCompute.endpointCABundleSecretRef` is set: the handed CA bundle of the public endpoints | none: the release mounts the key and names the file in `OS_CACERT`, which the image of this repository reads (see [openstack-hypervisor-operator](../ci-cd/container-images.md#openstack-hypervisor-operator)) |
+
+A bundle that is missing when the ControlPlane builds this Secret holds
+`NovaReady` under `WaitingForRemoteEndpointCA` before anything is written, so the
+Secret and its copies keep the `ca.crt` they have. Clearing the reference removes
+the key from all of them on the next pass. Take the mount out of the hypervisor
+operator's release first: a volume item that names a missing key keeps a new pod
+in `ContainerCreating`.
 
 **Delivery to compute clusters.** Every cluster a
 [`NovaCompute`](../nova/novacompute-crd.md) of the Nova runs on, other than the
@@ -1553,6 +1561,9 @@ rewrites the auth Secret and every copy on the next pass. The hypervisor
 operator reads its password once, at start, so a rotation also needs an
 upgrade of its Helm release. A Flux `valuesFrom` on the copied Secret does
 that on its own interval; a value set by hand has to be set again by hand.
+A changed `ca.crt` reaches the mounted file by itself, but the hypervisor
+operator reads it at start, and no chart value changes with it. Restart its
+Deployment.
 
 ::: warning The auth Secret carries a cloud-admin password
 The account holds `admin`, and Nova and Placement read that role
@@ -4382,7 +4393,7 @@ Managed-mode Keystone.
 | `False` | `NovaMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Nova namespace, or removing the stale CA mirror after the `tls` block was dropped. |
 | `False` | `WaitingForRemoteMessaging` | `services.nova.remoteCompute` is set but the handed Secret, or its key, is missing or empty. The message is prefixed `services.nova.remoteCompute.transportURLSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. Requeue 15s. |
 | `False` | `NovaRemoteMessagingError` | The handed URL is not a `rabbit://` URL (the message names the scheme, never the URL), or writing `{controlplane.Name}-nova-remote-messaging` into the Nova namespace failed, or deleting it after `services.nova.remoteCompute` was removed failed. |
-| `False` | `WaitingForRemoteEndpointCA` | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty. The message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. Requeue 15s. |
+| `False` | `WaitingForRemoteEndpointCA` | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty. The message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. The hypervisor operator's auth Secret waits under the same reason when the bundle goes missing after the child was written. Requeue 15s. |
 | `False` | `NovaRemoteEndpointCAError` | Reading the handed bundle failed for another reason, writing `{controlplane.Name}-nova-remote-endpoint-ca` into the Nova namespace failed, or deleting it after the reference or the block was removed failed. |
 | `False` | `TargetClusterUnavailable` | The cluster the Nova namespace lives on did not resolve, so the messaging Secrets, the endpoint CA Secret, the registration's credential mirror, the DB-credential objects, the metadata generator pair, a compute-config mirror, or the hypervisor operator's auth Secret or one of its copies cannot be written there. The same reason covers the cluster of a metadata agent that asks for the shared-secret copy; the message then names the namespace and the cluster of every such cluster that did not resolve. The resolver's own message is relayed. Requeue 15s from the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `nova` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `nova` user or its catalog row reads here verbatim. The hypervisor operator's registration relays the same way once the child is Ready, naming `{controlplane.Name}-nova-hypervisor-operator`. |
@@ -4401,7 +4412,7 @@ Managed-mode Keystone.
 | `False` | `NovaComputeConfigError` | Error listing the NovaComputes, reading the published compute contract, or writing its mirror into a target namespace. |
 | `False` | `WaitingForHypervisorOperatorCredentials` | `hypervisorOperator` is set and the account is provisioned, but its consumer Secret `{controlplane.Name}-nova-hypervisor-operator-credentials` is absent from the Nova namespace or carries no `password` yet. Requeue 15s. |
 | `False` | `NovaMetadataAgentSecretError` | Error listing the `NeutronMetadataAgent`s in the OVN central's namespace, reading the compute contract for the shared secret, or writing the copy `{controlplane.Name}-nova-metadata-agent-secret` onto an agent's cluster; a same-named Secret the ControlPlane did not write is among them. The message names the namespace and the cluster of every copy that failed, and of every agent cluster that did not resolve. |
-| `False` | `HypervisorOperatorError` | Error reading that consumer Secret, writing the auth Secret `{controlplane.Name}-nova-hypervisor-operator-auth` or one of its copies (the message names the namespace and the cluster), or deleting the registration, the Secret or a copy after the block was cleared. |
+| `False` | `HypervisorOperatorError` | Error reading that consumer Secret or the handed endpoint CA bundle, writing the auth Secret `{controlplane.Name}-nova-hypervisor-operator-auth` or one of its copies (the message names the namespace and the cluster), or deleting the registration, the Secret or a copy after the block was cleared. |
 
 The compute-config reasons only appear once a [NovaCompute](../nova/novacompute-crd.md)
 of the plane's Nova runs on a cluster other than the Nova's own. The mirror
