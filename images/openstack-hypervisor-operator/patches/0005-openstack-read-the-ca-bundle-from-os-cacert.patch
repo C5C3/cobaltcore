@@ -1,0 +1,371 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+openstack: read the CA bundle from OS_CACERT
+
+NewProviderClient in internal/openstack/service_client.go logs in
+through clientconfig.AuthenticatedClient, which reads no CA setting and
+takes no HTTP client. Every OpenStack call of the operator therefore
+verifies its peer against the system roots of the process. Behind a
+gateway whose certificate a private CA signed, the first login fails.
+SSL_CERT_FILE would replace those roots for every client of the process
+that uses them, and it is an interface of the Go runtime, not of the
+operator.
+
+OS_CACERT now names a PEM file. Its certificates replace the system
+roots of the OpenStack provider client, and the rest of the process
+keeps the system roots. Every service client shares the HTTP client of
+its provider, so the compute, placement, image and network calls verify
+against the same certificates as the login. A site with two CAs puts
+both into the file. The file is read when a provider is built, at the
+start of the operator, so a changed file needs a restart. Unset or
+empty keeps upstream's behaviour. A file that cannot be read and one
+without a certificate are errors before any request, so the operator
+exits at start and the error names the file. TLS 1.2 is the minimum.
+The variable takes a path only: no inline PEM, and no "~".
+
+With a pool, NewProviderClient runs the two steps of
+AuthenticatedClient itself, clientconfig.AuthOptions and then
+openstack.NewClient with openstack.Authenticate, and sets the HTTP
+client between the last two. It has to be set before Authenticate:
+gophercloud logs in again through a copy of the client it makes there.
+Both packages are dependencies already, so go.mod and go.sum do not
+change.
+
+No upstream test covers the login. The patch adds
+TestProviderClientCACert, a plain Go test outside the Ginkgo suite
+against a local TLS server, so it runs without envtest. It also logs in
+a second time, and it counts the connections of the cases that must
+send no request. The CobaltCore OpenStack image build runs it and fails
+when it does not pass.
+
+Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ a2baf3f4002e39ff93f105fae9594b357ba55b21
+
+Upstream status: not submitted
+
+diff --git a/internal/openstack/cacert.go b/internal/openstack/cacert.go
+new file mode 100644
+index 0000000..5056e4f
+--- /dev/null
++++ b/internal/openstack/cacert.go
+@@ -0,0 +1,43 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package openstack
++
++import (
++	"crypto/x509"
++	"fmt"
++	"os"
++)
++
++// caCertPool returns the certificates of the file OS_CACERT names, and no
++// other: they replace the system roots of the OpenStack provider client. Unset
++// or empty returns nil, which keeps the system roots.
++func caCertPool() (*x509.CertPool, error) {
++	path := os.Getenv("OS_CACERT")
++	if path == "" {
++		return nil, nil
++	}
++	bundle, err := os.ReadFile(path)
++	if err != nil {
++		return nil, fmt.Errorf("OS_CACERT: reading %s: %w", path, err)
++	}
++	pool := x509.NewCertPool()
++	if !pool.AppendCertsFromPEM(bundle) {
++		return nil, fmt.Errorf("OS_CACERT: %s holds no PEM certificate", path)
++	}
++	return pool, nil
++}
+diff --git a/internal/openstack/cacert_test.go b/internal/openstack/cacert_test.go
+new file mode 100644
+index 0000000..8a669b2
+--- /dev/null
++++ b/internal/openstack/cacert_test.go
+@@ -0,0 +1,215 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package openstack
++
++import (
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"errors"
++	"io"
++	"io/fs"
++	"log"
++	"math/big"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/gophercloud/gophercloud/v2"
++	"github.com/gophercloud/utils/v2/openstack/clientconfig"
++)
++
++// TestProviderClientCACert authenticates against a TLS server whose
++// certificate no system trust store holds, with the files OS_CACERT can name.
++// It calls NewProviderClient, which does not cache. The subtests share the
++// process environment, so they do not run in parallel.
++func TestProviderClientCACert(t *testing.T) {
++	// Any OS_* variable of the caller could change how clientconfig logs in.
++	// Setenv restores the value after the test.
++	for _, entry := range os.Environ() {
++		if name, value, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "OS_") {
++			t.Setenv(name, value)
++			if err := os.Unsetenv(name); err != nil {
++				t.Fatal(err)
++			}
++		}
++	}
++
++	// A failed handshake never reaches the handler, so "no request" is checked
++	// on the connections.
++	var connections, logins atomic.Int32
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != http.MethodPost || r.URL.Path != "/v3/auth/tokens" {
++			http.NotFound(w, r)
++			return
++		}
++		logins.Add(1)
++		w.Header().Set("Content-Type", "application/json")
++		w.Header().Set("X-Subject-Token", "test-token")
++		w.WriteHeader(http.StatusCreated)
++		_, _ = io.WriteString(w, `{"token": {"expires_at": "2099-01-01T00:00:00.000000Z", "catalog": []}}`)
++	}))
++	server.Config.ErrorLog = log.New(io.Discard, "", 0)
++	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
++		if state == http.StateNew {
++			connections.Add(1)
++		}
++	}
++	server.StartTLS()
++	defer server.Close()
++
++	dir := t.TempDir()
++	write := func(name string, content []byte) string {
++		path := filepath.Join(dir, name)
++		if err := os.WriteFile(path, content, 0o600); err != nil {
++			t.Fatal(err)
++		}
++		return path
++	}
++	encode := func(der []byte) []byte {
++		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
++	}
++	// login returns the provider and the error of one login, and how many
++	// connections it opened.
++	login := func() (*gophercloud.ProviderClient, int32, error) {
++		before := connections.Load()
++		provider, err := NewProviderClient(t.Context(), &clientconfig.AuthInfo{
++			AuthURL:           server.URL + "/v3",
++			Username:          "hypervisor-operator",
++			Password:          "secret",
++			UserDomainName:    "Default",
++			ProjectName:       "service",
++			ProjectDomainName: "Default",
++		})
++		return provider, connections.Load() - before, err
++	}
++
++	t.Run("the certificate of the server", func(t *testing.T) {
++		t.Setenv("OS_CACERT", write("server.crt", encode(server.Certificate().Raw)))
++
++		provider, _, err := login()
++		if err != nil {
++			t.Fatalf("login: %v", err)
++		}
++		if got := provider.Token(); got != "test-token" {
++			t.Fatalf("token = %q, want test-token", got)
++		}
++
++		// gophercloud logs in again through a copy of the client it made
++		// during the first login. The copy has to verify against the same pool.
++		provider.HTTPClient.CloseIdleConnections()
++		before := logins.Load()
++		if err := provider.Reauthenticate(t.Context(), provider.Token()); err != nil {
++			t.Fatalf("second login: %v", err)
++		}
++		if got := logins.Load() - before; got != 1 {
++			t.Fatalf("the second login sent %d requests, want 1", got)
++		}
++	})
++
++	for _, tc := range []struct {
++		name string
++		set  func(t *testing.T)
++	}{
++		{"unset", func(*testing.T) {}},
++		{"empty", func(t *testing.T) { t.Setenv("OS_CACERT", "") }},
++		{"the certificate of another CA", func(t *testing.T) {
++			t.Setenv("OS_CACERT", write("other.crt", encode(otherCA(t))))
++		}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			tc.set(t)
++
++			provider, opened, err := login()
++			if err == nil || !strings.Contains(err.Error(), "x509") {
++				t.Fatalf("err = %v, want one that contains x509", err)
++			}
++			if provider != nil {
++				t.Fatal("a failed login returned a provider")
++			}
++			if opened == 0 {
++				t.Fatal("the login did not reach the server")
++			}
++		})
++	}
++
++	t.Run("a missing file", func(t *testing.T) {
++		path := filepath.Join(dir, "missing.crt")
++		t.Setenv("OS_CACERT", path)
++
++		_, opened, err := login()
++		var pathErr *fs.PathError
++		if !errors.As(err, &pathErr) || !strings.HasPrefix(err.Error(), "OS_CACERT: reading "+path+": ") {
++			t.Fatalf("err = %v, want OS_CACERT: reading %s: and the *fs.PathError", err, path)
++		}
++		if opened != 0 {
++			t.Fatalf("the login opened %d connections, want none", opened)
++		}
++	})
++
++	for name, content := range map[string]string{
++		"an empty file":                        "",
++		"a file without a certificate":         "not a bundle\n",
++		"a PEM block that is not a valid cert": "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydA==\n-----END CERTIFICATE-----\n",
++	} {
++		t.Run(name, func(t *testing.T) {
++			path := write("unusable.crt", []byte(content))
++			t.Setenv("OS_CACERT", path)
++
++			_, opened, err := login()
++			if want := "OS_CACERT: " + path + " holds no PEM certificate"; err == nil || err.Error() != want {
++				t.Fatalf("err = %v, want %s", err, want)
++			}
++			if opened != 0 {
++				t.Fatalf("the login opened %d connections, want none", opened)
++			}
++		})
++	}
++}
++
++// otherCA returns a self-signed certificate that signed nothing. Every
++// httptest server uses the same certificate, so a second server is not
++// another CA.
++func otherCA(t *testing.T) []byte {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber:          big.NewInt(1),
++		Subject:               pkix.Name{CommonName: "another CA"},
++		NotAfter:              time.Now().Add(time.Hour),
++		IsCA:                  true,
++		BasicConstraintsValid: true,
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return der
++}
+diff --git a/internal/openstack/service_client.go b/internal/openstack/service_client.go
+index 3a11348..9c50b35 100644
+--- a/internal/openstack/service_client.go
++++ b/internal/openstack/service_client.go
+@@ -19,13 +19,16 @@ package openstack
+ 
+ import (
+ 	"context"
++	"crypto/tls"
+ 	"fmt"
++	"net/http"
+ 	"os"
+ 	"os/exec"
+ 	"strings"
+ 	"sync"
+ 
+ 	"github.com/gophercloud/gophercloud/v2"
++	"github.com/gophercloud/gophercloud/v2/openstack"
+ 	"github.com/gophercloud/utils/v2/openstack/clientconfig"
+ 	"golang.org/x/sync/singleflight"
+ )
+@@ -117,7 +120,33 @@ func NewProviderClient(ctx context.Context, authInfo *clientconfig.AuthInfo) (*g
+ 
+ 	var clientOpts clientconfig.ClientOpts
+ 	clientOpts.AuthInfo = authInfo
+-	return clientconfig.AuthenticatedClient(ctx, &clientOpts)
++
++	pool, err := caCertPool()
++	if err != nil {
++		return nil, err
++	}
++	if pool == nil {
++		return clientconfig.AuthenticatedClient(ctx, &clientOpts)
++	}
++
++	// The steps of clientconfig.AuthenticatedClient, which takes no HTTP
++	// client. The client is set before Authenticate: the first request needs
++	// it, and gophercloud logs in again through a copy it makes there.
++	ao, err := clientconfig.AuthOptions(&clientOpts)
++	if err != nil {
++		return nil, err
++	}
++	provider, err := openstack.NewClient(ao.IdentityEndpoint)
++	if err != nil {
++		return nil, err
++	}
++	transport := http.DefaultTransport.(*http.Transport).Clone()
++	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
++	provider.HTTPClient = http.Client{Transport: transport}
++	if err := openstack.Authenticate(ctx, provider, *ao); err != nil {
++		return nil, err
++	}
++	return provider, nil
+ }
+ 
+ // endpointAvailability maps OS_INTERFACE onto the catalog interface the

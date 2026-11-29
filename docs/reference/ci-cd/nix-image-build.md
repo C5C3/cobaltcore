@@ -321,7 +321,7 @@ build alike, with `--fuzz=0`, so a hunk whose context changed fails the patch
 phase. The ldflags are upstream's with the version set to `sha-<commit>`. The
 `checkPhase` runs `images/<name>/patch-checks.sh` in the patched tree: hvo greps
 for `servers.LiveMigrateOpts` outside the tests and the `vendor/` directory and
-runs the tests of its four patches, kna runs the two tests of its patch. Each
+runs the tests of its five patches, kna runs the two tests of its patch. Each
 check requires the test's top-level `--- PASS:` line, because a missing test
 passes `go test` with no tests to run. kna's script refuses to run as root,
 because `TestUpdateTLSCertificateKeyGroupNotPermitted` skips as root; Nix builds

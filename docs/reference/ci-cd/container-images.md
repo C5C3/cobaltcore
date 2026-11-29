@@ -2636,9 +2636,10 @@ metal-stack lab (see
   package's Ginkgo entry point, `TestControllers` in `suite_test.go`, so the
   run needs no envtest binary. The space after each test name in the grep
   keeps a subtest's PASS line from matching
-- Runs `TestServiceClientInterface`, the test of patch 0004, in a `go test` of
-  `./internal/openstack/`, and fails unless the log shows
-  `--- PASS: TestServiceClientInterface ` with the same trailing space. The
+- Runs `TestServiceClientInterface` and `TestProviderClientCACert`, the tests of
+  patches 0004 and 0005, in one `go test` of `./internal/openstack/`, and fails
+  unless the log shows `--- PASS: TestServiceClientInterface ` and
+  `--- PASS: TestProviderClientCACert ` with the same trailing space. The
   `-run` expression does not match that package's Ginkgo entry point,
   `TestOpenstack` in `suite_test.go`, so the suite does not run
 - Builds `./cmd` with `CGO_ENABLED=0` and upstream's ldflags, with the version
@@ -2660,7 +2661,7 @@ publishes a chart for every `main` commit, version `1.2.3+sha-<short>` with
 `sha-<commit>`, so the chart of the pinned commit runs it with only the
 repository overridden.
 
-**Source patches:** four files under
+**Source patches:** five files under
 `images/openstack-hypervisor-operator/patches/`, applied in order. Each brings a
 plain Go test outside upstream's Ginkgo suite, which the build step runs.
 
@@ -2714,6 +2715,27 @@ leading space or a trailing newline (no lookup happens) and for a locator
 error. The lab release sets `internal`, whose endpoints are the in-cluster
 Service URLs.
 
+`0005-openstack-read-the-ca-bundle-from-os-cacert.patch`. Upstream's
+`NewProviderClient` (`internal/openstack/service_client.go`) logs in through
+`clientconfig.AuthenticatedClient`, which reads no CA setting, so hvo verifies
+Keystone and the catalog endpoints against the system roots of its process.
+Behind a Gateway certificate from a private CA the first login fails. The patch
+reads the path of a PEM file from the environment variable `OS_CACERT`. The
+file's certificates replace the system roots of the OpenStack calls, with TLS
+1.2 as the minimum, and every service client uses them. The rest of the process
+keeps the system roots. A site with two CAs puts both into the file. Unset or
+empty keeps upstream's behaviour. A file that cannot be read
+(`OS_CACERT: reading <path>: ...`) and one without a certificate
+(`OS_CACERT: <path> holds no PEM certificate`) are errors before any request,
+and hvo exits at start. hvo reads the file when it starts, so a changed file
+needs a restart. The variable takes a path and no inline PEM.
+`TestProviderClientCACert` logs in to a local TLS server with its certificate,
+also a second time through gophercloud's reauthentication. It expects an `x509`
+error with the variable unset, with an empty one and with the certificate of
+another CA, and no connection for a missing file, an empty one and two without a
+certificate. The [worked release](../../guides/nova/connect-a-compute-cluster.md#_7-configure-the-hypervisor-operator)
+for a compute cluster sets the variable, and the lab release does not.
+
 Each patch header records `Upstream status: not submitted`. Their author
 submits them upstream, and issue #1066 tracks them until `main` carries them.
 
@@ -2740,8 +2762,8 @@ patch's change, the patch is dropped together with its checks in
 `patch-checks.sh`: for 0001 `check_live_migrate_opts` and the
 `TestLiveMigrateAutoBody` run, for 0002 and 0003 the test's name in the
 controller `go test` run and its `require_pass`, and that run itself once
-neither test is left; for 0004 the `TestServiceClientInterface` run and its
-`require_pass`. With the last patch gone, `patches/` can go too.
+neither test is left, and for 0004 and 0005 the same in the `go test` run of
+`./internal/openstack/`. With the last patch gone, `patches/` can go too.
 A pin move also checks what
 [Connect a Compute Cluster](../../guides/nova/connect-a-compute-cluster.md),
 [Drain a Compute Node](../../guides/nova/drain-a-compute-node.md) and the
@@ -3134,7 +3156,8 @@ bash tests/container-images/verify_hvo.sh \
 `nix log .#openstack-hypervisor-operator-image.manager` prints the
 `--- PASS:` lines of `TestLiveMigrateAutoBody`,
 `TestHypervisorCreatedWithDefaultHighAvailability`,
-`TestTraitsInSyncSetsTraitsUpdated` and `TestServiceClientInterface`.
+`TestTraitsInSyncSetsTraitsUpdated`, `TestServiceClientInterface` and
+`TestProviderClientCACert`.
 
 ### Building kvm-node-agent locally
 

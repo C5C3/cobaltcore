@@ -18,7 +18,7 @@
 # modules, where gophercloud defines the type. A grep error has to fail the
 # build too.
 #
-# main runs that check and the tests of the four patches, and require_pass
+# main runs that check and the tests of the five patches, and require_pass
 # fails the build unless the log of each run holds the test's top-level PASS
 # line: go test exits 0 with "no tests to run" when a test is missing. It has
 # to match a top-level PASS line and nothing else, every test has to be
@@ -36,8 +36,8 @@ load '../../lib/bats/common'
 
 HVO_DIR="$PROJECT_ROOT/images/openstack-hypervisor-operator"
 
-# The tests of the four patches, as main checks them.
-PATCH_TESTS="TestLiveMigrateAutoBody TestHypervisorCreatedWithDefaultHighAvailability TestTraitsInSyncSetsTraitsUpdated TestServiceClientInterface"
+# The tests of the five patches, as main checks them.
+PATCH_TESTS="TestLiveMigrateAutoBody TestHypervisorCreatedWithDefaultHighAvailability TestTraitsInSyncSetsTraitsUpdated TestServiceClientInterface TestProviderClientCACert"
 
 # shellcheck source=images/openstack-hypervisor-operator/patch-checks.sh
 source "$HVO_DIR/patch-checks.sh"
