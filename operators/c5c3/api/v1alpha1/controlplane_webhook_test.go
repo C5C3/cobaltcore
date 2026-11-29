@@ -10957,6 +10957,30 @@ func TestValidateCreate_NovaRemoteCompute_Admitted(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 }
 
+// TestValidateCreate_NovaRemoteCompute_EndpointCAName pins the one rule of the
+// optional bundle reference: while it is set, it names a Secret. The key is
+// optional, and the defaulting webhook leaves it alone.
+func TestValidateCreate_NovaRemoteCompute_EndpointCAName(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &ControlPlaneWebhook{}
+
+	cp := remoteComputeNovaControlPlane()
+	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-endpoint-ca"}
+	g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+	g.Expect(cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef.Key).To(BeEmpty())
+	_, err := w.ValidateCreate(context.Background(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef.Name = ""
+	_, err = w.ValidateCreate(context.Background(), cp)
+	g.Expect(err).To(MatchError(ContainSubstring(
+		"spec.services.nova.remoteCompute.endpointCABundleSecretRef.name: Required value: " +
+			"endpointCABundleSecretRef.name must be set when " +
+			"services.nova.remoteCompute.endpointCABundleSecretRef is configured")))
+	_, err = w.ValidateUpdate(context.Background(), remoteComputeNovaControlPlane(), cp)
+	g.Expect(err).To(MatchError(ContainSubstring("remoteCompute.endpointCABundleSecretRef.name: Required value")))
+}
+
 // TestDefault_NovaRemoteComputeTransportKey verifies the handed Secret is read
 // under the key a brownfield bus Secret uses, that an explicit key is kept, and
 // that the block itself is never invented.

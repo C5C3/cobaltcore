@@ -614,11 +614,12 @@ func TestReconcileNova_UnsetDeletionErrorIsReturned(t *testing.T) {
 
 // TestReconcileNova_UnsetDeletesChildWithOptIn verifies the opt-in deletion sweep
 // removes the child AND every object that follows it: both credential chains
-// whole, the generated metadata pair, the three messaging Secrets, and the
-// registration that unregisters the compute service from the catalog.
+// whole, the generated metadata pair, the three messaging Secrets, the endpoint
+// CA Secret, and the registration that unregisters the compute service from the
+// catalog.
 func TestReconcileNova_UnsetDeletesChildWithOptIn(t *testing.T) {
 	g := NewGomegaWithT(t)
-	cp := remoteComputeNovaControlPlane()
+	cp := endpointCANovaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
 		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
@@ -626,17 +627,19 @@ func TestReconcileNova_UnsetDeletesChildWithOptIn(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: cp.Namespace},
 		Data:       map[string][]byte{"ca.crt": []byte("ca-bundle")},
 	}
-	r := newNovaTestReconciler(t, cp, busCA, handedRemoteTransportSecret(cp, novaRemoteTransportURL))
+	r := newNovaTestReconciler(t, cp, busCA, handedRemoteTransportSecret(cp, novaRemoteTransportURL),
+		handedEndpointCASecret(cp, endpointCAData(novaEndpointCABundle)))
 	ctx := context.Background()
-	busDelivery := []string{
+	carried := []string{
 		novaMessagingSecretName(cp), novaMessagingCASecretName(cp), novaRemoteMessagingSecretName(cp),
+		novaRemoteEndpointCASecretName(cp),
 	}
 
 	_, err := r.reconcileNova(ctx, cp)
 	g.Expect(err).NotTo(HaveOccurred())
-	for _, name := range busDelivery {
+	for _, name := range carried {
 		g.Expect(r.Get(ctx, types.NamespacedName{Name: name, Namespace: cp.NovaNamespace()},
-			&corev1.Secret{})).To(Succeed(), "the bus delivery was written alongside the child")
+			&corev1.Secret{})).To(Succeed(), "%s was written alongside the child", name)
 	}
 
 	cp.Spec.Services.Nova = nil
@@ -669,9 +672,9 @@ func TestReconcileNova_UnsetDeletesChildWithOptIn(t *testing.T) {
 	g.Expect(r.Get(ctx, metadataKey, &esgenv1alpha1.Password{})).NotTo(Succeed(),
 		"the metadata Password generator must be swept too")
 
-	for _, name := range busDelivery {
+	for _, name := range carried {
 		g.Expect(r.Get(ctx, types.NamespacedName{Name: name, Namespace: cp.NovaNamespace()},
-			&corev1.Secret{})).NotTo(Succeed(), "the bus delivery must be swept with the child")
+			&corev1.Secret{})).NotTo(Succeed(), "%s must be swept with the child", name)
 	}
 
 	var registrations c5c3v1alpha1.KeystoneServiceList
@@ -2311,6 +2314,112 @@ func TestReconcileNova_ClearingRemoteComputeReapsAfterConvergence(t *testing.T) 
 	_, err = r.reconcileNova(ctx, cp)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+}
+
+// TestReconcileNova_ProjectsTheEndpointCA pins the projection: the child names
+// the Secret this pass delivered, and nothing without the reference.
+func TestReconcileNova_ProjectsTheEndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := endpointCANovaControlPlane()
+	r := newNovaTestReconciler(t, cp, handedRemoteTransportSecret(cp, novaRemoteTransportURL),
+		handedEndpointCASecret(cp, endpointCAData(novaEndpointCABundle)))
+
+	_, err := r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(getProjectedNova(t, r.Client, cp).Spec.RemoteCompute.EndpointCABundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-nova-remote-endpoint-ca", Key: "ca.crt"}))
+	delivered := &corev1.Secret{}
+	g.Expect(r.Get(ctx, deliveredEndpointCAKey(cp), delivered)).To(Succeed())
+	g.Expect(delivered.Data).To(Equal(endpointCAData(novaEndpointCABundle)))
+	g.Expect(isControlPlaneChild(delivered, cp)).To(BeTrue())
+
+	plain := remoteComputeNovaControlPlane()
+	pr := newNovaTestReconciler(t, plain, handedRemoteTransportSecret(plain, novaRemoteTransportURL))
+	_, err = pr.reconcileNova(ctx, plain)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNova(t, pr.Client, plain).Spec.RemoteCompute.EndpointCABundleSecretRef).To(BeNil())
+	g.Expect(apierrors.IsNotFound(pr.Get(ctx, deliveredEndpointCAKey(plain), &corev1.Secret{}))).To(BeTrue())
+}
+
+// TestReconcileNova_EndpointCAWaitWritesNoChild covers a handed bundle that is
+// not there yet: the pass waits under the field's path and writes neither the
+// delivered Secret nor the child that would name it.
+func TestReconcileNova_EndpointCAWaitWritesNoChild(t *testing.T) {
+	const field = "services.nova.remoteCompute.endpointCABundleSecretRef: Secret nova-endpoint-ca "
+	for _, tc := range []struct {
+		name string
+		data map[string][]byte
+		seed bool
+		want string
+	}{
+		{name: "missing Secret", want: field + "not found"},
+		{name: "key absent", seed: true, data: map[string][]byte{"tls.crt": []byte("x")}, want: field + `lacks key "ca.crt"`},
+		{name: "empty value", seed: true, data: endpointCAData(""), want: field + `lacks key "ca.crt"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cp := endpointCANovaControlPlane()
+			objs := []client.Object{cp, handedRemoteTransportSecret(cp, novaRemoteTransportURL)}
+			if tc.seed {
+				objs = append(objs, handedEndpointCASecret(cp, tc.data))
+			}
+			r := newNovaTestReconciler(t, objs...)
+
+			res, err := r.reconcileNova(ctx, cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+			cond := novaCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("WaitingForRemoteEndpointCA"))
+			g.Expect(cond.Message).To(Equal(tc.want))
+			g.Expect(apierrors.IsNotFound(r.Get(ctx, types.NamespacedName{
+				Name: novaName(cp), Namespace: cp.NovaNamespace(),
+			}, &novav1alpha1.Nova{}))).To(BeTrue(), "no child may name a Secret that is not there")
+			g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredEndpointCAKey(cp), &corev1.Secret{}))).To(BeTrue())
+		})
+	}
+}
+
+// TestReconcileNova_ClearingTheEndpointCA covers the reference's removal end to
+// end: the child drops it at once, and the delivered Secret stays until the nova
+// operator has reconciled the child without it.
+func TestReconcileNova_ClearingTheEndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := endpointCANovaControlPlane()
+	r := newNovaTestReconciler(t, cp, handedRemoteTransportSecret(cp, novaRemoteTransportURL),
+		handedEndpointCASecret(cp, endpointCAData(novaEndpointCABundle)))
+
+	_, err := r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Get(ctx, deliveredEndpointCAKey(cp), &corev1.Secret{})).To(Succeed())
+
+	// Pin the child one generation behind: Ready and converged on the spec that
+	// still named the bundle.
+	nv := getProjectedNova(t, r.Client, cp)
+	nv.Generation = 2
+	g.Expect(r.Client.Update(ctx, nv)).To(Succeed())
+	convergeNovaChild(t, r, cp, 1)
+
+	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef = nil
+	_, err = r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	remote := getProjectedNova(t, r.Client, cp).Spec.RemoteCompute
+	g.Expect(remote).NotTo(BeNil(), "the rest of the block stays")
+	g.Expect(remote.EndpointCABundleSecretRef).To(BeNil())
+	g.Expect(r.Get(ctx, deliveredEndpointCAKey(cp), &corev1.Secret{})).To(Succeed(),
+		"the delivered Secret stays until the child has reconciled the drop")
+
+	convergeNovaChild(t, r, cp, 2)
+	_, err = r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredEndpointCAKey(cp), &corev1.Secret{}))).To(BeTrue())
+	g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{})).To(Succeed(),
+		"the delivered URL belongs to the block, not to the reference")
 }
 
 // placedNovaControlPlane places the compute service in a namespace of its own on

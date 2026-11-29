@@ -2123,8 +2123,8 @@ func validateNovaDependencies(cp *ControlPlane) field.ErrorList {
 //
 //   - The bus must be brownfield with tls. A managed RabbitmqCluster is
 //     provisioned without a TLS listener, and the remote contract carries the
-//     messaging CA bundle as its only trust anchor. A missing messaging block
-//     is left to validateMessagingConsumers.
+//     messaging CA bundle as its only trust anchor for the broker. A missing
+//     messaging block is left to validateMessagingConsumers.
 //   - Keystone must be published, over https. Every compute cluster
 //     authenticates against the public Keystone URL and sends the nova
 //     service-user password to it.
@@ -2132,6 +2132,8 @@ func validateNovaDependencies(cp *ControlPlane) field.ErrorList {
 //     must be published. The remote contract resolves each through its public
 //     catalog row, which otherwise names the in-cluster Service. An undeclared
 //     mandatory sibling is left to validateNovaDependencies.
+//   - A set endpointCABundleSecretRef must name a Secret. This is the twin of
+//     the MinLength marker on commonv1.SecretRefSpec.Name.
 //
 // The external listener's certificate chaining to the tls bundle is not
 // checkable here; the field documents it as the platform's obligation.
@@ -2187,6 +2189,13 @@ func validateNovaRemoteCompute(cp *ControlPlane) field.ErrorList {
 			"one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute "+
 				"cluster resolves this service through its public catalog row, which otherwise names the in-cluster "+
 				"Service"))
+	}
+
+	if ref := nv.RemoteCompute.EndpointCABundleSecretRef; ref != nil && ref.Name == "" {
+		allErrs = append(allErrs, field.Required(
+			field.NewPath("spec", "services", "nova", "remoteCompute", "endpointCABundleSecretRef", "name"),
+			"endpointCABundleSecretRef.name must be set when "+
+				"services.nova.remoteCompute.endpointCABundleSecretRef is configured"))
 	}
 	return allErrs
 }

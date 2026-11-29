@@ -4279,11 +4279,14 @@ func TestSweepExternalNamespaceResidue_RemovesTheNovaResidue(t *testing.T) {
 	busCA := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: novaMessagingCASecretName(cp), Namespace: ns, Labels: controlPlaneChildLabels(cp),
 	}}
+	endpointCA := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: novaRemoteEndpointCASecretName(cp), Namespace: ns, Labels: controlPlaneChildLabels(cp),
+	}}
 
 	residue := []client.Object{
 		apiES, cellES, apiVDS, cellVDS,
 		cert(novaAPIDBCredentialClientCertName(cp)), cert(novaCellDBCredentialClientCertName(cp)),
-		apiSA, cellSA, metadataES, metadataGen, bus, busCA,
+		apiSA, cellSA, metadataES, metadataGen, bus, busCA, endpointCA,
 	}
 	// A peer service's credential material in the same namespace carries our
 	// labels too, but the compute arm must not name it: only the label-selected

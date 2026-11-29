@@ -311,10 +311,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // to the ControlPlane reconciler, which projects one registration per built-in
 // service, resets foreign spec fields on one, and sweeps it on the deletion
 // opt-in.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1843 (deleteProjectedRegistrations) to delete keystoneservices.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1847 (deleteProjectedRegistrations) to delete keystoneservices.
 // +kubebuilder:rbac:groups=c5c3.io,resources=keystoneservices,verbs=create;update;patch;delete
 // Projected and Owned by reconcileInfrastructure.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1688 (sweepExternalNamespaceResidue) to delete mariadbs.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1692 (sweepExternalNamespaceResidue) to delete mariadbs.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_infrastructure.go:810 (ensureMariaDB) to update mariadbs.
 // +kubebuilder:rbac:groups=k8s.mariadb.com,resources=mariadbs,verbs=get;list;watch;create;update;delete
 // Read by mariaDBDatabaseEndpoint (database.ResolveEndpoint) through the
@@ -383,7 +383,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:323 (reconcileCinderBackupBackend) to delete cinderbackupbackends.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:790 (deleteOrphanedCinder) to delete cinders.
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinders;cinderbackends;cinderbackupbackends,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:936 (deleteOrphanedNova) to delete novas.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:954 (deleteOrphanedNova) to delete novas.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas,verbs=get;list;watch;create;patch;delete
 // The NovaComputes of a projected Nova are user-authored and only READ, to find
 // the clusters the compute contract has to be mirrored to: read-only verbs.
@@ -453,7 +453,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // (korc_unlatch.go) uses to clear a latched transport error from a child's
 // Progressing condition. No other status verb is granted.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_credentialrotation.go:520 (clearPasswordHashAnnotation) to update applicationcredentials.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:2393 (forceRemoveKORCFinalizers) to update domains, endpoints, regions and services.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:2397 (forceRemoveKORCFinalizers) to update domains, endpoints, regions and services.
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=applicationcredentials;services;endpoints;users;domains;regions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=projects;roles;roleassignments,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:389 (reconcileKORC) to patch applicationcredentials/status.
@@ -477,7 +477,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Password generator that mints the metadata shared secret.
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=vaultdynamicsecrets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova_metadata_secret.go:275 (deleteGeneratedNovaMetadataSecret) to delete passwords.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1677 (sweepExternalNamespaceResidue) to get passwords.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1681 (sweepExternalNamespaceResidue) to get passwords.
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=passwords,verbs=get;create;patch;delete
 // Required so reconcileDBCredentials can project the per-ControlPlane mTLS client
 // Certificate the VaultDynamicSecret generator presents to the OpenBao listener.
@@ -1176,9 +1176,10 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //     (keystoneCABundleRef: the External-mode installation's, or a placed
 //     Keystone's), so rotating the CA wakes the ControlPlane immediately instead
 //     of waiting for the cache resync;
-//   - the Secret handed through services.nova.remoteCompute, while that block is
-//     set, so a rotated external bus URL, or one handed after the pass waited
-//     for it, reaches the Nova namespace without waiting for a requeue;
+//   - the Secrets handed through services.nova.remoteCompute, while that block
+//     is set: the external bus URL, and the endpoint CA bundle when the block
+//     names one. A rotated value, or one handed after the pass waited for it,
+//     reaches the Nova namespace without waiting for a requeue;
 //   - while spec.services.nova.hypervisorOperator is set, the consumer Secret of
 //     the hypervisor operator's registration
 //     (novaHypervisorOperatorCredentialsSecretName), so a rotation of that
@@ -1203,6 +1204,10 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 	if nv := cp.Spec.Services.Nova; nv != nil && nv.RemoteCompute != nil {
 		if name := nv.RemoteCompute.TransportURLSecretRef.Name; name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
+		}
+		if ref := nv.RemoteCompute.EndpointCABundleSecretRef; ref != nil && ref.Name != "" &&
+			!slices.Contains(names, ref.Name) {
+			names = append(names, ref.Name)
 		}
 	}
 	if nv := cp.Spec.Services.Nova; nv != nil && nv.HypervisorOperator != nil {

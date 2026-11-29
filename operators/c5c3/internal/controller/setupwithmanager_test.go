@@ -187,6 +187,29 @@ func TestControlPlaneSecretNameExtractor_IndexesTheHandedRemoteTransportSecret(t
 	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin"))
 }
 
+// TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret covers
+// the endpoint CA bundle handed through services.nova.remoteCompute: indexed
+// while the reference is set, and once when another reference names the same
+// Secret.
+func TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp := mapperControlPlane("cp", "default", "keystone-admin")
+	cp.Spec.Services.Nova = &c5c3v1alpha1.ServiceNovaSpec{
+		RemoteCompute: &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{
+			TransportURLSecretRef: commonv1.SecretRefSpec{Name: "nova-remote-transport"},
+		},
+	}
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
+
+	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-endpoint-ca"}
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
+		"keystone-admin", "nova-remote-transport", "nova-endpoint-ca"))
+
+	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef.Name = "nova-remote-transport"
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
+}
+
 // TestControlPlaneSecretNameExtractor_HypervisorOperatorCredentials pins the
 // rotation wake-up of the hypervisor operator's account: its consumer Secret is
 // indexed while spec.services.nova.hypervisorOperator is set and not without
