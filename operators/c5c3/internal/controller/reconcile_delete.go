@@ -1445,7 +1445,8 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // Glance, Placement, Barbican, Neutron, Cinder, and Nova DB-credential material,
 // the Barbican secret store with the dedicated OpenBao ensemble behind it, the
 // Nova metadata shared secret, the bus delivery the network, block-storage and
-// compute services read, and the tenant-store trio.
+// compute services read, the endpoint CA bundle the Nova child reads, and the
+// tenant-store trio.
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its
@@ -1627,7 +1628,7 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 	// pair of ExternalSecret and Password generator that mints the value the
 	// network service's agents sign their proxied requests with, and last the bus
 	// delivery the ControlPlane wrote beside the child: the brownfield
-	// transport-URL Secret and the CA mirror.
+	// transport-URL Secret and the CA mirror, and the endpoint CA bundle.
 	if cp.NovaNamespace() == namespace {
 		for _, target := range []dbCredentialTarget{
 			novaAPIDBCredentialTarget(cp),
@@ -1657,6 +1658,9 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			}},
 		)
 		objs = append(objs, serviceMessagingSecrets(novaMessagingTarget(cp))...)
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: novaRemoteEndpointCASecretName(cp), Namespace: namespace,
+		}})
 	}
 	// The tenant store LAST: everything above authenticated through it.
 	objs = append(

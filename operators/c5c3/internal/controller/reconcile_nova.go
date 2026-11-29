@@ -338,9 +338,10 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 // of its placement service accepts requests it cannot serve), and on the
 // KeystoneService child it projects for Nova (Nova authenticates as the Keystone
 // user that registration provisions). Once gated through, it delivers the shared
-// message bus into the compute service's namespace (and the external bus URL
-// the remote compute contract carries, while services.nova.remoteCompute is
-// set), ensures the two DB-credential chains the nova_api and cell schemas take,
+// message bus into the compute service's namespace (and, while
+// services.nova.remoteCompute is set, the external bus URL and the endpoint CA
+// bundle the remote compute contract carries, the bundle only when one was
+// handed over), ensures the two DB-credential chains the nova_api and cell schemas take,
 // generates the metadata shared secret, projects the Nova CR (databases and
 // cache DeepCopied from the resolved backing services, the Keystone endpoint
 // derived top-down through novaKeystoneEndpoint), delivers the compute contract
@@ -455,6 +456,12 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// spec.remoteCompute before the Secret it names exists would only wait on it.
 	if msgRes, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp); halt {
 		return msgRes, err
+	}
+
+	// And the CA bundle of the public endpoints, when the ControlPlane was handed
+	// one. It halts for the same reason.
+	if caRes, halt, err := r.reconcileNovaRemoteEndpointCA(ctx, cp); halt {
+		return caRes, err
 	}
 
 	// Register Nova against the identity plane: one KeystoneService child carrying
@@ -784,6 +791,11 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return reapRes, rerr
 	}
 
+	// So does the delivered endpoint CA bundle, once its reference is gone.
+	if reapRes, halt, rerr := r.reapNovaRemoteEndpointCA(ctx, cp, nv); halt {
+		return reapRes, rerr
+	}
+
 	// The generated metadata shared secret waits for the same verdict once the
 	// ControlPlane names a Secret of its own. The apply above re-pointed the CR,
 	// but the live metadata Deployment sources its env from the generated Secret
@@ -853,8 +865,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 
 // deleteOrphanedNova removes a previously-projected Nova child, the two
 // DB-credential chains, the generated metadata shared secret, the three messaging
-// Secrets, the KeystoneService registration, and the hypervisor operator's
-// registration and auth Secret that follow it, when
+// Secrets, the endpoint CA Secret, the KeystoneService registration, and the
+// hypervisor operator's registration and auth Secret that follow it, when
 // spec.services.nova is unset AND the ControlPlane has opted in to deletion via
 // novaDeletionAllowedAnnotation (the caller gates this). Each object is only
 // deleted when this ControlPlane still owns it (by owner reference in its own
@@ -907,6 +919,12 @@ func (r *ControlPlaneReconciler) deleteOrphanedNova(ctx context.Context, cp *c5c
 	children = append(children, serviceMessagingSecrets(novaMessagingTarget(cp))...)
 	children = append(children, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: novaRemoteMessagingSecretName(cp), Namespace: novaNS},
+	})
+
+	// The endpoint CA bundle delivered for the same contract. Its reap runs only
+	// while services.nova is set.
+	children = append(children, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: novaRemoteEndpointCASecretName(cp), Namespace: novaNS},
 	})
 
 	// The KeystoneService registration. It lives beside the service, on the

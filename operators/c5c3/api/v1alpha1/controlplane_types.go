@@ -2494,10 +2494,10 @@ type CinderDedicatedBackingServicesSpec struct {
 // sides have to hold. consoleProxy switches and publishes the noVNC console proxy,
 // a browser-facing bridge to the hypervisors no other service runs, and
 // dbArchive tunes the archive of the rows Nova soft-deletes instead of removing.
-// remoteCompute hands over the one address of the compute contract the
-// ControlPlane cannot derive: the bus's external listener. hypervisorOperator
-// provisions the Keystone account openstack-hypervisor-operator runs as on the
-// compute clusters.
+// remoteCompute hands over what the ControlPlane cannot derive for the compute
+// contract: the external listener of the bus, and optionally the CA bundle of
+// the public endpoints. hypervisorOperator provisions the Keystone account
+// openstack-hypervisor-operator runs as on the compute clusters.
 type ServiceNovaSpec struct {
 	// ConsoleProxy configures the console proxy of the projected compute
 	// service. Omitting it (the default) leaves the proxy enabled at the nova
@@ -2571,7 +2571,8 @@ type ServiceNovaSpec struct {
 	// RemoteCompute makes the compute contract resolvable from a compute
 	// cluster. When set, the Nova child publishes a second contract whose
 	// addresses leave the cluster: the public Keystone URL, the public catalog
-	// rows, and the external bus listener this block names. That remote
+	// rows, and the external bus listener this block names. The block can also
+	// name the CA bundle those public endpoints are verified with. That remote
 	// contract, instead of the in-cluster one, is what the ControlPlane mirrors
 	// onto compute clusters. When nil (the default) the child publishes the
 	// in-cluster contract only. See ServiceNovaRemoteComputeSpec for what the
@@ -2651,9 +2652,11 @@ type ServiceNovaSpec struct {
 }
 
 // ServiceNovaRemoteComputeSpec hands the ControlPlane the external address of
-// the message bus. The ControlPlane derives the rest of the remote compute
-// contract from what it registers in the catalog, but it cannot know how the
-// platform exposes the broker outside the cluster.
+// the message bus and, when the public endpoints have certificates from a
+// private CA, the CA bundle that verifies them. The ControlPlane derives the
+// rest of the remote compute contract from what it registers in the catalog,
+// but it cannot know how the platform exposes the broker outside the cluster,
+// or who signed the certificates of the Gateway.
 //
 // The validating webhook admits the block only beside a brownfield bus with
 // tls (a managed RabbitmqCluster is provisioned without a TLS listener), an
@@ -2668,10 +2671,28 @@ type ServiceNovaRemoteComputeSpec struct {
 	// spec.infrastructure.messaging.secretRef. The ControlPlane reads it and
 	// never writes it, and carries the value into the Nova namespace. The
 	// listener's certificate must chain to the CA bundle
-	// spec.infrastructure.messaging.tls names, because that bundle is the only
-	// one the remote contract carries. The defaulting webhook materializes an
-	// empty key to "transport_url".
+	// spec.infrastructure.messaging.tls names, because the remote contract
+	// carries no other bundle for the broker. The defaulting webhook
+	// materializes an empty key to "transport_url".
 	TransportURLSecretRef commonv1.SecretRefSpec `json:"transportURLSecretRef"`
+
+	// EndpointCABundleSecretRef names a Secret in the ControlPlane's namespace
+	// on the management cluster. It holds the PEM CA bundle that verifies the
+	// public Keystone endpoint and every public catalog row a compute cluster
+	// dials. The ControlPlane reads it and never writes it. It carries the
+	// bundle into the Nova namespace, from where it reaches every compute
+	// cluster in the remote contract as endpoint-ca.crt, and, while
+	// hypervisorOperator is set, writes it into the hypervisor operator's auth
+	// Secret as ca.crt. The bundle replaces the system trust store of the
+	// consumers for their OpenStack calls. Whoever can write the Secret chooses
+	// the servers every compute sends the nova service-user password to. When
+	// nil (the default) the consumers use their system trust store. An empty
+	// key is read as "ca.crt".
+	//
+	// The field needs the nova operator and its CRDs at this version: the API
+	// server refuses a Nova that names a field its CRD does not declare.
+	// +optional
+	EndpointCABundleSecretRef *commonv1.SecretRefSpec `json:"endpointCABundleSecretRef,omitempty"`
 }
 
 // ServiceNovaConsoleProxySpec is the ControlPlane's view of the console proxy,
