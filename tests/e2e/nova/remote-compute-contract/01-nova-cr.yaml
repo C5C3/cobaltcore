@@ -13,9 +13,10 @@
 #
 # Both optional client sections are on, so the remote fragment carries the
 # [cinder] and [barbican] rewrites as well. spec.remoteCompute names the public
-# Keystone URL a compute on another cluster authenticates against and the
-# Secret holding the broker's external listener; the verified bus is what the
-# remoteCompute CEL rule requires beside it.
+# Keystone URL a compute on another cluster authenticates against, the Secret
+# holding the broker's external listener and the Secret holding the CA bundle of
+# the public endpoints; the verified bus is what the remoteCompute CEL rule
+# requires beside it.
 apiVersion: nova.openstack.c5c3.io/v1alpha1
 kind: Nova
 metadata:
@@ -69,3 +70,5 @@ spec:
     keystoneEndpoint: https://keystone.example.test/v3
     transportURLSecretRef:
       name: nova-rc-remote-messaging
+    endpointCABundleSecretRef:
+      name: nova-rc-endpoint-ca

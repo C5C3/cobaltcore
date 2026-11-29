@@ -18,6 +18,8 @@
 #     node
 #   - a second pool selecting the same node reports the conflict and schedules
 #     no pod
+#   - pool-a gets an endpoint CA bundle of its own: the pod rolls, mounts it and
+#     names it in its pool file
 #   - pool-a declares a custom trait for the pool and one for the node: it
 #     creates both in Placement and writes them into the node's Hypervisor, a
 #     stand-in for openstack-hypervisor-operator's (18-hypervisor-crd.yaml)
@@ -371,6 +373,9 @@ spec:
                 -p '{"metadata":{"finalizers":null}}' || true
             fi
           done
+          # Step 4b's bundle goes last. A pool that names a missing bundle stops
+          # before its drain, and a cleanup of step 4b itself would run first.
+          kubectl delete secret nova-pool-endpoint-ca -n "$NAMESPACE" --ignore-not-found || true
     # /var/lib/nova goes back to root:root, the owner the kubelet gives it.
     - script:
         shell: bash
@@ -466,6 +471,54 @@ spec:
           set -euo pipefail
           kubectl delete novacompute pool-b -n "$NAMESPACE" --wait --timeout=3m
           echo "OK: pool-b is gone"
+    catch: *pool-dump
+  # ── Step 4b: pool-a mounts an endpoint CA bundle of its own ────────────
+  # pool-b never has a pod, so pool-a carries the check. The rollout is awaited
+  # only once the template names the volume: before that, "rollout status" is
+  # satisfied by the old revision. Step 3's cleanup deletes the Secret.
+  - try:
+    - script:
+        shell: bash
+        timeout: 8m
+        content: |
+          set -euo pipefail
+          kubectl apply -f 20-endpoint-ca-secret.yaml
+          kubectl patch novacompute pool-a -n "$NAMESPACE" --type=merge -p \
+            '{"spec":{"endpointCABundleSecretRef":{"name":"nova-pool-endpoint-ca","key":"bundle.pem"}}}'
+          kubectl wait daemonset/pool-a-nova-compute -n "$NAMESPACE" --timeout=2m \
+            --for=jsonpath='{.spec.template.spec.volumes[?(@.name=="endpoint-ca")].secret.secretName}'=nova-pool-endpoint-ca
+          kubectl rollout status daemonset/pool-a-nova-compute -n "$NAMESPACE" --timeout=3m
+          kubectl wait novacompute/pool-a -n "$NAMESPACE" --for=condition=Ready --timeout=2m
+
+          POD="$(kubectl get pod -n "$NAMESPACE" -o name \
+            -l app.kubernetes.io/name=novacompute,app.kubernetes.io/instance=pool-a)"
+          in_pod() { kubectl exec -n "$NAMESPACE" "$POD" -c nova-compute -- "$@"; }
+
+          # The encoded values are compared, so a lost newline would show.
+          WANT="$(kubectl get secret nova-pool-endpoint-ca -n "$NAMESPACE" -o 'jsonpath={.data.bundle\.pem}')"
+          GOT="$(in_pod cat /etc/nova/endpoint-ca/ca.crt | base64 -w0)"
+          test -n "$WANT"
+          test "$GOT" = "$WANT"
+          echo "OK: the pod mounts the bundle as /etc/nova/endpoint-ca/ca.crt"
+
+          POOL_FILE="$(in_pod cat /etc/nova/compute-pool.conf.d/compute-pool.conf)"
+          echo "$POOL_FILE"
+          test "$(grep -c '^cafile = /etc/nova/endpoint-ca/ca\.crt$' <<<"$POOL_FILE")" = 6
+          test "$(grep -c '^verify_ssl_path = /etc/nova/endpoint-ca/ca\.crt$' <<<"$POOL_FILE")" = 1
+          echo "OK: the pool file names the bundle in all seven options"
+    # The node kept its place in the pool through the rollout.
+    - assert:
+        resource:
+          apiVersion: nova.openstack.c5c3.io/v1alpha1
+          kind: NovaCompute
+          metadata:
+            name: pool-a
+            namespace: openstack
+          status:
+            ((nodes || `[]`)[0]):
+              phase: Active
+              serviceStatus: enabled
+              serviceState: up
     catch: *pool-dump
   # ── Step 5: Custom traits through a stand-in Hypervisor ────────────────
   # No hypervisor operator runs on kind. The step installs a stand-in for its

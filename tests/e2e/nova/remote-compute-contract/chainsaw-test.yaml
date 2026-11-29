@@ -7,10 +7,13 @@
 # spec.remoteCompute is set:
 #   - ComputeConfigReady=True with reason ComputeConfigPublished, and both
 #     status refs naming their Secret
-#   - the remote contract carries the six keys, the broker's external listener
-#     as transport_url, and a fragment addressed at the public Keystone URL and
-#     the public catalog rows
-#   - the in-cluster contract keeps its internal addresses
+#   - the remote contract carries seven keys, the broker's external listener as
+#     transport_url, the CA bundle of the public endpoints as endpoint-ca.crt,
+#     and a fragment addressed at the public Keystone URL and the public catalog
+#     rows, whose client sections name that bundle
+#   - the in-cluster contract keeps its internal addresses and names no bundle
+#   - removing spec.remoteCompute.endpointCABundleSecretRef takes the key and
+#     the options that name it out of the remote contract again
 #   - removing spec.remoteCompute deletes the remote Secret and clears its ref
 #
 # No broker, no Keystone and no database run for it: the step runs before the
@@ -93,8 +96,16 @@ spec:
           }
 
           keys=$(kubectl get secret nova-rc-remote-compute-config -n "$NAMESPACE" -o go-template='{{len .data}}')
-          if [ "$keys" != "6" ]; then
-            echo "the remote contract carries $keys keys, want 6" >&2
+          if [ "$keys" != "7" ]; then
+            echo "the remote contract carries $keys keys, want 7" >&2
+            exit 1
+          fi
+          # The encoded values are compared, so a lost newline would show.
+          want=$(kubectl get secret nova-rc-endpoint-ca -n "$NAMESPACE" -o 'jsonpath={.data.ca\.crt}')
+          got=$(kubectl get secret nova-rc-remote-compute-config -n "$NAMESPACE" \
+            -o 'jsonpath={.data.endpoint-ca\.crt}')
+          if [ -z "$want" ] || [ "$got" != "$want" ]; then
+            echo "endpoint-ca.crt of the remote contract is not ca.crt of nova-rc-endpoint-ca" >&2
             exit 1
           fi
           transport=$(secret_key nova-rc-remote-compute-config transport_url)
@@ -117,6 +128,23 @@ spec:
           expect_line "$remote" barbican "barbican_endpoint_type = public"
           expect_line "$remote" oslo_messaging_rabbit "ssl_ca_file = /etc/nova/compute-config/ca.crt"
 
+          bundle=/etc/nova/compute-config/endpoint-ca.crt
+          for name in keystone_authtoken service_user placement neutron glance cinder; do
+            expect_line "$remote" "$name" "cafile = $bundle"
+          done
+          expect_line "$remote" barbican "verify_ssl_path = $bundle"
+          # Each option is in its section, so these counts leave none elsewhere.
+          if [ "$(grep -c '^cafile = ' "$remote")" != "6" ] ||
+            [ "$(grep -c '^verify_ssl_path = ' "$remote")" != "1" ]; then
+            echo "the remote fragment names a CA bundle in another section" >&2
+            cat "$remote" >&2
+            exit 1
+          fi
+          if grep -E '^(cafile|verify_ssl_path) = ' "$incluster" >&2; then
+            echo "the in-cluster fragment names a CA bundle" >&2
+            exit 1
+          fi
+
           expect_line "$incluster" keystone_authtoken \
             "auth_url = http://keystone-nova-rc.openstack.svc.cluster.local:5000/v3"
           expect_line "$incluster" placement "valid_interfaces = internal"
@@ -124,7 +152,35 @@ spec:
           expect_line "$incluster" glance "valid_interfaces = internal"
           echo "both contracts carry the expected addresses"
     catch: *nova-dump
-  # ── Step 4: Remove spec.remoteCompute ──────────────────────────────────
+  # ── Step 4: Remove the endpoint CA bundle ──────────────────────────────
+  # The rest of the block stays, so the remote Secret is updated in place. The
+  # script polls, because the condition is True before and after the change.
+  - try:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          kubectl patch nova nova-rc -n "$NAMESPACE" --type json \
+            -p '[{"op":"remove","path":"/spec/remoteCompute/endpointCABundleSecretRef"}]'
+          keys=""
+          fragment=""
+          for _ in $(seq 1 60); do
+            keys=$(kubectl get secret nova-rc-remote-compute-config -n "$NAMESPACE" \
+              -o go-template='{{len .data}}')
+            fragment=$(kubectl get secret nova-rc-remote-compute-config -n "$NAMESPACE" \
+              -o 'jsonpath={.data.nova-compute\.conf}' | base64 -d)
+            if [ "$keys" = "6" ] && ! grep -Eq '^(cafile|verify_ssl_path) = ' <<<"$fragment"; then
+              echo "the remote contract is back to six keys and names no CA bundle"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the remote contract still carries $keys keys, or names a CA bundle:" >&2
+          echo "$fragment" >&2
+          exit 1
+    catch: *nova-dump
+  # ── Step 5: Remove spec.remoteCompute ──────────────────────────────────
   # The remote Secret goes with the block. The status ref is checked with a
   # script: a JMESPath expression on a field that is absent from an existing
   # status aborts the assertion instead of matching.
