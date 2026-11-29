@@ -514,11 +514,15 @@ new conflict records a Warning `NodeConflict` event once. A 403 reports
 ### reconcileNovaComputeConfig
 
 Reads the contract Secret `<nova>-compute-config` in the CR's namespace on the
-pool's cluster, waits for it (`WaitingForComputeConfig`) and for its three keys
-(`ComputeConfigIncomplete`), renders `compute-pool.conf` with `spec.extraConfig`
-merged over it into an immutable `{name}-config-<hash>` ConfigMap, prunes the
-history to the three newest, and hashes the Secret's key/value pairs for the
-pod template.
+pool's cluster and waits for it (`WaitingForComputeConfig`) and for its three
+keys (`ComputeConfigIncomplete`). While `spec.endpointCABundleSecretRef` is set,
+it reads that Secret beside the contract and waits for it
+(`WaitingForEndpointCABundle`) and for a PEM certificate under its key
+(`EndpointCABundleIncomplete`). It then renders `compute-pool.conf` with
+`spec.extraConfig` merged over it into an immutable `{name}-config-<hash>`
+ConfigMap and prunes the history to the three newest. The hash for the pod
+template covers the contract's key/value pairs. With a bundle, it is the SHA-256
+over that hash, a newline and the bundle.
 
 ### reconcileNovaComputeDaemonSet
 
@@ -665,7 +669,10 @@ target clusters. Beyond that:
   start of its deletion, or a change in which nodes it holds, in which phase
   and zone, so a node one of them takes or releases re-evaluates the conflicts
   of the rest;
-- the Secret `<nova>-compute-config` wakes the pools of `<nova>`, on the
+- the Secret `<nova>-compute-config` wakes the pools of `<nova>`, and any
+  Secret wakes the pools in its namespace that name it in
+  `spec.endpointCABundleSecretRef`, found through the
+  `spec.endpointCABundleSecretRef.name` index. One watch covers both, on the
   management cluster and on the target clusters;
 - a Node label change on a target cluster wakes the pools placed there that
   select the node or hold it. There is no local Node leg: its informer cannot

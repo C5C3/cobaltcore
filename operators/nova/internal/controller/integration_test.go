@@ -1401,4 +1401,38 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 	g.Expect(metav1.IsControlledBy(ds, got)).To(BeTrue(), "a local DaemonSet is owned by reference")
 	_, ok := api.Aggregate("az-it")
 	g.Expect(ok).To(BeTrue(), "the zone's aggregate is created")
+
+	// A bundle of the pool's own. Its Secret has to wake the pool through the
+	// field index, with nothing requeueing it by hand. A settled pool polls
+	// every RequeueComputeServicePolling, so one coincidental poll can stand in
+	// for the watch in one of the three rotations, and not in all of them.
+	bundle := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-it-endpoint-ca", Namespace: ns},
+		Data:       map[string][]byte{"ca.crt": testCABundle(t)},
+	}
+	g.Expect(c.Create(ctx, bundle)).To(Succeed())
+	patch := client.MergeFrom(got.DeepCopy())
+	got.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: bundle.Name}
+	g.Expect(c.Patch(ctx, got, patch)).To(Succeed(), "the reference is mutable")
+
+	annotation := func() string {
+		current := &appsv1.DaemonSet{}
+		if err := c.Get(ctx, dsKey, current); err != nil {
+			return ""
+		}
+		return current.Spec.Template.Annotations[novaComputeConfigHashAnnotation]
+	}
+	last := ds.Spec.Template.Annotations[novaComputeConfigHashAnnotation]
+	g.Eventually(annotation, eventuallyTimeout, pollInterval).ShouldNot(Or(BeEmpty(), Equal(last)),
+		"a pool that names a bundle rolls")
+	for i := range 3 {
+		last = annotation()
+		g.Consistently(annotation, 2*time.Second, pollInterval).Should(Equal(last),
+			"rotation %d: the pool has settled", i)
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(bundle), bundle)).To(Succeed())
+		bundle.Data["ca.crt"] = testCABundle(t)
+		g.Expect(c.Update(ctx, bundle)).To(Succeed())
+		g.Eventually(annotation, 10*time.Second, pollInterval).ShouldNot(Or(BeEmpty(), Equal(last)),
+			"rotation %d: the Secret wakes the pool", i)
+	}
 }

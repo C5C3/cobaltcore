@@ -139,10 +139,10 @@
 <text x="323" y="1709.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileNovaComputeConfig()</text>
 <polyline points="90,1702 130,1702" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="160,1760 188,1760" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="1767.2" font-size="20" font-weight="400" fill="#2B3440">extraConfig overrides a [libvirt] key</text>
-<rect x="568" y="1746" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="617" y="1766.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="680" y="1767.2" font-size="20" font-weight="700" fill="#2B3440">ExtraConfigOwnedKeyOverride</text>
+<text x="200" y="1767.2" font-size="20" font-weight="400" fill="#2B3440">extraConfig overrides a reported key</text>
+<rect x="577" y="1746" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="626" y="1766.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="689" y="1767.2" font-size="20" font-weight="700" fill="#2B3440">ExtraConfigOwnedKeyOverride</text>
 <polyline points="160,1726 160,1760" fill="none" stroke="#7D8794" stroke-width="2"/>
 <rect x="130" y="1790" width="440" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="350" y="1821.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileNovaComputeAggregates()</text>

@@ -68,6 +68,33 @@ spec:
               webhook is down: a pool moved to another cluster or another Nova leaves its
               compute services registered where it was.
             properties:
+              endpointCABundleSecretRef:
+                description: |-
+                  EndpointCABundleSecretRef names a Secret in this namespace, on the
+                  cluster the pods run on, holding the PEM CA bundle nova-compute verifies
+                  the OpenStack endpoints with. It wins over the bundle the compute
+                  contract carries, and replaces the image's system trust store for those
+                  calls. When nil (the default) the contract's bundle applies, or the system
+                  trust store when the contract carries none. An empty key is read as
+                  "ca.crt". A changed bundle rolls the pods. A missing bundle, or one
+                  without a certificate, stops the pipeline at ConfigReady until the Secret
+                  is there or the reference is cleared, and a drain waits with it.
+                properties:
+                  key:
+                    type: string
+                  name:
+                    description: |-
+                      Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                      subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                      fixes every consumer at once — a service operator adminPasswordSecretRef /
+                      database.secretRef / messaging / TLS cert refs and the c5c3
+                      passwordSecretRef — so an empty name no longer slips through "required".
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                required:
+                - name
+                type: object
               extraConfig:
                 additionalProperties:
                   additionalProperties:

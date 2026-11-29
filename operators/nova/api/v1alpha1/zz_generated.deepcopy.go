@@ -286,6 +286,11 @@ func (in *NovaComputeSpec) DeepCopyInto(out *NovaComputeSpec) {
 			(*out)[key] = outVal
 		}
 	}
+	if in.EndpointCABundleSecretRef != nil {
+		in, out := &in.EndpointCABundleSecretRef, &out.EndpointCABundleSecretRef
+		*out = new(types.SecretRefSpec)
+		**out = **in
+	}
 	if in.Traits != nil {
 		in, out := &in.Traits, &out.Traits
 		*out = make([]string, len(*in))

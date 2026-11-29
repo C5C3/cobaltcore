@@ -135,6 +135,14 @@ func TestNovaComputeWebhook_ValidateCreate_RejectsEachRule(t *testing.T) {
 			want: "novaRef.name must be set (the Nova this node pool joins)",
 		},
 		{
+			name: "endpoint CA bundle Secret without a name",
+			edit: func(nc *NovaCompute) {
+				nc.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Key: "ca.crt"}
+			},
+			want: "spec.endpointCABundleSecretRef.name: Required value: endpointCABundleSecretRef.name must be set " +
+				"when spec.endpointCABundleSecretRef is configured",
+		},
+		{
 			name: "empty nodeSelector",
 			edit: func(nc *NovaCompute) { nc.Spec.NodeSelector = nil },
 			want: "nodeSelector must carry at least one label",
@@ -467,6 +475,33 @@ func TestNovaComputeWebhook_ValidateCreate_AdmitsRaisedRequestBounds(t *testing.
 			_, err := w.ValidateCreate(context.Background(), nc)
 			g.Expect(err).NotTo(HaveOccurred())
 		})
+	}
+}
+
+// TestNovaComputeWebhook_ValidateCreate_AdmitsCAFile pins that the CA options
+// stay admitted in extraConfig, with the typed field and without it: a pool that
+// set one before the field existed has to accept its next update.
+func TestNovaComputeWebhook_ValidateCreate_AdmitsCAFile(t *testing.T) {
+	for name, ref := range map[string]*commonv1.SecretRefSpec{
+		"without the field": nil,
+		"with the field":    {Name: "nova-endpoint-ca"},
+	} {
+		for section, key := range map[string]string{"placement": "cafile", "barbican": "verify_ssl_path"} {
+			t.Run(name+" "+section+" "+key, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				// The referenced Nova is present, so the catalog check runs.
+				w, _ := novaComputeWebhookWith(referencedNova())
+				nc := validNovaCompute()
+				nc.Spec.EndpointCABundleSecretRef = ref
+				nc.Spec.ExtraConfig = map[string]map[string]string{section: {key: "/etc/nova/compute-config/ca.crt"}}
+
+				warnings, err := w.ValidateCreate(context.Background(), nc)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(warnings).To(BeEmpty())
+				_, err = w.ValidateUpdate(context.Background(), nc.DeepCopy(), nc)
+				g.Expect(err).NotTo(HaveOccurred())
+			})
+		}
 	}
 }
 

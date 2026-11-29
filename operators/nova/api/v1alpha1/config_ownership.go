@@ -254,10 +254,13 @@ var OwnedConfigKeys = []config.OwnedKey{
 // The Rejected entries are the ones the pod takes from its environment or its
 // mounts. An override of any of them is inert at runtime or names a socket or
 // directory the pod does not carry, and the password entries would copy the
-// service-user password into a ConfigMap. The four [libvirt] tuning entries are
-// reported, not rejected: each has a typed spec.libvirt field, and an override
-// is honored and surfaced through ExtraConfigHealthy. The live-migration entries
-// are Rejected, because they select whether a migration is encrypted.
+// service-user password into a ConfigMap. The four [libvirt] tuning entries and
+// the seven CA options are reported, not rejected: each has a typed field
+// (spec.libvirt and spec.endpointCABundleSecretRef), and an override is honored
+// and surfaced through ExtraConfigHealthy. Rejecting the CA options would refuse
+// the next update of every pool that set one before the field existed. The
+// live-migration entries are Rejected, because they select whether a migration
+// is encrypted.
 //
 // [DEFAULT] compute_driver and [vnc] server_listen are rendered as defaults and
 // are not owned: the e2e suites run the fake driver through spec.extraConfig,
@@ -291,6 +294,16 @@ var NovaComputeOwnedConfigKeys = []config.OwnedKey{
 
 	// [vnc]
 	{Section: "vnc", Key: "server_proxyclient_address", Rejected: true, OwnedBy: "status.hostIP (downward API)", Impact: "the address is env-injected via OS_VNC__SERVER_PROXYCLIENT_ADDRESS; a file override is ignored at runtime"},
+
+	// The CA bundle of the OpenStack calls. castellan reads verify_ssl_path for
+	// [barbican] and never its cafile.
+	{Section: "keystone_authtoken", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "service_user", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "placement", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "neutron", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "glance", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "cinder", Key: "cafile", OwnedBy: "spec.endpointCABundleSecretRef"},
+	{Section: "barbican", Key: "verify_ssl_path", OwnedBy: "spec.endpointCABundleSecretRef"},
 
 	// The passwords of the five sections the contract fragment authenticates
 	// with. All five are env-injected from the contract's password key.

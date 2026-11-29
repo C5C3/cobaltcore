@@ -38,11 +38,16 @@ import (
 )
 
 // registerNovaComputeIndexes registers the field index every NovaCompute watch
-// leg and step resolves the pools of a Nova through.
+// leg and step resolves the pools of a Nova through, and the one the Secret leg
+// resolves the pools of an endpoint CA bundle through.
 func registerNovaComputeIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &novav1alpha1.NovaCompute{},
 		NovaComputeNovaRefIndexKey, novaComputeNovaRefExtractor); err != nil {
 		return fmt.Errorf("registering field indexer %q: %w", NovaComputeNovaRefIndexKey, err)
+	}
+	if err := indexer.IndexField(ctx, &novav1alpha1.NovaCompute{},
+		NovaComputeEndpointCAIndexKey, novaComputeEndpointCAExtractor); err != nil {
+		return fmt.Errorf("registering field indexer %q: %w", NovaComputeEndpointCAIndexKey, err)
 	}
 	return nil
 }
@@ -141,6 +146,20 @@ func computeConfigSecretToNovaComputesMapper(c client.Reader) handler.MapFunc {
 	}
 }
 
+// secretToNovaComputesMapper maps an event of the one Secret watch. It wakes the
+// pools whose contract the Secret is, and the pools in its namespace that read
+// their endpoint CA bundle from it.
+func secretToNovaComputesMapper(c client.Reader) handler.MapFunc {
+	contractPools := computeConfigSecretToNovaComputesMapper(c)
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var list novav1alpha1.NovaComputeList
+		// As in the other mappers, a failed list maps to nothing.
+		_ = c.List(ctx, &list, client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{NovaComputeEndpointCAIndexKey: obj.GetName()})
+		return append(contractPools(ctx, obj), requestsFor(list.Items, "")...)
+	}
+}
+
 // nodeToPlacedNovaComputesMapper wakes the NovaComputes placed on a target
 // cluster that a Node's label change there concerns: the ones whose selector
 // matches the node now and the ones that hold it, so a node leaving a pool
@@ -184,7 +203,7 @@ func (r *NovaComputeReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 func (r *NovaComputeReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroller.TypedOptions[mcreconcile.Request]) error {
 	local := mgr.GetLocalManager()
 
-	// The index goes on the LOCAL field indexer: the CRs live on the management
+	// The indexes go on the LOCAL field indexer: the CRs live on the management
 	// cluster alone, and every request the legs emit is pinned to it.
 	if err := registerNovaComputeIndexes(context.Background(), local.GetFieldIndexer()); err != nil {
 		return err
@@ -236,10 +255,11 @@ func (r *NovaComputeReconciler) setupWithOptions(mgr mcmanager.Manager, opts crc
 		return err
 	}
 
-	// The contract Secret, on the management cluster and on the target
-	// clusters, where the ControlPlane's mirror lands.
+	// The contract Secret and the pools' own endpoint CA bundles, on the
+	// management cluster and on the target clusters, where the ControlPlane's
+	// mirror lands.
 	b, err = commonmulticluster.AddInputWatch(b, local.GetScheme(), targets, &corev1.Secret{},
-		computeConfigSecretToNovaComputesMapper(local.GetClient()))
+		secretToNovaComputesMapper(local.GetClient()))
 	if err != nil {
 		return err
 	}

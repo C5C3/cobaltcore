@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -90,6 +91,7 @@ while True:
 const (
 	computeContractVolume = "compute-config"
 	poolConfigVolume      = "pool-config"
+	endpointCAVolume      = "endpoint-ca"
 	runLibvirtVolume      = "run-libvirt"
 	varLibNovaVolume      = "var-lib-nova"
 	runOVSVolume          = "run-openvswitch"
@@ -371,6 +373,23 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		hostPathVolume(etcMultipathVolume, "/etc/multipath", corev1.HostPathDirectoryOrCreate),
 		hostPathVolume(multipathConfVolume, "/etc/multipath.conf", corev1.HostPathFileOrCreate),
 		{Name: novaComputeTmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+
+	// The pool's own bundle. One item renames the Secret's key to the file name
+	// the rendered options carry, and keeps the Secret's other keys out of the
+	// pod.
+	if ref := cr.Spec.EndpointCABundleSecretRef; ref != nil {
+		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{
+			Name: endpointCAVolume, MountPath: poolEndpointCAMountPath, ReadOnly: true,
+		})
+		volumes = append(volumes, corev1.Volume{Name: endpointCAVolume, VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: ref.Name,
+				Items: []corev1.KeyToPath{
+					{Key: effectiveNovaComputeEndpointCAKey(cr), Path: database.TLSCAFileName},
+				},
+			},
+		}})
 	}
 
 	return deployment.BuildDaemonSet(deployment.DaemonSetParams{
