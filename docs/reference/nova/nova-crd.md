@@ -113,8 +113,8 @@ is left alone.
 The one-replica defaults of the metadata, scheduler and conductor blocks are
 applied by the defaulting webhook and reach the absent block only.
 `commonv1.DeploymentSpec.Replicas` carries `+kubebuilder:default=3`, which the
-API server materializes as soon as the CR carries a `deployment` object at all,
-before any mutating webhook runs.
+API server applies as soon as the CR carries a `deployment` object, before any
+mutating webhook runs.
 
 ### NovaConsoleProxySpec
 
@@ -123,7 +123,7 @@ before any mutating webhook runs.
 | `enabled` | `*bool` | no | `true` | Projects the proxy. Setting it to `false` deletes the Deployment, the Service, the HTTPRoute and the proxy's NetworkPolicy, renders `[vnc] enabled = false` in `nova.conf` and in the compute contract, and the defaulting webhook removes `consoleProxy.deployment` in the same request |
 | `deployment` | `*DeploymentSpec` | no | `replicas: 1` while enabled | The pod-level knobs, node placement included. The field is a pointer so an absent block stays absent: a value block would serialize as `deployment: {}` on every CR, the API server would fill it with three replicas, and the console rule below would fire on a block nobody wrote. For the same reason the defaulting webhook removes the block it materialized once the proxy is switched off, so a patch that sets only `enabled: false` is admitted. The proxy runs one single-threaded process, so a block that names neither CPU nor memory, or no block at all, renders a 70m CPU request, no CPU limit, and 368Mi as memory request and limit |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the console proxy Deployment while the proxy is enabled into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
-| `gateway` | `GatewaySpec` | no | | External exposure of the proxy on a hostname of its own. The console URL is `https://<hostname>/vnc_lite.html?path=%3Ftoken%3D<token>`, and the WebSocket that follows the page opens on `/`, so the two cannot be split off the API's hostname by path. For the same reason `path` must be empty or `/` (webhook): a prefix route would match neither |
+| `gateway` | `GatewaySpec` | no | | External exposure of the proxy on a hostname of its own. The browser loads `https://<hostname>/vnc_lite.html?path=%3Ftoken%3D<token>` and opens a WebSocket on `/websockify`. The HTTPRoute uses `PathPrefix /` to match both paths; because the API route also matches `/`, give the console its own hostname. The webhook requires `path` to be empty or `/`; another prefix matches neither endpoint |
 
 ### ServiceUserSpec
 
@@ -172,9 +172,9 @@ and optionally the CA bundle of the public endpoints.
 Nova never hard-deletes on its own: deleting an instance flips its row to
 deleted, so the tables grow for the lifetime of the deployment. The operator
 projects a CronJob running `nova-manage db archive_deleted_rows` on every Nova,
-whether or not the block is set. The archive is a move: the rows survive in the
-shadow tables and stay available for accounting, and reclaiming that space is a
-separate `nova-manage db purge` the operator does not schedule. A run repeats
+whether or not the block is set. The archive moves rows to shadow tables, where
+they remain available for accounting. Reclaiming that space is a separate
+`nova-manage db purge` the operator does not schedule. A run repeats
 bounded batches until one finds nothing left to move or its 50-minute budget is
 spent; the next run continues where it stopped.
 
@@ -227,16 +227,14 @@ it; keystonemiddleware is wired through the api-paste pipeline instead.
 ## Defaulting and validation
 
 The defaulting webhook resolves the metadata, scheduler and conductor replica
-counts to one before the shared `DeploymentSpec` defaults run, materializes the
-console-proxy block at one replica while the proxy is enabled and removes it
-while it is disabled, gives the scheduler and the conductor the
-200-second grace period and two workers each, materializes both `uwsgi` blocks
-and `spec.logging`, fills the cache backend, and materializes the
-`ServiceUserSpec` identity defaults together with the two Secret keys
-(`password` and `shared_secret`), and fills an empty
-`spec.remoteCompute.transportURLSecretRef.key` with `transport_url` while that
-block is set. It leaves `spec.dbArchive` untouched, because those fields are
-resolved at reconcile time.
+counts to one before the shared `DeploymentSpec` defaults run. It sets the
+console-proxy block to one replica while enabled and removes it while disabled.
+It gives the scheduler and conductor a 200-second grace period and two workers
+each, fills both `uwsgi` blocks and `spec.logging`, and sets the cache backend,
+the `ServiceUserSpec` identity defaults and the default Secret keys
+(`password` and `shared_secret`). While `spec.remoteCompute` is set, it fills an
+empty `transportURLSecretRef.key` with `transport_url`. It leaves
+`spec.dbArchive` untouched because those fields resolve at reconcile time.
 
 Seven CEL rules sit on `NovaSpec` itself:
 
@@ -344,10 +342,10 @@ is collapsed the same way, to `{truncated}-{hash}-discover-hosts`, once
 
 `metadata.name` also must not end in `-api`, `-metadata`, `-scheduler`,
 `-conductor`, `-novncproxy` or `-console`, on create only for the same reason. A
-Nova named `nova` names children under each of those suffixes, and a Nova named
-`nova-api` would name its cell schema's MariaDB objects and connection Secret
-exactly like the first one's `nova_api` objects, so the two CRs would write, and
-on deletion delete, each other's. It must not end in `-cell0` either: a Nova
+Nova named `nova` names children under each of those suffixes. A Nova named
+`nova-api` would reuse the first CR's `nova_api` child names for its cell schema
+and connection Secret, so the two CRs would write and delete each other's
+resources. It must not end in `-cell0` either: a Nova
 named `nova` with `spec.database.database: nova` names its cell0 `Database` and
 `Grant` `nova-nova-cell0`, which a Nova named `nova-nova-cell0` would name its
 cell schema's objects.
@@ -624,9 +622,9 @@ The release annotation is what rolls the four non-API roles once more after the
 contract phase of an upgrade. The scheduler and the conductor cache the RPC
 version their peers announced at startup, and that cache pins the wire format
 for the life of the process; the metadata API and the console proxy read rows
-the contract phase rewrites. The API carries no such stamp, because it rolled
-during the `RollingUpdate` phase and came up holding the new minimum. Each
-digest annotation is stamped only while its value is non-empty, so a pass that
+the contract phase rewrites. The API has no `installed-release` annotation: it
+rolled during the `RollingUpdate` phase and came up holding the new minimum.
+Each digest annotation is set only while its value is non-empty, so a pass that
 stopped at a credential gate leaves the annotation alone instead of clearing it
 and rolling every pod.
 
@@ -829,8 +827,8 @@ Egress is auto-derived in a fixed order:
 4. The `spec.keystoneEndpoint` port. Port-only, with the destination
    unrestricted, like the database and cache rules.
 5. One rule holding the ports of the siblings Nova calls as a client.
-6. The broker port of the resolved transport URL. It is omitted while the
-   messaging step has not materialised a URL yet.
+6. The broker port of the resolved transport URL. It is omitted until the
+   messaging step produces a URL.
 7. Everything in `spec.networkPolicy.additionalEgress`, appended last.
 
 The remote transport URL contributes no rule: only a compute on another cluster
