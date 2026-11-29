@@ -46,7 +46,7 @@ of the fields below the plane fills and which it leaves to this CR.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release the operator deploys and drives. It governs install and upgrade release tracking: `status.installedRelease` is promoted to this value after a successful db-sync. The pattern admits the `YYYY.N` cadence with `N` in {1, 2}, the same class the validating webhook and `release.ParseRelease` accept, so a non-cadence minor is rejected at every layer. Kept separate from the image tag so a digest-pinned image still names a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
+| `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release the operator deploys and drives. It governs install and upgrade release tracking: `status.installedRelease` is promoted to this value after a successful db-sync. The schema pattern admits only bare `YYYY.1` or `YYYY.2` values. `release.ParseRelease` also accepts a suffix, but rejects non-cadence minors; the webhook's release-floor check relies on the schema for format and rejects parseable releases below `2026.1`. Kept separate from the image tag so a digest-pinned image still names a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
 | `deployment` | [`commonv1.DeploymentSpec`](../keystone/keystone-crd.md#deploymentspec) | no | `{}` | Pod-level knobs of the API Deployment: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 720Mi memory request and limit at the default `spec.apiServer.uwsgi` counts, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the Neutron API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `jobs` | [`*commonv1.JobSpec`](../keystone/keystone-crd.md#jobspec) | no | `nil` | Sizes, prioritizes and places the pods of the db-sync Job, the db-expand, db-migrate and db-contract upgrade phases, and the ovn-db-sync CronJob. A field left unset falls back to `spec.deployment`. Unset resources default to a `70m` CPU request and `368Mi` memory as request and limit; ovn-db-sync gets the request floor instead (see [OVNDBSyncSpec](#ovndbsyncspec)) |
@@ -61,10 +61,10 @@ of the fields below the plane fills and which it leaves to this CR.
 | `workers` | [`WorkersSpec`](#workersspec) | no | `{}` | Pod-level knobs of the two worker Deployments. Both are sized by the one block |
 | `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) | yes | `replicas: 3` | The RabbitMQ connection. One of `clusterRef` (managed) or `secretRef` (brownfield), never both, plus the optional `tls` block naming a CA bundle Secret. `replicas` is read by the ControlPlane's managed-mode projection alone. A placed Neutron whose bus runs on the management cluster has to use `secretRef`: the transport-URL helper reads and writes in the CR's own namespace through the CR's own children client, which for a placed CR is the target cluster's |
 | `ovn` | [`OVNSpec`](#ovnspec) | yes | none | The OVN control plane this Neutron programs |
-| `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials, and while it is absent the flags stay off and the section stays empty, so a port never waits for a vif-plugged event nothing sends. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
+| `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials. When it is absent, the flags stay off, the section stays empty, and Neutron sends no notifications to Nova. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
 | `ovnDBSync` | [`*OVNDBSyncSpec`](#ovndbsyncspec) | no | `nil` (no CronJob) | The recurring `neutron-ovn-db-sync-util` run. A nil block means no CronJob at all. See [ovnDBSync](#ovndbsync) |
 | `gateway` | [`*commonv1.GatewaySpec`](../keystone/keystone-crd.md#gatewayspec) | no | `nil` | External exposure through a Gateway API HTTPRoute forwarding to the `{name}` Service on port 9696. Requires `hostname` and `parentRef.name`, and takes an optional `path` and `annotations` map. Removing the block deletes the HTTPRoute. It does not change `status.endpoint`, which stays the cluster-local Service URL |
-| `networkPolicy` | [`*commonv1.NetworkPolicySpec`](../keystone/keystone-crd.md#networkpolicyspec) | no | `nil` | Ingress restricted to TCP 9696 from the listed sources; egress derived for DNS, the database, the Keystone endpoint, the cache, the two OVN databases, and the broker port, with `additionalEgress` appended after it. At least one ingress source is required (fail-closed) |
+| `networkPolicy` | [`*commonv1.NetworkPolicySpec`](../keystone/keystone-crd.md#networkpolicyspec) | no | `nil` | Ingress is restricted to TCP 9696 from the listed sources, with the operator namespace (when known) and, when `spec.gateway` is set, the Gateway namespace added automatically. Egress is derived for DNS, the database, Keystone, the cache, both OVN databases, and the broker port. It does not automatically allow the Nova API endpoint: add that destination through `additionalEgress` when `spec.nova` is set. At least one ingress source is required (fail-closed) |
 | `autoscaling` | [`*commonv1.AutoscalingSpec`](../keystone/keystone-crd.md#autoscalingspec) | no | `nil` | HPA bounds, CPU/memory utilization targets and scaling behavior for the API Deployment. At least one of `targetCPUUtilization` or `targetMemoryUtilization` is required, and an unset `minReplicas` resolves to `spec.deployment.replicas`. The two worker Deployments are never autoscaled |
 | `podDisruptionBudget` | [`*commonv1.PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | [`*commonv1.LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
@@ -216,8 +216,9 @@ utility walks both and reports, or repairs, the difference.
 
 The CronJob pod takes its priority class and node placement from
 [`spec.jobs`](../keystone/keystone-crd.md#jobspec), falling back to
-`spec.deployment`. Its resources resolve through the request floor rather than
-the Job defaults: a `70m` CPU and a `256Mi` memory request, and no limit. The
+`spec.deployment`. Its resources use the request floor; Job defaults do not
+apply. The floor is a `70m` CPU request and a `256Mi` memory request, with no
+limit. The
 utility loads both logical models, so its working set grows with them, and a
 default memory limit would OOM-kill the run once they outgrew it.
 
@@ -297,8 +298,8 @@ no `neutron-rpc-server` is projected. `[oslo_messaging_notifications] driver` is
 `noop`, so versioned notifications are dropped at the source; nothing
 accumulates in a queue nobody drains. The two `notify_nova_on_port_*` options
 follow `spec.nova`: the port events are REST calls to
-`os-server-external-events` rather than oslo notifications, so the `noop` driver
-does not reach them. A valid
+`os-server-external-events`. The `noop` driver controls oslo notifications and
+does not affect these REST calls. A valid
 `transport_url` is still needed: `spec.messaging` is required, and the URL
 reaches every neutron process and every migration Job through the
 `OS_DEFAULT__TRANSPORT_URL` environment override sourced from the derived
@@ -356,9 +357,9 @@ section stays empty and carries no `timeout`.
 The mutating webhook applies the shared `DeploymentSpec` default to both
 `spec.deployment` and `spec.workers.deployment` (replicas 3) and writes no
 `resources`, which the reconciler resolves when it renders each Deployment. It
-materializes the cache backend `dogpile.cache.pymemcache`, materializes
-`spec.logging` and its baseline (`text` / `INFO` / `debug: false`) so no
-reconciler dereferences a nil pointer, and fills the `ServiceUserSpec` identity
+sets the cache backend to `dogpile.cache.pymemcache` and fills `spec.logging`
+with its baseline (`text` / `INFO` / `debug: false`) so no reconciler
+dereferences a nil pointer. It also fills the `ServiceUserSpec` identity
 defaults (`neutron` / `service` / `Default` / `Default`, `secretRef.key` →
 `password`). Inside a **present** `spec.nova` it fills the notifier identity the
 same way (`neutron-nova` / `service` / `Default` / `Default`, `secretRef.key` →
@@ -424,9 +425,9 @@ The `Enum` marker on `spec.ovnDBSync.syncMode` and the `Pattern` markers on
 ### Webhook rules
 
 The validating webhook accumulates every violation into one admission response.
-Most rules repeat a schema-layer check so the invariant survives an object that
-reached etcd through a bypass; the `extraConfig` rules and the cron grammar have
-no schema counterpart at all.
+Most rules repeat a schema-layer check so they also cover objects admitted
+through a bypass. The `extraConfig` rules and the cron grammar have no schema
+counterpart.
 
 Messaging and the OVN reference:
 
@@ -609,7 +610,7 @@ spec.extraConfig [%s] %s: deprecated option in neutron %s with no replacement
 ```
 
 The first two are the fail-open paths: an unresolvable release skips the option
-check with one warning rather than blocking admission. The last two name a
+check, so the webhook admits the object with one warning. The last two name a
 deprecated-but-accepted option and, where upstream declares one, its
 replacement.
 
@@ -656,9 +657,9 @@ and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 `spec.keystoneEndpoint` and the operator; the
 `[oslo_messaging_notifications]`, `[oslo_messaging_rabbit]` and
 `[oslo_concurrency]` keys; the `[ml2]` and per-type-driver keys; and the two
-remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. A
-conditionally rendered key is registered unconditionally: the registry records
-that a key is not the user's to set, not that it is currently rendered.
+remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. The
+registry records key ownership regardless of whether a key is rendered on the
+current pass.
 
 ## Status
 
@@ -686,7 +687,7 @@ see the [reconciler reference](./neutron-reconciler.md).
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
-| `SecretsReady` | True | `SecretsAvailable` | The selected store is ready and both credential Secrets carry their keys |
+| `SecretsReady` | True | `SecretsAvailable` | The selected store is ready; the required database and service-user credentials, derived message-bus URL, and optional Nova notifier credentials (when configured) are available |
 | `SecretsReady` | False | `SecretStoreNotReady` | The External Secrets store this Neutron selected is not ready. Checked ahead of the individual Secrets, so an upstream outage surfaces even while per-ExternalSecret caches still report their last successful sync |
 | `SecretsReady` | False | `ClusterSecretStoreUnsupported` | The operator runs with `--namespace` and this Neutron's effective store is a `ClusterSecretStore`, which an omitted `spec.secretStoreRef` resolves to. A namespaced Role cannot grant the cluster-scoped kind, so the operator does not read the store; select a `SecretStore` in the Neutron's namespace |
 | `SecretsReady` | False | `WaitingForDBCredentials` | The database credentials Secret is missing or carries no `username`/`password`. Also set by the step that derives the connection Secret |
@@ -757,10 +758,11 @@ While `spec.suspend` is `true`, the CR also carries `Suspended=True` with reason
 cleared. `Suspended` is never aggregated into `Ready`, which keeps the value of
 the last full pass. See [Suspension](./neutron-reconciler.md#suspension).
 
-`NeutronAPIReady`, `HTTPRouteReady`, `HPAReady` and `NetworkPolicyReady` are the
-members of the post-deployment parallel group. Each of them always resolves,
-configured-ready or not-required, so a cluster without a gateway, an HPA or a
-network policy still reaches `Ready`.
+`NeutronAPIReady`, `HTTPRouteReady`, `HPAReady`, `VPAReady` and
+`NetworkPolicyReady` are the members of the post-deployment parallel group.
+Each step writes its condition on every pass; unset optional features report
+their `NotRequired` reason. A cluster without a gateway, HPA, VPA or network
+policy can still reach `Ready` while the API health check succeeds.
 
 ## Sub-Resource Naming Convention
 
@@ -771,6 +773,11 @@ keystone convention. A `Neutron` named `neutron` in the `openstack` namespace is
 therefore reachable in-cluster at `neutron.openstack.svc.cluster.local:9696`,
 since the Service DNS name is the CR name and 9696 is the port the
 uWSGI-served API listens on.
+
+VerticalPodAutoscalers use the name of the workload they target: `{name}` for
+the API Deployment, and `{name}-periodic-workers` and
+`{name}-ovn-maintenance-worker` for the worker Deployments. The operator creates
+each VPA only while that workload opts in and the VPA CRD is installed.
 
 The derived and content-addressed children carry a suffix:
 
@@ -810,9 +817,10 @@ would freeze today's value into the stored CR.
 The two modes differ in what they leave behind. `neutron-ovn-db-sync-util
 --ovn-neutron_sync_mode log` reports the drift and exits 0 whether or not the
 two databases agree, so a run that found the Northbound out of step is
-indistinguishable from a clean one here: the condition reports Job outcomes, and
-the report lives in the run's log. `repair` deletes every Northbound object the
-Neutron database cannot account for and creates the ones it is missing, so
+indistinguishable from a run that found no drift: the condition reports Job
+outcomes, and the report lives in the run's log. `repair` deletes every
+Northbound object the Neutron database cannot account for and creates the ones
+it is missing, so
 switch to it for a run you intend and switch back afterwards, or use `suspend`
 for the window in which someone is editing the Northbound database by hand.
 
@@ -886,7 +894,7 @@ spec:
 This is the fixture the `basic-deployment` suite applies
 (`tests/e2e/neutron/basic-deployment/02-neutron-cr.yaml`). Its
 `keystoneEndpoint` is the cluster-local convention URL every colocated service
-uses, and the leg deploys no Keystone: nothing resolves that address there, so
+uses, and the suite deploys no Keystone: nothing resolves that address there, so
 `spec.serviceUser` names the pre-seeded `keystone-admin` Secret and the suite
 asserts on the operator's own conditions, with no authenticated API call in it. The API runs two replicas because the PodDisruptionBudget builder renders
 `minAvailable: 1` only above one replica, which is what makes the suite's PDB
