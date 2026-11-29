@@ -11,8 +11,8 @@ failed OVN comparison visible through `kubectl describe neutron` and
 `kubectl get events` without reading controller logs.
 
 Events complement status conditions. A condition reports current state for
-programmatic consumers; an event is a timestamped record of a transition, which
-is what an operator reads after the fact and what an alerting rule matches on.
+programmatic consumers; an event records an occurrence, often a transition,
+for operators and alerting rules.
 For the conditions themselves see [Neutron CRD](./neutron-crd.md#conditions) and
 [NeutronMetadataAgent CRD](./neutron-metadata-agent-crd.md#conditions); for the
 pipelines that set them, [Reconciler Architecture](./neutron-reconciler.md).
@@ -21,8 +21,9 @@ pipelines that set them, [Reconciler Architecture](./neutron-reconciler.md).
 
 ## Event Conventions
 
-- Reason strings are stable PascalCase identifiers. They are part of the
-  controllers' public API and will not change without a deprecation notice.
+- Reason strings are PascalCase identifiers. Alerting rules can match them,
+  but this reference does not promise a deprecation window; review dependent
+  rules when upgrading the operator.
 - **Normal** marks the successful completion of a lifecycle transition,
   **Warning** a failure, a refused transition or a degradation that needs
   attention.
@@ -82,7 +83,7 @@ pipelines that set them, [Reconciler Architecture](./neutron-reconciler.md).
 
 | Reason | Type | Trigger Condition | Example Message |
 | --- | --- | --- | --- |
-| `DatabaseSynced` | Normal | The `{name}-db-sync` Job completes successfully | `Database schema is up to date` |
+| `DatabaseSynced` | Normal | The `{name}-db-sync` Job completes successfully and `DatabaseReady` enters `True/DatabaseSynced` | `Database schema is up to date` |
 | `DBSyncFailed` | Warning | The `{name}-db-sync` Job fails | `db_sync job failed: <error>` |
 | `DBSyncMetricEmissionDeferred` | Warning | Patching the last-observed Job UID annotation onto the `Neutron` fails, deferring the `db_sync` metrics to the next reconcile | `Patching last-observed db-expand Job UID failed; metric emission deferred to the next reconcile: <error>` |
 
@@ -105,7 +106,7 @@ off.
 
 | Reason | Type | Trigger Condition | Example Message |
 | --- | --- | --- | --- |
-| `VersionParseError` | Warning | The installed or the requested release is not a valid `YYYY.N` string | `parsing requested release "latest": invalid release format "latest": expected YYYY.N` |
+| `VersionParseError` | Warning | The installed release, or a requested value that bypassed CRD schema validation, is unparseable. Normal admission rejects requested values outside the schema pattern | `parsing requested release "latest": invalid release format "latest": expected YYYY.N` |
 | `DowngradeNotSupported` | Warning | The requested release is older than the installed one | `downgrade from 2026.2 to 2026.1 is not supported` |
 | `UpgradePathInvalid` | Warning | The requested jump is more than one release | `upgrade from 2024.2 to 2026.1 is not sequential; upgrade one release at a time` |
 | `ImageReleaseMismatch` | Warning | The requested release bump leaves `spec.image` at the reference that migrated the installed schema, so no migration would run | see the message below |
@@ -129,7 +130,7 @@ upgrade from %s to %s leaves spec.image unchanged (%s), so no migration would ru
 > `spec.openStackRelease`, `checkImageReleaseMismatch` sets `DatabaseReady=False`
 > with that reason and requeues without recording anything, because the check
 > runs on every pass and would otherwise re-fire for as long as the two fields
-> disagree. Read that case off the condition, not the event stream.
+> disagree. For this case, consult the condition; no event is recorded.
 
 ### Upgrade
 
@@ -179,9 +180,11 @@ a broken run, never drift.
 
 `OVNDBSyncJobFailed` is also the reason of the `OVNDBSyncReady=False` condition,
 and the two fire on different schedules. The condition is set on every pass for
-as long as the failed Job stays the newest terminal one; the event rides the
-terminal-state helper, which dedupes on the Job UID through an annotation on the
-CR, so it fires once per failed run.
+as long as the failed Job stays the newest terminal one. The controller emits
+the Warning on each such pass with the same reason and message; the API server
+correlates repeats into one event with an increasing count. The terminal-state
+helper separately dedupes metric emission by Job UID through an annotation on
+the CR.
 
 ### Suspension
 
@@ -202,7 +205,9 @@ deletion branch runs before the gate.
 
 Emitted while the finalizers tear a deleted `Neutron` down.
 `FinalizingDatabase` is gated on live MariaDB cleanup work remaining, so
-brownfield CRs (no MariaDB CRs) and repeated requeue polls produce no noise.
+brownfield CRs without MariaDB CRs emit none. Repeated requeues emit the same
+reason and message, which the API server correlates into one event with an
+increasing count.
 
 | Reason | Type | Trigger Condition | Example Message |
 | --- | --- | --- | --- |
@@ -250,7 +255,7 @@ one to wait out and retry; none of them is a transition worth an audit record.
 | --- | --- |
 | `SchemaDriftDetected` | The Job set carries no schema-check command (`SchemaCheckCommand: nil`). `neutron-db-manage upgrade head` applies every pending revision of both branches in one idempotent pass, so a second read-only Job would assert nothing |
 | `DBSyncInProgress`, `ExpandInProgress`, `MigrateInProgress`, `ContractInProgress`, `UpgradeRollingUpdate` | `DatabaseReady=False` condition reasons while a Job or a rollout runs, never events: the polling states raise none |
-| Every reason of `ChassisReady`, `OVNEndpointsReady`, `DeploymentReady`, `WorkersReady`, `NeutronAPIReady`, `HTTPRouteReady`, `HPAReady` and `NetworkPolicyReady` | These steps report on their conditions alone. Read the current state there |
+| Every reason of `ChassisReady`, `OVNEndpointsReady`, `DeploymentReady`, `WorkersReady`, `NeutronAPIReady`, `HTTPRouteReady`, `HPAReady`, `VPAReady` and `NetworkPolicyReady` | These steps report on their conditions alone. Read the current state there |
 
 ---
 
