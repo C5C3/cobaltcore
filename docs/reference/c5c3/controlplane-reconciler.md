@@ -2997,10 +2997,13 @@ targets. It applies the account-only registration
 `service-hypervisor-operator` created by the registration, role `admin`), whose
 halts relay their own reasons onto `NovaReady`. It then reads the password from
 the registration's consumer Secret `{controlplane.Name}-nova-hypervisor-operator-credentials`
-on the Nova's cluster, writes `{controlplane.Name}-nova-hypervisor-operator-auth`
+on the Nova's cluster. Next it reads the endpoint CA bundle when the ControlPlane
+names one, and halts under `WaitingForRemoteEndpointCA` before any write while the
+bundle is missing. It writes `{controlplane.Name}-nova-hypervisor-operator-auth`
 beside the Nova with the seven keys the hypervisor operator's chart values take
 (`auth_url`, `username`, `user_domain_name`, `project_name`,
-`project_domain_name`, `region_name`, `password`), and copies it into every
+`project_domain_name`, `region_name`, `password`) and, with a bundle, the eighth
+key `ca.crt`, and copies it into every
 target with the mirror label, which the last pool on a cluster reaps together
 with the contract mirror. The source carries no mirror label, so that reap never
 deletes it. Running after the child is Ready means a stuck account holds
@@ -3108,7 +3111,7 @@ unowned, and the finalizer sweeps it by those labels.
 | the compute contract has not been published yet | False | `WaitingForComputeConfig` | requeue 15s; only reachable once a NovaCompute runs on a cluster other than the Nova's own. The message names the source waited for, `{controlplane.Name}-nova-remote-compute-config` while `services.nova.remoteCompute` is set |
 | listing the NovaComputes, reading the compute contract, or writing a mirror fails | False | `NovaComputeConfigError` | returns the error |
 | `hypervisorOperator` set, the account provisioned, but its consumer Secret absent or without a `password` | False | `WaitingForHypervisorOperatorCredentials` | requeue 15s; no auth Secret is written yet |
-| reading the consumer Secret, writing the auth Secret or a copy, or deleting any of them after the block was cleared fails | False | `HypervisorOperatorError` | returns the error; a failed copy names the namespace and the cluster |
+| reading the consumer Secret or the endpoint CA bundle, writing the auth Secret or a copy, or deleting any of them after the block was cleared fails | False | `HypervisorOperatorError` | returns the error; a failed copy names the namespace and the cluster |
 | an agent asks for the metadata shared-secret copy, but `{controlplane.Name}-nova-compute-config` is absent or carries no `metadata_proxy_shared_secret` | False | `WaitingForComputeConfig` | requeue 15s; the absent-contract message names the central's namespace whose agents sign with the value |
 | the Nova's cluster or an agent's cluster does not resolve for the copy | False | `TargetClusterUnavailable` | requeue 15s; the resolver's own message, for an agent's cluster prefixed with the namespace and the cluster, one per cluster that did not resolve |
 | listing the agents, reading the contract, or writing a copy fails, a foreign same-named Secret included | False | `NovaMetadataAgentSecretError` | returns the error; every failed copy names its namespace and cluster, and the message also lists the agent clusters that did not resolve |
@@ -4801,7 +4804,7 @@ cross-namespace teardown assertions.
 | `reconcile_nova_remote_compute_test.go` | The remote bus delivery: the projected `spec.remoteCompute`, the handed URL landing in `{controlplane.Name}-nova-remote-messaging` at home and on a target, its rotation, the waits and errors, and the reap once the child has converged. The endpoint CA bundle the same way: no write without the reference, the handed key and bytes, a changed bundle, a placed Nova, the read and write errors, and the reap after the reference or the block is gone |
 | `reconcile_nova_dbcredentials_test.go` | The two Nova DB-credential targets: names, OpenBao roles and paths, and the one effective mode both carry |
 | `reconcile_nova_metadata_secret_test.go` | The generated metadata shared secret: the `Password` generator, the non-refreshing ExternalSecret and its `shared_secret` rewrite, the resolved reference, the pair a reference to the generated Secret keeps, and the reap once `metadataSharedSecretRef` names another Secret, on the target cluster as well as at home |
-| `reconcile_nova_hypervisor_operator_test.go` | The hypervisor operator's account: the registration and its name budget, the relayed registration wait, the password wait and read failure, the seven-key auth Secret, one copy per compute cluster, a failed or unresolvable target, a foreign auth Secret refused beside the Nova and on a compute cluster, a Nova in a dedicated namespace or on a target cluster, rotation, and the prune with its ownership and mirror-label gates, its uncached reads and the placed Nova's `ExternalSecret` |
+| `reconcile_nova_hypervisor_operator_test.go` | The hypervisor operator's account: the registration and its name budget, the relayed registration wait, the password wait and read failure, the seven-key auth Secret, the eighth key `ca.crt` in every copy with its wait and read failure, one copy per compute cluster, a failed or unresolvable target, a foreign auth Secret refused beside the Nova and on a compute cluster, a Nova in a dedicated namespace or on a target cluster, rotation, and the prune with its ownership and mirror-label gates, its uncached reads and the placed Nova's `ExternalSecret` |
 | `reconcile_nova_metadata_agent_test.go` | The metadata shared-secret copy for agents on target clusters: the targets one per cluster in the central's namespace and the agents left out, the neutron-less plane and the unserved kind, the single-key copy with its labels, one copy per cluster, a placed Nova's contract read on its own cluster, no target no write, the waits on the contract and its key, a contract read error, a failed agent list, an unresolvable Nova or agent cluster, a failed write and a foreign Secret, a failing cluster that holds back no other, rotation, and `NovaReady` waiting on the copy in `reconcileNova` |
 | `builtin_registrations_test.go` | The shared registration leg: the projected child, the gate, the credential mirror, the reclaim of foreign spec fields, and the per-service roles |
 | `reconcile_credentialrotation_test.go` | Nudge model, one-per-namespace resolution, bootstrap, deferred scheduled fields, target enum |

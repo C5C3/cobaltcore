@@ -675,6 +675,140 @@ func TestReconcileNovaHypervisorOperator_RotationReachesEveryCopy(t *testing.T) 
 	}
 }
 
+// withEndpointCA hands cp the external bus URL and the endpoint CA bundle, and
+// returns the objects its passes read: the two handed Secrets and the remote
+// contract the mirrors are then copied from.
+func withEndpointCA(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+	cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
+	cp.Spec.Services.Nova.RemoteCompute = endpointCANovaControlPlane().Spec.Services.Nova.RemoteCompute
+	return []client.Object{
+		handedRemoteTransportSecret(cp, novaRemoteTransportURL),
+		handedEndpointCASecret(cp, endpointCAData(novaEndpointCABundle)),
+		publishedRemoteComputeConfig(cp),
+	}
+}
+
+// TestReconcileNovaHypervisorOperator_EndpointCAReachesEveryCopy covers the
+// handed bundle from end to end: an eighth key in the auth Secret beside the
+// Nova and in every copy, a changed bundle on the next pass, and seven keys
+// again everywhere once the reference is cleared.
+func TestReconcileNovaHypervisorOperator_EndpointCAReachesEveryCopy(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	f := newHVOFleet(t, interceptor.Funcs{}, nil, withEndpointCA(hvoControlPlane())...)
+	withEndpointCA(f.cp)
+
+	expectBundle := func(want string) {
+		source := &corev1.Secret{}
+		g.ExpectWithOffset(1, f.r.Get(ctx, hvoAuthKey(f.cp, "openstack"), source)).To(Succeed())
+		copies := map[string]*corev1.Secret{"beside the Nova": source}
+		for _, name := range []string{"compute-a", "compute-b"} {
+			mirror, err := f.authOn(t, name)
+			g.ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			copies[name] = mirror
+		}
+		for where, secret := range copies {
+			if want == "" {
+				g.ExpectWithOffset(1, secret.Data).To(HaveLen(7), where)
+				g.ExpectWithOffset(1, secret.Data).NotTo(HaveKey("ca.crt"), where)
+				continue
+			}
+			g.ExpectWithOffset(1, secret.Data).To(HaveLen(8), where)
+			g.ExpectWithOffset(1, string(secret.Data["ca.crt"])).To(Equal(want), where)
+			g.ExpectWithOffset(1, string(secret.Data["password"])).To(Equal("s3cret"), where)
+		}
+	}
+
+	_, err := convergeHVO(t, f.r, f.cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	expectBundle(novaEndpointCABundle)
+
+	handed := handedEndpointCASecret(f.cp, nil)
+	g.Expect(f.r.Get(ctx, client.ObjectKeyFromObject(handed), handed)).To(Succeed())
+	handed.Data = endpointCAData("rotated bundle")
+	g.Expect(f.r.Update(ctx, handed)).To(Succeed())
+	_, err = f.r.reconcileNova(ctx, f.cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	expectBundle("rotated bundle")
+
+	f.cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef = nil
+	_, err = convergeHVO(t, f.r, f.cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	expectBundle("")
+}
+
+// hvoLegWithBundle runs the hypervisor operator's leg alone, with the field set,
+// against an auth Secret an earlier pass wrote with a bundle. A readErr fails
+// every read of the handed Secret, which is otherwise absent.
+func hvoLegWithBundle(t *testing.T, readErr error) (*c5c3v1alpha1.ControlPlane, *corev1.Secret, ctrl.Result, bool, error) {
+	t.Helper()
+	cp := hvoControlPlane()
+	withEndpointCA(cp)
+	r := newHVOTestReconciler(t, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption,
+		) error {
+			if readErr != nil && key.Name == novaEndpointCASecretName {
+				return readErr
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}, cp, readyNovaRegistration(cp), readyHVORegistration(cp), hvoCredentials(cp, hvoPassword("s3cret")))
+	// Written through the operator's own apply, so the operator owns ca.crt. A
+	// seeded Secret would keep the key whatever the leg applies.
+	if err := r.ensureUnownedOrOwned(context.Background(), r.Client, cp,
+		desiredNovaHypervisorOperatorAuthSecret(cp, []byte("old-password"), []byte("earlier bundle"))); err != nil {
+		t.Fatalf("writing the earlier auth Secret: %v", err)
+	}
+
+	res, halt, err := r.reconcileNovaHypervisorOperator(context.Background(), cp, nil)
+
+	auth := &corev1.Secret{}
+	if gerr := r.Get(context.Background(), hvoAuthKey(cp, "openstack"), auth); gerr != nil {
+		t.Fatalf("re-reading the auth Secret: %v", gerr)
+	}
+	return cp, auth, res, halt, err
+}
+
+// TestReconcileNovaHypervisorOperator_EndpointCAWait covers a bundle that went
+// missing between the delivery and this leg. The leg waits before any write, so
+// the auth Secret is never rewritten without its ca.crt.
+func TestReconcileNovaHypervisorOperator_EndpointCAWait(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp, auth, res, halt, err := hvoLegWithBundle(t, nil)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(halt).To(BeTrue())
+	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+	cond := novaCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("WaitingForRemoteEndpointCA"))
+	g.Expect(cond.Message).To(Equal(
+		"services.nova.remoteCompute.endpointCABundleSecretRef: Secret nova-endpoint-ca not found"))
+	g.Expect(string(auth.Data["ca.crt"])).To(Equal("earlier bundle"))
+	g.Expect(string(auth.Data["password"])).To(Equal("old-password"), "nothing is written while the leg waits")
+}
+
+// TestReconcileNovaHypervisorOperator_EndpointCAReadFailure covers a read that
+// fails for another reason: a failed reconcile under this leg's own reason,
+// again before any write.
+func TestReconcileNovaHypervisorOperator_EndpointCAReadFailure(t *testing.T) {
+	g := NewGomegaWithT(t)
+	injected := errors.New("injected read failure")
+
+	cp, auth, _, halt, err := hvoLegWithBundle(t, injected)
+
+	g.Expect(halt).To(BeTrue())
+	g.Expect(err).To(MatchError(injected))
+	g.Expect(err.Error()).To(Equal("reading the nova remote endpoint CA bundle: injected read failure"))
+	cond := novaCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(reasonHypervisorOperatorError))
+	g.Expect(string(auth.Data["ca.crt"])).To(Equal("earlier bundle"))
+	g.Expect(string(auth.Data["password"])).To(Equal("old-password"), "nothing is written after a failed read")
+}
+
 // TestPruneNovaHypervisorOperator_RemovesWhatItWrote pins the removal: once
 // the block is cleared the registration, the source and each labelled mirror
 // go, a target Secret without the mirror label stays, and a second pass over
@@ -752,7 +886,7 @@ func TestPruneNovaHypervisorOperator_ReadsComputeClustersUncached(t *testing.T) 
 	cp := hvoControlPlane()
 	cp.Spec.Services.Nova.HypervisorOperator = nil
 	r := newNovaTestReconciler(t, cp)
-	mirror := desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret"))
+	mirror := desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret"), nil)
 	mirror.Labels[novav1alpha1.ComputeConfigMirrorLabel] = "true"
 	live := fake.NewClientBuilder().WithScheme(r.Scheme).WithObjects(mirror).Build()
 	cached := interceptor.NewClient(live, interceptor.Funcs{
@@ -790,7 +924,7 @@ func TestPruneNovaHypervisorOperator_DeleteFailure(t *testing.T) {
 			}
 			return cl.Delete(ctx, obj, opts...)
 		},
-	}, cp, readyNovaRegistration(cp), desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret")))
+	}, cp, readyNovaRegistration(cp), desiredNovaHypervisorOperatorAuthSecret(cp, []byte("s3cret"), nil))
 	cp.Spec.Services.Nova.HypervisorOperator = nil
 
 	_, err := convergeHVO(t, r, cp)
