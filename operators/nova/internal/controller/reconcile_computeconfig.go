@@ -18,18 +18,21 @@
 // it, <nova.Name>-remote-compute-config, for a nova-compute on another cluster.
 // It carries the same keys with addresses that leave the cluster: the public
 // Keystone URL, the public catalog rows, and the broker's external listener.
-// The in-cluster contract keeps its bytes, so a compute beside this Nova keeps
-// reading it.
+// With spec.remoteCompute.endpointCABundleSecretRef it carries one key more,
+// the CA bundle the public endpoints are verified with. The in-cluster contract
+// keeps its bytes, so a compute beside this Nova keeps reading it.
 
 package controller
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,6 +57,10 @@ const (
 	// conditionReasonWaitingForRemoteTransportURL reports a remote contract
 	// whose transport URL Secret, or the key inside it, is not there yet.
 	conditionReasonWaitingForRemoteTransportURL = "WaitingForRemoteTransportURL"
+
+	// conditionReasonWaitingForRemoteEndpointCA reports a remote contract whose
+	// endpoint CA bundle is not there yet, or holds no certificate.
+	conditionReasonWaitingForRemoteEndpointCA = "WaitingForRemoteEndpointCA"
 )
 
 // componentComputeConfig is the app.kubernetes.io/component value of the
@@ -76,7 +83,10 @@ const computeConfigMountPath = "/etc/nova/compute-config"
 // read as env overrides or as files by whatever runs the compute, so none of
 // them appears in the fragment itself. ca.crt is present only on a Nova whose
 // bus is TLS, and its name is the file name ssl_ca_file resolves to under
-// computeConfigMountPath.
+// computeConfigMountPath. endpoint-ca.crt is present only in the remote
+// contract of a Nova that names an endpoint CA bundle (see endpointCAOptions).
+// It is a key of its own, so the broker and the public endpoints may have
+// different CAs.
 const (
 	computeConfigFragmentKey = "nova-compute.conf"
 	transportURLKey          = "transport_url"
@@ -84,7 +94,33 @@ const (
 	metadataSharedSecretKey  = novav1alpha1.ComputeConfigMetadataSharedSecretKey
 	cellNameKey              = "cell_name"
 	caBundleKey              = "ca.crt"
+	endpointCABundleKey      = "endpoint-ca.crt"
 )
+
+// endpointCAOptions returns the options that make every OpenStack call of a
+// nova-compute verify its peer against the CA bundle at path, by section. The
+// remote fragment and a pool's own file are both rendered from it.
+//
+// [barbican] takes verify_ssl_path: castellan builds its Barbican session from
+// verify_ssl and verify_ssl_path and never reads the section's cafile.
+func endpointCAOptions(path string) map[string]map[string]string {
+	return map[string]map[string]string{
+		"keystone_authtoken": {"cafile": path},
+		"service_user":       {"cafile": path},
+		"placement":          {"cafile": path},
+		"neutron":            {"cafile": path},
+		"glance":             {"cafile": path},
+		"cinder":             {"cafile": path},
+		"barbican":           {"verify_ssl_path": path},
+	}
+}
+
+// pemHasCertificate reports whether data holds at least one PEM certificate. A
+// bundle without one replaces the trust roots with nothing, so every call that
+// uses it fails with an SSL error far from its cause.
+func pemHasCertificate(data []byte) bool {
+	return x509.NewCertPool().AppendCertsFromPEM(data)
+}
 
 // computeConfigSecretName returns the name of the compute-contract Secret,
 // "<nova.Name>-compute-config". It is stable for the lifetime of the CR: the
@@ -141,7 +177,9 @@ func remoteComputeConfigSecretName(nova *novav1alpha1.Nova) string {
 // fragment.
 //
 // remote re-addresses the client sections for a compute on another cluster,
-// and changes nothing else. Every auth_url, and [barbican] auth_endpoint, is
+// points them at the endpoint CA bundle while the spec names one
+// (endpointCAOptions), and changes nothing else. A section the fragment leaves
+// out gets no option. Every auth_url, and [barbican] auth_endpoint, is
 // spec.remoteCompute.keystoneEndpoint. [placement], [neutron] and [glance]
 // resolve the public catalog row, [cinder] the publicURL, and [barbican] the
 // public endpoint type. Every endpoint override is dropped: spec.endpoints names
@@ -208,6 +246,13 @@ func computeFragment(nova *novav1alpha1.Nova, remote bool) map[string]map[string
 			barbican["barbican_endpoint_type"] = "public"
 			delete(barbican, "barbican_endpoint")
 		}
+		if spec.RemoteCompute.EndpointCABundleSecretRef != nil {
+			for name, options := range endpointCAOptions(computeConfigMountPath + "/" + endpointCABundleKey) {
+				if section, ok := sections[name]; ok {
+					maps.Copy(section, options)
+				}
+			}
+		}
 	}
 
 	return sections
@@ -241,7 +286,7 @@ func computeFragmentUsable(nova *novav1alpha1.Nova, sections map[string]map[stri
 
 // reconcileComputeConfig writes the compute-contract Secret and sets the
 // ComputeConfigReady condition. It runs after the Secret gates and the transport
-// URL, because four of the six keys are the values those steps read.
+// URL, because four of the keys are the values those steps read.
 //
 // The Secret is applied server-side under the shared field manager, so an
 // updated fragment or a rotated password replaces the previous value in place
@@ -252,9 +297,9 @@ func computeFragmentUsable(nova *novav1alpha1.Nova, sections map[string]map[stri
 //
 // The remote contract follows the in-cluster one (reconcileRemoteComputeConfig).
 // The condition turns True only once both are in the state the spec asks for.
-// A remote contract that waits for its transport URL does not stop the
-// pipeline: it is an output only a compute reads, so the control-plane steps
-// behind this one keep running.
+// A remote contract that waits for its transport URL or its endpoint CA bundle
+// does not stop the pipeline: it is an output only a compute reads, so the
+// control-plane steps behind this one keep running.
 func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, transportURL string, values secretValues,
 ) (ctrl.Result, error) {
@@ -271,8 +316,11 @@ func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children cl
 	}
 
 	name := computeConfigSecretName(nova)
+	// No endpoint CA bundle: this contract's catalog rows are in-cluster
+	// Services over plain HTTP. A spec.keystoneEndpoint that uses https is
+	// verified against the system trust store, as it is for the control plane.
 	if err := r.applyComputeContract(ctx, children, nova, name, componentComputeConfig,
-		sections, transportURL, values); err != nil {
+		sections, transportURL, nil, values); err != nil {
 		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("publishing the compute config Secret: %w", err)
 	}
@@ -297,12 +345,13 @@ func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children cl
 // settled=false has already set ComputeConfigReady False.
 //
 // Without spec.remoteCompute the remote Secret is deleted, unless a same-named
-// Secret is not this Nova's. With it, the transport URL is read from the
-// Secret the block names, in the Nova's namespace on the cluster its children
-// run on. A missing Secret or key is a wait: the Secret published earlier, if
-// any, stays as it was, and the Secret watch brings the Nova back once the
-// value appears. The rendered fragment gets the same newline check as the
-// in-cluster one.
+// Secret is not this Nova's. With it, the transport URL and, while the block
+// names one, the endpoint CA bundle are read from the Secrets the block names,
+// in the Nova's namespace on the cluster its children run on. A missing Secret
+// or key is a wait, and so is a bundle without a certificate: the Secret
+// published earlier, if any, stays as it was, and the Secret watch brings the
+// Nova back once the value appears. The rendered fragment gets the same newline
+// check as the in-cluster one.
 func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, values secretValues,
 ) (settled bool, err error) {
@@ -337,13 +386,24 @@ func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, child
 		return false, nil
 	}
 
+	endpointCA, waitMessage, err := readRemoteEndpointCA(ctx, children, nova)
+	if err != nil {
+		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())
+		return false, fmt.Errorf("reading the remote endpoint CA bundle: %w", err)
+	}
+	if waitMessage != "" {
+		markComputeConfigFalse(nova, conditionReasonWaitingForRemoteEndpointCA,
+			"spec.remoteCompute.endpointCABundleSecretRef: "+waitMessage)
+		return false, nil
+	}
+
 	sections := remoteComputeConfigDefaults(nova)
 	if !computeFragmentUsable(nova, sections) {
 		return false, nil
 	}
 
 	if err := r.applyComputeContract(ctx, children, nova, name, componentRemoteComputeConfig,
-		sections, transportURL, values); err != nil {
+		sections, transportURL, endpointCA, values); err != nil {
 		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())
 		return false, fmt.Errorf("publishing the remote compute config Secret: %w", err)
 	}
@@ -351,13 +411,42 @@ func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, child
 	return true, nil
 }
 
+// readRemoteEndpointCA reads the bundle
+// spec.remoteCompute.endpointCABundleSecretRef names, and returns nil without
+// the reference. A non-empty waitMessage says why the bundle cannot be
+// published yet. The caller checks spec.remoteCompute first.
+func readRemoteEndpointCA(ctx context.Context, children client.Client, nova *novav1alpha1.Nova,
+) (bundle []byte, waitMessage string, err error) {
+	ref := nova.Spec.RemoteCompute.EndpointCABundleSecretRef
+	if ref == nil {
+		return nil, "", nil
+	}
+	secret := &corev1.Secret{}
+	if err := children.Get(ctx, client.ObjectKey{Namespace: nova.Namespace, Name: ref.Name}, secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Sprintf("Secret %s not found", ref.Name), nil
+		}
+		return nil, "", err
+	}
+	key := effectiveEndpointCAKey(nova)
+	bundle = secret.Data[key]
+	switch {
+	case len(bundle) == 0:
+		return nil, fmt.Sprintf("Secret %s lacks key %q", ref.Name, key), nil
+	case !pemHasCertificate(bundle):
+		return nil, fmt.Sprintf("Secret %s key %q holds no PEM certificate", ref.Name, key), nil
+	}
+	return bundle, "", nil
+}
+
 // applyComputeContract writes one compute-contract Secret. Both contracts are
-// written through it, so their key sets cannot drift apart: the rendered
+// written through it, so the keys they share cannot drift apart: the rendered
 // fragment, the transport URL, the two credentials that never enter a config
-// file, the cell name, and the CA bundle on a verified bus.
+// file, the cell name, and the CA bundle on a verified bus. endpointCA is the
+// one key the remote contract alone may carry; it is left out while empty.
 func (r *NovaReconciler) applyComputeContract(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, name, component string, sections map[string]map[string]string,
-	transportURL string, values secretValues,
+	transportURL string, endpointCA []byte, values secretValues,
 ) error {
 	data := map[string][]byte{
 		computeConfigFragmentKey: []byte(config.RenderINI(sections)),
@@ -371,6 +460,9 @@ func (r *NovaReconciler) applyComputeContract(ctx context.Context, children clie
 	// be a file the compute mounts and nothing reads.
 	if nova.Spec.Messaging.TLS != nil {
 		data[caBundleKey] = []byte(values.messagingCA)
+	}
+	if len(endpointCA) > 0 {
+		data[endpointCABundleKey] = endpointCA
 	}
 
 	secret := &corev1.Secret{

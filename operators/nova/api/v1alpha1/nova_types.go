@@ -74,7 +74,7 @@ type NovaList struct {
 // The remote-compute rule ties the second compute contract to a verified bus.
 // A compute on another cluster reaches the broker across a cluster boundary,
 // with the broker credentials in the URL, and the messaging CA bundle is the
-// only trust anchor either contract carries.
+// only trust anchor either contract carries for the broker.
 // +kubebuilder:validation:XValidation:rule="has(self.targetClusterRef) == has(oldSelf.targetClusterRef)",message="targetClusterRef is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetClusterRef) || !has(oldSelf.targetClusterRef) || self.targetClusterRef.name == oldSelf.targetClusterRef.name",message="targetClusterRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.apiDatabase.database != self.database.database",message="apiDatabase and database must name different schemas"
@@ -240,9 +240,11 @@ type NovaSpec struct {
 	// addresses a compute outside this cluster can reach: every auth_url is
 	// remoteCompute.keystoneEndpoint, every client section resolves its service
 	// through the public catalog row, and transport_url is the broker's external
-	// listener. The in-cluster contract keeps its addresses, so a compute beside
-	// this Nova keeps reading it. When nil (the default) no remote contract is
-	// published, and one published earlier is deleted.
+	// listener. While remoteCompute.endpointCABundleSecretRef is set, it also
+	// carries the CA bundle of the public endpoints as endpoint-ca.crt. The
+	// in-cluster contract keeps its addresses, so a compute beside this Nova
+	// keeps reading it. When nil (the default) no remote contract is published,
+	// and one published earlier is deleted.
 	//
 	// It requires spec.messaging.tls (the rule on this spec): the remote compute
 	// verifies the broker against the same CA bundle the in-cluster contract
@@ -613,10 +615,10 @@ type NovaOptionalEndpointSpec struct {
 	Override string `json:"override,omitempty"`
 }
 
-// NovaRemoteComputeSpec names the two addresses the remote compute contract
-// cannot derive from the rest of the spec: the Keystone URL a compute on
-// another cluster authenticates against, and the broker listener it connects
-// to.
+// NovaRemoteComputeSpec names what the remote compute contract cannot derive
+// from the rest of the spec: the Keystone URL a compute on another cluster
+// authenticates against, the broker listener it connects to, and optionally
+// the CA bundle it verifies the public endpoints with.
 type NovaRemoteComputeSpec struct {
 	// KeystoneEndpoint is the Keystone v3 URL a compute on another cluster
 	// authenticates against. It renders as every auth_url of the remote
@@ -633,6 +635,19 @@ type NovaRemoteComputeSpec struct {
 	// and copies the value into the remote contract's transport_url. The
 	// defaulting webhook materializes an empty key to "transport_url".
 	TransportURLSecretRef commonv1.SecretRefSpec `json:"transportURLSecretRef"`
+
+	// EndpointCABundleSecretRef names a Secret in this Nova's namespace, on the
+	// cluster its children run on, holding the PEM CA bundle a compute on
+	// another cluster verifies the OpenStack endpoints with: the public Keystone
+	// endpoint and every public catalog row it dials. The operator reads it and
+	// never writes it. It copies the bundle into the remote contract as
+	// endpoint-ca.crt and points every client section of the remote fragment at
+	// it. The bundle replaces the image's system trust store for those calls.
+	// When nil (the default) they use the system trust store. An empty key is
+	// read as "ca.crt". The broker's bundle is spec.messaging.tls, which this
+	// one does not replace.
+	// +optional
+	EndpointCABundleSecretRef *commonv1.SecretRefSpec `json:"endpointCABundleSecretRef,omitempty"`
 }
 
 // DBArchiveSpec tunes the recurring database archive. Nova never hard-deletes on

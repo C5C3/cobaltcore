@@ -14,7 +14,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -266,6 +268,107 @@ valid_interfaces = public
 [service_user]
 auth_type = password
 auth_url = https://keystone.example.com/v3
+project_domain_name = Default
+project_name = service
+region_name = RegionOne
+send_service_user_token = true
+timeout = 60
+user_domain_name = Default
+username = nova
+
+[upgrade_levels]
+compute = auto
+
+[vnc]
+enabled = true
+novncproxy_base_url = https://console.example.com/vnc_lite.html
+`
+
+// pinRemoteComputeConfigEndpointCAGolden is pinRemoteComputeConfigGolden with
+// spec.remoteCompute.endpointCABundleSecretRef set. Seven lines are added and
+// no other byte changes: cafile in the six sections whose session reads it, and
+// verify_ssl_path in [barbican], whose key manager reads no cafile.
+const pinRemoteComputeConfigEndpointCAGolden = `[DEFAULT]
+debug = false
+use_stderr = true
+
+[barbican]
+auth_endpoint = https://keystone.example.com/v3
+barbican_endpoint_type = public
+barbican_region_name = RegionOne
+send_service_user_token = true
+timeout = 60
+verify_ssl_path = /etc/nova/compute-config/endpoint-ca.crt
+
+[cinder]
+auth_type = password
+auth_url = https://keystone.example.com/v3
+cafile = /etc/nova/compute-config/endpoint-ca.crt
+catalog_info = block-storage:cinder:publicURL
+os_region_name = RegionOne
+project_domain_name = Default
+project_name = service
+timeout = 60
+user_domain_name = Default
+username = nova
+
+[glance]
+cafile = /etc/nova/compute-config/endpoint-ca.crt
+region_name = RegionOne
+timeout = 60
+valid_interfaces = public
+
+[key_manager]
+backend = barbican
+
+[keystone_authtoken]
+auth_type = password
+auth_url = https://keystone.example.com/v3
+cafile = /etc/nova/compute-config/endpoint-ca.crt
+http_connect_timeout = 10
+project_domain_name = Default
+project_name = service
+region_name = RegionOne
+user_domain_name = Default
+username = nova
+www_authenticate_uri = https://keystone.example.com
+
+[neutron]
+auth_type = password
+auth_url = https://keystone.example.com/v3
+cafile = /etc/nova/compute-config/endpoint-ca.crt
+project_domain_name = Default
+project_name = service
+region_name = RegionOne
+timeout = 60
+user_domain_name = Default
+username = nova
+valid_interfaces = public
+
+[oslo_messaging_notifications]
+driver = noop
+
+[oslo_messaging_rabbit]
+rabbit_quorum_queue = true
+rabbit_transient_quorum_queue = true
+use_queue_manager = true
+
+[placement]
+auth_type = password
+auth_url = https://keystone.example.com/v3
+cafile = /etc/nova/compute-config/endpoint-ca.crt
+project_domain_name = Default
+project_name = service
+region_name = RegionOne
+timeout = 60
+user_domain_name = Default
+username = nova
+valid_interfaces = public
+
+[service_user]
+auth_type = password
+auth_url = https://keystone.example.com/v3
+cafile = /etc/nova/compute-config/endpoint-ca.crt
 project_domain_name = Default
 project_name = service
 region_name = RegionOne
@@ -934,6 +1037,272 @@ func TestReconcileComputeConfig_ClearingRemoteComputeDeletesTheSecret(t *testing
 		g.Expect(err.Error()).To(HavePrefix("deleting the remote compute config Secret:"))
 		expectComputeConfigCondition(g, nova, metav1.ConditionFalse, conditionReasonComputeConfigError)
 	})
+}
+
+// endpointCAPath is the file the remote fragment names while the Nova carries
+// an endpoint CA bundle.
+const endpointCAPath = "/etc/nova/compute-config/endpoint-ca.crt"
+
+// endpointCALines returns, per section of sections, the option that names a CA
+// file for the OpenStack calls. A section without one is left out.
+func endpointCALines(sections map[string]map[string]string) map[string]string {
+	found := map[string]string{}
+	for section, options := range sections {
+		for _, option := range []string{"cafile", "verify_ssl_path"} {
+			if value, ok := options[option]; ok {
+				found[section+"/"+option] = value
+			}
+		}
+	}
+	return found
+}
+
+// TestComputeConfigDefaults_NoEndpointCA covers the in-cluster fragment, whose
+// addresses are in-cluster Services over plain HTTP: it names no CA file for
+// the OpenStack calls, with the reference and without it.
+func TestComputeConfigDefaults_NoEndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(endpointCALines(computeConfigDefaults(remoteComputeNova()))).To(BeEmpty())
+	g.Expect(endpointCALines(computeConfigDefaults(endpointCANova()))).To(BeEmpty())
+	g.Expect(computeConfigDefaults(endpointCANova())).To(Equal(computeConfigDefaults(remoteComputeNova())))
+	g.Expect(endpointCALines(remoteComputeConfigDefaults(remoteComputeNova()))).To(BeEmpty(),
+		"without the reference the remote fragment keeps the image's trust store")
+}
+
+// TestPinRemoteComputeConfigFragment_EndpointCA pins the remote fragment of a
+// Nova with an endpoint CA bundle byte for byte, and the seven options by
+// section: castellan reads verify_ssl_path for [barbican] and never its cafile.
+func TestPinRemoteComputeConfigFragment_EndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	nova := validNova()
+	nova.Spec.RemoteCompute = &novav1alpha1.NovaRemoteComputeSpec{
+		KeystoneEndpoint:          testRemoteKeystoneEndpoint,
+		EndpointCABundleSecretRef: &commonv1.SecretRefSpec{Name: testEndpointCASecret},
+	}
+
+	remote := remoteComputeConfigDefaults(nova)
+	expectGolden(t, config.RenderINI(remote), pinRemoteComputeConfigEndpointCAGolden)
+	g.Expect(endpointCALines(remote)).To(Equal(map[string]string{
+		"keystone_authtoken/cafile": endpointCAPath,
+		"service_user/cafile":       endpointCAPath,
+		"placement/cafile":          endpointCAPath,
+		"neutron/cafile":            endpointCAPath,
+		"glance/cafile":             endpointCAPath,
+		"cinder/cafile":             endpointCAPath,
+		"barbican/verify_ssl_path":  endpointCAPath,
+	}))
+}
+
+// TestRemoteComputeConfigDefaults_EndpointCAOptionalSiblingsOff covers a Nova
+// without block storage and key manager: the options must not create a section
+// the fragment leaves out.
+func TestRemoteComputeConfigDefaults_EndpointCAOptionalSiblingsOff(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	nova := endpointCANova()
+	nova.Spec.Endpoints.Cinder.Enabled = false
+	nova.Spec.Endpoints.Barbican.Enabled = false
+
+	sections := remoteComputeConfigDefaults(nova)
+	g.Expect(sections).NotTo(HaveKey("cinder"))
+	g.Expect(sections).NotTo(HaveKey("barbican"))
+	rendered := config.RenderINI(sections)
+	g.Expect(strings.Count(rendered, "cafile = "+endpointCAPath+"\n")).To(Equal(5))
+	g.Expect(rendered).NotTo(ContainSubstring("verify_ssl_path"))
+}
+
+// TestReconcileComputeConfig_PublishesTheEndpointCA covers the seventh key of
+// the remote contract. The in-cluster one keeps six.
+func TestReconcileComputeConfig_PublishesTheEndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := endpointCANova()
+	// The text around the certificate has to reach the contract as well: the
+	// bundle is copied, not re-encoded.
+	bundle := append([]byte("# issued by the platform team\n"), testCABundle(t)...)
+	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL),
+		endpointCASecret(map[string][]byte{"ca.crt": bundle}))
+
+	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
+		testComputeTransportURL, computeSecretValues())
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.IsZero()).To(BeTrue())
+	remote := publishedRemoteComputeConfig(t, r.Client, nova)
+	g.Expect(remote.Data).To(HaveLen(7))
+	g.Expect(remote.Data["endpoint-ca.crt"]).To(Equal(bundle))
+	g.Expect(string(remote.Data[caBundleKey])).To(Equal(computeSecretValues().messagingCA),
+		"ca.crt stays the broker's bundle")
+	g.Expect(string(remote.Data[computeConfigFragmentKey])).To(ContainSubstring("cafile = " + endpointCAPath))
+
+	local := publishedComputeConfig(t, r.Client, nova)
+	g.Expect(local.Data).To(HaveLen(6))
+	g.Expect(local.Data).NotTo(HaveKey("endpoint-ca.crt"))
+	expectComputeConfigCondition(g, nova, metav1.ConditionTrue, conditionReasonComputeConfigPublished)
+}
+
+// TestReconcileComputeConfig_WaitsForTheEndpointCA covers a bundle the step
+// cannot publish yet. Each case is a wait that names the field: no error, no
+// halt, the in-cluster contract written, no remote contract on a first pass,
+// and one published earlier left with its bytes.
+func TestReconcileComputeConfig_WaitsForTheEndpointCA(t *testing.T) {
+	const field = "spec.remoteCompute.endpointCABundleSecretRef: Secret " + testEndpointCASecret
+	for _, tc := range []struct {
+		name   string
+		secret *corev1.Secret
+		want   string
+	}{
+		{name: "missing Secret", want: field + " not found"},
+		{
+			name:   "key absent",
+			secret: endpointCASecret(map[string][]byte{"tls.crt": []byte("x")}),
+			want:   field + ` lacks key "ca.crt"`,
+		},
+		{
+			name:   "empty value",
+			secret: endpointCASecret(map[string][]byte{"ca.crt": {}}),
+			want:   field + ` lacks key "ca.crt"`,
+		},
+		{
+			name:   "no PEM at all",
+			secret: endpointCASecret(map[string][]byte{"ca.crt": []byte("not a bundle")}),
+			want:   field + ` key "ca.crt" holds no PEM certificate`,
+		},
+		{
+			name: "a PEM block that is no certificate",
+			secret: endpointCASecret(map[string][]byte{
+				"ca.crt": []byte("-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydA==\n-----END CERTIFICATE-----\n"),
+			}),
+			want: field + ` key "ca.crt" holds no PEM certificate`,
+		},
+	} {
+		expectWait := func(g Gomega, r *NovaReconciler, nova *novav1alpha1.Nova) {
+			result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
+				testComputeTransportURL, computeSecretValues())
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.IsZero()).To(BeTrue(), "the wait does not halt the control-plane steps behind it")
+			cond := expectComputeConfigCondition(g, nova, metav1.ConditionFalse, "WaitingForRemoteEndpointCA")
+			g.Expect(cond.Message).To(Equal(tc.want))
+		}
+
+		t.Run(tc.name+" on the first pass", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := endpointCANova()
+			objs := []client.Object{nova, remoteTransportSecret(testRemoteTransportURL)}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret.DeepCopy())
+			}
+			r := newNovaTestReconciler(objs...)
+
+			expectWait(g, r, nova)
+
+			publishedComputeConfig(t, r.Client, nova)
+			g.Expect(remoteComputeConfigAbsent(r.Client, nova)).To(BeTrue())
+			g.Expect(nova.Status.RemoteComputeConfigSecretRef).To(BeNil())
+		})
+
+		t.Run(tc.name+" keeps the published Secret", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			nova := endpointCANova()
+			handed := endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)})
+			r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL), handed)
+			_, err := r.reconcileComputeConfig(ctx, r.Client, nova, testComputeTransportURL, computeSecretValues())
+			g.Expect(err).NotTo(HaveOccurred())
+			published := publishedRemoteComputeConfig(t, r.Client, nova)
+
+			g.Expect(r.Delete(ctx, handed)).To(Succeed())
+			if tc.secret != nil {
+				g.Expect(r.Create(ctx, tc.secret.DeepCopy())).To(Succeed())
+			}
+
+			expectWait(g, r, nova)
+
+			g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data).To(Equal(published.Data))
+			g.Expect(nova.Status.RemoteComputeConfigSecretRef).NotTo(BeNil())
+		})
+	}
+}
+
+// TestReconcileComputeConfig_EndpointCAReadFailure covers a read that fails for
+// another reason than a missing Secret: a failed reconcile, not a wait.
+func TestReconcileComputeConfig_EndpointCAReadFailure(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := endpointCANova()
+	boom := errors.New("the API server is unavailable")
+	c := novaFakeClientBuilder(nova, remoteTransportSecret(testRemoteTransportURL)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption,
+			) error {
+				if key.Name == testEndpointCASecret {
+					return boom
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+	r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(20)}
+
+	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
+		testComputeTransportURL, computeSecretValues())
+
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).To(Equal("reading the remote endpoint CA bundle: the API server is unavailable"))
+	g.Expect(remoteComputeConfigAbsent(r.Client, nova)).To(BeTrue())
+	cond := expectComputeConfigCondition(g, nova, metav1.ConditionFalse, conditionReasonComputeConfigError)
+	g.Expect(cond.Message).To(ContainSubstring("the API server is unavailable"))
+}
+
+// TestReconcileComputeConfig_EndpointCAKey covers the key the bundle is read
+// under: the reference's own, or ca.crt when it names none. The contract's key
+// is endpoint-ca.crt either way.
+func TestReconcileComputeConfig_EndpointCAKey(t *testing.T) {
+	for _, tc := range []struct{ name, key, read string }{
+		{name: "named", key: "bundle.pem", read: "bundle.pem"},
+		{name: "empty", key: "", read: "ca.crt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := endpointCANova()
+			nova.Spec.RemoteCompute.EndpointCABundleSecretRef.Key = tc.key
+			data := map[string][]byte{"ca.crt": testCABundle(t), "bundle.pem": testCABundle(t)}
+			r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL), endpointCASecret(data))
+
+			_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
+				testComputeTransportURL, computeSecretValues())
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data["endpoint-ca.crt"]).
+				To(Equal(data[tc.read]))
+		})
+	}
+}
+
+// TestReconcileComputeConfig_ClearingTheEndpointCA covers the reference's
+// removal: the key and every option that named it go on the next pass.
+func TestReconcileComputeConfig_ClearingTheEndpointCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := endpointCANova()
+	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL),
+		endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)}))
+	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
+		testComputeTransportURL, computeSecretValues())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data).To(HaveLen(7))
+
+	nova.Spec.RemoteCompute.EndpointCABundleSecretRef = nil
+	_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
+		testComputeTransportURL, computeSecretValues())
+
+	g.Expect(err).NotTo(HaveOccurred())
+	remote := publishedRemoteComputeConfig(t, r.Client, nova)
+	g.Expect(remote.Data).To(HaveLen(6))
+	g.Expect(remote.Data).NotTo(HaveKey("endpoint-ca.crt"))
+	g.Expect(string(remote.Data[computeConfigFragmentKey])).NotTo(Or(
+		ContainSubstring("cafile"), ContainSubstring("verify_ssl_path")))
+	expectComputeConfigCondition(g, nova, metav1.ConditionTrue, conditionReasonComputeConfigPublished)
 }
 
 // TestReconcileComputeConfig_ControlCharInRemoteKeystoneEndpointKeepsThePublishedSecret

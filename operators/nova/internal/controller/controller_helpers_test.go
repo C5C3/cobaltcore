@@ -6,6 +6,14 @@ package controller
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"testing"
 	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
@@ -238,6 +246,47 @@ func remoteComputeNova() *novav1alpha1.Nova {
 			Name: testRemoteTransportSecret, Key: commonv1.DefaultTransportURLSecretKey,
 		},
 	}
+	return nova
+}
+
+// testEndpointCASecret is the Secret the endpoint CA fixtures read the bundle
+// of the public endpoints from.
+const testEndpointCASecret = "nova-endpoint-ca"
+
+// testCABundle returns a parseable self-signed certificate in PEM. Every call
+// makes a new one, so two bundles never share their bytes.
+func testCABundle(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating the CA key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "endpoint-ca"},
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("creating the CA certificate: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// endpointCASecret returns the Secret testEndpointCASecret carrying data.
+func endpointCASecret(data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testEndpointCASecret, Namespace: testNamespace},
+		Data:       data,
+	}
+}
+
+// endpointCANova returns remoteComputeNova naming testEndpointCASecret.
+func endpointCANova() *novav1alpha1.Nova {
+	nova := remoteComputeNova()
+	nova.Spec.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: testEndpointCASecret}
 	return nova
 }
 
