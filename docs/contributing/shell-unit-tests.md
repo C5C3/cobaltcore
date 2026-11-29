@@ -297,9 +297,10 @@ test changes is built once in `setup_file` under `$BATS_FILE_TMPDIR`, with its v
 exported so that every test sees them. A test writes nowhere else and takes nothing from
 a test before it.
 
-`make test-shell` runs the tests of one file side by side. A file whose tests cannot
-share a run sets `BATS_NO_PARALLELIZE_WITHIN_FILE=true` in `setup_file` and says why in
-a comment.
+`make test-shell` runs several files side by side, and the tests of one file one after
+the other. `bin/bats --jobs` also runs the tests of one file side by side, so each test
+still keeps its state to itself. A file whose tests cannot share a run sets
+`BATS_NO_PARALLELIZE_WITHIN_FILE=true` in `setup_file` and says why in a comment.
 
 ## Skipping with a reason
 

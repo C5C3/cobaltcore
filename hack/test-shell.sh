@@ -20,10 +20,12 @@
 #   BATS                   the bats to run; default bin/bats under the
 #                          repository root, which make install-bats links
 #   TEST_SHELL_JOBS        parallel workers; default the number of online
-#                          CPUs. Above 1 bats needs GNU parallel and flock
-#                          or shlock. Unset or empty, a missing tool makes
-#                          the run serial with a notice; set above 1, it
-#                          fails the run before any test runs.
+#                          CPUs. Each runs one file at a time, its tests
+#                          one after the other. Above 1 bats needs GNU
+#                          parallel and flock or shlock. Unset or empty, a
+#                          missing tool makes the run serial with a
+#                          notice; set above 1, it fails the run before
+#                          any test runs.
 #   TEST_SHELL_FILTER      extended regular expression matched against the
 #                          path of each native file and each script, such as
 #                          renovate/; unset or empty selects every file
@@ -188,7 +190,12 @@ fi
 
 set -- --formatter tap --report-formatter junit --output "$report_dir"
 if [ "$jobs" -gt 1 ]; then
-  set -- "$@" --jobs "$jobs"
+  # The tests of one file run one after the other, and only the files run
+  # side by side. A test that runs beside others of its file needs a free
+  # worker first, and while all are busy bats waits a full second before it
+  # looks again. Most tests take a fraction of that, so with four workers
+  # the suite took about two minutes longer.
+  set -- "$@" --jobs "$jobs" --no-parallelize-within-files
 fi
 if [ -n "${TEST_SHELL_NAME:-}" ]; then
   set -- "$@" --filter "$TEST_SHELL_NAME"
