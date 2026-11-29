@@ -53,7 +53,7 @@
 <path d="M88 996 H482 L498 1012 V1044 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="482,996 482,1012 498,1012" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="293" y="1028.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-remote-compute-config</text>
-<text x="88" y="1071.2" font-size="20" font-weight="400" fill="#55606E">written by the nova-operator</text>
+<text x="88" y="1071.2" font-size="20" font-weight="400" fill="#55606E">written by the nova-operator; endpoint-ca.crt with a bundle</text>
 <text x="88" y="1097.2" font-size="20" font-weight="400" fill="#55606E">public Keystone URL, public catalog rows, the external bus URL</text>
 <polyline points="148,914 148,985.5" fill="none" stroke="#B0387F" stroke-width="3"/>
 <polygon points="148,996 140.8,981 155.2,981" fill="#B0387F"/>
@@ -62,7 +62,7 @@
 <path d="M88 1126 H502 L518 1142 V1174 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="502,1126 502,1142 518,1142" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="303" y="1158.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-hypervisor-operator-auth</text>
-<text x="88" y="1201.2" font-size="20" font-weight="400" fill="#55606E">written by the c5c3-operator; seven keys, auth_url among them</text>
+<text x="88" y="1201.2" font-size="20" font-weight="400" fill="#55606E">written by the c5c3-operator; carries auth_url, and ca.crt with a bundle</text>
 <path d="M88 1236 H392 L408 1252 V1284 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="392,1236 392,1252 408,1252" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="248" y="1268.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-compute-config</text>
@@ -75,12 +75,12 @@
 <path d="M1000 996 H1304 L1320 1012 V1044 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1304,996 1304,1012 1320,1012" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1160" y="1028.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-compute-config</text>
-<text x="1000" y="1071.2" font-size="20" font-weight="400" fill="#55606E">the mirror</text>
+<text x="1000" y="1071.2" font-size="20" font-weight="400" fill="#55606E">the mirror; endpoint-ca.crt with a bundle</text>
 <text x="1000" y="1097.2" font-size="20" font-weight="400" fill="#55606E">label nova.openstack.c5c3.io/compute-config-mirror</text>
 <path d="M1000 1126 H1414 L1430 1142 V1174 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1414,1126 1414,1142 1430,1142" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1215" y="1158.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-hypervisor-operator-auth</text>
-<text x="1000" y="1201.2" font-size="20" font-weight="400" fill="#55606E">the copy, same label</text>
+<text x="1000" y="1201.2" font-size="20" font-weight="400" fill="#55606E">the copy, same label; ca.crt with a bundle</text>
 <path d="M1000 1236 H1384 L1400 1252 V1284 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1384,1236 1384,1252 1400,1252" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1200" y="1268.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-metadata-agent-secret</text>

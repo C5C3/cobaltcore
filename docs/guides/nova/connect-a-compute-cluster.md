@@ -75,6 +75,20 @@ with `requires a brownfield bus with tls (...)` (see
   includes checking it again (see
   [openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
 - `jq` on `PATH`.
+- With a Gateway certificate from a private CA, the CA bundle of its issuer as
+  `gateway-ca.crt`. It has to verify Keystone and every public catalog endpoint.
+  Put all CAs into the one file when there are several. The `openstack` commands
+  below read its path from `OS_CACERT`. On the devstack every listener has a
+  self-signed certificate of its own, so the bundle there is the `ca.crt` of each
+  listener Secret, concatenated:
+
+  ```bash
+  for svc in keystone nova placement glance neutron cinder barbican; do
+    kubectl get secret "${svc}-nip-io-tls" -n openstack \
+      -o jsonpath='{.data.ca\.crt}' | base64 -d
+  done > gateway-ca.crt
+  export OS_CACERT="$PWD/gateway-ca.crt"
+  ```
 
 ## What the ControlPlane delivers
 
@@ -92,12 +106,13 @@ owners provide, and the address every component on the compute cluster dials.
 `controlplane-ovn`, `{chassis}` is `controlplane-compute-chassis`, `{agent}` is
 `controlplane-compute-metadata` and `{pool}` is `controlplane-compute-a` here.
 
-![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from one key of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
+![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from one key of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
 On the management cluster the contract is `controlplane-nova-compute-config` in
 `openstack`, and the child names it in `status.computeConfigSecretRef`. It
 keeps that name for the lifetime of the Nova and is updated in place. The
-remote contract of step 1 carries the same keys:
+remote contract of step 1 carries the same keys, and `endpoint-ca.crt` when
+you hand over a CA bundle:
 
 | Key | Content |
 | --- | --- |
@@ -107,6 +122,7 @@ remote contract of step 1 carries the same keys:
 | `metadata_proxy_shared_secret` | The value the Neutron metadata agent signs proxied instance requests with |
 | `cell_name` | `cell1`, the cell the compute is mapped into |
 | `ca.crt` | The broker's CA bundle, only while the bus uses TLS |
+| `endpoint-ca.crt` | The CA bundle of the public endpoints, a public bundle. Only in the remote contract, and only while the ControlPlane is handed one |
 
 The fragment carries `[DEFAULT]`, `[keystone_authtoken]`, `[service_user]`,
 `[placement]`, `[neutron]`, `[glance]`, `[oslo_messaging_rabbit]`,
@@ -119,15 +135,18 @@ ControlPlane's `extraConfig`: those belong to the compute deployment. The
 lists every omission with its reason.
 
 The mount path is part of the contract. `[oslo_messaging_rabbit] ssl_ca_file`
-points at `/etc/nova/compute-config/ca.crt`, so a compute that mounts the Secret
+points at `/etc/nova/compute-config/ca.crt`. With a bundle for the public
+endpoints, every client section of the remote fragment points at
+`/etc/nova/compute-config/endpoint-ca.crt`. A compute that mounts the Secret
 anywhere else finds no CA bundle where its own configuration says one is.
 
 **Three of the keys are credentials.** `transport_url`, `password` and
 `metadata_proxy_shared_secret` are the broker login, the `nova` service user's
 password, and the secret that authenticates every metadata request. Treat the
 Secret and every copy of it like the admin credential. Only `nova-compute.conf`,
-`cell_name` and `ca.crt`, a public CA bundle, carry nothing secret. Do not print
-the Secret's data to a terminal you share, and do not attach it to a ticket.
+`cell_name` and the two public CA bundles, `ca.crt` and `endpoint-ca.crt`, carry
+nothing secret. Do not print the Secret's data to a terminal you share, and do
+not attach it to a ticket.
 
 ## Steps
 
@@ -135,8 +154,11 @@ the Secret's data to a terminal you share, and do not attach it to a ticket.
 
 The URL is `rabbit://<user>:<password>@<external address>:<TLS port>/<vhost>`,
 with the user, the password and the vhost of the Secret
-`spec.infrastructure.messaging.secretRef` names. Read it without echoing it,
-store it, and name the Secret in the ControlPlane:
+`spec.infrastructure.messaging.secretRef` names. Read it without echoing it and
+store it. For a Gateway certificate from a private CA, also store the bundle of
+the prerequisites. Then name both Secrets in the ControlPlane. With a
+certificate from a public CA, leave out the second Secret and
+`endpointCABundleSecretRef`:
 
 ```bash
 printf 'external bus URL: '
@@ -145,8 +167,12 @@ printf '\n'
 printf '%s' "$REMOTE_TRANSPORT_URL" | kubectl create secret generic \
   controlplane-nova-remote-transport -n openstack --from-file=transport_url=/dev/stdin
 unset REMOTE_TRANSPORT_URL
+kubectl create secret generic controlplane-nova-endpoint-ca -n openstack \
+  --from-file=ca.crt=gateway-ca.crt
 kubectl patch controlplane controlplane -n openstack --type merge \
-  -p '{"spec":{"services":{"nova":{"remoteCompute":{"transportURLSecretRef":{"name":"controlplane-nova-remote-transport"}}}}}}'
+  -p '{"spec":{"services":{"nova":{"remoteCompute":{
+    "transportURLSecretRef":{"name":"controlplane-nova-remote-transport"},
+    "endpointCABundleSecretRef":{"name":"controlplane-nova-endpoint-ca"}}}}}}'
 kubectl wait nova/controlplane-nova -n openstack --timeout=5m \
   --for=jsonpath='{.status.remoteComputeConfigSecretRef.name}'=controlplane-nova-remote-compute-config
 ```
@@ -154,13 +180,25 @@ kubectl wait nova/controlplane-nova -n openstack --timeout=5m \
 The Nova child then publishes the remote contract,
 `controlplane-nova-remote-compute-config`: every `auth_url` names the public
 Keystone URL, every client section resolves the `public` catalog rows, and
-`transport_url` is the URL you handed over (see
+`transport_url` is the URL you handed over. `endpoint-ca.crt` is the bundle, and
+the client sections verify those endpoints with it in place of the system trust
+store (see
 [The remote contract](../../reference/nova/nova-crd.md#the-remote-contract)). A
-missing Secret, or a missing key in it, holds `NovaReady=False` under
-`WaitingForRemoteMessaging`.
+missing Secret, or a missing key in it, holds `NovaReady=False`: under
+`WaitingForRemoteMessaging` for the URL, and under `WaitingForRemoteEndpointCA`
+for the bundle. A bundle without a PEM certificate holds the Nova child at
+`ComputeConfigReady=False`, under `WaitingForRemoteEndpointCA` as well. The
+message names the field. The bundle needs the nova operator and its CRDs at the
+version of this guide (see
+[ServiceNovaRemoteComputeSpec](../../reference/c5c3/controlplane-crd.md#servicenovaremotecomputespec)).
 
-::: warning The URL carries the broker password
-Deliver `controlplane-nova-remote-transport` from the deployment's secret
+::: warning Protect both Secrets
+Whoever can write `controlplane-nova-endpoint-ca` chooses the servers every
+compute sends the password of the `nova` service user to. Grant write access to
+it like access to that password.
+
+The URL in `controlplane-nova-remote-transport` carries the broker password.
+Deliver that Secret from the deployment's secret
 store, for example through an `ExternalSecret`, and keep the URL off shared
 terminals. By hand, pipe it in as above: on kubectl's command line, any local
 user reads it from `/proc/<pid>/cmdline` while the command runs. Clearing
@@ -183,7 +221,8 @@ The ControlPlane projects the account (user `hypervisor-operator`, role
 `admin`) only once the Nova child is `Ready`, and writes the Secret once the
 account exists. `jq` lists its seven keys: `auth_url`, `password`,
 `project_domain_name`, `project_name`, `region_name`, `user_domain_name` and
-`username`. Step 7 maps each onto hvo's chart.
+`username`. Step 7 maps each onto hvo's chart. When step 1 handed over a bundle,
+the Secret has an eighth key, `ca.crt`, which step 7 mounts.
 
 The Secret carries a cloud-admin password. Nova and Placement read the `admin`
 role cloud-wide, so anyone who can read the Secret, on this cluster or on a
@@ -381,7 +420,7 @@ kubectl get controlplane controlplane -n openstack \
   -o jsonpath='{.status.conditions[?(@.type=="NovaReady")].reason}{"\n"}'
 kubectl wait novacompute/controlplane-compute-a -n openstack \
   --for=condition=Ready --timeout=10m
-openstack --insecure compute service list --service nova-compute
+openstack compute service list --service nova-compute
 ```
 
 Both Secrets show `true`. The mirror carries the remote contract's data under
@@ -394,54 +433,59 @@ hvo of step 7 onboards the nodes, `AggregatesReady` reads `True` under
 `NodesWithoutZone`, is explained under
 [Conditions](../../reference/nova/novacompute-crd.md#conditions).
 
+The pool verifies the public endpoints with the bundle of its contract. Set
+`spec.endpointCABundleSecretRef` on a pool only when its cluster has to trust
+another anchor, for example behind a proxy with a CA of its own. The reference
+names a Secret in `openstack` on the compute cluster, its bundle wins over the
+delivered one, and the pods roll. `ConfigReady=False` under
+`WaitingForEndpointCABundle` means that this Secret is not on the pool's cluster,
+and `EndpointCABundleIncomplete` means that it holds no certificate. A drain
+waits too, until you restore the Secret or clear the reference (see
+[The CA bundle of a pool](../../reference/nova/novacompute-crd.md#the-ca-bundle-of-a-pool)).
+The pool's bundle does not reach hvo. On such a cluster, point the volume
+`openstack-ca` of step 7 at the Secret with the cluster's own bundle: its key
+goes into the one item, and the path stays `ca.crt`.
+
 ### 7. Configure the hypervisor operator
 
 hvo stays the compute cluster's own install. This step gives what the install
 needs from this side. A Flux `HelmRelease` of the chart
 `openstack-hypervisor-operator` from `oci://ghcr.io/cobaltcore-dev/charts` reads
-every key of the copied auth Secret into the chart value it feeds:
+every key of the copied auth Secret but `ca.crt` into the chart value it feeds:
 
-```yaml
-# A fragment of hvo's HelmRelease on the compute cluster, in openstack.
-spec:
-  valuesFrom:
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: auth_url
-      targetPath: controllerManager.manager.env.osAuthUrl
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: username
-      targetPath: controllerManager.manager.env.osUsername
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: user_domain_name
-      targetPath: controllerManager.manager.env.osUserDomainName
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: project_name
-      targetPath: controllerManager.manager.env.osProjectName
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: project_domain_name
-      targetPath: controllerManager.manager.env.osProjectDomainName
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: region_name
-      targetPath: controllerManager.manager.env.osRegionName
-    - kind: Secret
-      name: controlplane-nova-hypervisor-operator-auth
-      valuesKey: password
-      targetPath: secret.servicePassword
-  values:
-    controllerManager:
-      manager:
-        env:
-          agentNamespaces: openstack
-          # The namespace of the libvirt CA Issuer, as on the metal-stack lab.
-          certificateNamespace: hypervisor-system
-          certificateIssuerName: nova-hypervisor-agents-ca-issuer
-```
+<<< ../../../deploy/examples/compute-cluster/hvo-release.yaml#release
+
+The file, `deploy/examples/compute-cluster/hvo-release.yaml`, also gives the
+reason for each value. It expects the `OCIRepository`
+`openstack-hypervisor-operator` in `flux-system`. Copy that object, with its
+`ref.tag` and `ref.digest`, from
+`deploy/overlays/metal-stack/hypervisor/sources.yaml`. The chart takes the image
+tag from its `appVersion`, and this repository publishes images only for the hvo
+commits it has pinned, so the chart of another commit leaves the pod in
+`ImagePullBackOff`. A unit test renders the release against the pinned chart.
+
+The chart has no value for a volume, for another variable or for the pull
+policy, so the `postRenderers` block under `spec` sets them:
+
+<<< ../../../deploy/examples/compute-cluster/hvo-release.yaml#ca-bundle
+
+hvo verifies Keystone and the catalog endpoints with the file `OS_CACERT` names,
+in place of its system trust store. Only the image this repository publishes
+reads the variable (patch 0005, see
+[openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
+The volume projects `ca.crt` and no other key, so the password stays out of it.
+
+Keep the variable, the mount and the volume only while the ControlPlane is
+handed a bundle. Without one the auth Secret has no `ca.crt`, and a volume item
+that names a missing key keeps the pod in `ContainerCreating`. With a
+certificate from a public CA, reduce the patch to `imagePullPolicy: Always`,
+which every release needs: the image tag moves when its patches change. Take the
+three parts out of the release before you clear `endpointCABundleSecretRef` in
+the ControlPlane. Clearing it also takes `endpoint-ca.crt` out of the contract
+that running `nova-compute` pods mount. Each of them fails its `https` OpenStack
+calls until it restarts, so plan the change as an outage. A `RollingUpdate` pool
+restarts its nodes one after the other. Delete the pods of an `OnDelete` pool as
+soon as its DaemonSet has the new template.
 
 `valuesFrom` reads only Secrets of the release's own namespace, so the release
 sits in `openstack` on the compute cluster, beside the copy.
@@ -519,12 +563,12 @@ deletes what it adopted, so apply the overlay only to a cloud that has none of
 them yet. On such a cloud every one of these commands fails:
 
 ```bash
-openstack --insecure domain show cc3test
-openstack --insecure volume type show premium
-openstack --insecure image show cirros-kvm
-openstack --insecure flavor show 1
-openstack --insecure flavor show hvo-smoke-test
-openstack --insecure network show hvo-smoke-test
+openstack domain show cc3test
+openstack volume type show premium
+openstack image show cirros-kvm
+openstack flavor show 1
+openstack flavor show hvo-smoke-test
+openstack network show hvo-smoke-test
 ```
 
 Then apply it on the management cluster once `CinderReady` is `True`:
@@ -544,8 +588,8 @@ already holds `admin` on `test`; leave out the assignment and the imports it
 names. Deleting an import leaves its object in place.
 
 ```bash
-openstack --insecure project show test --domain cc3test
-openstack --insecure role assignment list --user hypervisor-operator \
+openstack project show test --domain cc3test
+openstack role assignment list --user hypervisor-operator \
   --user-domain Default --project test --project-domain cc3test --role admin
 ```
 
@@ -556,18 +600,24 @@ K-ORC then logs in again and the retry succeeds, so no restart is needed (see
 
 hvo reads its password once, at start. A `CredentialRotation` of the account
 rewrites the copied Secret, and the `valuesFrom` interval then upgrades the
-release, which restarts hvo with the new password.
+release, which restarts hvo with the new password. A changed CA bundle upgrades
+no release, so it needs the restart of [Rotation](#rotation).
 
-An install outside SAP's environment meets three upstream defaults. With
-upstream's images, onboarding waits for `HaEnabled`, which only SAP's
-kvm-ha-service sets, and for `TraitsUpdated`, which hvo sets only when a custom
-trait differs. hvo dials only the `public` catalog endpoints. kvm-node-agent
+An install outside SAP's environment meets these upstream defaults. Onboarding
+waits for `HaEnabled`, which only SAP's kvm-ha-service sets. The image of this
+repository waits too, because the release of this step keeps the default of its
+flag (patch 0002). On a cluster without that service, append
+`--default-high-availability=false` to the arguments of the manager before hvo
+creates a `Hypervisor`, as the second post-renderer patch of the lab release
+does. With upstream's image, onboarding also waits for `TraitsUpdated`, which hvo
+sets only when a custom trait differs; patch 0003 removes that wait. hvo dials
+only the `public` catalog endpoints by default. kvm-node-agent
 runs as uid 42438 and exits at start on a host without that account.
 [Lab hypervisors](../../reference/infrastructure/infrastructure-manifests.md#lab-hypervisors)
 records each item and the patched images this repository publishes for hvo and
-kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is a worked
-release; it sets `osAuthUrl` by value, because hvo there runs beside Keystone
-and reaches it in-cluster.
+kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is the
+release of that lab. It sets `osAuthUrl` by value and no `OS_CACERT`, because hvo
+there runs beside Keystone and dials in-cluster addresses over plain HTTP.
 
 ## Onboarding latency
 
@@ -738,6 +788,32 @@ such as publishing the console proxy. The pool hashes the contract's data into
 its pod template, so every such change rolls it. A `RollingUpdate` pool restarts
 its pods on its own, and an `OnDelete` pool waits for its pods to be deleted.
 
+A changed CA bundle in `controlplane-nova-endpoint-ca` is part of the contract's
+data, so it rolls the pools that way too. It also reaches the file hvo mounts,
+but hvo reads that file only when it starts. Move the Gateway to a new CA in this
+order:
+
+1. Add the new CA to the bundle and keep the old one.
+2. Wait until the pools have rolled, and until the copied auth Secret on the
+   compute cluster holds both CAs. Delete the pods of an `OnDelete` pool.
+3. Restart hvo, and wait for the rollout:
+
+   ```bash
+   kubectl --context "$COMPUTE_CONTEXT" get secret \
+     controlplane-nova-hypervisor-operator-auth -n openstack \
+     -o jsonpath='{.data.ca\.crt}' | base64 -d | grep -c 'BEGIN CERTIFICATE'
+   kubectl --context "$COMPUTE_CONTEXT" rollout restart -n openstack \
+     deployment/hypervisor-operator-controller-manager
+   kubectl --context "$COMPUTE_CONTEXT" rollout status -n openstack \
+     deployment/hypervisor-operator-controller-manager
+   ```
+
+4. Move the certificate of the Gateway to the new CA.
+5. Remove the old CA from the bundle.
+
+An hvo that has not restarted since step 1 fails its calls from step 4 on. The
+old CA in the bundle does not help it, because it does not know the new one.
+
 ## Removing a node or a compute cluster
 
 [Drain a Compute Node](./drain-a-compute-node.md#on-a-compute-cluster) takes
@@ -761,8 +837,14 @@ one.
 
 ## What this repository tests
 
-No suite crosses a cluster boundary with Nova, exposes a broker, or runs hvo,
-so steps 1 and 2 and steps 5 to 7 are the contract as written. hvo and
+No suite crosses a cluster boundary with Nova, exposes a broker, serves a
+Gateway certificate from a private CA, or runs hvo,
+so steps 1 and 2 and steps 5 to 7 are the contract as written. Three narrower
+checks cover the bundle. The suites read `endpoint-ca.crt` and its options in the
+remote contract, and a pool's own bundle in its pod, both on one cluster. The
+image build of hvo logs in to a local TLS server with `OS_CACERT`. A unit test
+renders the release of step 7 against the pinned chart
+(`tests/unit/deploy/metal_stack_hypervisor_test.sh`). hvo and
 kvm-node-agent run only on the metal-stack lab, by hand, in Part 2 of the
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md#hypervisors).
 [Tested by](#tested-by) lists the suites that cover the pieces this guide puts
@@ -771,7 +853,8 @@ together.
 ## Standalone Nova, without a ControlPlane
 
 A standalone `Nova` sets `spec.remoteCompute` itself: `keystoneEndpoint`, which
-has to use `https`, and `transportURLSecretRef` (see
+has to use `https`, `transportURLSecretRef`, and for a private CA
+`endpointCABundleSecretRef`, a Secret beside the Nova (see
 [NovaRemoteComputeSpec](../../reference/nova/nova-crd.md#novaremotecomputespec)).
 It then publishes `{nova}-remote-compute-config`. Nothing mirrors that Secret,
 so copy its data to the compute cluster under the name `{nova}-compute-config`,
@@ -801,7 +884,9 @@ pool then rolls its pods onto it.
 
 A standalone Nova has no `hypervisorOperator` block and no copy of the
 metadata shared secret. Provision an admin account for hvo yourself, and copy
-the shared secret into the agent's namespace on the compute cluster.
+the shared secret into the agent's namespace on the compute cluster. Nothing
+writes an auth Secret there either: create the one step 7 reads, and put the
+bundle into it under `ca.crt`.
 
 ## Tested by
 
@@ -814,9 +899,11 @@ this guide puts together:
 
 - hvo's account, its auth Secret and the fixture overlay
   (`full-controlplane-keystone`);
-- the content of the remote contract (`remote-compute-contract`);
+- the content of the remote contract, with the CA bundle of the public endpoints
+  (`remote-compute-contract`);
 - a pool that consumes the contract on the management cluster
-  (`compute-node-pool`), whose step 5 declares a pool trait and a node trait
+  (`compute-node-pool`), whose step 4b gives the pool a CA bundle of its own and
+  whose step 5 declares a pool trait and a node trait
   against a stand-in Hypervisor CRD and checks them in Placement;
 - the agent's https configuration and its CA mount (`metadata-agent`, steps 6
   to 8);
