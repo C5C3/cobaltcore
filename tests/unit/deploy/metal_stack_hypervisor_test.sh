@@ -77,10 +77,16 @@
 #      and a libvirtd that is down, waits 10 seconds between two passes,
 #      exits 0 on TERM, and never puts the key on a command line or in its
 #      log.
+#  18. The worked hvo release for a compute cluster
+#      (deploy/examples/compute-cluster/hvo-release.yaml), rendered against
+#      the same pinned chart, mounts ca.crt and no other key of the auth
+#      Secret read-only, names it in OS_CACERT, sets the pull policy, and
+#      renders neither a ServiceMonitor nor a PrometheusRule (SKIP when
+#      ghcr.io cannot be reached).
 #
-# Checks 2 to 5, 7 to 10, 12, 13, 15, 16 and 17 are counted as SKIP when
-# kustomize or yq is not on PATH, 16 also without helm and 17 also without
-# python3. A failing kustomize build counts them as FAIL and prints the
+# Checks 2 to 5, 7 to 10, 12, 13 and 15 to 18 are counted as SKIP when
+# kustomize or yq is not on PATH, 16 and 18 also without helm and 17 also
+# without python3. A failing kustomize build counts them as FAIL and prints the
 # build's error. Checks 1, 6 and 11 read the files and need neither tool.
 #
 # Usage: bash tests/unit/deploy/metal_stack_hypervisor_test.sh
@@ -102,6 +108,7 @@ source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
 HYPERVISOR_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor"
 MIGRATION_PORTS_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/migration-ports"
 FIXTURES_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor-fixtures"
+COMPUTE_CLUSTER_RELEASE="$PROJECT_ROOT/deploy/examples/compute-cluster/hvo-release.yaml"
 PROBE_FILE="$PROJECT_ROOT/deploy/overlays/metal-stack/probe/node-probe.yaml"
 NODE_PORTS_SH="$PROJECT_ROOT/hack/lab-node-ports.sh"
 CONFIGMAP_FILE="$HYPERVISOR_DIR/libvirt-configmap.yaml"
@@ -1310,45 +1317,57 @@ pull_hvo_chart() {
   fi
 }
 
-test_hvo_post_render() {
-  echo "Test: hvo's chart, run through the release's post-renderer, carries only valid label values"
+# render_hvo_release <release> <dir> <checks>
+# Pulls the pinned chart and renders it into <dir>/post/raw.yaml with
+# <release>'s values, every valuesFrom path stubbed, and then runs the
+# release's post-renderer over it into <dir>/patched.yaml. On failure it counts
+# <checks> checks as SKIP when a tool or the chart is missing, and as FAIL when
+# the render breaks, and returns 1.
+render_hvo_release() {
+  local release="$1" dir="$2" checks="$3" tag out
 
   if ! have helm || ! have kustomize || ! have yq; then
-    echo "  SKIP: helm, kustomize or yq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
+    echo "  SKIP: helm, kustomize or yq not installed (${checks} checks skipped)"
+    SKIP=$((SKIP + checks))
+    return 1
   fi
 
-  local tmp tag out release="$HYPERVISOR_DIR/hvo-release.yaml"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  tag="$(chart_ref openstack-hypervisor-operator tag)"
-
   # helm pulls the tag <version>_<build> by the version <version>+<build>.
-  if ! pull_hvo_chart "${tag//_/+}" "$tmp"; then
-    echo "  SKIP: ghcr.io unreachable, cannot pull the hvo chart ${tag} (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
+  tag="$(chart_ref openstack-hypervisor-operator tag)"
+  if ! pull_hvo_chart "${tag//_/+}" "$dir"; then
+    echo "  SKIP: ghcr.io unreachable, cannot pull the hvo chart ${tag} (${checks} checks skipped)"
+    SKIP=$((SKIP + checks))
+    return 1
   fi
 
   yq '.spec.values as $values | .spec.valuesFrom[] as $from
-    ireduce ($values; setpath($from.targetPath | split("."); "stub"))' "$release" >"$tmp/values.yaml"
-  mkdir "$tmp/post"
-  if ! out="$(helm template openstack-hypervisor-operator "$tmp"/*.tgz -n openstack \
-    -f "$tmp/values.yaml" 2>&1 >"$tmp/post/raw.yaml")"; then
+    ireduce ($values; setpath($from.targetPath | split("."); "stub"))' "$release" >"$dir/values.yaml"
+  mkdir "$dir/post"
+  if ! out="$(helm template openstack-hypervisor-operator "$dir"/*.tgz -n openstack \
+    -f "$dir/values.yaml" 2>&1 >"$dir/post/raw.yaml")"; then
     echo "  FAIL: helm template rejects the release's values:"
     printf '%s\n' "$out" | head -20
-    FAIL=$((FAIL + 3))
-    return
+    FAIL=$((FAIL + checks))
+    return 1
   fi
   yq '{"resources": ["raw.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' \
-    "$release" >"$tmp/post/kustomization.yaml"
-  if ! out="$(kustomize build "$tmp/post" 2>&1 >"$tmp/patched.yaml")"; then
+    "$release" >"$dir/post/kustomization.yaml"
+  if ! out="$(kustomize build "$dir/post" 2>&1 >"$dir/patched.yaml")"; then
     echo "  FAIL: the post-renderer's patches do not apply to the chart:"
     printf '%s\n' "$out" | head -20
-    FAIL=$((FAIL + 3))
-    return
+    FAIL=$((FAIL + checks))
+    return 1
   fi
+}
+
+test_hvo_post_render() {
+  echo "Test: hvo's chart, run through the release's post-renderer, carries only valid label values"
+
+  local tmp tag
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  tag="$(chart_ref openstack-hypervisor-operator tag)"
+  render_hvo_release "$HYPERVISOR_DIR/hvo-release.yaml" "$tmp" 3 || return
 
   local version='select(.kind == "PrometheusRule") | .metadata.labels["app.kubernetes.io/version"]'
   assert_eq "without the patches, both PrometheusRules carry a version label the API server rejects" "2" \
@@ -1661,6 +1680,76 @@ test_ceph_secret_sync() {
       /^sleep /{ n++ } END { print bad + 0 }' "$rig/calls.log")"
 }
 
+# --- Test 18: the worked release for a compute cluster ---
+#
+# Renders deploy/examples/compute-cluster/hvo-release.yaml the way Test 16
+# renders the lab release, against the same pinned chart. Every check reads the
+# patched render. The stubbed valuesFrom values and the release's own values
+# show up there as the manager's variables, so a targetPath the chart does not
+# read fails a check.
+test_compute_cluster_hvo_post_render() {
+  echo "Test: hvo's chart, run through the worked release, trusts the delivered CA bundle"
+
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  render_hvo_release "$COMPUTE_CLUSTER_RELEASE" "$tmp" 14 || return
+
+  # The Deployment and the Secret get files of their own: on a stream, yq's
+  # [...] collects an empty list for every document that a select left out.
+  yq 'select(.kind == "Deployment")' "$tmp/patched.yaml" >"$tmp/deployment.yaml"
+  yq 'select(.kind == "Secret")' "$tmp/patched.yaml" >"$tmp/secret.yaml"
+  # deployment <expression> and all <expression> print what <expression> yields
+  # on the Deployment and on every object, as compact JSON, one value per line.
+  deployment() { yq -N -o json -I 0 "$1" "$tmp/deployment.yaml"; }
+  all() { yq -N -o json -I 0 "$1" "$tmp/patched.yaml"; }
+  # manager_env prints the manager's variables as sorted NAME=value lines.
+  manager_env() {
+    yq -N '.spec.template.spec.containers[] | select(.name == "manager") | .env[] |
+      select(has("value")) | .name + "=" + .value' "$tmp/deployment.yaml" | LC_ALL=C sort
+  }
+  local pod='.spec.template.spec'
+  local manager="$pod"'.containers[] | select(.name == "manager")'
+  local volume="$pod"'.volumes[] | select(.name == "openstack-ca")'
+
+  assert_eq "the chart renders one Deployment, with the container manager" '["manager"]' \
+    "$(deployment "[$pod.containers[].name]")"
+  assert_eq "OS_CACERT names the mounted bundle, once" '["/etc/openstack-ca/ca.crt"]' \
+    "$(deployment "[$manager | .env[] | select(.name == \"OS_CACERT\") | .value]")"
+  # A patch that replaced the list would drop the chart's own variables. The
+  # password reaches the pod through the chart's own Secret.
+  assert_eq "beside the variables the auth Secret feeds" "OS_AUTH_URL=stub
+OS_PROJECT_DOMAIN_NAME=stub
+OS_PROJECT_NAME=stub
+OS_REGION_NAME=stub
+OS_USERNAME=stub
+OS_USER_DOMAIN_NAME=stub" \
+    "$(manager_env | grep -E '^OS_(AUTH_URL|USERNAME|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|REGION_NAME)=')"
+  assert_eq "and the ones the release sets" "AGENT_NAMESPACES=openstack
+CERTIFICATE_ISSUER_NAME=nova-hypervisor-agents-ca-issuer
+CERTIFICATE_NAMESPACE=hypervisor-system" \
+    "$(manager_env | grep -E '^(AGENT_NAMESPACES|CERTIFICATE_[A-Z_]+)=')"
+  assert_eq "the password feeds the chart's Secret" '["stub"]' \
+    "$(yq -N -o json -I 0 '[(.stringData // {})[], ((.data // {})[] | @base64d)]' "$tmp/secret.yaml")"
+  assert_eq "the pull policy is Always" '"Always"' "$(deployment "$manager | .imagePullPolicy")"
+  assert_eq "the bundle is mounted read-only" \
+    '[{"mountPath":"/etc/openstack-ca","name":"openstack-ca","readOnly":true}]' \
+    "$(deployment "[$manager | .volumeMounts[] | select(.name == \"openstack-ca\") | sort_keys(.)]")"
+  assert_eq "its volume reads the auth Secret" "\"${AUTH_SECRET}\"" "$(deployment "$volume | .secret.secretName")"
+  assert_eq "and projects ca.crt and nothing else" '[{"key":"ca.crt","path":"ca.crt"}]' \
+    "$(deployment "$volume | .secret.items")"
+  assert_eq "so no volume projects the password" '[]' \
+    "$(deployment "[$pod.volumes[].secret.items[].key | select(. == \"password\")]")"
+  assert_eq "and no other volume reads the auth Secret" '["openstack-ca"]' \
+    "$(deployment "[$pod.volumes[] | select(.secret.secretName == \"${AUTH_SECRET}\") | .name]")"
+  assert_eq "the render holds neither a ServiceMonitor nor a PrometheusRule" "" \
+    "$(all 'select(.kind == "ServiceMonitor" or .kind == "PrometheusRule") | .kind')"
+  assert_eq "every Service name fits into 63 characters" "" \
+    "$(all 'select(.kind == "Service" and (.metadata.name | length) > 63) | .metadata.name')"
+  assert_eq "the image is this repository's build" "ghcr.io/c5c3/openstack-hypervisor-operator" \
+    "$(deployment "$manager | .image" | tr -d '"' | sed 's/:[^:]*$//')"
+}
+
 # --- Run ---
 test_files_spdx_and_resources
 test_fixtures_render
@@ -1678,6 +1767,7 @@ test_libvirtd_exits
 test_chart_tag_and_digest_agree_upstream
 test_migration_port_reservation
 test_hvo_post_render
+test_compute_cluster_hvo_post_render
 test_ceph_secret_sync
 
 echo ""
