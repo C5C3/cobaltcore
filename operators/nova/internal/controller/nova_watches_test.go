@@ -64,6 +64,12 @@ func TestNovaSecretNameExtractor(t *testing.T) {
 	}
 	g.Expect(novaSecretNameExtractor(brownfield)).To(ContainElement("nova-transport"))
 
+	// The endpoint CA bundle of the remote contract is read while the reference
+	// is set, so a bundle that appears or changes has to reach the CR.
+	g.Expect(novaSecretNameExtractor(remoteComputeNova())).NotTo(ContainElement(testEndpointCASecret))
+	g.Expect(novaSecretNameExtractor(endpointCANova())).To(ContainElements(
+		testRemoteTransportSecret, testEndpointCASecret))
+
 	// The database TLS material is indexed only while the block asks for an
 	// encrypted connection: a disabled block keeps its references, and a Secret
 	// event on one of them changes nothing the connection reads.

@@ -42,7 +42,7 @@ Suspended (`.spec.suspend`) and Age.
 | `consoleProxy` | [`NovaConsoleProxySpec`](#novaconsoleproxyspec) | no | The console proxy: the switch that projects it, its Deployment, and its own gateway block |
 | `keystoneEndpoint` | `string` | yes | The Keystone auth URL rendered as `[keystone_authtoken] auth_url` and as the `auth_url` of every client section; `MinLength=1`, pattern `^https?://`, and the webhook also requires a parseable URL with a host. Nova reaches it server-side on every request and before every outgoing call, so it must resolve from inside the cluster. Nova has no Keystone-free posture: an instance boot needs a Placement allocation, a Neutron port and a Glance image, and all three are authenticated calls |
 | `keystonePublicEndpoint` | `string` | no | The browser-facing Keystone base URL rendered as `www_authenticate_uri`, the address a 401 points unauthenticated clients at. When empty the operator falls back to `keystoneEndpoint` at render time (`EffectiveKeystonePublicEndpoint`), correct only when the internal and public URLs coincide |
-| `remoteCompute` | [`NovaRemoteComputeSpec`](#novaremotecomputespec) | no | Publishes a second compute contract, `{name}-remote-compute-config`, for a `nova-compute` on another cluster: the same keys, with addresses that leave the cluster. Requires `messaging.tls` (CEL rule on the spec, mirrored by the webhook). When nil no remote contract is published, and one published earlier is deleted. See [The remote contract](#the-remote-contract) |
+| `remoteCompute` | [`NovaRemoteComputeSpec`](#novaremotecomputespec) | no | Publishes a second compute contract, `{name}-remote-compute-config`, for a `nova-compute` on another cluster: the same keys, with addresses that leave the cluster, plus the CA bundle of the public endpoints while `remoteCompute.endpointCABundleSecretRef` is set. Requires `messaging.tls` (CEL rule on the spec, mirrored by the webhook). When nil no remote contract is published, and one published earlier is deleted. See [The remote contract](#the-remote-contract) |
 | `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | yes | The Keystone service account and the Secret holding its password. The same account validates tokens and makes every outgoing call |
 | `region` | `string` | no | The Keystone region (`region_name` in both identity sections and in every client section); omitted when empty, and Nova then uses the catalog's default region |
 | `endpoints` | [`NovaEndpointsSpec`](#novaendpointsspec) | no | Pins the services Nova calls as a client and switches the two optional ones on |
@@ -158,12 +158,14 @@ reach, or none at all.
 
 ### NovaRemoteComputeSpec
 
-The two addresses the remote contract cannot derive from the rest of the spec.
+What the remote contract cannot derive from the rest of the spec: two addresses,
+and optionally the CA bundle of the public endpoints.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `keystoneEndpoint` | `string` | yes | | The Keystone v3 URL a compute on another cluster authenticates against. It renders as every `auth_url` of the remote fragment and as `[barbican] auth_endpoint`; `MinLength=1`, pattern `^https://`, and the webhook also requires a parseable URL with a host and scheme `https`. The nova service-user password is sent to it on every token request, across a cluster boundary |
 | `transportURLSecretRef` | `SecretRefSpec` | yes | `key` to `transport_url` | A Secret in this Nova's namespace, on the cluster its children run on, holding the complete `rabbit://` URL of the broker's external listener. The operator reads it and never writes it, and copies the value into the remote contract's `transport_url`. `name` is required (`MinLength=1`) |
+| `endpointCABundleSecretRef` | `*SecretRefSpec` | no | | A Secret in this Nova's namespace, on the cluster its children run on, holding the PEM CA bundle a compute on another cluster verifies the public Keystone endpoint and every public catalog row with. The operator reads it, never writes it, and copies it into the remote contract as `endpoint-ca.crt`. Without the reference the calls use the image's system trust store. `name` is required (`MinLength=1`); an empty `key` is read as `ca.crt`, and no webhook fills it in. The bundle of the broker is `spec.messaging.tls`, which this one does not replace. See [The remote contract](#the-remote-contract) |
 
 ### DBArchiveSpec
 
@@ -275,8 +277,9 @@ therefore carries no fixture for it; the CRD-only envtest pins it.
 
 The remote-compute rule ties the second contract to a verified bus. A compute on
 another cluster reaches the broker across a cluster boundary, with the broker
-credentials in the URL, and the messaging CA bundle is the only trust anchor
-either contract carries.
+credentials in the URL, and verifies the broker against the messaging CA bundle.
+The endpoint CA bundle of the remote contract covers the OpenStack calls and
+does not replace it.
 
 The validating webhook accumulates every violation into one admission response.
 It repeats the schema-layer rules as defense in depth (the image tag-or-digest
@@ -289,7 +292,8 @@ the autoscaling bounds including the implicit `minReplicas` default from
 `spec.api.deployment.replicas` and a non-zero `spec.api.deployment.resources`
 request for each utilization target, the network-policy ingress source, and the
 hostname and `parentRef.name` of all three gateway blocks, and the non-empty
-`spec.remoteCompute.transportURLSecretRef.name`) and adds the rules CEL cannot
+`spec.remoteCompute.transportURLSecretRef.name` and, while the reference is set,
+`spec.remoteCompute.endpointCABundleSecretRef.name`) and adds the rules CEL cannot
 express: the URL shape of every endpoint field, `spec.remoteCompute.keystoneEndpoint`
 included (its `url.Parse` also refuses a newline), the cron grammar of
 `spec.dbArchive.schedule`, the logging enums including the per-logger-level map,
@@ -661,6 +665,12 @@ would break that mount on every rotation.
 | `cell_name` | `cell1`, the single real cell the `db-sync` Job maps |
 | `ca.crt` | The broker's CA bundle, only while `spec.messaging.tls` is set |
 
+[The remote contract](#the-remote-contract) can carry one key more,
+`endpoint-ca.crt`. This Secret never does. Its catalog rows name in-cluster
+Services over plain HTTP. Its `auth_url` is `spec.keystoneEndpoint`, and a URL
+that uses `https` is verified against the system trust store of the image,
+unless the pool names a bundle of its own.
+
 The fragment carries `[DEFAULT]` (`use_stderr`, `debug`),
 `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]`,
 `[glance]`, `[oslo_messaging_rabbit]`, `[oslo_messaging_notifications]`,
@@ -741,10 +751,11 @@ dials the addresses it carries.
 
 ![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from one key of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
-The remote contract carries the same six keys. `password`,
+The remote contract carries the same six keys, and a seventh, `endpoint-ca.crt`,
+while `spec.remoteCompute.endpointCABundleSecretRef` is set. `password`,
 `metadata_proxy_shared_secret`, `cell_name` and `ca.crt` hold the same values,
 and the fragment has the same sections and the same mount path. It differs in
-four places:
+five places:
 
 | Difference | In-cluster contract | Remote contract |
 | --- | --- | --- |
@@ -752,9 +763,18 @@ four places:
 | The catalog row each client section resolves | `valid_interfaces = internal`, `catalog_info = block-storage:cinder:internalURL`, `barbican_endpoint_type = internal` | `valid_interfaces = public`, `catalog_info = block-storage:cinder:publicURL`, `barbican_endpoint_type = public` |
 | Override keys | `endpoint_override`, `endpoint_template` and `barbican_endpoint` from `spec.endpoints` | none: an override names an address the control-plane pods dial |
 | `transport_url` | the URL the control-plane pods use | the value of `spec.remoteCompute.transportURLSecretRef` |
+| The CA bundle of the OpenStack calls | none: an `https` endpoint is verified against the system trust store | while `spec.remoteCompute.endpointCABundleSecretRef` is set, the key `endpoint-ca.crt`; `cafile = /etc/nova/compute-config/endpoint-ca.crt` in `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]` and `[glance]`, and in `[cinder]` while it is enabled; and `verify_ssl_path` with the same value in `[barbican]` while it is enabled |
 
 `www_authenticate_uri`, `[oslo_messaging_rabbit]`, `[vnc]` and `[upgrade_levels]`
 are the same in both documents.
+
+`[barbican]` takes `verify_ssl_path` because castellan never reads that section's
+`cafile`. The bundle replaces the system trust store of the image for the
+OpenStack calls, so a site whose endpoints have certificates from two CAs puts
+both into one bundle. `ca.crt` stays the bundle of the broker, and the two may
+come from different CAs. The operator copies `endpoint-ca.crt` byte for byte. A
+[pool](./novacompute-crd.md) can name a bundle of its own, which wins over this
+one.
 
 A missing transport URL Secret, or an empty key in it, sets
 `ComputeConfigReady=False` under `WaitingForRemoteTransportURL` with a message
@@ -763,9 +783,26 @@ pipeline, because the remote contract is an output only a compute reads, and a
 remote Secret published earlier stays as it was. A URL whose scheme is not
 `rabbit` is an error (`ComputeConfigError`), which does halt the steps behind the
 ComputeConfig step until the Secret is fixed. The error names the scheme and
-never the URL, which carries the broker password. Removing `spec.remoteCompute`
-deletes the remote Secret, unless a same-named Secret is not this Nova's, and
-clears the status reference.
+never the URL, which carries the broker password.
+
+Once the transport URL resolves, the step reads the endpoint CA bundle. A missing
+Secret, an absent or empty key, or a value without a PEM certificate sets
+`ComputeConfigReady=False` under `WaitingForRemoteEndpointCA` with a message
+prefixed `spec.remoteCompute.endpointCABundleSecretRef:`. This wait does not stop
+the pipeline either, and a remote Secret published earlier stays as it was. Any
+other read error is a `ComputeConfigError`. The operator checks the bundle
+because one without a certificate would fail every call of every pool with an
+SSL error that does not name its cause.
+
+Clearing the reference removes the key and the options that name it. The key
+also disappears from the contract that running `nova-compute` pods mount, while
+their loaded configuration still names the file. Every `https` OpenStack call of
+such a pod then fails until the pod restarts. Plan the change as an outage: a
+`RollingUpdate` pool restarts its nodes one after the other, and an `OnDelete`
+pool stays affected until you delete its pods.
+
+Removing `spec.remoteCompute` deletes the remote Secret, unless a same-named
+Secret is not this Nova's, and clears the status reference.
 
 ## Network policy
 

@@ -34,15 +34,17 @@ const NovaSecretNameIndexKey = "spec.secretRefs.name"
 // NovaSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret
 // names a Nova CR references: the two database credentials, the TLS material of
 // each schema whose block is enabled, the service-user password, the metadata
-// shared secret, the brownfield transport URL, the broker CA bundle, and the
-// remote transport URL. A disabled TLS block keeps its references, so they are
+// shared secret, the brownfield transport URL, the broker CA bundle, the remote
+// transport URL, and the endpoint CA bundle of the remote contract while its
+// reference is set. A disabled TLS block keeps its references, so they are
 // indexed only while the block is on and the connection actually reads them.
 //
 // spec.messaging.secretRef is nil in managed mode, where the transport URL is
 // derived from a RabbitmqCluster instead of read from a Secret, and
 // spec.messaging.tls is nil on a plaintext bus. spec.remoteCompute is nil on a
-// Nova that publishes no remote contract; while it is set, a rotated remote
-// URL, or a Secret that appears after the step waited for it, enqueues the Nova.
+// Nova that publishes no remote contract. While it is set, a rotated remote
+// URL or endpoint CA bundle, or a Secret that appears after the step waited for
+// it, enqueues the Nova.
 func novaSecretNameExtractor(obj client.Object) []string {
 	nova, ok := obj.(*novav1alpha1.Nova)
 	if !ok {
@@ -71,6 +73,9 @@ func novaSecretNameExtractor(obj client.Object) []string {
 	}
 	if rc := nova.Spec.RemoteCompute; rc != nil {
 		referenced = append(referenced, rc.TransportURLSecretRef.Name)
+		if rc.EndpointCABundleSecretRef != nil {
+			referenced = append(referenced, rc.EndpointCABundleSecretRef.Name)
+		}
 	}
 
 	names := make([]string, 0, len(referenced))

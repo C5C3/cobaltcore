@@ -1013,10 +1013,10 @@ func validateUWSGIHarakiri(fldPath *field.Path, u *commonv1.UWSGISpec, d *common
 // Keystone URL gets the shape check every URL field on NovaSpec gets; its
 // url.Parse also refuses a control character, so a newline cannot reach the
 // remote fragment through it. A well-formed Keystone URL must then use https,
-// the twin of the field's ^https:// pattern. The Secret name is the defense in
-// depth behind the MinLength marker on commonv1.SecretRefSpec.Name, and the TLS
-// check is the twin of the remote-compute CEL rule on NovaSpec, with the
-// message repeating the rule's reason.
+// the twin of the field's ^https:// pattern. The two Secret names are the
+// defense in depth behind the MinLength marker on commonv1.SecretRefSpec.Name,
+// and the TLS check is the twin of the remote-compute CEL rule on NovaSpec,
+// with the message repeating the rule's reason.
 func validateRemoteCompute(specPath *field.Path, spec *NovaSpec) field.ErrorList {
 	rc := spec.RemoteCompute
 	if rc == nil {
@@ -1035,6 +1035,10 @@ func validateRemoteCompute(specPath *field.Path, spec *NovaSpec) field.ErrorList
 	if rc.TransportURLSecretRef.Name == "" {
 		errs = append(errs, field.Required(rcPath.Child("transportURLSecretRef", "name"),
 			"transportURLSecretRef.name must be set: it carries the transport URL of the broker's external listener"))
+	}
+	if ref := rc.EndpointCABundleSecretRef; ref != nil && ref.Name == "" {
+		errs = append(errs, field.Required(rcPath.Child("endpointCABundleSecretRef", "name"),
+			"endpointCABundleSecretRef.name must be set when spec.remoteCompute.endpointCABundleSecretRef is configured"))
 	}
 	if spec.Messaging.TLS == nil {
 		errs = append(errs, field.Required(specPath.Child("messaging", "tls"),

@@ -115,6 +115,31 @@ func TestReconcile_FailingSecretsStepShortCircuitsPipeline(t *testing.T) {
 		"the persisted status must be stamped with the generation this pass reconciled")
 }
 
+// TestReconcile_EndpointCAWaitRunsLaterSteps pins that a remote contract
+// waiting for its endpoint CA bundle holds nothing else up: the contract is an
+// output only a compute on another cluster reads, so the Database step behind
+// it still runs in the same pass.
+func TestReconcile_EndpointCAWaitRunsLaterSteps(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := endpointCANova()
+	nova.Finalizers = []string{novaFinalizer} // skip the finalizer-add requeue
+	nova.Spec.Messaging.ClusterRef = nil
+	nova.Spec.Messaging.SecretRef = &commonv1.SecretRefSpec{Name: "external-bus"}
+	r := newNovaTestReconciler(nova, readyClusterSecretStore(openBaoClusterStoreName),
+		novaAPIDBSecret(), novaCellDBSecret(), novaServiceUserSecret("svc-pw"), novaSharedSecret("shared"),
+		novaMessagingCASecret(), brownfieldBusSecret("external-bus", testComputeTransportURL),
+		remoteTransportSecret(testRemoteTransportURL))
+
+	_, err := r.Reconcile(context.Background(), novaRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	got := getNova(t, r.Client, testNovaName)
+	computeConfig := novaCondition(got, conditionTypeComputeConfigReady)
+	g.Expect(computeConfig).NotTo(BeNil())
+	g.Expect(computeConfig.Reason).To(Equal("WaitingForRemoteEndpointCA"))
+	g.Expect(novaCondition(got, "DatabaseReady")).NotTo(BeNil(), "the step behind ComputeConfig ran")
+}
+
 // --- target-cluster gates ---------------------------------------------------
 
 // unresolvableResolver is a ClusterResolver that never knows any cluster. It

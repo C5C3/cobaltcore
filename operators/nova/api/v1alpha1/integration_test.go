@@ -425,7 +425,7 @@ func TestIntegration_CRD_CELOnly_RejectsEndpointOverridePattern(t *testing.T) {
 // TestIntegration_CRD_CELOnly_RemoteComputeRequiresMessagingTLS pins the rule
 // that ties the remote compute contract to a verified bus. A compute on another
 // cluster reaches the broker across a cluster boundary, and the messaging CA
-// bundle is the only trust anchor the contract carries.
+// bundle is the only trust anchor the contract carries for the broker.
 func TestIntegration_CRD_CELOnly_RemoteComputeRequiresMessagingTLS(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 

@@ -1890,7 +1890,12 @@ func TestNovaValidateCreate_RemoteComputeOnAVerifiedBusAccepted(t *testing.T) {
 	w := &NovaWebhook{}
 
 	_, err := w.ValidateCreate(context.Background(), remoteComputeNova())
-	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "the endpoint CA bundle is optional")
+
+	named := remoteComputeNova()
+	named.Spec.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-endpoint-ca"}
+	_, err = w.ValidateCreate(context.Background(), named)
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "the key is optional as well")
 }
 
 // The remote-compute rules as a CR that bypassed the schema meets them: the
@@ -1932,6 +1937,15 @@ func TestNovaValidateCreate_RemoteComputeRejections(t *testing.T) {
 			mutate:   func(o *Nova) { o.Spec.RemoteCompute.TransportURLSecretRef.Name = "" },
 			wantPath: "spec.remoteCompute.transportURLSecretRef.name: Required value",
 			wantSub:  "the transport URL of the broker's external listener",
+		},
+		{
+			name: "endpoint CA bundle Secret without a name",
+			mutate: func(o *Nova) {
+				o.Spec.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Key: "ca.crt"}
+			},
+			wantPath: "spec.remoteCompute.endpointCABundleSecretRef.name: Required value",
+			wantSub: "endpointCABundleSecretRef.name must be set when " +
+				"spec.remoteCompute.endpointCABundleSecretRef is configured",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

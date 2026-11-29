@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -69,6 +70,14 @@ func effectiveMessagingCAKey(nova *novav1alpha1.Nova) string {
 		return key
 	}
 	return database.TLSCAFileName
+}
+
+// effectiveEndpointCAKey returns the Secret data key holding the CA bundle of
+// the public endpoints, defaulting to database.TLSCAFileName ("ca.crt") when
+// spec.remoteCompute.endpointCABundleSecretRef.key is empty. No defaulting
+// webhook fills that key. Callers must only invoke it when the reference is set.
+func effectiveEndpointCAKey(nova *novav1alpha1.Nova) string {
+	return cmp.Or(nova.Spec.RemoteCompute.EndpointCABundleSecretRef.Key, database.TLSCAFileName)
 }
 
 // reconcileSecrets checks that the Kubernetes Secrets Nova reads exist before
