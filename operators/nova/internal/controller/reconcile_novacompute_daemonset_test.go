@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
@@ -230,6 +231,87 @@ func TestReconcileNovaComputeDaemonSet_RotatedContractRollsThePods(t *testing.T)
 	g.Expect(first).NotTo(BeEmpty())
 	g.Expect(annotationFor("pw-1")).To(Equal(first))
 	g.Expect(annotationFor("pw-2")).NotTo(Equal(first))
+}
+
+// TestBuildNovaComputeDaemonSet_EndpointCA pins how the pod gets the pool's own
+// bundle: one volume item, whatever key the reference names, mounted read-only
+// into nova-compute alone. Without the reference the pod has neither.
+func TestBuildNovaComputeDaemonSet_EndpointCA(t *testing.T) {
+	const volume = "endpoint-ca"
+	build := func(cr *novav1alpha1.NovaCompute) corev1.PodSpec {
+		return buildNovaComputeDaemonSet(cr, pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
+			pinNovaComputeHash, novaComputeAffinity(cr, nil, nil)).Spec.Template.Spec
+	}
+	mountsOf := func(c corev1.Container) []corev1.VolumeMount {
+		var found []corev1.VolumeMount
+		for _, m := range c.VolumeMounts {
+			if m.Name == volume {
+				found = append(found, m)
+			}
+		}
+		return found
+	}
+
+	for _, tc := range []struct{ name, key, want string }{
+		{name: "the default key", key: "", want: "ca.crt"},
+		{name: "a named key", key: "bundle.pem", want: "bundle.pem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := endpointCANovaCompute()
+			cr.Spec.EndpointCABundleSecretRef.Key = tc.key
+			pod := build(cr)
+
+			g.Expect(pod.Volumes).To(ContainElement(corev1.Volume{
+				Name: volume,
+				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName: testEndpointCASecret,
+					Items:      []corev1.KeyToPath{{Key: tc.want, Path: "ca.crt"}},
+				}},
+			}))
+			g.Expect(mountsOf(pod.Containers[0])).To(Equal([]corev1.VolumeMount{
+				{Name: volume, MountPath: "/etc/nova/endpoint-ca", ReadOnly: true},
+			}))
+			g.Expect(pod.InitContainers).To(HaveLen(2))
+			for _, c := range pod.InitContainers {
+				g.Expect(mountsOf(c)).To(BeEmpty(), "%s needs no bundle", c.Name)
+			}
+		})
+	}
+
+	t.Run("without the reference", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		pod := build(validNovaCompute())
+		g.Expect(pod.Volumes).NotTo(ContainElement(HaveField("Name", volume)))
+		g.Expect(mountsOf(pod.Containers[0])).To(BeEmpty())
+	})
+}
+
+// TestReconcileNovaComputeDaemonSet_ChangedBundleRollsThePods runs the
+// PoolConfig and DaemonSet steps: the annotation on the pod template follows
+// the bundle, stays while nothing changes, and is the contract's hash alone for
+// a pool without one.
+func TestReconcileNovaComputeDaemonSet_ChangedBundleRollsThePods(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cr := endpointCANovaCompute()
+	handed := endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)})
+	r := newNovaComputeTestReconciler(nil, cr, computeContractSecret("pw"), handed)
+	annotation := func(cr *novav1alpha1.NovaCompute) string {
+		return reconcilePoolDaemonSet(t, r, cr).Spec.Template.Annotations[novaComputeConfigHashAnnotation]
+	}
+
+	first := annotation(cr)
+	g.Expect(first).NotTo(BeEmpty())
+	g.Expect(annotation(cr)).To(Equal(first))
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(handed), handed)).To(Succeed())
+	handed.Data["ca.crt"] = testCABundle(t)
+	g.Expect(r.Update(ctx, handed)).To(Succeed())
+	g.Expect(annotation(cr)).NotTo(Equal(first))
+
+	cr.Spec.EndpointCABundleSecretRef = nil
+	g.Expect(annotation(cr)).To(Equal(computeConfigHash(computeContractSecret("pw"))))
 }
 
 // TestReconcileNovaComputeDaemonSet_ChangedLibvirtSettingsRollThePods runs the

@@ -43,6 +43,7 @@ compute service is deleted after the pod is gone.
 | `resources` | `*corev1.ResourceRequirements` | no | `150m` CPU request; `768Mi` memory request and limit | Requests and limits of the `nova-compute` container, applied to both init containers too. The operator resolves them per resource when it renders the pod and never writes them into the field: a CPU the block names neither as request nor as limit gets a `150m` request and no limit, and a memory it names neither way gets `768Mi` as both request and limit. A resource the block names is used as written, and anything else it sets is kept; see [Resources](#resources). Before this default a nil block rendered none and a set block was used whole, so a pool whose block names no CPU or no memory changes its pod template on the operator upgrade |
 | `verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the pool DaemonSet (`{name}-nova-compute`) for as long as the operator renders it into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `extraConfig` | `map[string]map[string]string` | no | none | INI sections merged over the rendered `compute-pool.conf`. It is the per-pool override surface. The keys the pod takes from its environment or its mounts, and the keys that select the live-migration transport, are rejected at admission (see [NovaComputeOwnedConfigKeys](#owned-keys)) |
+| `endpointCABundleSecretRef` | `*commonv1.SecretRefSpec` | no | `nil` (the bundle of the compute contract, or the image's system trust store when it carries none) | A Secret in the CR's namespace on the pool's cluster, holding the PEM CA bundle `nova-compute` verifies the OpenStack endpoints with. It wins over the contract's `endpoint-ca.crt` and replaces the system trust store for those calls. An empty `key` is read as `ca.crt`. It is mutable, and a changed bundle rolls the pods. See [The CA bundle of a pool](#the-ca-bundle-of-a-pool) |
 | `traits` | `[]string` (set, at most 64, items `^CUSTOM_[A-Z0-9_]+$` and at most 255 characters) | no | none | The custom Placement traits every `Pending` and `Active` node of the pool carries. The operator creates a missing trait in Placement and writes each node's list into its Hypervisor, from where openstack-hypervisor-operator applies it; see [The traits](#the-traits). Standard traits stay with the virt driver |
 | `hostTraits` | [`[]NovaComputeHostTraits`](#novacomputehosttraits) (list-map keyed by `nodeName`, at most 1000) | no | none | Adjusts the traits of single nodes. A node without an entry carries `traits` |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | The registered target cluster the DaemonSet and its ConfigMaps are created on. The CR, its status and its finalizers stay on the management cluster. Immutable. See [Target Clusters](../target-clusters.md) |
@@ -197,15 +198,17 @@ These hold even when the webhook is down.
 | `at least one of image.tag or image.digest must be set` | Inherited from `commonv1.ImageSpec` on `spec.image` |
 | `traits must not be empty unless mode is Replace` | A CEL rule on `NovaComputeHostTraits`: an `Append` entry without traits would change nothing |
 
-Beside them the schema carries `MinLength=1` on `spec.novaRef.name`,
-`MinProperties=1` on `spec.nodeSelector`, the three `spec.libvirt` enums, the
+Beside them the schema carries `MinLength=1` on `spec.novaRef.name` and
+`spec.endpointCABundleSecretRef.name`, the name pattern of the shared type on
+the latter, `MinProperties=1` on `spec.nodeSelector`, the three `spec.libvirt` enums, the
 item pattern on `spec.libvirt.cpuModels`, and the `RollingUpdate`/`OnDelete`
 enum on `spec.updateStrategy.type`. `spec.traits` and every
 `spec.hostTraits[].traits` take at most 64 distinct items, each matching
 `^CUSTOM_[A-Z0-9_]+$` and at most 255 characters long, which is Placement's own
 schema for a custom trait, so admission refuses what Placement would. A second
 `spec.hostTraits` entry for one `nodeName` answers `Duplicate value`, and the
-list takes at most 1000 entries. None of these rules has a webhook twin.
+list takes at most 1000 entries. The rules on `spec.traits` and
+`spec.hostTraits` have no webhook twin.
 
 ### Webhook rules
 
@@ -216,6 +219,7 @@ The validating webhook accumulates every violation into one admission response.
 | `name must be at most 63 characters: it is the app.kubernetes.io/instance label value of every child` | `metadata.name` longer than `MaxNovaComputeNameLength`. Create only: the name is immutable, and the webhook also sees the finalizer removal that completes a deletion |
 | `novaRef.name must be set (the Nova this node pool joins)` | `spec.novaRef.name` is empty |
 | `novaRef is immutable` | An update renames `spec.novaRef.name` |
+| `endpointCABundleSecretRef.name must be set when spec.endpointCABundleSecretRef is configured` | `spec.endpointCABundleSecretRef` is set with an empty `name`. The webhook twin of `MinLength=1` |
 | `nodeSelector must carry at least one label` | `spec.nodeSelector` is empty or absent |
 | the messages of `IsQualifiedName` and `IsValidLabelValue` | A selector key or value the API server would refuse in a label selector, which would fail the Node list on every pass |
 | `tolerates kvm.cloud.sap/offboarding:NoExecute; openstack-hypervisor-operator deletes the compute service only after every agent pod on the node is gone, and a nova-compute that stays re-registers it` | A toleration without `tolerationSeconds` that tolerates the taint, matched the way openstack-hypervisor-operator matches it. `operator: Exists` with an empty key tolerates every taint and is rejected too. A toleration with `tolerationSeconds` is admitted: the pod leaves on its own, and the operator counts it as evictable |
@@ -265,9 +269,13 @@ lists the keys of `compute-pool.conf` the operator owns.
 | `vnc` | `server_proxyclient_address` | rejected | `OS_VNC__SERVER_PROXYCLIENT_ADDRESS` from `status.hostIP` |
 | `keystone_authtoken`, `service_user`, `placement`, `neutron`, `cinder` | `password` | rejected | `OS_<SECTION>__PASSWORD` from the compute contract |
 | `libvirt` | `virt_type`, `cpu_mode`, `cpu_models`, `images_type` | reported | `spec.libvirt.*` |
+| `keystone_authtoken`, `service_user`, `placement`, `neutron`, `glance`, `cinder` | `cafile` | reported | `spec.endpointCABundleSecretRef` |
+| `barbican` | `verify_ssl_path` | reported | `spec.endpointCABundleSecretRef` |
 
 A reported key is honored and surfaced through the `ExtraConfigHealthy`
-condition and a Warning event. `[DEFAULT] compute_driver` and `[vnc]
+condition and a Warning event. The CA options are reported, with the typed field
+and without it, because a rejection would refuse the next update of every pool
+that set one before the field existed. `[DEFAULT] compute_driver` and `[vnc]
 server_listen` are rendered as defaults and are not owned: the e2e suite runs
 the fake driver through `spec.extraConfig`, and the listen address is a
 per-pool choice. The default `server_listen = $my_ip` binds every instance's
@@ -368,7 +376,9 @@ stays out of the aggregate. For the pipeline see
 | `ConfigReady` | True | `ConfigRendered` | `compute-pool.conf` is rendered into its ConfigMap; the message names it |
 | `ConfigReady` | False | `WaitingForComputeConfig` | The contract Secret is not in the CR's namespace on the pool's cluster. The ControlPlane mirrors it for a ControlPlane-managed Nova; otherwise copy it ([Connect a compute cluster](../../guides/nova/connect-a-compute-cluster.md#standalone-nova-without-a-controlplane)) |
 | `ConfigReady` | False | `ComputeConfigIncomplete` | `nova-compute.conf`, `transport_url` or `password` is missing or empty; the message names them |
-| `ConfigReady` | False | `ConfigError` | Reading the Secret, or writing or pruning the ConfigMaps, failed |
+| `ConfigReady` | False | `WaitingForEndpointCABundle` | The Secret `spec.endpointCABundleSecretRef` names is not in the CR's namespace on the pool's cluster; the message names the Secret, the namespace and the cluster |
+| `ConfigReady` | False | `EndpointCABundleIncomplete` | That Secret holds no PEM certificate under the key the message names: the key is absent or empty, or its value is no certificate |
+| `ConfigReady` | False | `ConfigError` | Reading the contract Secret or the endpoint CA bundle, or writing or pruning the ConfigMaps, failed |
 | `DaemonSetReady` | True | `DaemonSetReady` | Every node the DaemonSet selects runs a ready pod, or the pool holds no node and the DaemonSet was removed |
 | `DaemonSetReady` | False | `DaemonSetProgressing` | A rollout is in flight. Not a wait: the aggregates and the drain still run |
 | `DaemonSetReady` | False | `DaemonSetError` | The DaemonSet could not be applied, read or deleted |
@@ -452,6 +462,7 @@ probe; the service state Nova reports is the health signal.
 | --- | --- | --- |
 | the contract Secret | `/etc/nova/compute-config` | read-only; the fragment's `ssl_ca_file` names `ca.crt` here |
 | the pool ConfigMap | `/etc/nova/compute-pool.conf.d` | read-only |
+| the Secret of `spec.endpointCABundleSecretRef`, only while it is set | `/etc/nova/endpoint-ca` | read-only, on `nova-compute` alone. One item projects the reference's key as `ca.crt`, so no other key of the Secret reaches the pod |
 | hostPath `/run/libvirt` | same | `DirectoryOrCreate`; the libvirt socket |
 | hostPath `/var/lib/nova` | same | `DirectoryOrCreate`, `mountPropagation: Bidirectional`, so the NFS exports nova mounts below it (in `/var/lib/nova/mnt`) reach the host's QEMU. The node's `compute_id` lives here, so a restarted pod keeps its identity. The `create-instances-dir` init container mounts it as well, without propagation |
 | hostPath `/run/openvswitch` | same | `DirectoryOrCreate`; the node's Open vSwitch database |
@@ -494,6 +505,32 @@ mode. When `mkdir` fails, the pod stays in its init phase, `nova-compute` does
 not start, and the pool reports `DaemonSetReady=False` with reason
 `DaemonSetProgressing`. A file at the path fails it with `File exists`, a
 read-only host filesystem with `Read-only file system`.
+
+### The CA bundle of a pool
+
+A pool needs `spec.endpointCABundleSecretRef` when its cluster has to trust
+another anchor than the one the control plane delivers. Without it, the pool uses
+the `endpoint-ca.crt` of its contract (see
+[The remote contract](./nova-crd.md#the-remote-contract)).
+
+While the reference is set, `compute-pool.conf` names
+`/etc/nova/endpoint-ca/ca.crt` in seven options: `cafile` in
+`[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]`, `[glance]`
+and `[cinder]`, and `verify_ssl_path` in `[barbican]`. `nova-compute` reads that
+file after the contract fragment, so these values win. All seven are rendered,
+because an option in a section `nova-compute` does not use has no effect. An
+entry in `spec.extraConfig` still overrides them. `ca.crt` of the contract, the
+broker's bundle, is not affected.
+
+A pool without the reference keeps the hash of the contract as its pod-template
+annotation, so upgrading the operator rolls no pool. With it, the annotation
+also covers the bundle.
+
+A missing Secret, or one without a certificate, stops the pipeline at
+`ConfigReady`, as a missing contract does. The running pods keep the last good
+DaemonSet. Every later step waits too, so a pool that still holds nodes neither
+drains nor finishes its deletion. Restore the Secret, or clear the reference, to
+let it continue.
 
 ### Resources
 

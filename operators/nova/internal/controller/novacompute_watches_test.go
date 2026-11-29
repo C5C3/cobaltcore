@@ -72,6 +72,46 @@ func TestComputeConfigSecretToNovaComputesMapper(t *testing.T) {
 	g.Expect(mapper(context.Background(), secret("-compute-config"))).To(BeEmpty())
 }
 
+// TestSecretToNovaComputesMapper covers the one Secret watch: a bundle wakes the
+// pools that name it in its namespace and no other pool, and the contract still
+// wakes the pools of its Nova.
+func TestSecretToNovaComputesMapper(t *testing.T) {
+	g := NewGomegaWithT(t)
+	a, b, other := poolsOfTwoNovas()
+	b.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: testEndpointCASecret}
+	elsewhere := endpointCANovaCompute()
+	elsewhere.Namespace = "other-namespace"
+	mapper := secretToNovaComputesMapper(novaFakeClientBuilder(a, b, other, elsewhere).Build())
+
+	g.Expect(mapper(context.Background(), namedSecret(testEndpointCASecret))).To(ConsistOf(requestFor("pool-b")))
+	g.Expect(mapper(context.Background(), namedSecret(testContract))).
+		To(ConsistOf(requestFor(testPoolName), requestFor("pool-b")))
+	g.Expect(mapper(context.Background(), namedSecret(testServiceUserSecret))).To(BeEmpty())
+}
+
+// TestRegisterNovaComputeIndexes_RegistersBoth pins the registration itself: the
+// fake client brings indexes of its own, and the Secret mapper drops a list
+// error, so a missing index would show nowhere else.
+func TestRegisterNovaComputeIndexes_RegistersBoth(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	idx := &recordingFieldIndexer{}
+	g.Expect(registerNovaComputeIndexes(context.Background(), idx)).To(Succeed())
+
+	g.Expect(idx.keys).To(ConsistOf(NovaComputeNovaRefIndexKey, NovaComputeEndpointCAIndexKey))
+}
+
+func TestNovaComputeEndpointCAExtractor(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(novaComputeEndpointCAExtractor(endpointCANovaCompute())).To(Equal([]string{testEndpointCASecret}))
+	g.Expect(novaComputeEndpointCAExtractor(validNovaCompute())).To(BeNil())
+	g.Expect(novaComputeEndpointCAExtractor(&corev1.Secret{})).To(BeNil())
+	empty := endpointCANovaCompute()
+	empty.Spec.EndpointCABundleSecretRef.Name = ""
+	g.Expect(novaComputeEndpointCAExtractor(empty)).To(BeNil())
+}
+
 func TestNodeToPlacedNovaComputesMapper(t *testing.T) {
 	g := NewGomegaWithT(t)
 	a, b, other := poolsOfTwoNovas()

@@ -51,6 +51,11 @@ const novaComputeDrainFinalizer = "nova.openstack.c5c3.io/compute-drain"
 // watch legs, the conflict rules and the aggregate set all resolve through it.
 const NovaComputeNovaRefIndexKey = "spec.novaRef.name"
 
+// NovaComputeEndpointCAIndexKey is the field-indexer key under which NovaCompute
+// CRs are indexed by the Secret their endpoint CA bundle is read from. The
+// Secret watch leg resolves through it.
+const NovaComputeEndpointCAIndexKey = "spec.endpointCABundleSecretRef.name"
+
 // The step names of the NovaCompute pipeline. Each is the sub_reconciler metric
 // label (see subReconcilerConditionTypes), and teardownSteps picks the steps a
 // deleting pool that holds no node runs by name.
@@ -145,6 +150,17 @@ func novaComputeNovaRefExtractor(obj client.Object) []string {
 	return []string{cr.Spec.NovaRef.Name}
 }
 
+// novaComputeEndpointCAExtractor is the IndexerFunc registered under
+// NovaComputeEndpointCAIndexKey. A pool without the reference indexes
+// under no name.
+func novaComputeEndpointCAExtractor(obj client.Object) []string {
+	cr, ok := obj.(*novav1alpha1.NovaCompute)
+	if !ok || cr.Spec.EndpointCABundleSecretRef == nil || cr.Spec.EndpointCABundleSecretRef.Name == "" {
+		return nil
+	}
+	return []string{cr.Spec.EndpointCABundleSecretRef.Name}
+}
+
 // NovaComputeReconciler reconciles a NovaCompute: it runs nova-compute on the
 // node pool the CR selects, keeps the host aggregates the pool's zones need and
 // the custom Placement traits its hosts carry, and drains a node through the
@@ -217,7 +233,8 @@ type novaComputePass struct {
 	handover              map[string]bool
 	customTraitsAnnotated map[string]bool
 
-	// The PoolConfig step names the rendered ConfigMap and hashes the contract.
+	// The PoolConfig step names the rendered ConfigMap and hashes the contract,
+	// together with the pool's own endpoint CA bundle while it names one.
 	configMapName string
 	configHash    string
 
@@ -258,7 +275,7 @@ func (p *novaComputePass) computeClient(ctx context.Context) (*computeapi.Client
 
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novacomputes,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novacomputes/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_novacompute_daemonset.go:141 (reconcileNovaComputeDaemonSet) to update novacomputes/finalizers.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_novacompute_daemonset.go:143 (reconcileNovaComputeDaemonSet) to update novacomputes/finalizers.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novacomputes/finalizers,verbs=update
 // daemonsets carry the nova-compute pods of a node pool.
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch;create;patch;delete

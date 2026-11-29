@@ -45,7 +45,7 @@ NovaComputeReconciler.Reconcile()
   │     └─ new conflict                → Warning NodeConflict
   │
   ├── reconcileNovaComputeConfig()
-  │     └─ extraConfig overrides a [libvirt] key
+  │     └─ extraConfig overrides a reported key
   │                                    → Warning ExtraConfigOwnedKeyOverride
   │
   ├── reconcileNovaComputeAggregates()

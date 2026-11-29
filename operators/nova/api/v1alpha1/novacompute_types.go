@@ -179,6 +179,18 @@ type NovaComputeSpec struct {
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 
+	// EndpointCABundleSecretRef names a Secret in this namespace, on the
+	// cluster the pods run on, holding the PEM CA bundle nova-compute verifies
+	// the OpenStack endpoints with. It wins over the bundle the compute
+	// contract carries, and replaces the image's system trust store for those
+	// calls. When nil (the default) the contract's bundle applies, or the system
+	// trust store when the contract carries none. An empty key is read as
+	// "ca.crt". A changed bundle rolls the pods. A missing bundle, or one
+	// without a certificate, stops the pipeline at ConfigReady until the Secret
+	// is there or the reference is cleared, and a drain waits with it.
+	// +optional
+	EndpointCABundleSecretRef *commonv1.SecretRefSpec `json:"endpointCABundleSecretRef,omitempty"`
+
 	// Traits are the custom Placement traits every Pending and Active node of
 	// the pool carries. The operator creates a trait in Placement when it is
 	// missing and hands each node's list to openstack-hypervisor-operator

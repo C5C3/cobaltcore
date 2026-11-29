@@ -212,6 +212,14 @@ func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) er
 		))
 	}
 
+	// The webhook twin of the MinLength marker on commonv1.SecretRefSpec.Name.
+	if ref := nc.Spec.EndpointCABundleSecretRef; ref != nil && ref.Name == "" {
+		allErrs = append(allErrs, field.Required(
+			specPath.Child("endpointCABundleSecretRef", "name"),
+			"endpointCABundleSecretRef.name must be set when spec.endpointCABundleSecretRef is configured",
+		))
+	}
+
 	allErrs = append(allErrs, validateNovaComputeNodeSelector(specPath.Child("nodeSelector"), nc.Spec.NodeSelector)...)
 	allErrs = append(allErrs, validateNovaComputeTolerations(specPath.Child("tolerations"), nc.Spec.Tolerations)...)
 	allErrs = append(allErrs, validateNovaComputeUpdateStrategy(specPath.Child("updateStrategy"), nc.Spec.UpdateStrategy)...)

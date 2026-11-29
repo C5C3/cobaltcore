@@ -210,6 +210,34 @@ func TestNovaComputeReconcile_EmptySelectionStillRunsTheLaterSteps(t *testing.T)
 	g.Expect(api.CallsTo(http.MethodGet, "/v2.1/os-services")).To(HaveLen(1))
 }
 
+// TestNovaComputeReconcile_MissingBundleLeavesTheDaemonSet pins the whole pass
+// while the bundle is missing: the pods that run keep running on the DaemonSet
+// the last good pass applied.
+func TestNovaComputeReconcile_MissingBundleLeavesTheDaemonSet(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	api := computeapitest.New()
+	api.AddService(testNodeName, "enabled", "up")
+	cr := endpointCANovaCompute()
+	cr.Finalizers = []string{novaComputeDrainFinalizer}
+	handed := endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)})
+	r := newNovaComputeTestReconciler(api, append(controlPlaneObjects(), cr, handed, selectedNode(testNodeName))...)
+	reconcilePool(t, r)
+	before := &appsv1.DaemonSet{}
+	g.Expect(r.Get(ctx, novaComputeDaemonSetKey, before)).To(Succeed())
+
+	g.Expect(r.Delete(ctx, handed)).To(Succeed())
+	result := reconcilePool(t, r)
+
+	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+	got := getPool(t, r)
+	g.Expect(novaComputeCondition(got, conditionTypeConfigReady).Reason).To(Equal("WaitingForEndpointCABundle"))
+	after := &appsv1.DaemonSet{}
+	g.Expect(r.Get(ctx, novaComputeDaemonSetKey, after)).To(Succeed())
+	g.Expect(after.ResourceVersion).To(Equal(before.ResourceVersion), "the DaemonSet is not written")
+	g.Expect(after.Spec).To(Equal(before.Spec))
+}
+
 // TestNovaComputeReconcile_ProgressingDaemonSetStillDrains pins that a rollout
 // one node never finishes, the NotReady hypervisor being taken out of the pool,
 // does not hold up the drain: the Aggregates and Services steps still run.
