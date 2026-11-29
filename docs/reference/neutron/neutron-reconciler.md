@@ -8,9 +8,10 @@ quadrant: operator
 The neutron-operator runs two controllers over the shared table-driven pipeline
 (`internal/common/reconcile`): `NeutronReconciler` with fifteen sub-reconcilers
 and `NeutronMetadataAgentReconciler` with five. In both, the first step to return
-a non-zero result or an error short-circuits the chain, and every exit path
-persists the conditions and the requeue through the shared status skeleton, which
-skips the write when a pass left status unchanged.
+a non-zero result or an error short-circuits the chain. Pipeline exits and
+target-cluster failures that set conditions flow through the shared status
+skeleton, which aggregates `Ready` and skips the write when status is unchanged.
+Finalizer, suspension and deletion paths have separate handling.
 
 Every step is instrumented under the `neutron_operator` metrics prefix. Two
 vectors cover both pipelines, because one instrumenter serves both kinds:
@@ -37,12 +38,12 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, OVNEndpoints the resolved OVN endpoints, which OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, and Deployment sets status.endpoint. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, OVNEndpoints the resolved OVN endpoints, which OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, and Deployment sets status.endpoint. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -66,11 +67,11 @@ The three Secret steps come first, because everything behind them mounts what
 they write: the derived DSN and transport URL are what the pods and the migration
 Jobs source their credentials from, and the rendered config carries a placeholder
 in their place. A CR carrying `spec.nova` takes a third credential gate in the
-first step, over the Secret the notifier password lives in
+first step, over the Secret that holds the notifier password
 (`WaitingForNovaNotifierCredentials`), and the step digests that password beside
-the service-user one. Both are consumed as oslo.config environment overrides
-rather than mounted, so they take effect only on a pod restart. Each digest rides
-a pod-template annotation of its own, `neutron.c5c3.io/authtoken-hash` and
+the service-user one. Both passwords reach the processes through oslo.config
+environment overrides and take effect after a pod restart. Each digest is
+recorded in its own pod-template annotation, `neutron.c5c3.io/authtoken-hash` and
 `neutron.c5c3.io/nova-notifier-hash`, so a rotation of either at the OpenBao
 source rolls the pods and the annotation that changed names the password that
 rotated. A CR without the block carries no notifier digest and no second
@@ -78,8 +79,8 @@ annotation. The two OVN steps follow, and the config step waits behind both:
 the `[ovn]` section is parameterised by the two resolved addresses, and it names
 the three files of the mirrored client identity.
 
-OVNDBSync runs ahead of Database rather than in the parallel group behind it. The
-pipeline short-circuits at the Database step for as long as a migration Job runs,
+OVNDBSync is a sequential step before Database. The pipeline short-circuits at
+the Database step for as long as a migration Job runs,
 so a step placed behind it would not be reached to report on the schedule during
 the one window that changes it. Its only input is the rendered config the CronJob
 mounts. Database itself comes before Deployment, so the API pods start once the
@@ -87,17 +88,18 @@ schema they query exists, and Workers after Deployment, sharing its five digests
 
 Once the Deployment and the Service are in place, the last five steps read none
 of each other's output and run as a parallel group. Each member works on its own
-copy of the CR and always sets its one condition type, so a cluster without a
-gateway, an autoscaler or a network policy still resolves the aggregate through
-the `NotRequired` reasons. `RunParallelGroup` merges the conditions and the
-metadata off a member's copy and nothing else; no member of this group writes any
-other status field, so there is nothing to copy back by hand.
+copy of the CR and owns one condition type. A normal return updates that
+condition; a propagated error may leave its previous value unchanged. The
+optional steps report `NotRequired` when a cluster has no gateway, autoscaler or
+network policy, so the aggregate can still resolve. `RunParallelGroup` merges the conditions and the metadata off a member's copy
+and nothing else; no member of this group writes any other status field, so
+there is nothing to copy back by hand.
 
 ### NeutronMetadataAgent
 
-![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step sets one condition; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name and the digests, and sets status.installedImage. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
+![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step has one condition type; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name and the digests, and sets status.installedImage. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
 
-The figure draws the steps in call order. The table lists what each one does.
+The figure draws the steps in call order.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -141,9 +143,9 @@ aggregates eleven, a `NeutronMetadataAgent` four.
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 
-`TargetClusterUnavailable` is set ahead of every sub-reconciler, when
+`TargetClusterUnavailable` is set before any sub-reconciler runs, when
 `spec.targetClusterRef` names a cluster that is not registered or no longer
-resolves. It lands on the first condition of that CR's pipeline, `SecretsReady`
+resolves. It is reported on the first condition of that CR's pipeline, `SecretsReady`
 on a `Neutron` and `ChassisReady` on a `NeutronMetadataAgent`, so it holds down
 the condition the rest of the graph waits behind. The message carries the
 resolver's error, the CR requeues after 15 seconds and acquires no finalizer, and
@@ -236,7 +238,7 @@ credentials Secret and the service-user password Secret. The store is checked
 first, so an outage of the secret backend surfaces even while the
 per-ExternalSecret caches still report their last successful sync. The step ends
 by digesting the service-user password for the pod-template annotation the
-deployment and worker steps stamp: the password reaches the process as
+deployment and worker steps set: the password reaches the process as
 `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, so a rotation at the source takes effect on a
 pod restart and on nothing else.
 
@@ -286,7 +288,7 @@ the annotation off the pod template on a short-circuited pass.
 
 **File:** `operators/neutron/internal/controller/reconcile_messaging.go`
 
-**Purpose:** Materialise the `rabbit://` transport URL into
+**Purpose:** Write the `rabbit://` transport URL into
 `{name}-transport-url` and return the two values later steps read off it: the
 URL's digest for the rollout annotation, and the broker's TCP port, which the
 network-policy step opens as an egress peer. Managed mode reads the
@@ -316,7 +318,7 @@ placed `Neutron` whose bus runs on the management cluster has to use
 **Purpose:** Resolve the Northbound and Southbound addresses of the `OVNCentral`
 named by `spec.ovn.centralRef`. The central is read through the
 management-cluster client, because both CRs live there whatever cluster their
-children land on, and the ref carries a namespace: the OVN control plane commonly
+children run on, and the ref carries a namespace: the OVN control plane commonly
 lives in the privileged networking namespace while the Neutron API lives with the
 rest of the control plane. Which pair of published addresses applies follows from
 where the two CRs project their children. Inside one cluster each database is
@@ -374,7 +376,7 @@ poll without an error, since the central publishes the Secret name in its status
 before cert-manager has issued the certificate. A failed read and a failed write
 are returned. The mirror is repaired to carry the three source values and nothing
 else: a stale certificate left behind by a reissue would authenticate against
-nothing, and an extra key would survive in a Secret the operator owns. The digest
+nothing, and an extra key would remain in a Secret the operator owns. The digest
 hashes the entries in sorted key order, length-prefixed, so a value that ends
 where the next one begins cannot collide with the pair that swaps that boundary.
 
@@ -386,7 +388,7 @@ where the next one begins cannot collide with the pair that swaps that boundary.
 immutable, content-addressed ConfigMap, plus `logging.conf` under
 `spec.logging.format: json`, and return its name to the steps that mount it. The
 section name routes each option to the file its consumer reads, and the routing
-covers `spec.extraConfig` too, so a user override lands there as well. The step
+covers `spec.extraConfig` too, so a user override is written there as well. The step
 keeps no last-good artefact: the two OVN steps ahead of
 it short-circuit the pipeline while the addresses or the client identity are
 unresolved, so no pass renders against an incomplete projection. See
@@ -489,7 +491,7 @@ runs `neutron-db-manage upgrade --contract`, each with a backoff limit of 4 and
 each built from `spec.image`. Neutron's alembic tree splits into an expand and a
 contract branch with no data-migration command between them, so the migrate phase
 prints the revision each branch sits at and exits 0, which keeps the phase
-readable in the Job log. Between migrate and contract the flow parks in
+readable in the Job log. Between migrate and contract the flow waits in
 `RollingUpdate` and waits for the deployment step's `neutronDeploymentRolledOut`
 check, so the contract Jobs drop nothing the old pods still read. Fresh installs
 and patch bumps stay on the single-pass `{name}-db-sync` Job, which runs
@@ -527,10 +529,9 @@ it; a wedged upgrade can always be unstuck that way.
 **File:** `operators/neutron/internal/controller/reconcile_deployment.go`
 
 **Purpose:** Ensure the API Deployment, its Service on port 9696 and the
-PodDisruptionBudget, and stamp `status.endpoint` with the cluster-local Service
-URL once the Deployment is available. `status.endpoint` is that URL whether or
-not `spec.gateway` is set, since it reports API readiness rather than the ingress
-path.
+PodDisruptionBudget, and set `status.endpoint` to the cluster-local Service URL
+once the Deployment is available. The field always reports API readiness; it is
+separate from the Gateway ingress path.
 
 **The launch command.** The neutron image ships no `neutron-server` binary and no
 entry script, so the API container runs
@@ -592,10 +593,10 @@ readiness.
 
 **Error handling:** A failed apply of the Deployment, the Service or the PDB is
 returned with no condition, so the aggregate stays down on the stale condition
-while the pipeline attributes the error to this step. The endpoint is not stamped
-on the pass that flips `RollingUpdate` to `Contracting`: that pass requeues
-immediately so the contract Job starts on the next one. The four content digests
-are stamped only when non-empty, so a short-circuited upstream pass rolls no
+while the pipeline attributes the error to this step. The controller does not
+set the endpoint on the pass that flips `RollingUpdate` to `Contracting`: that pass requeues
+immediately so the contract Job starts on the next one. The five content digests
+are added only when non-empty, so a short-circuited upstream pass rolls no
 pods.
 
 ### reconcileWorkers
@@ -639,7 +640,7 @@ the block deletes the route. The route renders no request timeout, since neutron
 answers short JSON requests and the gateway implementation's default is the right
 cap. Whether the cluster serves the kind is probed at setup for a local CR and
 against the target cluster's RESTMapper for a placed one, so the verdict follows
-the cluster the children land on.
+the cluster where the children run.
 
 **Condition Contract:**
 
@@ -804,7 +805,8 @@ the copy the chassis writes onto its own cluster otherwise. On a shared cluster
 the central's `status.clientSecretName` names the same Secret and stands in
 while the chassis has not published the field, which is the state of a chassis
 last reconciled by an ovn-operator older than the field or held at its
-central's upgrade gate. Across clusters it is not read.
+central's upgrade gate. Across clusters, the chassis status is authoritative;
+the central's client Secret name is not read.
 
 **Condition Contract:**
 
@@ -909,7 +911,7 @@ files.
 
 **Purpose:** Project the `{name}-metadata-agent` DaemonSet onto the nodes the
 chassis selects, mirror `desiredNumberScheduled` and `numberReady` into status,
-and stamp `status.installedImage`. The pod runs with `hostNetwork: true` and
+and set `status.installedImage`. The pod runs with `hostNetwork: true` and
 mounts `/run/openvswitch` and `/run/netns` from the host, the second with
 bidirectional mount propagation so the namespaces the agent creates are visible
 to the node. The `wait-for-chassis` init container reads
@@ -935,7 +937,7 @@ See [Node contract](./neutron-metadata-agent-crd.md#node-contract).
 **Error handling:** A failed apply or read sets `DaemonSetError` and returns the
 error. The node counters are mirrored before the readiness branch, so a
 progressing DaemonSet still reports what it has. `status.installedImage` is
-stamped on the ready arm alone, so a rollout that has reached no node leaves the
+set on the ready arm alone, so a rollout that has reached no node leaves the
 previous value in place, and that is what tells the two apart. Readiness is
 judged against the live object after the apply, since the counters live on the
 status subresource the apply strips out.
@@ -978,45 +980,57 @@ the engagement of every target cluster.
 
 It `Owns` its Deployment, Service, ConfigMap, Secret, Job, CronJob,
 PodDisruptionBudget, HorizontalPodAutoscaler and NetworkPolicy. The HTTPRoute
-joins that set only when the Gateway API kind is present on the management
-cluster, probed at setup through the RESTMapper. A probe the API server does
-not answer (anything but a no-match) fails the operator's start after three
-attempts, so the operator never starts without the watch for a kind its
-cluster serves at that moment. Beyond the owned set it watches:
+joins the owned set only when the Gateway API kind is present on the management
+cluster, probed at setup through the RESTMapper. The local VPA `Owns` watch is
+added only when the management-cluster RESTMapper serves that kind, and it
+filters on spec-generation changes; recommender status updates do not wake the
+CR. A probe the API server does not answer (anything but a no-match) fails the
+operator's start after three attempts, so the operator never starts without the
+watch for a kind its cluster serves at that moment. Beyond the owned set it
+watches:
 
-- **Secrets**, over three legs. The CRs that reference the Secret by name,
+- **Secrets**, over three watch paths. The CRs that reference the Secret by name,
   resolved through the `spec.secretRefs.name` index; the CRs that own it through
   an OwnerReference, which covers the three derived Secrets; and the CRs driving
   an `OVNCentral` that published this Secret as its client identity. The third
-  leg crosses namespaces, because the central and the CRs waiting on its
+  watch crosses namespaces, because the central and the CRs waiting on its
   certificate are rarely in the same one. The results are unioned by name, so a
-  Secret matching several legs yields one request. ESO-managed Secrets are owned
-  by the ExternalSecret controller, so an owner-reference watch alone would never
-  match them.
+  Secret matching several paths yields one request. External Secrets Operator
+  (ESO)-managed Secrets are owned by the ExternalSecret controller, so an
+  owner-reference watch alone would never match them.
 - **MariaDB** clusters named by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for the periodic
   requeue.
+- **MaxScale**, named by `spec.maxScaleRef`. The watch filters on generation
+  changes because endpoint resolution reads its spec, while status updates do
+  not change the selected services.
+- **Memcached**, named by `spec.cache.clusterRef`, when the kind is available.
+  It has no generation predicate because a changed `status.serverList` triggers
+  a config render. Without the kind, the operator disables the watch and renders
+  the Service name until Memcached publishes a server list.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore` a
   `Neutron` can select, so a backend outage reflects in `SecretsReady` as soon as
   ESO flips the store's Ready condition. A CR that omits `spec.secretStoreRef`
   resolves to the shared cluster store, so the default fan-out is preserved while
   a CR pinned to a namespaced store is woken only by its own. The
-  `ClusterSecretStore` leg is not registered when the operator runs with
+  `ClusterSecretStore` watch is not registered when the operator runs with
   `--namespace`.
 - **OVNCentral**, mapped through the `spec.ovn.centralRef` index to every
   `Neutron` driving it, listed cluster-wide because the ref is not
-  namespace-bound. The leg carries no generation predicate: what the Neutrons wait
+  namespace-bound. This watch has no generation predicate: what the Neutrons wait
   on are the central's status flips, the two addresses being published and the
   client Secret being named, and those leave the generation untouched. It needs no
   remote counterpart, since the central lives on the management cluster whatever
-  cluster the children land on.
+  cluster runs the children.
 
-The `NeutronMetadataAgent` controller `Owns` its DaemonSet, ConfigMap and Secret,
-and registers three indexes: `spec.secretRefs.name` and `spec.chassisRef.name` on
-the agent, and `spec.centralRef.name` on the `OVNChassis` its second OVN leg hops
-over. That third index goes on this manager's own cache, so the ovn-operator that
-owns the kind neither has to register it nor conflicts with it. The controller
-adds three watches:
+The `NeutronMetadataAgent` controller `Owns` its DaemonSet, ConfigMap and Secret.
+The local VPA `Owns` watch is added only when the management-cluster
+RESTMapper serves that kind, and it filters on spec-generation changes. It
+registers three indexes: `spec.secretRefs.name` and
+`spec.chassisRef.name` on the agent, and `spec.centralRef.name` on the
+`OVNChassis` it follows to the central. That third index goes on this
+manager's own cache, so the ovn-operator that owns the kind neither has to
+register it nor conflicts with it. The controller adds three watches:
 
 - **Secrets**, over the two shared legs alone: the agents that name a Secret in
   `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` or
@@ -1028,24 +1042,26 @@ adds three watches:
   publishing `status.clientSecretName` wakes them.
 - **OVNCentral**, mapped in two hops: the `OVNChassis` in the central's namespace
   whose `spec.centralRef` names it, then the agents indexed under each of those.
-  The hop is what makes the leg necessary at all. An agent names a chassis and
-  not a central, while the Southbound address its pods cannot start without lives
-  on the central's status. Both hops resolve through a field index, so the leg copies
-  the chassis it needs. A namespace-wide list would copy every chassis there,
-  each carrying one status entry per node it selects.
+  This second lookup is necessary because an agent names a chassis, not a central,
+  while the Southbound address its pods need lives on the central's status. Both
+  lookups use a field index, so the watch lists only the needed chassis. A
+  namespace-wide list would copy every chassis there, each carrying one status
+  entry per node it selects.
 
 Both controllers watch their children a second time on the clusters a CR can
 project onto (`AddRemoteChildWatches`), and register their input watches on both
 sides through `AddInputWatch`. An owner reference does not cross a cluster
 boundary, so the ownership labels are what map a remote child back to its CR.
-Legs on a target cluster are engaged on all of them, so they drop the events
+The remote VPA watches use the same spec-generation predicate as the local
+watches. Watches on target clusters are engaged on all of them, so they drop the events
 belonging to a CR that projects somewhere else. The remote child kinds are also
 the kinds each deletion sweeps by ownership label: for a `Neutron` the three
 Deployments, the Service, the ConfigMaps, the Secrets, the Jobs and the CronJob,
-the PodDisruptionBudget, the HorizontalPodAutoscaler, the NetworkPolicy, the
-HTTPRoute and the three MariaDB CRs; for a `NeutronMetadataAgent` the DaemonSet,
-the ConfigMaps and the derived Secret. A kind missing from either list is a kind
-that keeps running after its CR is gone.
+the PodDisruptionBudget, the HorizontalPodAutoscaler, the VerticalPodAutoscalers,
+the NetworkPolicy, the HTTPRoute and the three MariaDB CRs; for a
+`NeutronMetadataAgent` the DaemonSet, the ConfigMaps, the derived Secret and the
+VerticalPodAutoscaler. A kind missing from either list is a kind that keeps
+running after its CR is gone.
 
 Before that sweep, the deletion pass of a placed `NeutronMetadataAgent` reaps the
 metadata shared-secret copies the ControlPlane delivered
