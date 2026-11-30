@@ -840,14 +840,19 @@ jobs:
   # `make install-bats` at the pins of the Makefile; GNU parallel and
   # flock, which bats needs for more than one worker, come from the
   # runner image. TEST_SHELL_JOBS is set, so a runner image without them
-  # fails the job instead of running it serially.
+  # fails the job instead of running it serially. TEST_SHELL_EXECUTED is
+  # set for the same reason: the run fails on a shell script that no test
+  # runs and tests/unit/not-executed.txt does not list, and on a runner on
+  # which that check cannot run. A test that skips runs no script, so a tool
+  # a test requires has to be on the runner.
   # ubuntu-latest preinstalls bash, jq, mikefarah/yq, perl, npx; kustomize
   # is installed explicitly so deploy/ overlay tests run the full assertion
   # set instead of skipping their kustomize-build checks. The renovate/
   # tests pull renovate-config-validator via npx, taking ~30s on a cold
-  # runner. The serial run took 9 to 13 minutes and bats takes about 4 to
-  # 6, so 10 minutes leave room for a cold npx download. The JUnit report
-  # is uploaded on every outcome.
+  # runner. The serial run took 9 to 13 minutes. With one worker per CPU
+  # of the runner the job takes 8 to 9 minutes, a cold npx download
+  # included. The slowest files start first, so that no long file runs
+  # alone at the end. The JUnit report is uploaded on every outcome.
   test-shell:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -860,7 +865,7 @@ jobs:
             "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
           tar -xzf /tmp/kustomize.tar.gz -C /usr/local/bin
       - name: Run shell unit tests
-        run: TEST_SHELL_JOBS="$(nproc)" make test-shell
+        run: TEST_SHELL_JOBS="$(nproc)" TEST_SHELL_EXECUTED=require make test-shell
       - name: Upload JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

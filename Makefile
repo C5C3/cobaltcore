@@ -263,6 +263,10 @@ chainsaw-lint:
 # extended regular expression on their path, TEST_SHELL_NAME selects native
 # tests by name and runs no script, and TEST_SHELL_REPORT_DIR names the
 # directory of the JUnit report report.xml (default: _output/test-shell).
+# A full run also fails on a shell script that no test runs and
+# tests/unit/not-executed.txt does not list. TEST_SHELL_EXECUTED sets that
+# check: auto (the default) skips it with a notice when it cannot run,
+# require fails the run instead, and off leaves it out.
 test-shell: install-bats
 	@echo "Running shell unit tests..."
 	@BATS='$(BATS)' TEST_SHELL_BATS_LIBS='$(LOCALBIN)' hack/test-shell.sh
