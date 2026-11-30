@@ -605,6 +605,16 @@ output, and a red run ends with the list of failed tests on stderr. The JUnit re
 test; the job keeps it as the artifact `test-shell-junit-report` for 14 days, after a
 red or timed-out run too.
 
+A full run also fails on a shell script that no test runs. The runner traces every Bash
+the tests start and compares the scripts that ran with the `*.sh` files of the
+repository outside the test code. A script that no unit test can run has an entry with a
+reason in `tests/unit/not-executed.txt`. Without a finding, the run ends with the counts on
+stderr and writes the scripts that ran to `_output/test-shell/executed.txt`.
+[Every script runs in a test](../../contributing/shell-unit-tests.md#every-script-runs-in-a-test)
+lists each finding and what to do about it. The job sets `TEST_SHELL_EXECUTED=require`,
+so a runner on which the check cannot run fails the job. A test that skips runs no
+script, which is why every tool a test requires has to be on the runner.
+
 The job carries no event guard, so it runs on pull requests, on the push
 runs for `main` and `v*` tags, and on the nightly chaos run: a breakage that lands
 on `main` fails main's own run.
@@ -625,10 +635,10 @@ suite serially.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | Install kustomize | Downloads the pinned kustomize binary into `/usr/local/bin` |
-| 3 | `TEST_SHELL_JOBS="$(nproc)" make test-shell` | Installs the pinned bats and its three libraries, and runs every test of each `tests/unit/**/*.bats` and every `tests/unit/**/*_test.sh` as one bats test, one worker per CPU |
+| 3 | `TEST_SHELL_JOBS="$(nproc)" TEST_SHELL_EXECUTED=require make test-shell` | Installs the pinned bats and its three libraries, runs every test of each `tests/unit/**/*.bats` and every `tests/unit/**/*_test.sh` as one bats test, one worker per CPU, and fails on a shell script that no test runs |
 | 4 | `actions/upload-artifact@v7.0.2` | Uploads `report.xml` as `test-shell-junit-report` under `if: always()` (SHA-pinned, 14-day retention) |
 
-A local `make test-shell` reads four variables. Without GNU parallel or `flock` the run
+A local `make test-shell` reads five variables. Without GNU parallel or `flock` the run
 is serial and says so on stderr; a `TEST_SHELL_JOBS` above 1 fails the run instead. The
 first run on a machine without an install fetches bats and its libraries from GitHub,
 and `make install-bats` does that step alone.
@@ -638,10 +648,13 @@ and `make install-bats` does that step alone.
 | `TEST_SHELL_FILTER` | every file | `make test-shell TEST_SHELL_FILTER=renovate/` runs the native files and scripts whose path matches the extended regular expression |
 | `TEST_SHELL_NAME` | every test | `make test-shell TEST_SHELL_NAME='on.push still covers'` runs the native tests whose name matches, and no script |
 | `TEST_SHELL_JOBS` | the number of online CPUs | `make test-shell TEST_SHELL_JOBS=1` runs one test at a time |
-| `TEST_SHELL_REPORT_DIR` | `_output/test-shell` | `make test-shell TEST_SHELL_REPORT_DIR=/tmp/report` writes `report.xml` to `/tmp/report` |
+| `TEST_SHELL_REPORT_DIR` | `_output/test-shell` | `make test-shell TEST_SHELL_REPORT_DIR=/tmp/report` writes `report.xml` and `executed.txt` to `/tmp/report` |
+| `TEST_SHELL_EXECUTED` | `auto` | `make test-shell TEST_SHELL_EXECUTED=off` leaves out the check for scripts that no test runs; `auto` skips it with a notice when it cannot run, such as on a filtered run, and `require` fails the run instead |
 
-Timeout: 10 minutes. The serial run took 9 to 13 minutes and bats takes about 4 to 6,
-which leaves room for a cold `npx` download of `renovate-config-validator`.
+Timeout: 10 minutes. The serial run took 9 to 13 minutes. With one worker per CPU, the
+job takes 8 to 9 minutes, a cold `npx` download of `renovate-config-validator` included.
+`hack/test-shell.sh` starts the slowest files first, so that no long file runs alone at
+the end.
 
 ### test
 

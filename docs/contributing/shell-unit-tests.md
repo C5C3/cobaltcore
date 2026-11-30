@@ -98,7 +98,8 @@ EOF
 The file starts with the bats shebang, the SPDX pair, a header comment that says what
 it verifies and how to run it, and the `load` lines. `common` always comes first;
 `stubs` follows when the file fakes a command. Code at file level is limited to
-`load`, `source`, constants, function definitions and `bats_test_function` loops:
+`load`, `source`, [`trace_test_body`](#every-script-runs-in-a-test), constants,
+function definitions and `bats_test_function` loops:
 bats evaluates it once to count the tests and once per test, so it must not create a
 directory, set a trap or keep a counter.
 
@@ -119,8 +120,9 @@ done
 
 `tests/lib/bats/common.bash` loads [bats-support](https://github.com/bats-core/bats-support/tree/v0.3.0),
 [bats-assert](https://github.com/bats-core/bats-assert/tree/v2.2.4) and
-[bats-file](https://github.com/bats-core/bats-file/tree/v0.4.0), and defines eleven
-assertions that take a description as their first argument. A passed assertion prints
+[bats-file](https://github.com/bats-core/bats-file/tree/v0.4.0) from the files below
+their `src/`, and defines eleven assertions that take a description as their first
+argument. A passed assertion prints
 nothing. A failed one prints its description and the values it compared, each cut after
 40 lines, and ends the test.
 
@@ -264,6 +266,20 @@ echo "docker load <<< $(cat)" >>"$STUB_DIR/calls.log"
 BODY
 ```
 
+A wait loop that compares `date +%s` with a deadline needs a clock that moves.
+`stub_clock <step> [<start>]` fakes `date`: each `+%s` call answers `<start>`, by
+default 1000000000, plus `<step>` for each `+%s` call before it. Every other call goes
+to the real `date`. With a `sleep` fake, the loop below gives up after its second poll:
+
+```bash
+stub_on sleep '*'
+stub_clock 25
+run with_stubs bash -c 'end=$(( $(date +%s) + 40 )); while [ "$(date +%s)" -lt "$end" ]; do sleep 5; done'
+```
+
+The number of `+%s` calls is kept in `$STUB_DIR/state/clock`, and `stub_calls date`
+lists every call.
+
 ## Helpers of one family
 
 Tests of related scripts share helpers that no other test needs. Each such family has a
@@ -328,6 +344,92 @@ run.
 
 The variables of `make test-shell` and its JUnit report are described with the
 [`test-shell`](../reference/ci-cd/ci-workflow.md#test-shell) job.
+
+## Every script runs in a test
+
+A full `make test-shell` fails when a shell script is neither run by a test nor listed
+in `tests/unit/not-executed.txt`. This covers every `*.sh` file that git tracks or would
+add, so also a new one that is not committed yet. The test code under `tests/unit/`,
+`tests/lib/`, `tests/container-images/` and `tests/scripts/` is left out.
+
+The run supplies the proof. `hack/test-shell.sh` exports `hack/test-shell-trace.bash` as
+`BASH_ENV`, so every Bash that a test starts records the files it executes or sources.
+Reading a script as text does not count. A script counts as run in three ways:
+
+| Way | Example |
+| --- | --- |
+| A test starts it with Bash | `run bash "$PROJECT_ROOT/hack/foo.sh"` |
+| A traced script or `bash -c` sources it | `run bash -c "set -euo pipefail; . '$LIB'; wait_ready"` |
+| A test runs an unchanged copy at its repository-relative path below another directory | `bash "$BATS_TEST_TMPDIR/hack/foo.sh"` |
+
+A library that only defines functions counts once one of them runs. Source it by its
+absolute path: the trace resolves a relative one against the working directory at the
+time a function runs, and a `cd` in between leads it astray. A fake that a test puts at
+the repository-relative path of a script counts like a copy of it, so it must not be the
+only thing that covers the script.
+
+Two helpers cover what the trace does not see by itself:
+
+- `trace_test_body` traces the test process, which is left out otherwise. A file whose
+  tests `source` the script under test calls it at file level, directly after its `load`
+  lines. Tracing every test body would slow down the whole suite.
+- `mark_executed <repository-relative path>` records a script that the trace cannot see:
+  one run with `sh`, or a rewritten copy at another path. Call it directly after the run.
+  It fails the test when the repository has no such file. Never call it for a script
+  that the test only reads.
+
+A test that starts its script under `env -i` passes both variables on, with
+`BASH_ENV="${BASH_ENV:-}" TEST_SHELL_EXECUTED_LOG="${TEST_SHELL_EXECUTED_LOG:-}"`. A test
+that starts `hack/test-shell.sh` itself sets `TEST_SHELL_EXECUTED`, usually to `off`.
+
+### The list of scripts without a test
+
+`tests/unit/not-executed.txt` holds one script per line, as
+`<repository-relative path>: <reason>`, beside blank lines and comment lines that start
+with `#`. A reviewer reads the reason, for example a Go test that runs the script.
+Remove the entry once a test runs the script, or the run fails.
+
+### What the run reports
+
+The check runs after a green run. Without a finding, it writes the scripts that ran,
+sorted, to `executed.txt` beside `report.xml`, in `_output/test-shell/` by default, and
+prints its counts on stderr:
+
+```text
+test-shell: <n> scripts, <m> run by a test, <k> listed in tests/unit/not-executed.txt
+```
+
+Each of the lines below fails the run:
+
+| Line on stderr, after `test-shell: ` | What to do |
+| --- | --- |
+| `<script> is run by no test and has no entry in tests/unit/not-executed.txt` | Write a test that runs it. If no unit test can, list it with the reason. |
+| `tests/unit/not-executed.txt lists <script>, but a test runs it; remove the entry` | Remove the entry. |
+| `tests/unit/not-executed.txt lists <path>, which is no script in scope` | Correct or remove the entry. |
+| `tests/unit/not-executed.txt line <n> has no reason` | Add the reason. |
+| `tests/unit/not-executed.txt lists <script> twice` | Remove one entry. |
+| `tests/unit/not-executed.txt is missing` | Restore the file. It can be empty. |
+| `the trace recorded nothing, so no script counts as run` | The hook did not load. Check that `hack/test-shell-trace.bash` exists. |
+| `the trace reader failed, so no script counts as run` | The process that reads the trace died or stalled. Run the suite again. |
+
+A skipped test runs nothing. With `auto` and at least one skipped test, the first line
+becomes a note that does not fail the run:
+
+```text
+test-shell: note: <script> is run by no test (<n> tests were skipped, so this run cannot tell)
+```
+
+`TEST_SHELL_EXECUTED` sets how strict the check is:
+
+| Value | Effect |
+| --- | --- |
+| `auto` (the default) | Runs the check. When it cannot run, the run goes on and says on stderr why. A script without a test is only a note when tests were skipped. |
+| `require` | Fails the run before any test when the check cannot run. Every line above counts, also after a skip. CI sets this value. |
+| `off` | Leaves the check out. |
+
+The check cannot run under a Bash older than 4.1, with `TEST_SHELL_FILTER` or
+`TEST_SHELL_NAME` set, where `git ls-files` fails, or where `mkfifo` cannot create the
+trace.
 
 ## Bash 3.2
 
