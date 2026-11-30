@@ -1165,15 +1165,18 @@ them, whatever their `deleted_at`, and deletes them by id in the same
 transaction, at most 500 ids per statement. Each such batch logs
 `Clean-up batch for Secret/no-Order deletes 1 soft-deleted SecretStoreMetadatum entries ahead of their own cutoff, with the parents they reference`
 at INFO, and the INFO line of the pass ends with
-`, their soft-deleted dependents included`. A child row that was never
-soft-deleted still fails the run with 1451. The patch also corrects the count
+`, their soft-deleted dependents included`. With this patch alone, a child row
+that was never soft-deleted still fails the run with 1451. The clean-up patch
+0010 (2026.2: 0009) below deletes such a row and ends the line with
+`, their dependents included`. The patch also corrects the count
 of a failed run. Upstream `clean_command` sums the counts of the passes that
 returned, so the batches of the failing pass are missing, and a run that had
 deleted rows logs `0 entries were committed before the failure.` The patch
 adds the rows of each committed batch to a module-level count, which
-`clean_command` resets when a run starts and reports when it fails. No
-upstream test moves: `test_db_cleanup_raise_integrity_error` still expects
-`DBReferenceError` for a child row that was never soft-deleted. The patch adds
+`clean_command` resets when a run starts and reports when it fails. This patch
+moves no upstream test: `test_db_cleanup_raise_integrity_error` still expects
+`DBReferenceError` for a child row that was never soft-deleted, until 0010
+(2026.2: 0009) blocks the secret with a `SecretACL` row instead. The patch adds
 twelve tests to `barbican/tests/cmd/test_db_cleanup.py`, and ten of them fail
 without the change to `clean.py`. Upstream status: not yet proposed.
 `verify_barbican.sh` Test 15 cleans a secret whose two metadata rows carry a
@@ -1304,6 +1307,162 @@ before the lock, the 500 of a failed first lock, the 404 of the metadata writes,
 the consumer that is registered again, and both requests after a lost project
 insert. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0010-delete-live-dependents-with-their-soft-deleted-parent-in-the-clean-up.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0009-delete-live-dependents-with-their-soft-deleted-parent-in-the-clean-up.patch`
+make the clean-up delete rows that were never soft-deleted together with their
+soft-deleted parent, and name the parents that a failed run could not delete.
+The twins differ in their `Applies to` line only.
+
+A row with `deleted = 0` below a soft-deleted parent fails the run with MariaDB
+error 1451 every time once the parent is past the cutoff. In the playground one
+such row made 114 of 114 attempts fail (issue #1914). The passes after the
+`Secret` pass never ran, and the ControlPlane was not Ready. Upstream leaves
+such a row when a write overlaps the delete of its secret, which the lock patch
+above prevents on one writer. A second Galera writer, a container request and
+the expired-secret pass (for the consumers of a secret) can still leave one,
+and a database can hold rows from before the lock patch. Issue #1861 had
+decided that such a row keeps failing the run. The author revised that decision
+on 2026-11-30.
+
+`_delete_dependents` replaces `_delete_soft_deleted_dependents`. It deletes
+rows that reference the parents of a pass through one of the
+[nine keys](../barbican/barbican-crd.md#dbcleanspec) in `dependent_keys`,
+whether they were soft-deleted or not, at most 500 ids per statement. The
+returned count and the count of a failed run include these rows. Parents are
+selected as before. A row stays while every parent it references through these
+keys is live or still inside its retention. A `container_secret` row references
+both a container and a secret and is deleted with either one. A live container
+can therefore lose its reference to a purged secret, and
+`GET /v1/containers/{id}` no longer returns that reference.
+
+Nothing limits the rows below one parent that were never soft-deleted. The
+`DELETE` of a secret soft-deletes at most ten of its consumers
+(`default_limit_paging`), the expired-secret pass none, and `quota_consumers` is
+unlimited by default. In the transaction of their parents they would be one
+Galera write set that `--batch-size` does not bound. Each pass therefore deletes
+them before its first parent, at most `--batch-size` rows per commit, with the
+pause after each commit. It skips the rows of a parent that a table outside the
+keys still references, because the delete of that parent fails. Rows that appear
+later, and soft-deleted rows with a later `deleted_at` than their parent, still
+go in the transaction of the parent. So do the rows of `secret_store_metadata`:
+Barbican writes only a few of them per payload, and a `key_id` row must not be
+deleted before its secret. The query joins each row to its parent by primary
+key. Without a hint MariaDB read such a join from `secrets` and sorted the
+result for every batch, so the query uses `SELECT STRAIGHT_JOIN`, as the ACL
+pass does. With it, `EXPLAIN` shows that the query of each of the other eight
+keys reads its table in primary key order and does not sort.
+
+The pass over the parents still selects a blocked parent, because its delete has
+to fail the run. A batch first reads which of its parents a table outside the
+keys references, and deletes those before any other row. It does so for all of
+its parents, at most 500 ids per statement, through the new `before_fn` of
+`_run_batches`. That `DELETE` fails before the batch deletes another row or logs
+that it does, also with a `--batch-size` above 500. In the other order, a
+blocked parent could have any number of rows deleted in one transaction and
+rolled back.
+
+The INFO line for soft-deleted rows counts only those. For the other rows, each
+batch logs at WARNING, for example
+`Clean-up batch for Secret/no-Order deletes 1 SecretUserMetadatum entries that were never soft-deleted, with the soft-deleted parents they reference: <id>`.
+The line names the first ten parent ids in order and counts the rest, as in
+` and 2 more`. The INFO line of the pass ends with
+`, their dependents included`.
+
+The `key_id` row of `secret_store_metadata` is the only reference to a payload
+in OpenBao. The `DELETE` of a secret soft-deletes the `key_id` rows whose
+payloads it removes, so a `key_id` row that was never soft-deleted can belong
+to a payload that is still there. The clean-up does not delete payloads. It
+deletes such a row in the transaction of its secret, so a failed batch keeps
+both. Before that, `_log_live_key_ids` logs a WARNING with the `key_id` and the
+secret, for every such row. After the commit this line is the only reference to
+the payload, and the log of a run that fails later can be lost.
+
+A blocked secret fails the run after the batches before it have committed.
+Before its first batch of secrets, the pass checks with one join whether a table
+outside the keys references a secret that it selects. If one does, each batch
+leaves out the secrets with a `key_id` row that was never soft-deleted. It reads
+them through the index on `secret_id`. The run still fails on the blocked
+secret, and the first run that finds no blocked secret deletes the secrets that
+were left out. A blocking row that is committed after the check, and a
+`container_acls` row that fails the later pass over containers, are not covered.
+[DBCleanSpec](../barbican/barbican-crd.md#dbcleanspec) describes the line, how
+to keep it, and how to find and delete the payload.
+
+A row in a table outside the nine keys still fails the run: `secret_acls` when
+the run has no `--soft-delete-expired-secrets`, and `container_acls`. Before
+the failed batch rolls back, the new `_log_blocking_references` reads the
+foreign keys into the parent table, except the keys in `dependent_keys`. For
+each one that still references the parents of the failed `DELETE`, it logs an
+ERROR such as
+`Clean-up batch for Secret/no-Order cannot delete 1 Secret entries that secret_acls.secret_id still references: <id>`.
+oslo.log appends the `DBReferenceError` to the line. If this read fails, a
+WARNING says so and the `DBReferenceError` still ends the run. The read uses
+the snapshot of the batch, so it does not name a blocking row that was
+committed after that snapshot started.
+
+On 2026-11-30 the patched 2026.1 image cleaned a MariaDB 12.3.4 database with
+leftovers of the unpatched image. With
+`db clean --min-days 0 --soft-delete-expired-secrets` it exited 0 and deleted
+993 soft-deleted secrets with 216 `secret_user_metadata` and 387
+`secret_consumer_metadata` rows that were never soft-deleted. On the same
+database, the unpatched image exited 1 with error 1451. Without
+`--soft-delete-expired-secrets`, the patched image deleted the same 603 rows,
+then exited 1 on the `secret_acls` rows and logged one ERROR for the 80 secrets
+they blocked in that batch. None of the secrets with a `secret_acls` row had
+such rows.
+
+The same image also cleaned 2,000 soft-deleted secrets, one of them with 20,000
+consumers that were never soft-deleted, in a database with 200,000 live secrets
+and 600,000 of their `secret_store_metadata` rows. With the default batch size
+it deleted 22,000 rows in 44 transactions of 500 rows each, in 2.1 s in each of
+two runs. With these consumers in the transaction of their secret, the clean-up
+took 1.4 s, and its largest transaction had 20,500 rows.
+
+In another database, two soft-deleted secrets each had a `key_id` row that was
+never soft-deleted. One of them also had 20,000 such consumers and a
+`secret_acls` row. The run deleted no row, logged only the ERROR and kept both
+`key_id` rows. With the dependents deleted before the parents, and these
+`key_id` rows before both, the failed run committed the delete of the `key_id`
+row of the other secret. It also rolled back the 20,001 rows of the blocked
+secret, after it had logged their delete, the `key_id` included.
+
+Two more runs had a `secret_acls` row in a later part of the pass. Of 1,200
+soft-deleted secrets, sorted by id, the 3rd had a `key_id` row that was never
+soft-deleted and the 700th the `secret_acls` row. With the default batch size
+the run deleted the other 499 secrets of its first batch, failed, and kept the
+`key_id` row. Without the check, it committed the delete of that row. Of 10,000
+soft-deleted secrets, each with a store metadata row that was never soft-deleted
+and is not a `key_id`, the 9,800th had the `secret_acls` row. With a batch size
+of 10,000 the run deleted no row and logged no WARNING. With the blocked
+secrets looked up 500 at a time, between the deletes, it rolled back 19,000
+rows and logged 19 WARNING lines.
+
+Five tests in `barbican/tests/cmd/test_db_cleanup.py` move. The upstream
+`test_db_cleanup_raise_integrity_error` and the test for the batch count of a
+failed pass now use a `SecretACL` row to block the secret. The test for a
+blocked batch also expects the ERROR line, no WARNING, and no `DELETE` but the
+one of the secret. The test for bounded statements expects the WARNING, and the
+test without dependents expects the new end of the INFO line. Seventeen tests
+are new. They cover the nine keys, live parents and parents inside their
+retention, the consumer of an expired secret, the ten ids of a log line, the
+WARNING for each `key_id`, the `key_id` rows of a failed batch and of the
+batches before it, the commit of a `key_id` row, the rows per commit, the rows
+of a blocked parent, a blocked parent in the second statement of its batch, a
+blocking row that is deleted meanwhile, a retried batch, and a failed read of
+the blocking rows.
+`verify_barbican.sh` Test 15 now blocks the failed run with a `SecretACL` row.
+Test 17 cleans a soft-deleted secret with three rows that were never
+soft-deleted in the built image. The batch size is 1, and the last of the three
+commits deletes the `key_id` row with the secret. The rows of a live secret
+stay. The test checks the WARNING lines, the one for the `key_id` included. Then
+a `SecretACL` row blocks a secret, and another secret with a lower id has a
+`key_id` row. With both in one batch, the test checks the ERROR line, that no
+WARNING is logged and no other `DELETE` is sent. Then each secret has a batch of
+its own. Both times the user metadatum of the blocked secret and both `key_id`
+rows have to stay. Upstream status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1336,6 +1495,11 @@ secret together with it and counts the committed batches of a failed run, that a
 request that writes below a secret reads its body, locks the secret first and
 answers 404 once the secret is deleted, also for a consumer that is registered
 again and after a lost project insert, that it answers 500 when the lock fails,
+that the clean-up deletes rows that were never soft-deleted
+ahead of their soft-deleted secret in batches of their own, except store
+metadata, which go with the secret, names each `key_id` among them, and names a
+secret that another table blocks, and keeps its rows and the `key_id` of a
+secret in an earlier batch,
 non-root execution, and the absence of build tools. Both plugin halves are loaded through their entry-point metadata
 rather than imported by module path, because that is how barbican and
 castellan resolve them at runtime — an import would go green off the `.py`

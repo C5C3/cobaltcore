@@ -632,12 +632,13 @@ test_db_clean_dependents_patch_applied() {
   # metadata carry S+1 s is cleaned with the cutoff at S+0.5 s, and all three
   # rows go. An unpatched image keeps the metadata and fails the DELETE of
   # the secret with "FOREIGN KEY constraint failed". Second check: three
-  # soft-deleted transport keys and a secret whose store metadatum is live;
-  # clean_command raises DBReferenceError and hands LOG.exception the 4 rows
-  # its batches committed (the keys and the soft-deleted user metadatum),
-  # and the secret and its live metadatum stay. The project id is read
-  # before the first commit, because each batch detaches the loaded objects.
-  # stderr is echoed on failure.
+  # soft-deleted transport keys and a secret that a SecretACL row blocks,
+  # with a live store metadatum; clean_command raises DBReferenceError and
+  # hands LOG.exception the 4 rows its batches committed (the keys and the
+  # soft-deleted user metadatum). The failed batch rolls back, so the secret
+  # and its live metadatum stay. The project id is read before the first
+  # commit, because each batch detaches the loaded objects. stderr is echoed
+  # on failure.
   local exit_code=0 err=""
   err=$(docker run --rm "$IMAGE" \
     /var/lib/openstack/bin/python -c \
@@ -688,6 +689,8 @@ def secret_with_metadata(store_deleted):
         row.deleted = deleted
         row.deleted_at = later if deleted else None
         row.save(session)
+    if not store_deleted:
+        models.SecretACL(secret.id, "read").save(session)
 
 
 def rows():
@@ -718,7 +721,7 @@ with mock.patch.object(clean.LOG, "exception") as log_exception, \
     except Exception as exc:
         failure = type(exc).__name__
     else:
-        sys.exit("a secret with a live metadata row was cleaned")
+        sys.exit("a secret with an ACL row was cleaned")
 if failure != "DBReferenceError" or log_exception.call_args.args[1] != 4 \
         or rows() != (1, 1, 0):
     sys.exit("%s, %r entries counted, %r rows left, want DBReferenceError, "
@@ -1002,6 +1005,163 @@ if bad:
   assert_eq "writes below a secret lock it first, after their body, and answer 404 once it is deleted" "0" "$exit_code"
 }
 
+# --- Test 17: live dependents go with their soft-deleted parent ---
+test_db_clean_live_dependents_patch_applied() {
+  echo "Test: db clean deletes live rows with their soft-deleted secret"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0010-delete-live-dependents-with-their-soft-deleted-parent-in-the-clean-up.patch
+  # and patches/barbican/2026.2/0009-delete-live-dependents-with-their-soft-deleted-parent-in-the-clean-up.patch.
+  # Foreign keys are enforced as in Test 15. A soft-deleted and a live secret
+  # each have a user metadatum, a key_id store metadatum and a consumer that
+  # were never soft-deleted. With the cutoff 1 s after the delete and a batch
+  # size of 1, cleanup_all must delete 4 rows in 3 commits (the store
+  # metadatum goes with its secret), keep those of the live secret, log one
+  # WARNING per model that names the deleted secret, and one that names its
+  # key_id. An unpatched image fails this run on the foreign key. Then a
+  # SecretACL row blocks a soft-deleted secret with a live user metadatum and
+  # a live key_id, and a soft-deleted secret with a lower id has a live
+  # key_id. With both secrets in one batch, cleanup_all must raise
+  # DBReferenceError, send no DELETE but the one of the blocked secret, log
+  # no WARNING, and log one ERROR that names the column and the secret. With
+  # a batch for each it must raise the error again. The three rows must stay
+  # both times. The ids are read before the first commit, because each batch
+  # detaches the loaded objects. stderr is echoed on failure.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import datetime
+import sys
+from unittest import mock
+
+from oslo_db import exception as db_exc
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+from barbican.common import config
+from barbican.model import clean
+from barbican.model import models
+from barbican.model import repositories as repo
+
+
+@event.listens_for(Engine, "connect")
+def _enforce_foreign_keys(dbapi_connection, connection_record):
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+
+CONF = config.CONF
+CONF.set_override("connection", "sqlite://", "database")
+CONF.set_override("db_auto_create", True)
+repo.setup_database_engine_and_factory()
+session = repo.get_session()
+
+deleted_at = datetime.datetime(2026, 11, 28, 13, 41, 2)
+cutoff = deleted_at + datetime.timedelta(seconds=1)
+
+project = models.Project()
+project.external_id = "p"
+project.save(session)
+project_id = project.id
+
+
+def new_secret(deleted):
+    secret = models.Secret()
+    secret.project_id = project_id
+    secret.deleted = deleted
+    secret.deleted_at = deleted_at if deleted else None
+    secret.save(repo.get_session())
+    return secret.id
+
+
+def lines(log):
+    return sorted(c.args[0] % c.args[1] for c in log.call_args_list)
+
+
+gone, kept = new_secret(True), new_secret(False)
+for secret_id in (gone, kept):
+    for row in (models.SecretUserMetadatum("k", "v"),
+                models.SecretStoreMetadatum("key_id", "stored"),
+                models.SecretConsumerMetadatum(secret_id, project_id, "s",
+                                               "t", "r")):
+        row.secret_id = secret_id
+        row.save(session)
+repo.commit()
+with mock.patch.object(clean.LOG, "warning") as log_warning, \
+        mock.patch.object(clean.repo, "commit",
+                          side_effect=repo.commit) as commit:
+    try:
+        total = clean.cleanup_all(threshold_date=cutoff, batch_size=1)
+    except db_exc.DBReferenceError:
+        sys.exit("the live rows below a soft-deleted secret fail the run")
+rows = [repo.get_session().query(model).count() for model in (
+    models.Secret, models.SecretUserMetadatum, models.SecretStoreMetadatum,
+    models.SecretConsumerMetadatum)]
+want = ["Clean-up batch for Secret/no-Order deletes 1 %s entries that were "
+        "never soft-deleted, with the soft-deleted parents they reference: "
+        "%s" % (name, gone) for name in (
+            "SecretConsumerMetadatum", "SecretStoreMetadatum",
+            "SecretUserMetadatum")]
+want.append("Clean-up batch for Secret/no-Order deletes the live key_id "
+            "stored of secret %s; its payload may still be in the secret "
+            "store" % gone)
+if (total, commit.call_count, rows, lines(log_warning)) != (
+        4, 3, [1, 1, 1, 1], want):
+    sys.exit("cleaned %r in %r commits, %r rows left, logged %r, want 4 in "
+             "3, one row in each table and %r" % (
+                 total, commit.call_count, rows, lines(log_warning), want))
+
+earlier, blocked = sorted((new_secret(True), new_secret(True)))
+repo.get_session().add(models.SecretACL(blocked, "read"))
+for secret_id, row in (
+        (blocked, models.SecretUserMetadatum("k", "v")),
+        (blocked, models.SecretStoreMetadatum("key_id", "stored")),
+        (earlier, models.SecretStoreMetadatum("key_id", "stored"))):
+    row.secret_id = secret_id
+    row.save(repo.get_session())
+repo.commit()
+deletes = []
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _record_deletes(conn, cursor, statement, parameters, context, many):
+    if statement.startswith("DELETE"):
+        deletes.append(statement.split()[2])
+
+
+def blocked_run(batch_size):
+    try:
+        clean.cleanup_all(threshold_date=cutoff, batch_size=batch_size)
+    except db_exc.DBReferenceError:
+        repo.rollback()
+    else:
+        sys.exit("a secret with an ACL row was cleaned")
+    for model, secret_id in ((models.SecretUserMetadatum, blocked),
+                             (models.SecretStoreMetadatum, blocked),
+                             (models.SecretStoreMetadatum, earlier)):
+        if not repo.get_session().query(model).filter_by(
+                secret_id=secret_id).count():
+            sys.exit("the blocked run with batch size %d deleted the %s of "
+                     "the %s secret" % (
+                         batch_size, model.__name__,
+                         "blocked" if secret_id == blocked else "earlier"))
+
+
+with mock.patch.object(clean.LOG, "error") as log_error, \
+        mock.patch.object(clean.LOG, "warning") as log_warning:
+    blocked_run(500)
+want = ["Clean-up batch for Secret/no-Order cannot delete 1 Secret entries "
+        "that secret_acls.secret_id still references: %s" % blocked]
+if (lines(log_error), lines(log_warning), deletes) != (
+        want, [], ["secrets"]):
+    sys.exit("the blocked run logged %r and %r and deleted from %r, want %r, "
+             "no WARNING and only secrets" % (
+                 lines(log_error), lines(log_warning), deletes, want))
+blocked_run(1)' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "live rows go with their soft-deleted secret, and a blocked secret is named" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1037,6 +1197,8 @@ echo ""
 test_db_clean_dependents_patch_applied
 echo ""
 test_secret_lock_patch_applied
+echo ""
+test_db_clean_live_dependents_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
