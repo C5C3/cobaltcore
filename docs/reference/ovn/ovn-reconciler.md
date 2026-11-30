@@ -8,9 +8,12 @@ quadrant: operator
 The ovn-operator runs two controllers over the shared table-driven pipeline
 (`internal/common/reconcile`): `OVNCentralReconciler` with eight sub-reconcilers
 and `OVNChassisReconciler` with eight. In both, the first step to return a
-non-zero result or an error short-circuits the chain, and every exit path
-persists the conditions and the requeue through the shared status skeleton, which
-skips the write when a pass left status unchanged.
+non-zero result or an error short-circuits the chain. Pipeline exits persist the
+conditions and return the requeue through the shared status skeleton, which
+skips the write when a pass left status unchanged. Finalizer setup has a
+separate exit path. So does the deletion cleanup of an `OVNChassis`; an
+`OVNCentral` deletion pass that leaves the CR in place writes its changed status
+through the skeleton as well.
 
 The `OVNCentral` pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers;
@@ -44,7 +47,7 @@ pipeline vectors carry no CR name.
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -75,7 +78,7 @@ primary CR by hand in `parallelSteps`: `status.installedImage` from Northd, and
 
 ![The pipeline of the OVNChassis controller. A pass runs its eight steps one after another and ends at the first that returns a requeue or an error: Central, ClientSecret, Nodes, OVS, Controller, ChassisVPA, Maintenance and Fabric. There is no parallel group. Each step sets one condition; ClientSecret reports through CentralReady. Central hands on the resolved central, ClientSecret the name of the client Secret, and Nodes the rendered nodes. Controller reads the central and sets status.installedImage, Maintenance reads the central and the nodes, and Fabric reads both and sets RoutesAdvertised. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-ovnchassis-pipeline.svg)
 
-The figure draws the steps in call order. The table lists what each one does.
+The figure draws the steps in call order.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -135,11 +138,11 @@ aggregates eight, an `OVNChassis` seven.
 
 `TargetClusterUnavailable` is set ahead of every sub-reconciler, when
 `spec.targetClusterRef` names a cluster that is not registered or no longer
-resolves. It lands on the first condition of that CR's pipeline, `TLSReady` on an
-`OVNCentral` and `CentralReady` on an `OVNChassis`, so it holds down the
-condition the rest of the graph waits behind. The message carries the resolver's
-error, the CR requeues after 15 seconds and acquires no finalizer, and nothing is
-created on any cluster. See [Target Clusters](../target-clusters.md).
+resolves. The controller marks the first condition in each pipeline `False`:
+`TLSReady` for `OVNCentral` and `CentralReady` for `OVNChassis`. The pipeline
+does not run. The message carries the resolver's error, the CR requeues after
+15 seconds and acquires no finalizer, and nothing is created on any cluster.
+See [Target Clusters](../target-clusters.md).
 
 A running maintenance Job leaves `MaintenanceReady` at `True`. A Job that runs
 finishes on its own, and holding the aggregate `Ready` down for a rolling drain
@@ -168,6 +171,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"Controller":   conditionTypeControllerReady,
 	"ChassisVPA":   "VPAReady",
 	"Maintenance":  conditionTypeMaintenanceReady,
+	"Fabric":       conditionTypeFabricReady,
 }
 ```
 
@@ -232,9 +236,11 @@ workloads mount and what an `OVNChassis` is pointed at through
 failed Secret read set the condition and return the error, so the controller
 backs off. A Secret that is missing a key is reported and left alone, with no
 requeue and no error: only an edit to `spec.tls.issuerRef` can leave that state,
-and a retry would change neither the Secret nor the message the CR carries. A
-cluster without cert-manager is a wait, not an error: `spec.tls` is required and
-the fix happens outside the CR.
+and a retry would change neither the Secret nor the message the CR carries.
+
+When cert-manager is unavailable, the controller reports a wait because
+`spec.tls` is required. Install cert-manager on the target cluster; polling
+detects it without a CR edit.
 
 ### reconcileNorthbound
 
@@ -313,7 +319,7 @@ no node to name, while the members beside it stay reachable.
 **Purpose:** Project `ovn-northd`, the daemon that compiles the Northbound
 logical model into the Southbound flow table. Every replica connects to both
 databases and they coordinate through a lock in the Southbound, so the replica
-count buys failover. It buys no throughput. The step stamps
+count buys failover. It buys no throughput. The step sets
 `status.installedImage` once the Deployment is available and every replica runs
 the current pod template: northd is the one process of the three that fails on a
 Southbound schema it cannot compile against, so it is what the image is judged
@@ -378,10 +384,10 @@ unreachable however many of them are running.
 **File:** `operators/ovn/internal/controller/reconcile_backup.go`
 
 **Purpose:** Project the snapshot claim and the backup CronJob, and report on the
-newest backup Job that reached a terminal state. Run visibility is derived rather
-than watched: the CronJob controller spawns one Job per firing and prunes them by
-history limit, so the step lists the Jobs carrying the backup component labels,
-keeps the ones this CronJob controls, and reads the newest terminal one. See
+newest backup Job that reached a terminal state. The CronJob controller spawns
+one Job per firing and prunes them by history limit. The step lists Jobs with
+the backup component labels, keeps those this CronJob controls, and reads the
+newest terminal one. See
 [Backup](./ovn-central-crd.md#backup).
 
 **Condition Contract:**
@@ -416,8 +422,8 @@ through, the Southbound address the chassis-deletion Job writes to, and what the
 client-Secret step needs (whether the two CRs share a cluster, the central's
 target, and the name of the Secret it publishes). The central CR is read
 through the management-cluster client, because both CRs are written by whoever
-deploys the control plane and live beside each other whatever cluster their
-children land on.
+deploys the control plane and live beside each other regardless of where their
+children run.
 
 Which addresses apply follows from where the two CRs project their children:
 
@@ -483,9 +489,10 @@ central step left `True`.
 | `False` | `ClientSecretIncomplete` | "OVN client Secret \<ns\>/\<name\> carries no \<key\> yet" | `RequeueSecretPolling` |
 | `False` | `ClientSecretCopyFailed` | "claiming", "creating", "reading" or "updating the OVN client Secret copy \<ns\>/\<name\>: \<error\>", or "refusing to overwrite Secret \<ns\>/\<name\>: it exists and is not owned by this OVNChassis" | none (error returned) |
 
-**Error handling:** The central names its client Secret before cert-manager has
-issued it, so an absent or incomplete source is an ordinary wait. A Secret under
-the copy's name that this chassis does not own is refused, never adopted:
+**Error handling:** The central publishes its client Secret name after checking
+the issued Secret. An absent or incomplete source on a later read is treated as
+a wait. A Secret under the copy's name that this chassis does not own is refused,
+never adopted:
 replacing its data with a client key would hand the key to whoever reads a
 Secret somebody else provisioned. Across a renewal the copy keeps its last
 values while the source is re-issued, so the running pods keep a keypair to
@@ -504,7 +511,7 @@ with `spec.nodeSelector` applied by the API server, through the target cluster's
 uncached reader.
 
 A node's system-id is read back from the live ConfigMap first and from
-`status.nodes` second, and a fresh UUID is minted only when neither holds one
+`status.nodes` second, and a fresh UUID is generated only when neither holds one
 that matches the UUID grammar. An identity that changes leaves the previous
 registration behind in the Southbound database, where it keeps claiming the ports
 of the workloads running on that very node. A value that is not a UUID is
@@ -530,7 +537,7 @@ pod whose ConfigMap volume does not exist never starts.
 leaves the cluster, keeps its entry with `LEAVING=true`. The mappings and the
 encapsulation are re-rendered from the spec, never carried over from the live
 ConfigMap, so everything reaching the file a node sources comes from a source
-admission validated. The entry survives until the chassis-deletion Job has
+admission validated. The entry remains until the chassis-deletion Job has
 succeeded, at which point the maintenance step drops the ConfigMap key and the
 status entry together.
 
@@ -576,7 +583,7 @@ container that writes this node's values into the local Open vSwitch database,
 and the daemon that turns the Southbound logical flows into datapath flows. The
 step mirrors `desiredNumberScheduled` and `numberReady` from this DaemonSet
 and not from the Open vSwitch one: `ovn-controller` is what makes a node a
-chassis. `status.installedImage` is stamped on the ready arm alone, so a
+chassis. The controller sets `status.installedImage` only on the ready arm, so a
 rollout that has reached no node yet leaves the previous value in place.
 
 The Southbound address is not passed on the command line. `ovn-controller` reads
@@ -645,12 +652,12 @@ needs the other CR to move; both poll at the same interval.
 
 The apply runs before the evacuation: the chassis has to stop announcing itself
 as a gateway before the bindings are taken off it, or the model would hand them
-back while the node still claims the role. `status.nodes[].gateway` is held at
-`true` until the evacuation lands, so the trigger survives the pass that started
-it. `gatewayEvacuated` is set when the Job succeeds and reset as soon as the node
+back while the node still claims the role. `status.nodes[].gateway` stays `true`
+until evacuation succeeds. This preserves the trigger across the pass that
+starts the Job. `gatewayEvacuated` is set when the Job succeeds and reset as soon as the node
 takes the gateway role back, so a re-promoted node is not treated as still
-drained. A node whose Job needs an address the `OVNCentral` has not published is
-deferred until it is.
+drained. A node whose Job needs an address the `OVNCentral` has not published
+is deferred until it is.
 
 Deleting an `OVNChassis` runs none of this. The teardown removes the
 configuration of a node, not the node itself: the DaemonSet pods go, and
@@ -670,7 +677,7 @@ Southbound database holds advertised routes. The desired set is one
 `FRRConfiguration` per node whose entry is not leaving, carries a fabric
 assignment and belongs to a Node labelled `openstack.c5c3.io/frr-k8s=true`. Each
 object is named `{name}-fabric-<8 hex>` after the SHA-256 of the node name and
-lives in `frr-k8s-system` on the cluster the children land on, the only
+lives in `frr-k8s-system` on the target cluster, the only
 namespace frr-k8s reads. It carries the component labels, the three ownership
 labels and the annotation `ovn.openstack.c5c3.io/node`, and no owner reference:
 it lives in another namespace than the CR. The operator builds the object
@@ -697,7 +704,7 @@ unstructured and takes no Go dependency on frr-k8s. See
    on the same refusal.
 4. With a non-empty desired set, it adds the finalizer and ends the pass with
    `RequeueNextPass` when it was added. The write goes through a copy of the CR,
-   so the status the pass has set so far survives it.
+   so it retains the status set during this pass.
 5. For each desired object, a live object of the same name that the CR does not
    control is left untouched and reported. Otherwise the object is applied under
    the operator's field manager, and only when the live object does not already
@@ -795,7 +802,9 @@ requeued, where the wrapper would swallow it as a successful reconcile.
 The `OVNCentral` controller `Owns` its StatefulSet, Deployment, Service,
 ConfigMap, PersistentVolumeClaim, CronJob, Job and PodDisruptionBudget. The cert-manager Certificate
 joins that set only when the kind is present on the management cluster, probed at
-setup through the RESTMapper. A probe the API server does not answer (anything
+setup through the RESTMapper. Both controllers also watch their
+VerticalPodAutoscalers when the kind is present on the management cluster, using
+a generation-change predicate. A probe the API server does not answer (anything
 but a no-match) fails the operator's start after three attempts, so the
 operator never starts without the watch for a kind its cluster serves at that
 moment. An unconditional `Owns(Certificate)` would fail at
@@ -807,16 +816,16 @@ The `OVNChassis` controller `Owns` its DaemonSet, ConfigMap, Job and Secret, and
 adds three watches:
 
 - **OVNCentral**, mapped to every `OVNChassis` attached to it through the
-  `spec.centralRef` field index, scoped to the central's namespace. The leg
-  carries no generation predicate: what the chassis wait on are the central's
-  status flips, and those leave the generation untouched. The index is registered
+  `spec.centralRef` field index, scoped to the central's namespace. This watch
+  has no generation predicate because chassis wait for `OVNCentral` status
+  changes, which do not change its generation. The index is registered
   by the `OVNCentral` controller's setup, which `main.go` runs first.
 - **Node**, under `predicate.LabelChangedPredicate`, mapped to every `OVNChassis`
   the cache holds across all namespaces. A node's labels are what every CR's
   selector is evaluated against, and the CR that has to re-render is as often the
   one that just lost the node as the one that gained it, so there is no index to
-  narrow the fan-out through. The predicate narrows the other side instead, which
-  is what keeps the kubelet's status heartbeat off the leg.
+  narrow the fan-out through. The label-change predicate filters out kubelet
+  status heartbeats so they do not enqueue chassis reconciles.
 - **Secret**, mapped through the `OVNCentral` in the Secret's namespace whose
   `status.clientSecretName` names it to every `OVNChassis` attached to that
   central (`clientSecretToChassisMapper` in `ovnchassis_watches.go`). It is what
@@ -833,17 +842,16 @@ them, so they drop the events belonging to a CR that projects somewhere else. Th
 field index stays on the local field indexer, because it is an index on a CR kind
 and no target cluster holds one.
 
-The Secret watch has a local and a remote leg as well, registered by hand:
-`AddInputWatch` admits remote events from the CR's own target alone. The source Secret lives on the central's cluster, which is the one
-a chassis away from its central does not project onto. The remote leg is gated
-by `RemoteRequestsAmong` on `chassisTargetClusters` instead: the chassis's
-target and its central's target, either left out when it is the management
-cluster. `Secret` is also among `OVNChassisRemoteChildKinds`, so the copy on a
-target has a drift watch through its ownership labels and is swept with the
-other children.
+The Secret watch is registered separately on the local and remote clusters.
+`AddInputWatch` admits events only from the CR's target; the source Secret lives
+on the central's cluster. `RemoteRequestsAmong` gates remote events against
+`chassisTargetClusters`, which contains the chassis and central target clusters
+when they are not the management cluster. The copy on a target is also among
+`OVNChassisRemoteChildKinds`, so its ownership labels provide a drift watch and
+the deletion sweep removes it.
 
 Neither controller watches `FRRConfiguration`. The kind is optional on every
-cluster, so an unconditional watch would fail the controller's start where
-frr-k8s is not installed, and the objects live in `frr-k8s-system`, which no
-other leg covers. A drifted object is written back on the next pass of its
-chassis, at the latest after `RequeueRouteProbe`.
+cluster, so an unconditional watch would fail controller startup where frr-k8s
+is not installed. The objects live in `frr-k8s-system`, outside the namespaces
+the other watches monitor. A drifted object is written back on the next pass of
+its chassis, at the latest after `RequeueRouteProbe`.
