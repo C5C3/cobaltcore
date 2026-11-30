@@ -12,7 +12,9 @@
 # TEST_SHELL_CHECK_LOG and nothing is written while it is unset, soft records
 # a failed check and goes on, common_teardown fails a test with what soft
 # recorded, and require_tool skips for a missing tool only. common.bash
-# defines every function of the three libraries as their load.bash does.
+# defines every function of the three libraries as their load.bash does,
+# trace_test_body traces the test process into TEST_SHELL_EXECUTED_LOG, and
+# mark_executed appends its record there.
 #
 # The checks here use bats-assert, which common.bash loads, so a helper is
 # never checked by itself.
@@ -341,4 +343,114 @@ EOF
 
   run diff "$BATS_TEST_TMPDIR/loaded" "$BATS_TEST_TMPDIR/sourced"
   assert_success
+}
+
+@test "trace_test_body traces a file the test sources and leaves stderr alone" {
+  local script="$BATS_TEST_TMPDIR/sourced.sh" log="$BATS_TEST_TMPDIR/executed"
+  echo 'echo "sourced: $-" >&2' >"$script"
+  : >"$log"
+  (
+    TEST_SHELL_EXECUTED_LOG="$log"
+    trace_test_body
+    source "$script"
+  ) 2>"$BATS_TEST_TMPDIR/stderr"
+
+  run cut -d '|' -f 2 "$log"
+  assert_line "$script"
+  run cat "$BATS_TEST_TMPDIR/stderr"
+  assert_output --regexp '^sourced: [a-zA-Z]*x[a-zA-Z]*$'
+}
+
+@test "trace_test_body leaves the debug trap of bats out of the trace" {
+  local log="$BATS_TEST_TMPDIR/executed"
+  if [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -lt 44 ]; then
+    skip "local - needs Bash 4.4, this is $BASH_VERSION"
+  fi
+  : >"$log"
+  (
+    TEST_SHELL_EXECUTED_LOG="$log"
+    trace_test_body
+    true "a traced command"
+  )
+
+  # The trap ran for the command in the trace, and its own commands are not
+  # there: bats_normalize_windows_dir_path is the first of them.
+  run grep -c "true 'a traced command'" "$log"
+  assert_output 1
+  run grep -c "set +x" "$log"
+  refute_output 0
+  run grep -c bats_normalize_windows_dir_path "$log"
+  assert_output 0
+}
+
+# failing_test <file> <line>
+# Writes a test file whose second line is <line> and whose test fails in a
+# helper, and prints what bats says about the failure, without the path.
+failing_test() {
+  printf '%s\n' "load '$PROJECT_ROOT/tests/lib/bats/common'" "$2" 'helper() {' '  true' '  [ "$1" = expected ]' '}' \
+    '@test "fails" {' '  local value=other' '  helper "$value"' '  echo never' '}' >"$1"
+  TEST_SHELL_EXECUTED_LOG="$BATS_TEST_TMPDIR/executed" "$BATS_ROOT/bin/bats" --formatter tap "$1" |
+    sed "s|$1|FILE|g"
+}
+
+@test "trace_test_body changes nothing about the lines bats reports for a failure" {
+  : >"$BATS_TEST_TMPDIR/executed"
+  run failing_test "$BATS_TEST_TMPDIR/plain.bats" '# no trace'
+  assert_line --partial 'line 5'
+  assert_line --partial 'line 9'
+  local plain="$output"
+
+  run failing_test "$BATS_TEST_TMPDIR/traced.bats" trace_test_body
+  assert_output "$plain"
+  run grep -c 'traced.bats' "$BATS_TEST_TMPDIR/executed"
+  refute_output 0
+}
+
+@test "trace_test_body changes nothing without TEST_SHELL_EXECUTED_LOG" {
+  local value before="$-"
+  for value in unset ''; do
+    (
+      unset TEST_SHELL_EXECUTED_LOG BASH_XTRACEFD
+      [ "$value" = unset ] || TEST_SHELL_EXECUTED_LOG="$value"
+      trace_test_body
+      echo "$-|${BASH_XTRACEFD:-none}"
+    ) >"$BATS_TEST_TMPDIR/out"
+    run cat "$BATS_TEST_TMPDIR/out"
+    assert_output "$before|none"
+  done
+}
+
+@test "mark_executed appends its record to the file TEST_SHELL_EXECUTED_LOG names" {
+  TEST_SHELL_EXECUTED_LOG="$BATS_TEST_TMPDIR/executed"
+  echo first >"$TEST_SHELL_EXECUTED_LOG"
+  cd "$BATS_TEST_TMPDIR"
+
+  run mark_executed hack/test-shell.sh
+  assert_success
+  assert_output ''
+  run cat "$TEST_SHELL_EXECUTED_LOG"
+  assert_output "$(printf 'first\n+test-shell-executed|%s|%s| mark' "$PROJECT_ROOT/hack/test-shell.sh" "$PWD")"
+}
+
+@test "mark_executed writes nothing without TEST_SHELL_EXECUTED_LOG or its file" {
+  unset TEST_SHELL_EXECUTED_LOG
+  run mark_executed hack/test-shell.sh
+  assert_success
+  assert_output ''
+
+  TEST_SHELL_EXECUTED_LOG="$BATS_TEST_TMPDIR/absent"
+  run mark_executed hack/test-shell.sh
+  assert_success
+  assert_output ''
+  assert_not_exists "$TEST_SHELL_EXECUTED_LOG"
+}
+
+@test "mark_executed fails the test for a path the repository does not have" {
+  TEST_SHELL_EXECUTED_LOG="$BATS_TEST_TMPDIR/executed"
+  : >"$TEST_SHELL_EXECUTED_LOG"
+
+  run mark_executed no/such.sh
+  assert_failure 1
+  assert_output 'mark_executed: no/such.sh is no file of the repository'
+  assert_size_zero "$TEST_SHELL_EXECUTED_LOG"
 }

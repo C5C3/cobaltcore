@@ -14,7 +14,8 @@
 # --no-log rule or fake answered, stub_calls_matching prints its matching
 # lines, stub_calls_clear empties the logs and keeps the rules, a fake
 # answers with the environment cleared, with_stubs leaves the PATH of the
-# test alone, and every usage error has its message.
+# test alone, stub_clock moves the clock of date on with each +%s call and
+# passes every other call on, and every usage error has its message.
 #
 # Usage: bin/bats tests/unit/lib/bats_stubs.bats
 
@@ -383,4 +384,49 @@ BODY
   run stub_script --no-log docker </dev/null
   assert_failure 1
   assert_output 'stub_script: usage: stub_script <command>, body on stdin'
+}
+
+@test "stub_clock moves the clock on by its step with each +%s call" {
+  stub_clock 25
+
+  run with_stubs bash -c 'date +%s; date +%s; date +%s'
+  assert_success
+  assert_output "$(printf '1000000000\n1000000025\n1000000050')"
+  run stub_calls date
+  assert_output "$(printf '+%%s\n+%%s\n+%%s')"
+}
+
+@test "stub_clock starts at its second argument" {
+  stub_clock 25 7
+
+  run with_stubs bash -c 'date +%s; date +%s'
+  assert_success
+  assert_output "$(printf '7\n32')"
+}
+
+@test "stub_clock passes every other call to the real date and does not count it" {
+  stub_clock 25
+
+  run with_stubs date -u +%Y
+  assert_success
+  assert_output "$(date -u +%Y)"
+  run with_stubs date -u +%s
+  assert_success
+  refute_output 1000000000
+  run with_stubs date +%s
+  assert_output 1000000000
+  run stub_calls date
+  assert_output "$(printf -- '-u +%%Y\n-u +%%s\n+%%s')"
+}
+
+@test "stub_clock without a step or with a value that is no number fails with its usage" {
+  run stub_clock
+  assert_failure 1
+  assert_output 'stub_clock: usage: stub_clock <step> [<start>]'
+  run stub_clock 5s
+  assert_failure 1
+  assert_output 'stub_clock: usage: stub_clock <step> [<start>]'
+  run stub_clock 5 now
+  assert_failure 1
+  assert_output 'stub_clock: usage: stub_clock <step> [<start>]'
 }

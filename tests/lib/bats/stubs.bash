@@ -23,6 +23,7 @@
 # Before it answers or fails, it appends its command and its arguments to
 # calls.log, the log of the calls to every fake in their order. A --no-log
 # rule or fake writes no such line; its body can append one of its own.
+# stub_clock declares a date whose clock moves on with each call.
 # docs/contributing/shell-unit-tests.md describes every option.
 #
 # STUB_DIR is $BATS_TEST_TMPDIR/stubs, created on first use and exported. It
@@ -309,6 +310,30 @@ stub_script() {
     printf '%s' "$body"
   } >"$STUB_DIR/bin/$1"
   chmod +x "$STUB_DIR/bin/$1"
+}
+
+# stub_clock <step> [<start>]
+# Declares a date that answers the single argument +%s with <start>, default
+# 1000000000, plus <step> for each +%s call before. It passes every other
+# call on to the date that command -v finds now. With a sleep fake, a loop
+# that compares date +%s with a deadline ends without waiting. The number of
+# +%s calls is kept in $STUB_DIR/state/clock.
+stub_clock() {
+  local step="${1:-}" start="${2:-1000000000}" real numbers='^[0-9]+ [0-9]+$'
+  if ! [[ "$step $start" =~ $numbers ]]; then
+    echo 'stub_clock: usage: stub_clock <step> [<start>]' >&2
+    return 1
+  fi
+  real="$(command -v date)"
+  stub_script date <<BODY
+if [ "\$#" -ne 1 ] || [ "\$1" != +%s ]; then
+  exec $(printf '%q' "$real") "\$@"
+fi
+calls=0
+[ ! -f "\$STUB_DIR/state/clock" ] || read -r calls <"\$STUB_DIR/state/clock"
+echo "\$((calls + 1))" >"\$STUB_DIR/state/clock"
+echo "\$(($start + $step * calls))"
+BODY
 }
 
 # stub_calls [<command>]
