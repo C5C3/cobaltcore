@@ -22,6 +22,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 SCRIPT="$PROJECT_ROOT/hack/run-tempest.sh"
 

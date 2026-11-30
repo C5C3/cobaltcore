@@ -153,9 +153,11 @@ setup() {
 # scratch directory, with the stub ip first on PATH. Prints the combined
 # output and returns the script's exit status.
 run_node_prep() {
-  local verb="$1"
+  local verb="$1" rc=0
   shift
-  with_stubs env "$@" sh "$TMP_ROOT/node-prep.sh" "$verb" 2>&1
+  with_stubs env "$@" sh "$TMP_ROOT/node-prep.sh" "$verb" 2>&1 || rc=$?
+  mark_executed tests/e2e-bgp-fabric/frr-k8s-fabric-peering/node-prep.sh
+  return "$rc"
 }
 
 @test "node-prep.sh against a stub ip" {
