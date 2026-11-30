@@ -8,9 +8,10 @@ quadrant: operator
 The ovn-operator runs two controllers over the shared table-driven pipeline
 (`internal/common/reconcile`): `OVNCentralReconciler` with eight sub-reconcilers
 and `OVNChassisReconciler` with eight. In both, the first step to return a
-non-zero result or an error short-circuits the chain, and every exit path
-persists the conditions and the requeue through the shared status skeleton, which
-skips the write when a pass left status unchanged.
+non-zero result or an error short-circuits the chain. Pipeline exits persist the
+conditions and return the requeue through the shared status skeleton, which
+skips the write when a pass left status unchanged. Deletion and finalizer setup
+have separate exit paths.
 
 Every step is instrumented under the `ovn_operator` metrics prefix. Two vectors
 cover the pipelines: `ovn_operator_reconcile_duration_seconds`, labelled by
@@ -33,7 +34,7 @@ pipeline vectors carry no CR name.
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -64,7 +65,7 @@ primary CR by hand in `parallelSteps`: `status.installedImage` from Northd, and
 
 ![The pipeline of the OVNChassis controller. A pass runs its eight steps one after another and ends at the first that returns a requeue or an error: Central, ClientSecret, Nodes, OVS, Controller, ChassisVPA, Maintenance and Fabric. There is no parallel group. Each step sets one condition; ClientSecret reports through CentralReady. Central hands on the resolved central, ClientSecret the name of the client Secret, and Nodes the rendered nodes. Controller reads the central and sets status.installedImage, Maintenance reads the central and the nodes, and Fabric reads both and sets RoutesAdvertised. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-ovnchassis-pipeline.svg)
 
-The figure draws the steps in call order. The table lists what each one does.
+The figure draws the steps in call order.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
@@ -154,6 +155,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"Controller":   conditionTypeControllerReady,
 	"ChassisVPA":   "VPAReady",
 	"Maintenance":  conditionTypeMaintenanceReady,
+	"Fabric":       conditionTypeFabricReady,
 }
 ```
 
@@ -466,9 +468,10 @@ central step left `True`.
 | `False` | `ClientSecretIncomplete` | "OVN client Secret \<ns\>/\<name\> carries no \<key\> yet" | `RequeueSecretPolling` |
 | `False` | `ClientSecretCopyFailed` | "claiming", "creating", "reading" or "updating the OVN client Secret copy \<ns\>/\<name\>: \<error\>", or "refusing to overwrite Secret \<ns\>/\<name\>: it exists and is not owned by this OVNChassis" | none (error returned) |
 
-**Error handling:** The central names its client Secret before cert-manager has
-issued it, so an absent or incomplete source is an ordinary wait. A Secret under
-the copy's name that this chassis does not own is refused, never adopted:
+**Error handling:** The central publishes its client Secret name after checking
+the issued Secret. An absent or incomplete source on a later read is treated as
+a wait. A Secret under the copy's name that this chassis does not own is refused,
+never adopted:
 replacing its data with a client key would hand the key to whoever reads a
 Secret somebody else provisioned. Across a renewal the copy keeps its last
 values while the source is re-issued, so the running pods keep a keypair to
@@ -778,7 +781,9 @@ requeued, where the wrapper would swallow it as a successful reconcile.
 The `OVNCentral` controller `Owns` its StatefulSet, Deployment, Service,
 ConfigMap, PersistentVolumeClaim, CronJob, Job and PodDisruptionBudget. The cert-manager Certificate
 joins that set only when the kind is present on the management cluster, probed at
-setup through the RESTMapper. A probe the API server does not answer (anything
+setup through the RESTMapper. Both controllers also watch their
+VerticalPodAutoscalers when the kind is present on the management cluster, using
+a generation-change predicate. A probe the API server does not answer (anything
 but a no-match) fails the operator's start after three attempts, so the
 operator never starts without the watch for a kind its cluster serves at that
 moment. An unconditional `Owns(Certificate)` would fail at
