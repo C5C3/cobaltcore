@@ -320,7 +320,7 @@ has to outlive the selection.
 | --- | --- | --- |
 | `name` | `string` | The node's name. Also the key of that node's entry in the `{name}-nodes` ConfigMap and the file the pod on it reads |
 | `systemID` | `string` | The chassis identity `ovn-controller` registered in the Southbound database, a UUID. A chassis-deletion Job addresses it, so it has to be recorded before the node goes away |
-| `gateway` | `bool` | Whether the node currently announces `enable-chassis-as-gw`. It reports what the node last applied, so the flip to `false` is held back until the evacuation has landed |
+| `gateway` | `bool` | Whether the rendered node entry selects this node for `enable-chassis-as-gw`. On promotion the status follows the selector before an apply Job completes; on demotion it remains `true` until evacuation succeeds |
 | `configHash` | `string` | Eight hex characters of the SHA-256 of the entry the node last applied. Comparing it against the rendered entry tells a configuration change from a node that has not reported back yet |
 | `gatewayEvacuated` | `bool` | The evacuation Job moved the gateway ports off this node and succeeded. It resets when the node takes the gateway role back, so a re-promoted node is not treated as still drained |
 | `fabric` | `bool` | The node may carry the devices of a fabric assignment. Set from the first pass that renders an assignment for the node, because its `fabric-node` init container can apply the entry before any `apply` Job runs, and cleared only by the `apply` Job that tore the devices down. While it is set and the entry carries no assignment, the node gets that Job |
