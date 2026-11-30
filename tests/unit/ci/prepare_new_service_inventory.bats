@@ -6,7 +6,7 @@
 # Verify inventory-touchpoints.sh of the prepare-new-service skill: its
 # argument check, a failed search for the repository, the counts of its
 # summary, the checks that match a name (the release keys, the word-bounded
-# OPERATORS list, the two-part checks of ci.yaml and the Go builder), and its
+# OPERATORS list, the filters of ci-filters.yaml and the Go builder), and its
 # warnings.
 #
 # The script cds to the directory that git rev-parse --show-toplevel prints,
@@ -26,6 +26,7 @@ load '../../lib/bats/stubs'
 
 SCRIPT="$PROJECT_ROOT/.claude/skills/prepare-new-service/scripts/inventory-touchpoints.sh"
 CI_YAML=".github/workflows/ci.yaml"
+CI_FILTERS=".github/ci-filters.yaml"
 REGISTRATIONS="operators/c5c3/internal/controller/builtin_registrations.go"
 
 setup() {
@@ -119,24 +120,27 @@ bats_test_function --description "OPERATORS with the word nova is done" -- \
 bats_test_function --description "OPERATORS with nova as a part of a word only is open" -- \
   check_operators TODO 'keystone renovate novaclient'
 
-# check_ci_yaml <verdict> <line>...: ci.yaml holds the lines.
-check_ci_yaml() {
-  local verdict="$1"
-  shift
-  add_lines "$CI_YAML" "$@"
+# check_ci_filters <operator verdict> <image and e2e verdict> <filter>...:
+# ci-filters.yaml defines the filters. The second touch point needs two.
+check_ci_filters() {
+  local operator="$1" pair="$2"
+  shift 2
+  add_lines "$CI_FILTERS" "$@"
   inventory nova
   assert_eq "the script exits 0" 0 "$status"
-  assert_eq "both touch points with two parts are [$verdict]" \
-    "  [$verdict] ci.yaml 'nova:' paths filter + FILTER_nova env
-  [$verdict] ci.yaml image_nova / tests_e2e_nova filters + FILTER_ lines" \
-    "$(lines_with ' + FILTER_')"
+  assert_eq "the operator filter is [$operator], the image and e2e filters are [$pair]" \
+    "  [$operator] ci-filters.yaml 'nova:' paths filter (the resolver reads it by name)
+  [$pair] ci-filters.yaml image_nova / tests_e2e_nova filters" \
+    "$(lines_with '] ci-filters.yaml ')"
 }
-bats_test_function --description "the two-part checks of ci.yaml are done with both parts" -- \
-  check_ci_yaml DONE '  nova:' '  FILTER_nova: x' '  FILTER_image_nova: x' '  FILTER_tests_e2e_nova: x'
-bats_test_function --description "the two-part checks of ci.yaml are open without the second part" -- \
-  check_ci_yaml TODO '  nova:' '  FILTER_image_nova: x'
-bats_test_function --description "the two-part checks of ci.yaml are open without the first part" -- \
-  check_ci_yaml TODO '  FILTER_nova: x' '  FILTER_tests_e2e_nova: x'
+bats_test_function --description "the checks of ci-filters.yaml are done with all three filters" -- \
+  check_ci_filters DONE DONE nova: image_nova: tests_e2e_nova:
+bats_test_function --description "the image and e2e filters are open without the e2e filter" -- \
+  check_ci_filters DONE TODO nova: image_nova:
+bats_test_function --description "the image and e2e filters are open without the image filter" -- \
+  check_ci_filters DONE TODO nova: tests_e2e_nova:
+bats_test_function --description "a filter whose name only ends in nova leaves the operator filter open" -- \
+  check_ci_filters TODO DONE image_nova: tests_e2e_nova:
 
 # check_builder <verdict> <function>: the Go file defines the function.
 check_builder() {

@@ -111,8 +111,9 @@ stage_service() (
   : >"$op/dashboards/$svc-operator.json"
   : >"$op/dashboards/dashboard_test.go"
 
-  # P5
-  printf '%s\n' "- '$op/**'" "FILTER_$svc: true" >>.github/workflows/ci.yaml
+  # P5; the filter of the image only ends in the name of the operator's
+  printf '%s\n' "$svc:" "  - '$op/**'" "image_$svc:" "  - 'images/$svc/**'" \
+    >>.github/ci-filters.yaml
 
   # P6, with the targetclusterref fixture of P12
   # shellcheck disable=SC2086 # one directory per word
@@ -265,21 +266,22 @@ assert_findings() {
     "dashboard drift test pins panels to registered metrics"
 }
 
-@test "P5 fails a service that ci.yaml and the cleanup lists leave out" {
+@test "P5 fails a service that ci.yaml, ci-filters.yaml and the cleanup lists leave out" {
   # One of the two test matrices still lists glance. Without the glob, the
   # chart loop covers the one chart it names.
-  rewrite .github/workflows/ci.yaml '/operators\/glance/d
-/FILTER_glance/d
-/ALL_OPERATORS/s/ glance//
+  rewrite .github/workflows/ci.yaml '/ALL_OPERATORS/s/ glance//
 /integration/s/ glance//
 s|operators/\*/helm/\*-operator|operators/keystone/helm/keystone-operator|'
+  # The image_glance filter stays and does not count as the glance filter.
+  rewrite .github/ci-filters.yaml '/^glance:/d
+/operators\/glance/d'
   # Each list still holds one of the two packages, whose names share a prefix.
   write_generator "$TREE" '["keystone","keystone-operator","glance-operator"]' \
     '["keystone","keystone-operator","glance"]'
   assert_findings \
-    "ci.yaml paths-filter watches operators/glance/**" \
+    "ci-filters.yaml watches operators/glance/**" \
     "ci.yaml ALL_OPERATORS lists glance" \
-    "ci.yaml exports FILTER_glance to the resolver" \
+    "ci-filters.yaml declares the glance filter the resolver reads" \
     "every ci.yaml unit/integration test matrix lists glance" \
     "ci.yaml helm-validate loop covers the glance chart" \
     "ci-generate-cleanup-matrix.sh emits glance-operator and glance" \
