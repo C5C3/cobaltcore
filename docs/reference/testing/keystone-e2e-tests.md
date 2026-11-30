@@ -18,33 +18,38 @@ deployment automation, see
 
 ## Overview
 
-The test suites cover the full reconciler lifecycle — from initial deployment through
-scaling, key rotation, image upgrades, cross-release upgrades, and deletion cleanup. Each
-suite is independent and creates its own Keystone CR with a unique name in the `openstack`
-namespace, enabling parallel execution (Chainsaw runs up to 4 suites concurrently).
+The test suites cover the full reconciler lifecycle: from initial deployment through
+scaling, key rotation, image upgrades, cross-release upgrades, and deletion cleanup. Most
+workload suites use suite-specific Keystone CRs. Chainsaw runs up to 4 suites concurrently
+by default; suites that need exclusive cluster resources disable concurrency.
 
-`tests/e2e/keystone/` currently holds **61 suites** and is the canonical
-inventory — the [Test Suite Inventory](#test-suite-inventory) below lists all of
-them, and the [Test Suite Details](#test-suite-details) sections walk through a
-representative subset step by step.
+`tests/e2e/keystone/` holds **61 suites**. The [Test Suite Inventory](#test-suite-inventory)
+also includes the three operator-level suites under `tests/e2e/keystone-operator/`.
+The [Test Suite Details](#test-suite-details) sections walk through a representative
+subset step by step.
 
 Most suites run in the `openstack` namespace; `pod-security-restricted` creates
 its own `keystone-pss-restricted-test` namespace, and `multi-namespace` creates
-`keystone-mns-a`, `keystone-mns-b` and `keystone-mns-c`. Two operator-level suites,
-`metrics` and `prometheus-stack`, exercise the keystone-operator Helm deployment
-in `keystone-system`, and `keystone-operator/env-key-material` reads the spec
-and the process environment of that deployment's pod.
+`keystone-mns-a`, `keystone-mns-b` and `keystone-mns-c`. The `metrics` and
+`prometheus-stack` suites exercise the keystone-operator Helm deployment in
+`keystone-system`. The three suites under `tests/e2e/keystone-operator/` check
+operator process environment, leader election, and egress NetworkPolicy.
 The operator-level suite `namespace-scoped-rbac` installs a namespace-scoped
 release and a standalone webhook release of the chart into `openstack`. The
 operator-level suite `keystone-operator/leader-election` deletes the operator's
 Lease in `keystone-system` and runs alone (`concurrent: false`), because the
-former leader can restart during it. All suites assume the pre-deployed infrastructure stack (MariaDB, Memcached, ESO,
-OpenBao).
+former leader can restart during it. CI deploys the shared infrastructure
+before the `e2e-operator` job. Most workload suites assume MariaDB, Memcached,
+ESO, and OpenBao are healthy; admission-only and chart tests have narrower
+requirements.
 
 ## Prerequisites
 
-All test suites require the infrastructure stack to be deployed and healthy. The
-`infra-stack-health` test (`tests/e2e/infrastructure/`) verifies this precondition.
+Workload suites that reconcile a valid Keystone CR require the infrastructure
+stack to be deployed and healthy. The `infra-stack-health` test
+(`tests/e2e/infrastructure/`) verifies this shared-stack precondition. The
+admission-only suites and operator chart tests have narrower requirements, such
+as the Keystone CRDs and webhooks or a running operator deployment.
 
 | Prerequisite | Details |
 | --- | --- |
@@ -57,11 +62,11 @@ All test suites require the infrastructure stack to be deployed and healthy. The
 ## Running the Tests
 
 ```bash
-# Run all E2E tests (infrastructure + Keystone)
+# Run all Chainsaw E2E suites under tests/e2e/
 make e2e
 
 # Run only Keystone E2E tests
-chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/
+chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/ tests/e2e/keystone-operator/
 
 # Run a specific test suite
 chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/basic-deployment/
@@ -75,7 +80,7 @@ All tests use the shared configuration at `tests/e2e/chainsaw-config.yaml`:
 | --- | --- | --- |
 | `timeouts.apply` | 30s | Resource application timeout |
 | `timeouts.assert` | 120s | Default assertion timeout (overridden per-step in most suites) |
-| `timeouts.cleanup` | 60s | Post-test resource cleanup |
+| `timeouts.cleanup` | 3m | Post-test resource cleanup |
 | `timeouts.delete` | 30s | Resource deletion timeout |
 | `timeouts.error` | 30s | Error assertion timeout |
 | `timeouts.exec` | 30s | Script execution timeout |
@@ -144,6 +149,7 @@ Deployment rollout, bootstrap Job).
 | [multi-namespace](#multi-namespace) | `keystone-mns` in `keystone-mns-a`, `keystone-mns-b` and `keystone-mns-c` | One Keystone name in three namespaces: every child owned by its own namespace's Keystone alone, one schema each, three distinct fernet backup keys and key sets, a token valid at home (200) and refused in the other two (401); deleting one instance leaves the other two unchanged |
 | namespace-scoped-rbac | `keystone-ns-scoped` | Operator deployed with `rbac.namespaceScoped=true` + `webhook.enabled=false` beside a standalone webhook release (`webhook.standalone=true`): the standalone release's ClusterRole carries only the two webhook reads, the CR is defaulted at admission and reconciles to Ready, an invalid cron expression is rejected at admission, and the standalone pod's `controller_runtime_webhook_requests_total` counters show that it admitted both. With the CR Ready, the operator installed with `rbac.namespaceScoped=true` and `webhook.enabled=false` has started in namespace-scoped mode, logged no forbidden watch, never restarted, and counted a run of its `HealthCheck` step on its own metrics endpoint |
 | network-policy | `keystone-netpol` | Per-CR NetworkPolicy create/update/delete driven by `spec.networkPolicy` ingress sources; probe pods then find the target dropped on 9999, resolving a cluster name and reaching 3306, 6443 and 11211, a `keystone-system` client dropped on 9999 and reaching 5000, and a `keystone-netpol-outside` client dropped on 5000 until the update admits its namespace |
+| network-policy-egress | — (operator-level) | The keystone-operator Helm release starts under its egress NetworkPolicy; a Keystone CR reconciles to Ready, and a selected probe pod is blocked from MariaDB on TCP 3306 while reaching the Keystone API on TCP 5000 |
 | [plugins](#plugins) | `keystone-plugins` | `spec.plugins` selects keystone's `strict_two_level` unified-limit model: the rendered `[unified_limit]` section and `GET /v3/limits/model` report it; pods of a model keystone cannot load never turn Ready while the old pod keeps serving; without the plugin the API reports `flat` |
 | prometheus-stack | — (operator-level) | `WITH_PROMETHEUS=true` opt-in addon: kube-prometheus-stack scrapes the operator end to end |
 | [rapid-spec-changes](#rapid-spec-changes) | `keystone-rapid` | Twelve back-to-back `extraConfig` patches converge on the last one: each bumps the generation and a misspelt one is refused, the live ConfigMap and every pod carry `expiration = 4320`, a token lives 4318 to 4320 s, a repeated patch renders no ConfigMap, at most four ConfigMaps remain, and nothing moves for 60s |
@@ -430,7 +436,7 @@ contains the custom filter name in the pipeline definition and the filter factor
 
 **File:** `tests/e2e/keystone/brownfield-database/chainsaw-test.yaml`
 
-**Purpose:** Validates brownfield database support — using an explicit `database.host`
+**Purpose:** Validates brownfield database support with an explicit `database.host`
 without `clusterRef`. Verifies no MariaDB CRs (Database, User, Grant) are created, the
 generated `keystone.conf` connection string contains the explicit host, and the
 reconciliation completes to Ready=True.
@@ -598,10 +604,10 @@ Endpoints and pods, the events, the API pod log, and the Secret
 
 **Design notes:**
 
-- API accessibility is tested via `kubectl run` with python3 `urllib.request` rather than
-  direct curl, because the test pods use the Keystone service image which provides python3.
-  The curl test pods use unique names (`curl-test-release-pre`, `curl-test-release-post`) to
-  avoid conflicts during parallel execution.
+- API accessibility uses `kubectl run` with Python 3's `urllib.request`, which is available
+  in the Keystone service image. The test pods use unique names
+  (`curl-test-release-pre`, `curl-test-release-post`) to avoid conflicts during parallel
+  execution.
 - The admin token probes run with `kubectl exec` in the API pod against `localhost:5000`:
   the keystone image ships python3 and no curl, and the loopback request takes no
   kube-proxy hop that a retry would have to cover. The `GET /v3` probes keep their
@@ -660,7 +666,7 @@ Service status, CronJob status, ConfigMap list, pod logs, and namespace events.
 **Design notes:**
 
 - Both CRs share `secretRef: keystone-db` and `adminPasswordSecretRef: keystone-admin`
-  to exercise the `secretToKeystoneMapper` under resource contention — the mapper must
+  to exercise the `secretToKeystoneMapper` under resource contention. The mapper must
   enqueue both CRs when the shared Secret changes without causing cross-CR interference.
 - Each CR uses a unique database name (`keystone_concurrent_a`, `keystone_concurrent_b`)
   to avoid MariaDB conflicts while sharing the same `clusterRef`.
@@ -775,11 +781,11 @@ over stdin, and the tokens never leave it.
 - Step 5 holds the consumer side of the list contract: memcached-operator
   keeps a restarted pod's entry, so a cache pod restart must not roll the
   API pods.
-- Step 6 proves the re-render and `Ready=True`, not the Memcached watch. The
-  health re-probe requeues a Ready Keystone every 30 s and every pass reads the
-  list, so the 120 s bound holds without the watch. The keystone-operator's
-  multicluster envtest (`TestIntegration_Multicluster_KeystoneTargetCluster`)
-  proves the watch with the re-probe turned off.
+- Step 6 verifies the re-render and `Ready=True`. The health re-probe requeues a
+  Ready Keystone every 30 s and reads the list on each pass, so the 120 s bound
+  holds without the watch. The keystone-operator's multicluster envtest
+  (`TestIntegration_Multicluster_KeystoneTargetCluster`) verifies the watch with
+  the re-probe turned off.
 
 ---
 
@@ -921,18 +927,20 @@ so every kind node qualifies and the pods schedule.
 
 **Fixtures:** `00-keystone-cr.yaml`
 
-**Source files contributing managed kinds.** Step 3 is the tracked counterpart of these files — a reviewer adding a new managed kind in any of them MUST extend the iteration list in Step 3, otherwise the ownership invariant can regress unnoticed:
+**Source files contributing managed kinds.** Step 3 tracks the managed kinds in these
+files. Reviewers adding a managed kind to any of them MUST extend the iteration list in
+Step 3 so the ownership invariant remains covered.
 
-- `operators/keystone/internal/controller/reconcile_deployment.go` — Deployment, Service, PodDisruptionBudget
-- `operators/keystone/internal/controller/reconcile_fernet.go` — `*-fernet-keys` Secret, `*-fernet-rotate-script` ConfigMap family, `*-fernet-rotate` ServiceAccount/Role/RoleBinding/CronJob, `*-fernet-keys-backup` PushSecret
-- `operators/keystone/internal/controller/reconcile_credential.go` — `*-credential-keys` Secret, `*-credential-rotate-script` ConfigMap family, `*-credential-rotate` ServiceAccount/Role/RoleBinding/CronJob, `*-credential-keys-backup` PushSecret
-- `operators/keystone/internal/controller/reconcile_trustflush.go` — `*-trust-flush` CronJob (always materialised — the defaulting webhook at `operators/keystone/api/v1alpha1/keystone_webhook.go` populates `spec.trustFlush` whenever unset)
-- `operators/keystone/internal/controller/reconcile_database.go` — MariaDB `Database`, `User`, and `Grant` CRs in managed mode (created via `database.EnsureDatabase` / `database.EnsureDatabaseUser` whenever `spec.database.clusterRef` is set, as the fixture does)
-- `operators/keystone/internal/controller/reconcile_dbconnection_secret.go` — `*-db-connection` Secret
-- `operators/keystone/internal/controller/reconcile_config.go` + `internal/common/config/config.go` (`CreateImmutableConfigMap`) — `*-config` ConfigMap family carrying the `cobaltcore.c5c3.io/config-base` label and `Immutable: true`
-- `operators/keystone/internal/controller/reconcile_httproute.go` — HTTPRoute (only when `spec.gateway` is set — out of scope for this suite)
-- `operators/keystone/internal/controller/reconcile_networkpolicy.go` — NetworkPolicy (only when `spec.networkPolicy` is set — out of scope)
-- `operators/keystone/internal/controller/reconcile_hpa.go` — HorizontalPodAutoscaler (only when `spec.autoscaling` is set — out of scope)
+- `operators/keystone/internal/controller/reconcile_deployment.go`: Deployment, Service, PodDisruptionBudget
+- `operators/keystone/internal/controller/reconcile_fernet.go`: `*-fernet-keys` Secret, `*-fernet-rotate-script` ConfigMap family, `*-fernet-rotate` ServiceAccount/Role/RoleBinding/CronJob, `*-fernet-keys-backup` PushSecret
+- `operators/keystone/internal/controller/reconcile_credential.go`: `*-credential-keys` Secret, `*-credential-rotate-script` ConfigMap family, `*-credential-rotate` ServiceAccount/Role/RoleBinding/CronJob, `*-credential-keys-backup` PushSecret
+- `operators/keystone/internal/controller/reconcile_trustflush.go`: `*-trust-flush` CronJob (always created; the defaulting webhook at `operators/keystone/api/v1alpha1/keystone_webhook.go` populates `spec.trustFlush` whenever unset)
+- `operators/keystone/internal/controller/reconcile_database.go`: MariaDB `Database`, `User`, and `Grant` CRs in managed mode (created via `database.EnsureDatabase` / `database.EnsureDatabaseUser` whenever `spec.database.clusterRef` is set, as the fixture does)
+- `operators/keystone/internal/controller/reconcile_dbconnection_secret.go`: `*-db-connection` Secret
+- `operators/keystone/internal/controller/reconcile_config.go` + `internal/common/config/config.go` (`CreateImmutableConfigMap`): `*-config` ConfigMap family carrying the `cobaltcore.c5c3.io/config-base` label and `Immutable: true`
+- `operators/keystone/internal/controller/reconcile_httproute.go`: HTTPRoute (only when `spec.gateway` is set; out of scope for this suite)
+- `operators/keystone/internal/controller/reconcile_networkpolicy.go`: NetworkPolicy (only when `spec.networkPolicy` is set; out of scope)
+- `operators/keystone/internal/controller/reconcile_hpa.go`: HorizontalPodAutoscaler (only when `spec.autoscaling` is set; out of scope)
 
 ---
 
@@ -966,15 +974,14 @@ nor affinity.
 
 **File:** `tests/e2e/keystone/pod-security-restricted/chainsaw-test.yaml`
 
-**Purpose:** Validates that the Keystone reconciler admits its full workload — API
-Deployment, bootstrap Job, db-sync Job, policy-validation Job, and the
-fernet-rotation Pod — into a namespace labelled with
-`pod-security.kubernetes.io/enforce=restricted`. The test asserts Ready=True/AllReady
-within the 5-minute budget AND zero `FailedCreate` events carry the literal violation
-`violates PodSecurity "restricted:latest"`. This is the executable regression net for
-any future reconciler that forgets `restrictedSecurityContext()` — a unit-level test
-exists in `security_context_test.go`, but only this E2E proves the helper is wired
-into every Pod-creating reconciler call site.
+**Purpose:** Validates that the Keystone reconciler admits the API Deployment,
+bootstrap Job, db-sync Job, policy-validation Job, and fernet-rotation Pod into
+a namespace labelled with `pod-security.kubernetes.io/enforce=restricted`. The
+test asserts Ready=True/AllReady within the 5-minute budget and checks that zero
+`FailedCreate` events carry the literal violation
+`violates PodSecurity "restricted:latest"`. A unit-level test for
+`restrictedSecurityContext()` exists in `security_context_test.go`; this E2E checks
+that every Pod-creating reconciler call site uses the helper.
 
 **Steps:**
 
@@ -992,9 +999,9 @@ into every Pod-creating reconciler call site.
 guarded with `|| true` so a missing resource never short-circuits the dump): Pod
 securityContext extracts (`jsonpath`), the last 30 sorted events in the test
 namespace, bootstrap / db-sync / manual-rotate Job pod logs (current AND
-`--previous`), Job describe output, Job status, and — in Step 5 — the full
+`--previous`), Job describe output, and Job status. Step 5 also includes the full
 `FailedCreate` event list with `involvedObject.kind/.name` so the offending parent
-Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
+Deployment/Job/CronJob is identifiable. This follows the catch-block shape from
 [`fernet-rotation`](#fernet-rotation).
 
 **Design notes:**
@@ -1003,7 +1010,7 @@ Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
   per-test namespace plumbing creates a `chainsaw-*` namespace **without** PSS
   labels. To exercise restricted-profile admission this test must own the
   namespace, so `spec.namespace: ""` **opts out** of Chainsaw's plumbing
-  entirely — Chainsaw creates no namespace, and the test applies the labelled
+  entirely. Chainsaw creates no namespace, so the test applies the labelled
   namespace from `00-namespace.yaml`. This is a **different mechanism** from
   [`namespace-scoped-rbac`](#test-suite-inventory), which sets
   `spec.namespace: openstack` to **pin** to a pre-existing namespace (Chainsaw
@@ -1014,15 +1021,16 @@ Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
   `Cache.ClusterRef` are `LocalObjectReference`s; the reconciler resolves them in
   the Keystone CR's own namespace and creates Database/User/Grant CRs there too,
   so a CR in `keystone-pss-restricted-test` cannot reach
-  `openstack/openstack-db` through `clusterRef`. Brownfield wiring
-  (`database.host` + `cache.servers`) is therefore the **only** path that
+  `openstack/openstack-db` through `clusterRef`. Brownfield settings
+  (`database.host` + `cache.servers`) are therefore the **only** path that
   satisfies the parent issue's "no new infra in `deploy/overlays/kind/`" constraint.
   Mirrors [`brownfield-database`](#brownfield-database) for the no-MariaDB-CRs
   invariant.
 - **PSS label shape: `enforce-version=latest`.** Without the version label the
   apiserver pins to the cluster's current Kubernetes version, which can cause
   spurious failures when the cluster image is upgraded. Pinning to `latest`
-  tracks the newest baseline — the regression net we actually want.
+  tracks the newest baseline and keeps the test aligned with the current
+  Pod Security baseline.
 - **Manual fernet-rotation Job.** Ready=True alone does not cover the rotation
   Pod (the CronJob has not fired yet). Step 4 triggers a one-shot Job from the
   CronJob template so the rotation Pod's spec is actually admitted under PSS.
@@ -1031,7 +1039,7 @@ Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
   rotation trigger is sufficient to prove the helper-vs-PSS contract for all
   CronJob-driven Pods. A future reconciler that introduces a *new* unique Pod
   spec is caught on first reconcile by Step 3's Ready=True assertion.
-- **Test secrets are ESO-managed ExternalSecrets, not plain Secrets.**
+- **ESO-managed ExternalSecrets supply the test Secrets.**
   `reconcileSecrets` gates SecretsReady on its `WaitForExternalSecret` calls
   in `operators/keystone/internal/controller/reconcile_secrets.go`, so a plain
   Secret with all required keys still leaves the CR stuck at
@@ -1046,17 +1054,17 @@ Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
   Step-1 script instead COPIES the shared `bootstrap/openstack/controlplane-keystone/admin`
   and `openstack/keystone/openstack/standalone/db` values into the namespace's own
   segment. Copying the shared DB value (whose `username` is `keystone`) is what
-  keeps the `keystone` MariaDB user's password matching what 00-brownfield-db-setup.yaml
-  and the `brownfield-database` test reconcile onto the same shared user — no SET
-  PASSWORD race. `openstack/keystone/openstack/standalone/db` is the only static
-  DB credential `write-bootstrap-secrets.sh` still seeds: the stage-(a)
-  per-ControlPlane path `openstack/keystone/{ns}/{name}/db` is retired since #439
-  (managed-mode ControlPlanes draw engine-issued credentials from
-  `database/mariadb/creds/keystone-{ns}`); the standalone e2e fixtures keep
-  their local ExternalSecret/Secret name `keystone-db` and only the `remoteRef.key`
-  path moved.
+  keeps the `keystone` MariaDB user's password matching what
+  `00-brownfield-db-setup.yaml` and the `brownfield-database` test use. This
+  avoids a `SET PASSWORD` race. `write-bootstrap-secrets.sh` still seeds only
+  the static DB credential at `openstack/keystone/openstack/standalone/db`.
+  The stage-(a) per-ControlPlane path `openstack/keystone/{ns}/{name}/db` has
+  been retired since #439; managed-mode ControlPlanes draw engine-issued credentials
+  from `database/mariadb/creds/keystone-{ns}`. The standalone E2E fixtures keep
+  their local ExternalSecret/Secret name `keystone-db`; only their
+  `remoteRef.key` path changed.
 - **Unique resource-name and database-name prefix.** Brownfield Database/User/Grant
-  CRs land in the shared `openstack` namespace alongside `brownfield-database`'s
+  CRs are created in the shared `openstack` namespace alongside `brownfield-database`'s
   `keystone-brownfield-*` CRs. The `keystone-pss-restricted-` prefix and
   `keystone_pss_restricted` database name guarantee no collisions under
   `parallel: 4`.
@@ -1070,8 +1078,8 @@ Deployment/Job/CronJob is identifiable. Mirrors the catch-block shape from
 **Cross-references:**
 
 - Feature: **Pod Security Standards (restricted) admission gate** (this test).
-- Parent issue: **#317** — PSS-restricted admission gate for Keystone.
-- Phase 1 baseline: **#277** — security/compliance baseline. The Keystone
+- Parent issue: **#317**: PSS-restricted admission gate for Keystone.
+- Phase 1 baseline: **#277**: security/compliance baseline. The Keystone
   unit-test evidence for `restrictedSecurityContext()` lives in
   `operators/keystone/internal/controller/security_context_test.go`; this E2E
   closes the loop with an executable check against a real apiserver.
@@ -1298,9 +1306,9 @@ of the keystone-operator pods.
 on a cluster that does not serve `autoscaling.k8s.io/v1`
 VerticalPodAutoscaler, the opt-in is reported through
 [`VPAReady`](../keystone/keystone-crd.md#vpaready-condition) and holds nothing
-else back. The `e2e-operator` keystone leg deploys no VPA, so the suite runs
-there; its first step fails rather than skips on a cluster that serves the
-kind, because it would then prove nothing. The present case, the operators
+else back. The Keystone `e2e-operator` job deploys no VPA, so the suite runs
+there. Its first step fails if the cluster serves that API; the suite tests
+only the absent-VPA case. The present case, the operators
 creating VPAs, is proven by
 [e2e-autoscaling](controlplane-e2e-tests.md#e2e-autoscaling).
 
@@ -1326,7 +1334,8 @@ The test suites use three Chainsaw assertion patterns:
 
 Declarative YAML matching against a Kubernetes resource using JMESPath filter syntax for
 condition assertions. Used for condition checks, replica counts, and resource existence.
-The assert timeout is set to 5 minutes at the spec level (`timeouts.assert: 5m`).
+This example suite sets the assert timeout to 5 minutes at the spec level
+(`timeouts.assert: 5m`); the shared configuration defaults to 120 seconds.
 
 ```yaml
 - try:
@@ -1362,9 +1371,9 @@ Verifies that a resource does **not** exist. Used in `deletion-cleanup` and
 
 ### Script Assertion (`script`)
 
-Shell commands for assertions that cannot be expressed declaratively — ConfigMap name
-patterns (content-hash suffix), API endpoint connectivity, and rotation verification
-(Secret data change, pod UID stability, token validation).
+Shell commands for assertions that cannot be expressed declaratively, including
+ConfigMap name patterns (content-hash suffix), API endpoint connectivity, and
+rotation verification (Secret data change, pod UID stability, token validation).
 
 ```yaml
 - name: Assert ConfigMap exists
@@ -1498,20 +1507,19 @@ tests/e2e/keystone/
 │   ├── _generate.py                                        Canonical scaffold + generator for invalid-cr fixtures
 │   ├── test_generate.py                                    Fast unit tests for the generator: drift check, FIXTURES count, chainsaw-test.yaml cross-reference (run by `make verify-invalid-cr-fixtures`)
 │   ├── 00-invalid-cron.yaml                                Invalid cron expression CR
-│   ├── 01-duplicate-plugins.yaml                           Duplicate plugin configSection CR
-│   ├── 02-database-both-modes.yaml                         Database both modes set (generated)
-│   ├── 03-cache-both-modes.yaml                            Cache both modes set (generated)
-│   ├── 04-autoscaling-no-target.yaml                       Autoscaling without target (generated)
-│   ├── 05-policy-overrides-no-source.yaml                  PolicyOverrides without source (generated)
-│   ├── 06-policy-overrides-empty-rule-key.yaml             PolicyOverrides empty rule key (generated)
-│   ├── 07-networkpolicy-empty-ingress.yaml                 NetworkPolicy empty ingress (generated)
-│   ├── 09-replicas-negative.yaml                           replicas: -1 (generated; subsumes dropped 08-replicas-zero case)
-│   ├── 10-hpa-min-greater-than-max.yaml                    HPA minReplicas > maxReplicas (generated)
-│   ├── 11-fernet-maxactivekeys-below-minimum.yaml          Fernet maxActiveKeys < 3 (generated)
-│   └── 12-credentialkeys-maxactivekeys-below-minimum.yaml  CredentialKeys maxActiveKeys < 3 (generated)
+│   └── 01-duplicate-plugins.yaml                           Duplicate plugin configSection CR
+├── invalid-identitybackend-cr/
+│   ├── chainsaw-test.yaml              KeystoneIdentityBackend rejection corpus
+│   ├── _generate.py                    Rejection fixture generator
+│   └── test_generate.py                Generator checks
 ├── key-repository-mode/
 │   ├── chainsaw-test.yaml              Key loads log no world-readable warning
 │   └── 00-keystone-cr.yaml             Keystone CR for key-mode test
+├── ldap-domain-backend/
+│   ├── chainsaw-test.yaml              LDAP domain backend lifecycle
+│   ├── 00-openldap.yaml                OpenLDAP fixture
+│   ├── 01-keystone-cr.yaml             Keystone CR
+│   └── 02-backend-cr.yaml              KeystoneIdentityBackend CR
 ├── logging/
 │   ├── chainsaw-test.yaml              spec.logging → oslo.log propagation
 │   ├── 00-keystone-cr.yaml             Keystone CR without spec.logging
@@ -1549,12 +1557,19 @@ tests/e2e/keystone/
 ├── node-placement/
 │   ├── chainsaw-test.yaml              spec.deployment node placement, inherited by the Jobs
 │   └── 00-keystone-cr.yaml             Keystone CR with nodeSelector, tolerations and affinity
+├── oidc-federation/
+│   ├── chainsaw-test.yaml              OIDC federation lifecycle
+│   ├── 00-keycloak.yaml                Two-realm Keycloak fixture
+│   ├── 01-keystone-cr.yaml             Keystone CR
+│   ├── 02-backend-cr.yaml              First KeystoneIdentityBackend CR
+│   └── 03-backend2-cr.yaml             Second KeystoneIdentityBackend CR
 ├── plugins/
 │   ├── chainsaw-test.yaml              spec.plugins model reaches the API
 │   └── 00-keystone-cr.yaml             Keystone CR with the strict_two_level plugin
 ├── pod-security-restricted/
 │   ├── chainsaw-test.yaml              PSS-restricted admission gate
 │   ├── 00-namespace.yaml               PSS-labelled test namespace + plain Secrets
+│   ├── 00-policy-cm.yaml               Policy source ConfigMap
 │   ├── 00-brownfield-db-setup.yaml     Brownfield Database/User/Grant + db-pw Secret
 │   └── 01-keystone-cr.yaml             Keystone CR with brownfield db + cache
 ├── policy-overrides/
@@ -1599,12 +1614,24 @@ tests/e2e/keystone/
 │   ├── 03-patch-scale-to-one.yaml      Patch replicas to 1
 │   ├── 04-patch-budget.yaml            Patch podDisruptionBudget to maxUnavailable: 1
 │   └── 05-patch-budget-unset.yaml      Patch podDisruptionBudget to null
+├── saml-federation/
+│   ├── chainsaw-test.yaml              SAML federation lifecycle
+│   ├── 00-keycloak-saml.yaml           Keycloak SAML fixture
+│   ├── 01-keystone-cr.yaml             Keystone CR
+│   ├── 02-backend-cr.yaml              SAML KeystoneIdentityBackend CR
+│   └── 03-oidc-backend-cr.yaml         OIDC KeystoneIdentityBackend CR
 ├── schema-drift-detection/
 │   ├── chainsaw-test.yaml              Schema drift detection
 │   └── 00-keystone-cr.yaml             Keystone CR for schema drift test
 ├── semantic-invariants/
 │   ├── chainsaw-test.yaml              CR status semantic invariants
 │   └── 00-keystone-cr.yaml             Keystone CR for invariants test
+├── suspend/
+│   ├── chainsaw-test.yaml              Suspend, resume, and deletion
+│   ├── 00-keystone-cr.yaml             Keystone CR
+│   ├── 01-patch-suspend.yaml           Suspend reconciliation
+│   ├── 02-patch-replicas.yaml          Change replicas while suspended
+│   └── 03-patch-resume.yaml            Resume reconciliation
 ├── topology-spread/
 │   ├── chainsaw-test.yaml              spec.topologySpreadConstraints
 │   ├── 00-keystone-cr.yaml             Keystone CR without explicit TSC
@@ -1639,10 +1666,31 @@ tests/e2e/keystone/
     └── 01-patch-disable-vertical-autoscaling.yaml Patch removing the opt-in
 ```
 
+```text
+tests/e2e/keystone-operator/
+├── env-key-material/
+│   └── chainsaw-test.yaml              Operator process environment check
+├── leader-election/
+│   ├── chainsaw-test.yaml              Lease deletion and re-election
+│   ├── 00-keystone-cr.yaml             Keystone CR
+│   └── 01-patch-replicas.yaml          Patch for the re-elected leader
+└── network-policy-egress/
+    ├── chainsaw-test.yaml              Operator egress NetworkPolicy
+    ├── 00-install-operator.yaml         Operator chart values
+    ├── 01-keystone-cr.yaml             Keystone CR
+    └── 02-probe-pod.yaml               Egress probe Pod
+```
+
+The generated rejection fixtures are not listed individually; the generators
+and drift tests in `invalid-cr/` and `invalid-identitybackend-cr/` define those
+corpora.
+
 ## Related Resources
 
-- [Keystone CRD API Reference](../keystone/keystone-crd.md) — CRD types, webhooks, and `invalid-cr` E2E tests
-- [Keystone Reconciler Architecture](../keystone/keystone-reconciler.md) — Sub-reconciler contracts and unit tests
-- [Infrastructure E2E Deployment](../infrastructure/e2e-deployment.md) — Infrastructure stack deployment and `infra-stack-health` test
-- `tests/e2e/chainsaw-config.yaml` — Shared Chainsaw configuration
-- `.github/workflows/ci.yaml` — CI workflow with E2E job
+- [Keystone CRD API Reference](../keystone/keystone-crd.md): CRD types, webhooks, and `invalid-cr` E2E tests
+- [Keystone Reconciler Architecture](../keystone/keystone-reconciler.md): Sub-reconciler contracts and unit tests
+- [Infrastructure E2E Deployment](../infrastructure/e2e-deployment.md): Infrastructure stack deployment and `infra-stack-health` test
+- `tests/e2e/chainsaw-config.yaml`: Shared Chainsaw configuration
+- `.github/workflows/ci.yaml`: CI workflow with E2E job
+- `.github/workflows/ci-e2e-operator.yaml`: Operator E2E matrix and suite
+  selection under `tests/e2e/keystone-operator/`

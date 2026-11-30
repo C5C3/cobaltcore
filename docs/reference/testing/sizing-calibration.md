@@ -23,7 +23,7 @@ watches the pods and recommends requests without changing any pod. The run
 needs neither the VPA updater nor the admission controller, and the
 [recommender overlay](../infrastructure/infrastructure-manifests.md#vpa-recommender-kind-only-opt-in)
 disables both. It lowers the recommender's per-pod floors from 25 millicores
-and 250 MiB to 1 millicore and 1 MiB, so a small container reports its own
+and 250 MiB to 1 millicore and 1 MB, so a small container reports its own
 use and not its share of the floor.
 
 The recommender accepts a VPA only when its target is the topmost
@@ -47,7 +47,7 @@ The three jobs cover the process counts the profiles and the defaults run:
 | --- | --- | --- |
 | `e2e-controlplane` | The Minimal ControlPlane of the full-chain suite, its MariaDB, Memcached and dedicated OpenBao, and the shared kind broker | Service rows at one process, the Minimal CPU request, the backing-service figures, the budget projection |
 | `e2e-controlplane-sso` | The federated Minimal ControlPlane | The `federation-proxy` sidecar |
-| `tempest` (13 legs) | Every Tempest-covered service at its default process count, and at four processes where the fixture raises it, under Tempest API load | Service rows at two and four processes, the render-time CPU request |
+| `tempest` (13 matrix jobs: 12 service/release combinations plus the Keystone-upgrade job) | Every Tempest-covered service at its default process count, and at four processes where the fixture raises it, under Tempest API load | Service rows at two and four processes, the render-time CPU request |
 
 The derivation produces these figures:
 
@@ -67,11 +67,11 @@ and the Job CPU follows `defaultCPURequest`. No measured run sets threads
 above one, so `memoryPerExtraThread` stays `32Mi`. The OVN Raft memory floor
 of `256Mi` stays, because the Raft working set grows with the logical port
 count, which a CI data set does not represent. The Glance `cache-maintenance`
-sidecar runs only in the Glance `e2e-operator` leg, which the label does not
-switch on, so the shared sidecar figure only rises. Neither the memory nor the
-CPU request of the Neutron metadata agent is taken from this run: none of its
-legs makes the agent provision a network, so its rows show an idle agent. Each
-figure has a measurement of its own (see
+sidecar runs only in the Glance matrix job of `e2e-operator`, which the label
+does not switch on, so the shared sidecar figure only rises. Neither the
+memory nor the CPU request of the Neutron metadata agent is taken from this
+run: none of the sizing jobs makes the agent provision a network, so its rows
+show an idle agent. Each figure has a measurement of its own (see
 [Metadata agent memory](#metadata-agent-memory) and
 [Metadata agent CPU](#metadata-agent-cpu)).
 The operators' manager pods, the OVN chassis and NovaCompute DaemonSets and the
@@ -88,9 +88,10 @@ lists the steps it adds to each job.
 1. Add the label to the pull request. A push to the pull request while the
    run is in flight cancels it.
 2. Wait until `e2e-controlplane`, `e2e-controlplane-sso` and the thirteen
-   `tempest` legs have finished. Each uploads a `sizing-*` artifact, also when
-   a suite fails. A leg whose `Collect the sizing measurement` step failed
-   recorded no recommendation; run it again:
+   `tempest` matrix jobs have finished. Each uploads a `sizing-*` artifact,
+   also when a suite fails. Artifacts are retained for 14 days; download them
+   before they expire. If a job's `Collect the sizing measurement` step failed,
+   it recorded no recommendation; rerun that job:
 
    ```bash
    gh run rerun <run-id> --failed
@@ -124,8 +125,8 @@ parse error.
 
 Each artifact holds the snapshots of `hack/ci-vpa-recommendations.sh`, its
 `watch.log`, and the report it wrote. `recommendations.tsv` opens with a
-comment line naming the run, the attempt, the commit, the job, the Tempest leg
-and the recommender image, and has one row per workload container:
+comment line naming the run, the attempt, the commit, the job, the Tempest
+matrix entry and the recommender image, and has one row per workload container:
 
 | Column | Content |
 | --- | --- |
@@ -152,7 +153,7 @@ step `s` means rounding up to the next multiple of `s`, and a job is the
    `federation-proxy` and `cache-maintenance` are sidecar rows, whatever their
    owner. A row owned by a `MariaDB`, `Memcached`, `RabbitmqCluster` or
    `OpenBaoCluster` is a backing row when it comes from `e2e-controlplane`;
-   the Tempest legs' database and broker are ignored. Every other row is
+   the Tempest jobs' database and broker are ignored. Every other row is
    printed as `ignored` and used for nothing, except that rule 5 reads the
    OVN `nb` and `sb` rows. Two kinds of formula row have a fixed memory
    figure. A `Cinder` row with the component `backup` gets `backupMemory`
@@ -202,7 +203,7 @@ step `s` means rounding up to the next multiple of `s`, and a job is the
    | Database (`MariaDB`) | `1Gi` | Its working set grows with the connection count, which one CI run does not drive to the ceiling |
    | Cache (`Memcached`) | `96Mi` | The operator's floor of `maxMemoryMB` 64 plus `32Mi` |
    | Messaging (`RabbitmqCluster`) | `1Gi` | The Cluster Operator alarms the broker at 0.6 of the limit minus a fifth, so its use reflects the limit it ran under. Its idle footprint is about 236 MiB: `512Mi` (alarm at 245.8 MiB) alarmed without a backlog ([#1298](https://github.com/C5C3/cobaltcore/issues/1298)), and `1Gi` (491.5 MiB) keeps the footprint below half the alarm threshold. In the full chain this is the shared kind broker |
-   | Secret store (`OpenBaoCluster`) | `64Mi` | |
+   | Secret store (`OpenBaoCluster`) | `64Mi` | The largest measured target was `61Mi`, which rounds up to `64Mi` |
 
 8. Sidecar. `sidecarCPURequest` is the largest `federation-proxy` CPU target
    rounded up to `5m` and at least `25m`; `sidecarMemory` is its largest
@@ -217,7 +218,7 @@ step `s` means rounding up to the next multiple of `s`, and a job is the
    is not fixed). The main
    containers of the database, cache and secret store take their rule 7
    figures. Every other container keeps its request, including the shared
-   kind broker and the compute leg Link 6z leaves out. While the CPU exceeds
+   kind broker and compute workloads Link 6z leaves out. While the CPU exceeds
    4000m the script lowers `minimalServiceCPURequest` by `5m`; at `10m` still
    over, it exits 1. Memory above 16384Mi exits 1 as well, since a memory
    request equals its limit and never goes below a measured target. Either
@@ -231,13 +232,15 @@ The figures in the code come from this run:
 | Item | Value |
 | --- | --- |
 | Run | [36339033005](https://github.com/C5C3/cobaltcore/actions/runs/36339033005), attempt 1, on 2026-09-27 |
-| Measured commit | `4ebf79968dc3b9dbec072199f72ee6858f4a864e`, the merge of pull request #1123 with `main` |
+| Measured commit | `d8070d7dffe141898258a86d9e1fa219cf4dcb04` |
 | Recommender | `registry.k8s.io/autoscaling/vpa-recommender:1.8.0` |
 | Link 6z total | `3480m` CPU and `14754Mi` of memory |
 | Derivation | `python3 hack/derive-sizing-figures.py --budget-total 3480m,14754Mi _output/sizing-run` |
 | Projection | `projected: 2885m 15474Mi of 4000m 16384Mi` |
 
-The two keystone Tempest legs of the run failed on three RBAC tests
+The recorded run had 12 Tempest jobs; the current matrix has 13 because it
+also runs the Keystone-upgrade case. The two Keystone Tempest jobs of the run
+failed on three RBAC tests
 ([#1127](https://github.com/C5C3/cobaltcore/issues/1127)); the suite ran to its
 end, so their recommendations are complete. An earlier run of the same pull
 request, 36307184647, recorded no `MariaDB` row, because the MariaDB CRD still
@@ -628,7 +631,7 @@ four `1424Mi` instead of `800Mi`. A Glance API renders `1040Mi` at one process a
 The memory of the `NeutronMetadataAgent` containers is `metadataAgentMemory` in
 `operators/neutron/internal/controller/reconcile_daemonset.go`. It is sized for
 32 networks on the agent's node and comes from the `metadata-agent` suite
-(`tests/e2e/neutron/metadata-agent`), which runs in the `neutron` leg of
+(`tests/e2e/neutron/metadata-agent`), which runs in the `neutron` matrix job of
 `e2e-operator`.
 
 ### What the suite measures
@@ -657,7 +660,7 @@ MEMORY-READING release=<release> networks=<n> working_set_mi=<MiB> peak_mi=<MiB>
 
 It fails on a container restart, on an OOM kill in the cgroup and on a working
 set above 90% of the container's memory limit. A default that no longer holds
-32 networks therefore fails the leg.
+32 networks therefore fails the suite.
 
 After each phase with 32 networks the suite prints one `MEMORY-PROCESSES` line
 per process name in the container, with the process count and the sum of
@@ -692,9 +695,9 @@ first 32.
 
 The CPU request of the `NeutronMetadataAgent` containers is `metadataAgentCPU`
 in `operators/neutron/internal/controller/reconcile_daemonset.go`, `230m`. It
-comes from a session on the metal-stack lab and from no CI job: no CI leg
-boots a server through the agent, so its CI rows read an idle agent, 11 to
-23 m. The [lab measurement](#lab-measurement) read a target of `126m` against
+comes from a session on the metal-stack lab, not the sizing jobs: those jobs
+do not boot a server through the agent, so its CI rows read an idle agent, 11
+to 23 m. The [lab measurement](#lab-measurement) read a target of `126m` against
 the `70m` the container requested then
 ([#1259](https://github.com/C5C3/cobaltcore/issues/1259)), on one pass of the
 quick start with one server per node. The session below loaded one node on
