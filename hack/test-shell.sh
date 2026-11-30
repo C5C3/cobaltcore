@@ -203,6 +203,23 @@ fi
 if [ -n "$legacy" ]; then
   set -- "$@" tests/unit/legacy_scripts.bats
 fi
+# The files that took more than 40 s in the CI run 46275515492, the slowest
+# first. They start first, so that at the end of a run with several workers
+# no long file runs alone while the other workers have nothing left. With
+# its times on four workers, this shortens the run by about 30 s. A file that
+# is not selected or no longer exists is left out.
+slow_files='tests/unit/ci/chaos_workload.bats
+tests/unit/hack/teardown_infra_external_cluster.bats
+tests/unit/lab/bgp_fabric_lab_runner.bats
+tests/unit/hack/chaos_random.bats
+tests/unit/hack/dizzy_soak_runner.bats
+tests/unit/hack/ci_resolve_e2e_images.bats
+tests/unit/ci/chaos_random_catalogue.bats
+tests/unit/hack/nix_lock.bats'
+# Both greps take one pattern per line. The first keeps the order of its
+# input, the list.
+native="$(grep -xF -- "$native" <<<"$slow_files")
+$(grep -vxF -- "$slow_files" <<<"$native")"
 # A here-document, not a process substitution, keeps the loop in this shell.
 while IFS= read -r file; do
   [ -z "$file" ] || set -- "$@" "$file"
