@@ -182,7 +182,7 @@ for op in "${OPERATORS[@]}"; do
     | sort -u || true)
   for c in ${all_const_refs}; do
     defs=$(grep -hcE "^[[:space:]]*(const[[:space:]]+)?${c}[[:space:]]*=" "${CONTROLLER_DIR}"/*.go 2>/dev/null \
-      | awk -F: '{s+=$1} END {print s+0}')
+      | awk -F: '{s+=$1} END {print s+0}' || true)
     uses=$(grep -hcE "\\b${c}\\b" "${CONTROLLER_DIR}"/*.go 2>/dev/null \
       | awk -F: '{s+=$1} END {print s+0}')
     if [[ "${defs}" -eq 0 ]]; then
