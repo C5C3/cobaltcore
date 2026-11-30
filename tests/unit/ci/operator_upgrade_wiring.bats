@@ -6,13 +6,10 @@
 # Verify the wiring of the per-operator helm upgrade suites:
 #   - every operator chart under operators/*/helm/*-operator has a suite under
 #     tests/e2e-operator-upgrade/<op>-helm-upgrade/ with a baseline.yaml whose
-#     pin is X.Y.Z and, compared field by field, not above the chart's version
-#     (a pin above it names a chart main has not published);
+#     pin is a stable component version;
 #   - every operator has a tests_operator_upgrade_<op> paths filter listing its
 #     suite, and the shared tests_operator_upgrade filter lists the inputs every
 #     suite shares;
-#   - merge-operator-images reads the chart version before it generates the
-#     image metadata, and tags the index with it on main;
 #   - the e2e-operator-upgrade job of ci.yaml calls the reusable workflow with
 #     both inputs and keeps its own gate, and cleanup-e2e-tags still waits for
 #     it;
@@ -59,33 +56,16 @@ yaml_version() {
   bash "$PROJECT_ROOT/hack/ci-read-chart-version.sh" "$1"
 }
 
-# version_above <a> <b> — true when the X.Y.Z version a is above b, compared
-# field by field as numbers (0.14.0 is above 0.9.0).
-version_above() {
-  local a1 a2 a3 b1 b2 b3
-  IFS=. read -r a1 a2 a3 <<<"$1"
-  IFS=. read -r b1 b2 b3 <<<"$2"
-  if ((10#$a1 != 10#$b1)); then ((10#$a1 > 10#$b1)); return; fi
-  if ((10#$a2 != 10#$b2)); then ((10#$a2 > 10#$b2)); return; fi
-  ((10#$a3 > 10#$b3))
-}
-
-# pin_problem <baseline.yaml> <Chart.yaml> — echoes what is wrong with the pin,
-# or nothing when it is an X.Y.Z version not above the chart's.
+# Check the baseline independently of source chart metadata.
 pin_problem() {
-  local pin_file="$1" chart_file="$2" pin chart
+  local pin_file="$1" pin
   if [ ! -f "$pin_file" ]; then
     echo "no pin at ${pin_file#"$PROJECT_ROOT"/}"
     return
   fi
   pin="$(yaml_version "$pin_file")"
-  chart="$(yaml_version "$chart_file")"
   if [[ ! "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "pin '$pin' is not X.Y.Z"
-  elif [[ ! "$chart" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "chart version '$chart' is not X.Y.Z"
-  elif version_above "$pin" "$chart"; then
-    echo "pin $pin is above the chart version $chart"
   fi
 }
 
@@ -114,7 +94,7 @@ run_block() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "every operator chart has a suite and a baseline.yaml pin not above its version" {
+@test "every operator chart has a suite and a baseline.yaml pin" {
   local op checked=0
   for op in $(chart_operators); do
     checked=$((checked + 1))
@@ -123,9 +103,8 @@ run_block() {
     else
       soft assert_eq "$op has tests/e2e-operator-upgrade/${op}-helm-upgrade/chainsaw-test.yaml" "yes" "no"
     fi
-    soft assert_eq "$op's pin is X.Y.Z and not above its chart version" "" \
-      "$(pin_problem "$SUITES_DIR/${op}-helm-upgrade/baseline.yaml" \
-        "$PROJECT_ROOT/operators/${op}/helm/${op}-operator/Chart.yaml")"
+    soft assert_eq "$op's pin is X.Y.Z" "" \
+      "$(pin_problem "$SUITES_DIR/${op}-helm-upgrade/baseline.yaml")"
     soft assert_contains "$op's suite is the Test ${op}-operator-helm-upgrade" \
       "$(cat "$SUITES_DIR/${op}-helm-upgrade/chainsaw-test.yaml" 2>/dev/null)" \
       "  name: ${op}-operator-helm-upgrade"
@@ -133,26 +112,12 @@ run_block() {
   assert_eq "the ten operator charts were checked" "10" "$checked"
 }
 
-@test "the pin check reports a pin above its chart, compared field by field" {
-  local keystone_chart="$PROJECT_ROOT/operators/keystone/helm/keystone-operator/Chart.yaml"
-  printf 'version: "0.99.0"\n' >"$TMP_DIR/pin.yaml"
-  assert_contains "a keystone pin of 0.99.0 is above the keystone chart" \
-    "$(pin_problem "$TMP_DIR/pin.yaml" "$keystone_chart")" "pin 0.99.0 is above the chart version"
-
-  printf 'version: 0.9.0\n' >"$TMP_DIR/chart.yaml"
-  printf 'version: "0.14.0"\n' >"$TMP_DIR/pin.yaml"
-  assert_eq "0.14.0 is above 0.9.0 (numbers, not strings)" \
-    "pin 0.14.0 is above the chart version 0.9.0" "$(pin_problem "$TMP_DIR/pin.yaml" "$TMP_DIR/chart.yaml")"
-  printf 'version: "0.8.12"\n' >"$TMP_DIR/pin.yaml"
-  assert_eq "0.8.12 is below 0.9.0" "" "$(pin_problem "$TMP_DIR/pin.yaml" "$TMP_DIR/chart.yaml")"
-  printf 'version: "0.9.0"\n' >"$TMP_DIR/pin.yaml"
-  assert_eq "a pin equal to the chart version is allowed" "" \
-    "$(pin_problem "$TMP_DIR/pin.yaml" "$TMP_DIR/chart.yaml")"
+@test "the pin check reports a malformed or missing component version" {
   printf 'version: latest\n' >"$TMP_DIR/pin.yaml"
   assert_eq "a non-X.Y.Z pin is reported" "pin 'latest' is not X.Y.Z" \
-    "$(pin_problem "$TMP_DIR/pin.yaml" "$TMP_DIR/chart.yaml")"
+    "$(pin_problem "$TMP_DIR/pin.yaml")"
   assert_contains "a missing pin is reported" \
-    "$(pin_problem "$TMP_DIR/absent.yaml" "$TMP_DIR/chart.yaml")" "no pin at"
+    "$(pin_problem "$TMP_DIR/absent.yaml")" "no pin at"
 }
 
 @test "every operator has a tests_operator_upgrade_<op> filter, and the shared one lists the shared inputs" {
@@ -198,24 +163,6 @@ run_block() {
 # ci_all_operators_from_ci_yaml — the ALL_OPERATORS of the ci.yaml resolve step.
 ci_all_operators_from_ci_yaml() {
   sed -n 's/^          ALL_OPERATORS: //p' "$CI_YAML" | head -1
-}
-
-@test "merge-operator-images reads the chart version and tags the index with it on main" {
-  local job chart_at meta_at
-  job="$(job_block merge-operator-images)"
-  chart_at="$(grep -n -m1 '^      - name: Read the chart version$' <<<"$job" | cut -d: -f1)"
-  meta_at="$(grep -n -m1 '^      - name: Generate image metadata$' <<<"$job" | cut -d: -f1)"
-  assert_not_empty "the job has a Read the chart version step" "$chart_at"
-  if [ -n "$chart_at" ] && [ -n "$meta_at" ] && [ "$chart_at" -lt "$meta_at" ]; then
-    assert_eq "it runs before Generate image metadata" "yes" "yes"
-  else
-    assert_eq "it runs before Generate image metadata" "yes" "no"
-  fi
-  assert_contains "the step's id is chart" \
-    "$(job_step merge-operator-images "Read the chart version")" "id: chart"
-  assert_contains "the metadata step tags the chart version on the default branch" \
-    "$(job_step merge-operator-images "Generate image metadata")" \
-    'type=raw,value=${{ steps.chart.outputs.version }},enable={{is_default_branch}}'
 }
 
 @test "the e2e-operator-upgrade job of ci.yaml calls the reusable workflow" {

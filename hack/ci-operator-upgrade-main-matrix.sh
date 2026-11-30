@@ -12,12 +12,6 @@
 # sha-<HEAD_SHA>, so the tag's presence answers the question. The suites then
 # upgrade from their pinned baseline to exactly that image.
 #
-# A pin equal to the commit's Chart.yaml version is left out with a notice.
-# The same merge-operator-images run tagged the commit's image with that
-# version, and helm-push pushed the commit's chart under it, so the baseline
-# is the commit itself and the suite would only restart the operator. The
-# operator joins the matrix once a Chart.yaml bump freezes its pin.
-#
 # The image map (the image-map input of .github/actions/load-e2e-images) sends
 # each operator's <prefix>/<op>-operator:dev to the digest the commit published,
 # or to <prefix>/<op>-operator:latest for an operator it did not publish (a
@@ -57,7 +51,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LEG_SH="${SCRIPT_DIR}/ci-operator-upgrade-leg.sh"
-READ_VERSION_SH="${SCRIPT_DIR}/ci-read-chart-version.sh"
 
 # ---------------------------------------------------------------------------
 # 1. Inputs, all checked before the first inspect
@@ -139,16 +132,8 @@ for op in "${operators[@]}"; do
   operator_dev_refs="${operator_dev_refs}${dev_ref}"$'\n'
   if inspect "${IMAGE_PREFIX}/${op}-operator:sha-${HEAD_SHA}"; then
     echo "${op}-operator: published at ${DIGEST}"
-    # Mapped even when the suite is left out below: another selected suite
-    # may run this operator as a sibling.
     map_lines+=("${dev_ref}"$'\t'"${IMAGE_PREFIX}/${op}-operator@${DIGEST}")
-    pin="$("${READ_VERSION_SH}" "${REPO_ROOT}/tests/e2e-operator-upgrade/${op}-helm-upgrade/baseline.yaml")"
-    if [[ -n "${pin}" ]] &&
-      [[ "${pin}" == "$("${READ_VERSION_SH}" "${REPO_ROOT}/operators/${op}/helm/${op}-operator/Chart.yaml")" ]]; then
-      echo "::notice::${op}-operator: the baseline ${pin} is what ${HEAD_SHA:0:7} published, so the suite would upgrade the commit onto itself; skipped until Chart.yaml moves past ${pin}"
-    else
-      published+=("${op}")
-    fi
+    published+=("${op}")
   else
     echo "${op}-operator: not published by ${HEAD_SHA:0:7}"
     map_lines+=("${dev_ref}"$'\t'"${IMAGE_PREFIX}/${op}-operator:latest")

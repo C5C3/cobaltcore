@@ -20,11 +20,6 @@ rules:
   cache-poisoning:
     ignore:
       - ci.yaml
-  # github-release creates the release with softprops/action-gh-release;
-  # replacing it with gh release is outside the change that added this gate.
-  superfluous-actions:
-    ignore:
-      - ci.yaml
   # The workflow_run trigger acts only on a successful push run of this
   # repository, which every job that runs states in its own if:, and the
   # workflow holds a read-only token.

@@ -13,14 +13,9 @@
 #     pull request in its own if: also requires main or a stable/ branch,
 #     and the changes job, which every image job needs, skips a dispatch on
 #     any other ref;
-#   - ci.yaml publishes on a push to main or a v* tag only: its push trigger
-#     names those refs, build-and-push, merge-operator-images, helm-push and
-#     helm-push-target-cluster require a push, and github-release a v* tag;
-#   - none of those five jobs, nor a local action they use, restores a cache
-#     through one of the cache-aware actions cache_uses names, actions/cache
-#     and actions/cache/restore among them, or a type=gha build cache, which
-#     .github/zizmor.yml relies on when it accepts the cache-poisoning
-#     findings of ci.yaml by file.
+#   - development images publish on main. Component and distribution
+#     publishing require a release branch dispatch with a version;
+#   - release jobs and their local actions restore no Actions cache.
 #
 # Each check fails on a tree without anything to check, which would
 # otherwise pass on nothing. docs/reference/ci-cd/ci-security.md describes
@@ -40,7 +35,7 @@ CI_YAML="$GITHUB_DIR/workflows/ci.yaml"
 REF_CLAUSE="(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))"
 CHANGES_IF="github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')"
 MERGE_JOBS="merge-backup-shifter-image merge-hvo-image merge-keystone-federation-proxy-image merge-kna-image merge-libvirt-image merge-nova-compute-image merge-ovn-image merge-service-images merge-tempest-image"
-PUBLISH_JOBS="build-and-push merge-operator-images helm-push helm-push-target-cluster github-release"
+COMPONENT_WORKFLOW="$GITHUB_DIR/workflows/component-release.yaml"
 TOKEN_LITERAL="\${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}"
 
 # ---------------------------------------------------------------------------
@@ -88,7 +83,7 @@ job_if() {
   awk '
     /^    if: *[|>]/ { in_if = 1; next }
     /^    if: / { sub(/^    if: */, ""); print; exit }
-    in_if && /^      / { sub(/^ */, ""); printf "%s ", $0; next }
+    in_if && /^      / { sub(/^ */, ""); printf "%s%s", sep, $0; sep = " "; next }
     in_if { exit }
   ' <<<"$1"
 }
@@ -156,7 +151,7 @@ local_actions_of() {
 cache_uses() {
   {
     grep -v '^[[:space:]]*#' <<<"$1" |
-      grep -oiE '(actions/cache(/restore)?|actions/setup-(go|node|python|java|dotnet)|astral-sh/setup-uv|golangci/golangci-lint-action|DeterminateSystems/magic-nix-cache-action|nix-community/cache-nix-action|Swatinem/rust-cache)@|type=gha' |
+      grep -oiE '(actions/cache(/restore)?|actions/setup-(python|java|dotnet)|astral-sh/setup-uv|golangci/golangci-lint-action|DeterminateSystems/magic-nix-cache-action|nix-community/cache-nix-action|Swatinem/rust-cache)@|type=gha' |
       sed 's/@$//'
     # A step starts at a "-" line no deeper than the dash of the step before,
     # and ends at the next one or at a line no deeper than its dash. Its keys
@@ -167,6 +162,9 @@ cache_uses() {
       function flush() {
         if (buildx && !no_binary) print "docker/setup-buildx-action"
         if (qemu && !no_image) print "docker/setup-qemu-action"
+        if (setup_go && !no_go_cache) print "actions/setup-go"
+        if (setup_node && (!no_node_cache || explicit_node_cache)) print "actions/setup-node"
+        setup_go = setup_node = no_go_cache = no_node_cache = explicit_node_cache = 0
         in_step = buildx = qemu = no_binary = no_image = 0
       }
       /^ *#/ || /^ *$/ { next }
@@ -182,6 +180,11 @@ cache_uses() {
       !keys { keys = col }
       col == keys { in_with = (l ~ /^with: *$/); input = 0 }
       in_with && col > keys && !input { input = col }
+      col == keys && l ~ /^uses: *["\047]?actions\/setup-go@/ { setup_go = 1 }
+      col == keys && l ~ /^uses: *["\047]?actions\/setup-node@/ { setup_node = 1 }
+      in_with && col == input && l ~ /^cache: *["\047]?false["\047]? *$/ { no_go_cache = 1 }
+      in_with && col == input && l ~ /^package-manager-cache: *["\047]?false["\047]? *$/ { no_node_cache = 1 }
+      in_with && col == input && l ~ /^cache:/ { explicit_node_cache = 1 }
       l ~ /docker\/setup-buildx-action@/ { buildx = 1 }
       l ~ /docker\/setup-qemu-action@/ { qemu = 1 }
       in_with && col == input && l ~ /^cache-binary: *["\047]?false["\047]? *$/ { no_binary = 1 }
@@ -192,33 +195,37 @@ cache_uses() {
 }
 
 # check_publish_no_cache <github-dir>
-# Echoes every publishing job of <github-dir>/workflows/ci.yaml that uses a
+# Echoes every component or distribution publishing job that uses a
 # cache, itself or through a local action, and returns 1 when there is one.
 check_publish_no_cache() {
-  local dir="$1" CI_YAML="$1/workflows/ci.yaml" job body a hit
-  {
-    for job in $PUBLISH_JOBS; do
-      body="$(job_caller "$job")"
+  local dir="$1" job body a hit workflow jobs
+  for workflow in ci.yaml component-release.yaml; do
+    case "$workflow" in
+      ci.yaml) jobs="build-and-push merge-operator-images candidate-state github-release" ;;
+      component-release.yaml) jobs="plan build publish" ;;
+    esac
+    for job in $jobs; do
+      body="$(CI_YAML="$dir/workflows/$workflow" job_caller "$job")"
       for hit in $(cache_uses "$body"); do
-        printf 'ci.yaml: job %s uses %s\n' "$job" "$hit"
+        printf '%s: job %s uses %s\n' "$workflow" "$job" "$hit"
       done
       for a in $(local_actions_of "$dir" "$body"); do
         for hit in $(cache_uses "$(cat "$dir/actions/$a/action.yaml")"); do
-          printf 'ci.yaml: job %s uses %s through .github/actions/%s\n' "$job" "$hit" "$a"
+          printf '%s: job %s uses %s through .github/actions/%s\n' "$workflow" "$job" "$hit" "$a"
         done
       done
     done
-  } | grep . && return 1
+  done | grep . && return 1
   return 0
 }
 
 # copy_github <dir>
-# Copies ci.yaml and every action.yaml into <dir>, the layout of .github/.
+# Copies the publishing workflows and every action.yaml into <dir>, the layout of .github/.
 # Only YAML is copied, never a script.
 copy_github() {
   local f
   mkdir -p "$1/workflows"
-  cp "$CI_YAML" "$1/workflows/ci.yaml"
+  cp "$CI_YAML" "$COMPONENT_WORKFLOW" "$1/workflows/"
   for f in "$GITHUB_DIR"/actions/*/action.yaml "$GITHUB_DIR"/actions/*/*/action.yaml; do
     mkdir -p "$(dirname "$1/${f#"$GITHUB_DIR"/}")"
     cp "$f" "$1/${f#"$GITHUB_DIR"/}"
@@ -321,7 +328,7 @@ workflows/ci.yaml:$n: secrets.CACHIX_AUTH_TOKEN outside the ref-scoped literal" 
     "no job with id-token: write and a pull_request condition found in build-images.yaml" "$output"
 }
 
-@test "ci.yaml publishes on a push to main or a v* tag only" {
+@test "development images publish on main and distributions require a series dispatch" {
   local push
   push="$(awk '
     /^"on":$/ { in_on = 1; next }
@@ -335,15 +342,47 @@ workflows/ci.yaml:$n: secrets.CACHIX_AUTH_TOKEN outside the ref-scoped literal" 
 tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
 
   local job
-  for job in build-and-push merge-operator-images helm-push helm-push-target-cluster; do
-    soft assert_contains "$job requires a push" "$(job_if "$(job_caller "$job")")" \
-      "github.event_name == 'push'"
+  for job in build-and-push merge-operator-images; do
+    soft assert_contains "$job requires a main push" "$(job_if "$(job_caller "$job")")" \
+      "github.event_name == 'push' && github.ref == 'refs/heads/main'"
   done
-  assert_contains "github-release requires a v* tag" "$(job_if "$(job_caller github-release)")" \
-    "startsWith(github.ref, 'refs/tags/v')"
+  local plan publish
+  plan="$(job_if "$(job_caller candidate-state)")"
+  assert_eq "only a series branch can cut a candidate or stable" \
+    "github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')" "$plan"
+  publish="$(job_caller github-release)"
+  assert_contains "publishing waits for preview and components" "$publish" "    needs: [candidate-state, candidate-components]"
+  local gate
+  gate="$(job_if "$publish")"
+  assert_contains "a release requires a version" "$gate" "needs.candidate-state.outputs.version"
+  assert_contains "candidate requires verified component publication" "$gate" "inputs.distribution == 'candidate' && needs.candidate-components.result == 'success'"
+  assert_contains "stable skips component publication" "$gate" "inputs.distribution == 'stable' && needs.candidate-components.result == 'skipped'"
+  assert_eq "only a versioned candidate starts the component workflow" \
+    "inputs.distribution == 'candidate' && needs.candidate-state.outputs.version" "$(job_if "$(job_caller candidate-components)")"
+  assert_contains "the candidate invokes the component publisher" "$(job_caller candidate-components)" "uses: ./.github/workflows/component-release.yaml"
 }
 
-@test "no publishing job of ci.yaml restores a cache" {
+@test "main previews pending versions and only a release series dispatch can publish components" {
+  local CI_YAML="$COMPONENT_WORKFLOW"
+  assert_eq "main pushes run the pending preview" \
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'" "$(job_if "$(job_caller pending)")"
+  assert_contains "main uses the read-only component command" "$(job_caller pending)" "components.mjs pending"
+  assert_eq "the publishing plan requires an upstream series dispatch" \
+    "github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')" "$(job_if "$(job_caller plan)")"
+  assert_contains "building requires the plan" "$(job_caller build)" "    needs: plan"
+  assert_contains "publishing waits for the plan and builds" "$(job_caller publish)" "    needs: [plan, build]"
+  assert_contains "publishing requires a successful plan" "$(job_if "$(job_caller publish)")" \
+    "needs.plan.result == 'success' && needs.plan.outputs.planned != '[]'"
+}
+
+@test "every component sets up Go before installing regctl" {
+  local setup install
+  setup="$(yq -er '.jobs.publish.steps[] | select(.uses == "actions/setup-go@*" and .if == null) | key' "$COMPONENT_WORKFLOW")"
+  install="$(yq -er '.jobs.publish.steps[] | select(.run == "go install */regctl@*" and .if == null) | key' "$COMPONENT_WORKFLOW")"
+  (( setup < install ))
+}
+
+@test "no publishing job restores a cache" {
   run check_publish_no_cache "$GITHUB_DIR"
   assert_eq "the check reports no problem on the tree" "" "$output"
   assert_eq "the check exits 0 on the tree" 0 "$status"
@@ -353,6 +392,19 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
   assert_contains "the check follows build-and-push into setup-nix" "$actions" "setup-nix"
   assert_contains "the check follows build-nix-image into supply-chain-attest" "$actions" \
     "supply-chain-attest"
+}
+
+@test "Go and Node release setup steps require their cache opt-outs" {
+  local dir="$BATS_TEST_TMPDIR/github"
+  copy_github "$dir"
+  sed -e '/^          cache: false$/d' -e 's/package-manager-cache: false/cache: npm/' \
+    "$COMPONENT_WORKFLOW" >"$dir/workflows/component-release.yaml"
+  run check_publish_no_cache "$dir"
+  assert_eq "the check exits 1" 1 "$status"
+  assert_contains "the component publish Go cache is detected" "$output" \
+    "component-release.yaml: job publish uses actions/setup-go"
+  assert_contains "the component plan npm cache is detected" "$output" \
+    "component-release.yaml: job plan uses actions/setup-node"
 }
 
 @test "a publishing job that uses a cache fails, naming the job" {
@@ -379,8 +431,8 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
     >>"$dir/actions/registry-login/action.yaml"
   run check_publish_no_cache "$dir"
   assert_eq "the check exits 1" 1 "$status"
-  assert_contains "the check names helm-push and the action" "$output" \
-    "ci.yaml: job helm-push uses actions/setup-go through .github/actions/registry-login"
+  assert_contains "the check names component publication and the action" "$output" \
+    "component-release.yaml: job publish uses actions/setup-go through .github/actions/registry-login"
 }
 
 @test "actions/cache/restore and a gha build cache in a publishing job fail, each named" {

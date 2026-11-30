@@ -532,7 +532,7 @@ filter_on e2e_korc && e2e_ops=$(set_add "$e2e_ops" c5c3)
 [[ "$force" == "true" ]] && e2e_ops="$ALL_OPERATORS"
 
 # On a push the operator matrix keeps today's publish semantics: it drives
-# build-and-push, merge-operator-images and helm-push, not the e2e jobs.
+# build-and-push, merge-operator-images, not the e2e jobs.
 if [[ "${EVENT_NAME}" == "push" && "$is_tag" != "true" ]]; then
   e2e_ops=""
   if filter_on go_common || filter_on publish_legacy; then

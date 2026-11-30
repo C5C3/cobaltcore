@@ -771,7 +771,7 @@ conf_value() {
   assert_contains "which runs one leg per entry" "$(job_block e2e-operator)" \
     'matrix: ${{ fromJson(inputs.matrix) }}'
   local publish
-  for publish in build-and-push merge-operator-images helm-push; do
+  for publish in build-and-push merge-operator-images; do
     soft assert_not_contains "$publish keeps the unsharded matrix" \
       "$(job_block "$publish")" "e2e-operator-legs"
   done

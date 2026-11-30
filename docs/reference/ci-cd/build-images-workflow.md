@@ -204,10 +204,9 @@ sequence (buildx + login + cosign) that was previously inlined in every job.
 `prepare`, `generate-matrix` and `test-service-images`. Jobs
 that do not need cosign (build jobs, verification jobs) pass `install-cosign: 'false'`.
 Only merge jobs (which run attestation and signing) leave it at the default `'true'`.
-The three publish jobs of `ci.yaml` (`merge-operator-images`, `helm-push` and
-`helm-push-target-cluster`) also call the action with `install-cosign` at its default,
-for the signatures [Cosign Signing](ci-workflow.md#cosign-signing) describes. The two
-chart jobs build no image and pass `setup-buildx: 'false'`.
+The main CI workflow also uses the action to sign development image indexes.
+Stable component artifacts use the component release workflow's identity.
+[Cosign signing](ci-workflow.md#cosign-signing)
 
 ### supply-chain-attest
 
@@ -1137,7 +1136,7 @@ by evaluating its entire tag set. A version is retained while it carries a **kee
 | Version | `keystone:29.0.0` | Names an upstream release |
 | Release | `keystone:2026.1` | Names an OpenStack release |
 | Semver prerelease | `keystone-operator:1.2.0-rc1` | Tagged operator build |
-| Operator chart version | `keystone-operator:0.14.1` | `merge-operator-images` tags each operator image it publishes from `main` with its `Chart.yaml` version; the [operator upgrade suites](../testing/operator-upgrade-e2e-tests.md) pin their baseline to it |
+| Operator component version | `keystone-operator:0.14.1` | The [component release workflow](./ci-workflow.md#component-releases-at-candidate-cut) publishes the chart and image at the same stable version. The [operator upgrade suites](../testing/operator-upgrade-e2e-tests.md) can pin it as their baseline. |
 | Pinned upstream commit | `openstack-hypervisor-operator:upstream-<commit>`, `kvm-node-agent:upstream-<commit>` | A chart of that commit names the image |
 | Libvirt keeper | `libvirt:12.2.0-r57`, and `libvirt:10.0.0-2ubuntu8.19-r2` of the Docker-built image | The lab manifests pin that build by digest; the Docker-built keepers are the lab's rollback target |
 
