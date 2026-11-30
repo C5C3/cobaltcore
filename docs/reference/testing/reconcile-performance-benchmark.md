@@ -16,7 +16,9 @@ than 20 % above its baseline.
 
 ## Prerequisites
 
-- A running kind stack with the keystone operator deployed: `make deploy-infra`.
+- A running kind stack with the standard infrastructure from `make deploy-infra`
+  and the keystone operator deployed. `make deploy-infra` does not install the
+  operator; follow [Step 5 of the extended Quick Start](../../quick-start-extended.md#step-5-deploy-the-keystone-operator).
   Both measurements expect the managed MariaDB (`openstack-db`) and memcached
   (`openstack-memcached`) clusters and the `keystone-db` / `keystone-admin`
   Secrets the standard stack provides.
@@ -57,13 +59,14 @@ make perf-benchmark GATE_P95_SECONDS=2
 make perf-benchmark CR_COUNTS="1 3" RESULT_JSON=_output/perf/reconcile.json
 ```
 
-The script is idempotent: each count generates uniquely named CRs
-(`keystone-perf-<count>-<i>`) with unique database names
-(`keystone_perf_<count>_<i>`), waits for Ready, samples, then deletes the CRs and
-waits for finalizer cleanup before the next count. The count is part of both
-names because a deleted CR's MariaDB `Database`, `User` and `Grant` outlive its
-finalizer: a CR re-created under the same name runs into their teardown and may
-never turn Ready.
+Each count generates CRs named `keystone-perf-<count>-<i>` with database names
+`keystone_perf_<count>_<i>`, waits for Ready and samples, then attempts to delete
+the CRs and wait for finalizer cleanup before the next count. The count is part
+of both names because a deleted CR's MariaDB `Database`, `User` and `Grant`
+outlive its finalizer: a CR re-created under the same name runs into their
+teardown and may never turn Ready. Cleanup is best-effort; the script suppresses
+`kubectl delete` errors. Before rerunning, verify that no benchmark CRs or
+MariaDB objects are still being torn down, even if the previous run succeeded.
 
 A 25-CR run spawns 25 Deployments plus their db-sync, schema-check, and
 bootstrap Jobs and MariaDB Database/User/Grant objects, which does not fit a CI
@@ -288,10 +291,12 @@ Write a new baseline when the nightly moves to another release (`compare` exits
 purpose, or when the measurement itself changes. Diagnose a red night from its
 artifact before re-baselining it away.
 
-1. Dispatch the workflow on the branch to measure, three times. Runs of one ref
-   go one at a time and only one waits, so dispatch the third after the first
-   has finished. The comparison of these runs may fail: the artifact is
-   uploaded either way.
+1. Dispatch the workflow on the branch to measure three times, waiting for each
+   run to finish before dispatching the next. The concurrency group is keyed by
+   ref and keeps at most one pending run; a newer pending run replaces the
+   existing one, so queueing all three can drop a measurement
+   ([GitHub concurrency](https://docs.github.com/actions/using-jobs/using-concurrency)).
+   The comparison of these runs may fail: the artifact is uploaded either way.
 
    ```bash
    gh workflow run performance.yaml --ref <branch>
@@ -314,9 +319,10 @@ artifact before re-baselining it away.
      --out tests/perf/baseline.json
    ```
 
-4. Judge the other two runs against it. Both have to exit 0; a `REGRESSION` means
-   the run sits at the low end of the spread, so repeat step 3 with the run that
-   failed:
+4. Judge the other two runs against it. Both have to exit 0. A `REGRESSION`
+   means at least one measured latency exceeds the current baseline by more
+   than 20%; it is a higher-latency result on that metric. Use it as the next
+   baseline candidate and compare the other two again:
 
    ```bash
    python3 hack/perf-baseline.py compare \

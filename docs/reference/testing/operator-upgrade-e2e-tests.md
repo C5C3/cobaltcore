@@ -8,7 +8,7 @@ quadrant: operator
 Reference documentation for the operator helm-upgrade-in-place E2E suites, one per
 operator. The other "upgrade" suites upgrade an OpenStack *service* image. These
 upgrade the **operator and its CRDs** in place and assert that a CR deployed under
-the previous operator keeps running. Every deployment takes this step with each
+the previous operator keeps running. The CI jobs exercise this path for each
 operator release.
 
 For happy-path per-CR E2E tests, see [Keystone E2E Test Suites](./keystone-e2e-tests.md);
@@ -134,40 +134,46 @@ that still has one. The merge push of that pull request tags only the versions i
 
 ## Suite contract
 
-Every suite except keystone's runs these six steps, each with a `catch` block that
-dumps the CR, the operator logs, `helm history` and the events:
+Every suite except keystone's runs these six steps. Each step has a `catch`
+handler that collects suite-specific diagnostics, including CR and workload
+state, operator logs, Helm history and events:
 
 | # | Step | Details |
 | --- | --- | --- |
-| 1 | `deploy-cr-on-released-operator` | Applies the copied fixtures and asserts the Ready check of the e2e suite they come from, plus `status.installedRelease: "2026.1"` where the CR reports one |
+| 1 | `deploy-cr-on-released-operator` | Applies the copied fixtures and asserts the originating e2e suite's readiness criteria, plus `status.installedRelease: "2026.1"` where the CR reports it |
 | 2 | `capture-baseline` | Reads the UID of each workload the table below lists and stashes them in the ConfigMap `<op>-op-upgrade-baseline`, applied idempotently |
 | 3 | `helm-upgrade-operator` | From the repository root, runs `HELM_UPGRADE=true hack/ci-deploy-operator.sh` for the in-repo chart and the `:dev` image, then waits for the rollout. The script applies the new CRDs first and re-passes the values the baseline install passed, the barbican TokenRequest grant included |
 | 4 | `assert-operator-rolled` | Checks that the `manager` container runs the `:dev` image and that `updatedReplicas == replicas` |
 | 5 | `poke-reconcile` | Patches the spec field the table names, retrying while the webhook comes back, and fails unless `metadata.generation` advanced |
-| 6 | `assert-after-upgrade` | Waits up to 150 seconds for `status.observedGeneration == metadata.generation`, compares every stashed UID with the live one, checks that exactly one `<cr>-db-sync` Job exists and completes, asserts that the Deployment the patch targets runs the patched replica count, then asserts the Ready check and `installedRelease` of step 1 again. A `finally` block deletes the ConfigMap |
+| 6 | `assert-after-upgrade` | Waits up to 150 seconds for `status.observedGeneration == metadata.generation`, compares every stashed UID with the live one, checks that exactly one `<cr>-db-sync` Job exists and completes where the suite creates one, asserts the patched workload's replica count where applicable, then repeats the suite-specific readiness and `installedRelease` checks when the CR reports it. A `finally` block deletes the ConfigMap |
 
 The invariants are:
 
-- `status.installedRelease` is unchanged;
+- `status.installedRelease` is unchanged where the CR reports it;
 - the CR's workloads keep their UIDs, so the upgrade changed them in place and never
   deleted and re-created them;
-- exactly one `<cr>-db-sync` Job exists, and it completes;
-- Ready holds after the new operator processed a new generation, and the patched
-  Deployment runs the replica count of that generation.
+- exactly one `<cr>-db-sync` Job exists and completes where the suite creates
+  one;
+- the suite-specific readiness check passes after the new operator processes a
+  new generation; suites that patch workload replicas also verify the patched
+  workload's replica count.
 
 A re-created workload fails step 6 with a line such as
 `FAIL: Deployment/placement-basic was re-created across the operator upgrade (uid <old> -> <new>)`.
-The UID of the db-sync Job is not an invariant. `RunJob` re-creates a completed Job
-whenever its pod template changes, an operator upgrade included
+Where a suite creates a db-sync Job, its UID is not an invariant. `RunJob`
+re-creates a completed Job whenever its pod template changes, an operator upgrade included
 (`internal/common/job/job.go`), so step 6 counts the Jobs and waits for completion
 instead.
 
-Step 6 runs its script before the Ready assert. Ready was already True at the
-generation before the patch, so only once `observedGeneration` caught up does the
-Ready check describe the new operator's work. `observedGeneration` alone proves
-little: the operators set it on every status write, a pass that stopped before
-its Deployment step included. The replica count of the patched Deployment is what
-shows that the new operator applied the new generation.
+For suites with a `Ready` condition, the step-6 script runs before that
+assertion. `Ready` may already be True at the generation before the patch, so
+only once `observedGeneration` catches up does the assertion describe the new
+operator's work. `observedGeneration` alone proves little: operators set it on
+every status write, including a pass that stopped before its Deployment step.
+The replica count check supplies additional evidence for suites that patch a
+workload's replica count. The c5c3 suite has no aggregate `Ready` condition or
+patched workload; it checks `InfrastructureReady`'s condition generation
+instead, as described below.
 
 The fixtures are byte-for-byte copies of e2e fixtures, each with a header naming its
 source. A copy stays valid under the baseline's older CRD; a fixture referenced by
@@ -395,10 +401,11 @@ removes a field or tightens a rule on purpose declares that in the suite:
 
 ## What each job loads
 
-`hack/ci-operator-upgrade-leg.sh` is the one table of what an operator's upgrade job
-loads and deploys. The reusable workflow and the main-side image map both read it.
-Every ref carries the prefix `ghcr.io/c5c3/`, and the service images are the
-`2026.1` ones every fixture pins:
+`hack/ci-operator-upgrade-leg.sh` is the one table of what an operator's upgrade
+job loads and deploys. The reusable workflow and the main-side image map both
+read it. Every ref carries the prefix `ghcr.io/c5c3/`. The fixtures pin service
+images to `2026.1`, except for OVN, whose version comes from
+`hack/ci-resolve-ovn-version.sh`:
 
 | Operator | Images | Sibling operators | Infrastructure |
 | --- | --- | --- | --- |
@@ -426,7 +433,7 @@ when a chart under `operators/*/helm/` has none.
 ```bash
 # Against a kind cluster with the infra stack deployed but NO <op>-operator
 # release yet: the target installs the baseline itself. Requires
-# `helm registry login ghcr.io` for the baseline chart and image pull.
+# `helm registry login ghcr.io` for the baseline chart pull.
 make e2e-operator-upgrade OPERATOR=placement
 ```
 

@@ -251,7 +251,7 @@ such as `20261012T081500Z`. `report` copies it to `_output/dizzy/soak/<run>/`.
 | --- | --- |
 | `report.md` | The verdict and its checks, the run's parameters and times, dizzy's table report, the leak-check line, the restarts and OOM kills, the pods created during the run per namespace (owner other than a Job), the 15 containers with the largest memory growth and the 15 with the highest mean CPU, the 15 judged containers with the largest growth over the second half, the operator goroutines and heap, the conditions, and the line count of `platform/errors.log`. The runner prints it to the pod log as well. |
 | `verdict.json` | `{"verdict": "PASS" or "FAIL", "checks": [{"name", "pass", "detail"}]}`. |
-| `meta.json` | The run name, start and end time, service, duration, dizzy version and arguments, platform namespaces, sample interval, the six thresholds, and dizzy's exit code. |
+| `meta.json` | The run name, start and end time, service, duration, dizzy version and arguments, platform namespaces, sample interval, the seven thresholds, and dizzy's exit code. |
 | `scenario.yaml` | The scenario of the run. |
 | `dizzy.log` | dizzy's output. |
 | `run-<id>.json` | dizzy's run record, which dizzy rewrites once a minute while it runs. |
@@ -284,7 +284,7 @@ always run, the last two only when their setting is set.
 | `dizzy-exit` | dizzy exits with a code other than 0, or writes no run record or more than one. |
 | `leak-check` | The last leak-check line of `dizzy.log` is not the clean one, `leak check: no run-tagged resources remain` (`glance`: `leak check: no run-tagged images remain`; `keystone`: `leak check: no run-named resources remain`). dizzy exits 0 even when its leak check finds resources, so the check reads the log. Its detail is dizzy's leak-check line, or `leak check line not found`. |
 | `controlplane-ready` | No ControlPlane was read at the end, the read failed, or one is not `Ready=True`. |
-| `no-restarts` | No pod sample succeeded, or a container of the platform restarted or was OOM-killed during the run. |
+| `no-restarts` | No pod sample succeeded, or a platform container whose pod is not in `EXEMPT_PODS` restarted or was OOM-killed during the run. |
 | `operator-leak` | No pod sample succeeded, no operator pod was listed in the sampled namespaces, a listed operator pod has no metrics sample, or, listed in more than 20 pod samples, none in more than one and more than a tenth of them, or a judged operator pod's heap grew by more than `DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB` and by more than `DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT` percent at once, or its goroutines by more than `DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH`. |
 | `memory-growth` | No sample of the metrics API succeeded, no container could be judged, or a judged container's memory grew over the second half of the run by more than `DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB` and by more than `DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT` percent at once. |
 | `error-rate` | `.metrics.overall.failed / .metrics.overall.attempted` of `dizzy-report.json`, in percent, exceeds `DIZZY_SOAK_MAX_ERROR_RATE`, or no operation was attempted. |
@@ -527,7 +527,8 @@ Each family carries `cloud`, `scenario`, and `service` labels.
 | `dizzy_iterations_total` | Iterations completed. |
 
 `dizzy_operation_errors_total` shows up only after an operation has failed, so a
-clean run never emits it. List what actually landed after a run:
+run with no failed operations does not emit it. List what actually landed
+after a run:
 
 ```bash
 curl -fsS http://localhost:8428/api/v1/label/__name__/values

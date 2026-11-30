@@ -87,9 +87,11 @@ from the cache, grew the `effective` p50 about twofold per doubling (0.36 s,
 effect shows in the base and patched latencies of each stage, which the
 comparison puts side by side.
 
-Every `revoke`, every revocation of the propagation probe and every
-`bad_token` affects every user of the Keystone or service it reaches. Run the
-profiles on a kind stack or the lab, never on a shared cloud.
+`revoke` and the propagation probe create real revocation events. On an
+unpatched Keystone 2026.2 image, each event flushes the token validation cache
+for all users of that Keystone. `probe`, `bad_token` and the propagation probe
+also send requests to services in the token catalog. Run the profiles on a
+kind stack or the lab, never on a shared cloud.
 
 ## Reading a comparison
 
@@ -151,7 +153,9 @@ comparison that fails does, and the job does not block the pull request.
 `make keystone-pressure-ab` runs what the CI job runs for one release, on the
 kind stack of the current kubeconfig context. It needs the stack of
 `make deploy-infra`, the keystone-operator, and both images in the local
-docker:
+docker. The Nix service-image outputs are available only on `x86_64-linux` and
+`aarch64-linux` ([Nix image build](../ci-cd/nix-image-build.md)). Run the build
+on one of those systems.
 
 ```bash
 make deploy-infra
@@ -251,12 +255,12 @@ a directory, whose newest `run-*.json` it uses, prints the comparison, and
 keeps it as text and HTML in `_output/dizzy/pressure/compare/`. `DIZZY_ARGS`
 reaches the comparison too, e.g. `--allow-mismatch`.
 
-On the metal-stack lab the run goes through the two port-forwards of
-[Running a soak](dizzy-chaos-testing.md#running-a-soak) with
-`EXTERNAL_CLUSTER=true`. A `kubectl port-forward` adds more latency and spread
-than #1461 or #1464 move, so compare only the profiles whose deltas are
-seconds or growth rates there, `token-propagation` and `effective-fan`, or
-run dizzy in the cluster.
+On the metal-stack lab, API requests go through the Gateway's public address;
+only OTLP metrics use the VictoriaMetrics port-forward described in
+[Running a soak](dizzy-chaos-testing.md#running-a-soak). Set
+`EXTERNAL_CLUSTER=true`. The Gateway, TLS and workstation-to-cluster path add
+latency and spread, so use this run for the larger propagation or
+`effective-fan` effects, or run dizzy in the cluster.
 
 ## Related
 

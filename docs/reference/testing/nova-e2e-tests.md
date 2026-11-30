@@ -40,20 +40,20 @@ Nine suites run a Nova with nothing beside it but the broker: `scale`,
 and `gateway-quick-start-smoke`. `SecretsReady` reads Secrets, the API and metadata
 probes GET the API root, and the scheduler and conductor probes read the broker
 socket, so the CR reaches `Ready=True/AllReady` with no Keystone, Placement,
-Neutron or Glance in the cluster. The CRD requires `spec.keystoneEndpoint` and
-`spec.serviceUser` all the same, so these fixtures set the endpoint to a
-convention URL nothing serves and point the service user at the kind-only
-`keystone-admin` Secret from `deploy/overlays/kind/infrastructure`. Nothing validates
-that password here.
+Neutron or Glance in the cluster. The CRD requires both
+`spec.keystoneEndpoint` and `spec.serviceUser`, so these fixtures set the
+endpoint to a convention URL nothing serves and point the service user at the
+kind-only `keystone-admin` Secret from
+`deploy/overlays/kind/infrastructure`. Nothing validates that password here.
 
 `remote-compute-contract` runs lighter still, with no broker either. It asserts
 the two compute contracts the ComputeConfig step publishes, and that step runs
 before the Database step, so no step it waits on dials a backend. Every address
 in its CR is a placeholder, and its Nova never reaches `Ready`.
 
-The four suites that boot a server carry the whole stack a boot touches:
-`basic-deployment`, `basic-deployment-2026-2`, `db-archive` and
-`console-proxy` each bring their own Keystone and a catalog
+The five suites that boot a server carry the whole stack a boot touches:
+`basic-deployment`, `basic-deployment-2026-2`, `db-archive`, `console-proxy`
+and `compute-node-pool` each bring their own Keystone and a catalog
 Job that writes the compute, placement, image and network rows, an OVNCentral
 and the Neutron that programs it, a Placement the scheduler claims from, a
 Glance with an S3 backend and a seeded image, the Nova, and a fake-driver
@@ -80,24 +80,25 @@ Fixtures are copies, not a shared tree. A full-stack suite names no file outside
 its own directory except `../../cinder/broker-vhost.sh` and
 `../discover-hosts.sh`, so a change to one belongs in the others.
 
-### One RabbitMQ vhost per suite
+### One RabbitMQ vhost per suite that uses RabbitMQ
 
 `tests/e2e/cinder/broker-vhost.sh`, reused from the cinder tree, gives each
-suite a private queue namespace on the kind-only `shared-rabbitmq` broker. The
-`create` form reads the broker's default-user Secret, runs `rabbitmqctl
+Nova suite that uses RabbitMQ a private queue namespace on the kind-only
+`shared-rabbitmq` broker. The `create` form reads the broker's default-user
+Secret, runs `rabbitmqctl
 add_vhost` and `rabbitmqctl set_permissions` inside the broker pod, and applies
-a Secret whose `transport_url` key carries the vhost path. Every suite names its
-CR as the vhost and `<cr>-messaging` as the Secret, which the `Nova` CR then
+a Secret whose `transport_url` key carries the vhost path. Every such suite
+names its Nova CR as the vhost and `<cr>-messaging` as the Secret, which the CR
 references through `spec.messaging.secretRef`.
 
 The vhost is what keeps the suites apart: nova's RPC topics are named after the
 service rather than after the CR, so two suites on one vhost would share the
 scheduler and conductor queues and a compute could answer the other suite's API.
 Managed messaging (`spec.messaging.clusterRef`) does not work here, because the
-URL it renders always names the root vhost. The first step of a suite calls the
-`create` form, and that step's `cleanup` block calls the `delete` form for the
-same vhost at the end of the test, guarded so a cleanup failure cannot redden a
-run whose assertions all passed.
+URL it renders always names the root vhost. Each broker-using suite creates its
+vhost before applying its Nova CR, and its `cleanup` block calls the `delete`
+form at the end of the test, guarded so a cleanup failure cannot redden a run
+whose assertions all passed.
 
 ### Host discovery
 
@@ -123,9 +124,9 @@ first pass. They never override the interval, because the key is Reported in
 for it flips `ExtraConfigHealthy`. Only `compute-node-pool` sets it to `-1`,
 and that suite asserts no `ExtraConfigHealthy`.
 
-### The CI leg
+### The CI job
 
-The nova `e2e-operator` leg deploys five sibling operators through
+The nova `e2e-operator` job deploys five sibling operators through
 `hack/ci-deploy-operator.sh` before the nova-operator (keystone, placement,
 glance, ovn and neutron), each into its own `<op>-system` namespace, and passes
 `WITH_MESSAGING: true` to the infrastructure bring-up, and
@@ -134,24 +135,24 @@ runs. Chainsaw runs with
 `--parallel 2` rather than the shared config's four, under a 150-minute wall
 instead of the 68 the other legs take: a full-stack Nova suite is a Keystone, an
 OVNCentral, a Neutron, a Placement, a Glance and the five Nova workloads. Beside
-the operator and service images the leg loads `tempest:2026.1`, which is where
+the operator and service images, the job loads `tempest:2026.1`, which is where
 the catalog, seed and verify Jobs get their `openstack` client, and
 `nova-compute` at both nova releases, the image a NovaCompute pool runs.
 
-The leg runs as two shards, each on a kind cluster of its own and under its own
+The job runs as two shards, each on a kind cluster of its own and under its own
 150-minute wall. Shard 2 runs `compute-node-pool`, `invalid-novacompute-cr`,
 `basic-deployment-2026-2`, `release-upgrade`, `healthcheck`,
 `deletion-cleanup`, `pod-security-restricted` and `namespace-scoped-rbac`. Shard 1 runs every other suite, so a new suite runs
 there until the `Run E2E tests` step in
 `.github/workflows/ci-e2e-operator.yaml` names it for shard 2. See [CI Workflow](../ci-cd/ci-workflow.md#e2e-operator).
 
-### The libvirt leg
+### The libvirt job
 
 Every suite under `tests/e2e/nova/` that runs a nova-compute runs it on the
 fake driver. Two suites run it on Nova's libvirt driver, `server-boot` and
 `guest-dataplane`, under the suite root `tests/e2e-nova-libvirt/` with its own
 Chainsaw configuration. They live outside `tests/e2e/nova/` because the nova
-leg sweeps every directory there and is blocking, while these suites run in
+job sweeps every directory there and is blocking, while these suites run in
 the non-blocking `e2e-nova-libvirt` job. The root runs one suite at a time
 with `failFast: false`: Chainsaw runs `guest-dataplane` first, and its failure
 does not skip `server-boot`.
@@ -327,7 +328,7 @@ the lab chaos runner runs F3 to F5. See
 ## Running the Tests
 
 ```bash
-# Run the Nova suites the way the e2e-operator CI leg does
+# Run all Nova and Nova-operator suites in the current cluster
 chainsaw test --config tests/e2e/chainsaw-config.yaml --parallel 2 \
   tests/e2e/nova/ tests/e2e/nova-operator/
 
@@ -336,47 +337,55 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml \
   --test-dir tests/e2e/nova/basic-deployment
 ```
 
+CI runs the two directories as separate shards on their own kind clusters;
+this command runs all of them in the current cluster.
+
 ## Chainsaw Configuration
 
-All tests use the shared configuration at `tests/e2e/chainsaw-config.yaml`:
+The suites under `tests/e2e/nova/` and `tests/e2e/nova-operator/` use the
+shared configuration at `tests/e2e/chainsaw-config.yaml`. The libvirt suites
+use their own configuration at `tests/e2e-nova-libvirt/chainsaw-config.yaml`.
 
 | Setting | Value | Purpose |
 | --- | --- | --- |
 | `timeouts.apply` | 30s | Resource application timeout |
-| `timeouts.assert` | 120s | Default assertion timeout (every Nova suite overrides it) |
+| `timeouts.assert` | 120s | Default assertion timeout; suite manifests can override it |
 | `timeouts.cleanup` | 3m | Post-test resource cleanup |
 | `timeouts.delete` | 30s | Resource deletion timeout |
 | `timeouts.error` | 30s | Error assertion timeout |
 | `timeouts.exec` | 30s | Script execution timeout |
-| `execution.parallel` | 4 | Maximum concurrent test suites (the CI leg narrows this to 2) |
+| `execution.parallel` | 4 | Maximum concurrent test suites; CI passes `--parallel 2` |
 | `execution.failFast` | true | Stop on first failure |
 | `report.format` | JUNIT-TEST | JUnit XML output for CI |
 | `report.path` | `_output/reports` | Report directory |
 
-Every suite raises `timeouts.assert` above the shared 120 s, because a
-two-schema migration, the cell mapping and the cold start of five workloads all
-precede the first assertion. Every suite that brings a Nova to Ready settles on
-10 minutes, because the first CI run measured the bring-up at about 8: the eight
+Most suites that wait for a Nova to become Ready set `timeouts.assert` to
+10 minutes. The first CI run measured full-stack bring-up at about 8: the eight
 MariaDB CRs take 3 minutes at the operator's 30 s requeue and the six
 nova-manage invocations of the db-sync about 3 more. `release-upgrade` keeps
-the same 10 for the three phase Jobs and the five-Deployment rollout behind the
-patch, `gateway-quick-start-smoke` takes 15, and the chart-level `metrics`
-suite, which brings no Nova, keeps 5. The script envelope is raised with it:
-`timeouts.exec` is 12 minutes in the two `basic-deployment` suites and
-`db-archive`, 15 in `gateway-quick-start-smoke`, and 25 in `console-proxy`,
-whose bring-up and boot run in one script. `deletion-cleanup` also raises
-`timeouts.error` to 3 minutes, because a Nova brings eight MariaDB CRs rather
-than three.
+the same 10 minutes for the three phase Jobs and the five-Deployment rollout
+behind the patch. `gateway-quick-start-smoke` uses 15 minutes,
+`remote-compute-contract` uses 3, and the chart-level `metrics` suite, which
+brings no Nova, uses 5. `network-policy-egress` uses 2 minutes; the
+validation-only suites keep the shared default.
 
-Four suites opt out of the defaults for a reason of their own. `scale`,
-`gateway-quick-start-smoke` and `compute-node-pool` set `concurrent: false`, the
-first because its peak of ten pods at the shared 70m request holds 700m on the
-single kind node, the second because it and `console-proxy` claim the same
-console hostname on the one Gateway, and the third because its chassis and
-nova-compute pods own host paths on the one node (see
-[tests/e2e/README.md](https://github.com/C5C3/cobaltcore/blob/main/tests/e2e/README.md)). `pod-security-restricted` sets `spec.namespace: ""` to opt out of
-Chainsaw's per-test namespace, which carries no PodSecurity labels, and applies
-a labelled namespace of its own.
+The script envelope is raised with it: `timeouts.exec` is 12 minutes in the
+two `basic-deployment` suites, `db-archive` and `compute-node-pool`, 15 in
+`gateway-quick-start-smoke`, and 25 in `console-proxy`, whose bring-up and boot
+run in one script. `deletion-cleanup` also raises `timeouts.error` to 3 minutes,
+because a Nova brings eight MariaDB CRs rather than three.
+
+Five suites opt out of defaults for specific reasons. `scale`,
+`gateway-quick-start-smoke`, `compute-node-pool` and `namespace-scoped-rbac`
+set `concurrent: false`: the scale suite's peak of ten pods reserves 700m on
+the single kind node;
+the smoke suite and `console-proxy` claim the same console hostname; the pool
+owns host paths on the single node; and the namespace-scoped operator could
+reconcile another suite's Nova in the shared namespace. See
+[tests/e2e/README.md](https://github.com/C5C3/cobaltcore/blob/main/tests/e2e/README.md)
+for the host-path constraint. `pod-security-restricted` sets
+`spec.namespace: ""` to avoid Chainsaw's unlabeled per-test namespace and
+applies its own labelled namespace.
 
 ## Test Suite Inventory
 
@@ -390,7 +399,7 @@ a labelled namespace of its own.
 | [httproute](#httproute) | `nova-route` | The three gateway blocks: routes for the API on 8774, the metadata API on 8775 and the console proxy on 6080, `HTTPRouteNotAccepted` then `HTTPRouteAccepted`, deleted with the spec blocks |
 | [network-policy](#network-policy) | `nova-netpol` | Two rendered NetworkPolicies: one covering every pod of the CR with the auto-derived egress order, one carrying the console proxy's display range, updated and deleted; probe pods then find TCP 5900 and 9999 dropped from the target and open from a console proxy stand-in, the target's egress ports and the three API ports open, and a foreign namespace dropped until the update admits it |
 | [deletion-cleanup](#deletion-cleanup) | `nova-cleanup` | Finalizer cleanup of every owned child and of the eight MariaDB CRs, the two cell0 objects included |
-| [pod-security-restricted](#pod-security-restricted) | `nova-pss` | Every Pod the reconciler projects admits under `pod-security.kubernetes.io/enforce=restricted`, on brownfield database wiring and with zero `FailedCreate` violations |
+| [pod-security-restricted](#pod-security-restricted) | `nova-pss` | Every Pod the reconciler projects admits under `pod-security.kubernetes.io/enforce=restricted`, using pre-created database resources with zero `FailedCreate` violations |
 | [gateway-quick-start-smoke](#gateway-quick-start-smoke) | `nova-smoke` | The three external URLs the quick start names answer 200 through `openstack-gw` |
 | [maintenance-endpoint-isolation](#maintenance-endpoint-isolation) | `nova-isolation` | A live db-archive pod is never an address of the API, metadata or console Service, and none of the three is left without backends |
 | [db-archive](#db-archive) | `nova-archive` | The archive CronJob fires on a minute schedule and moves the deleted server into the shadow tables, with no `DBArchiveJobFailed` event on the CR |
@@ -1094,7 +1103,7 @@ deployed.
 **Design notes:**
 
 - The operator image is a static binary without a shell. The ephemeral
-  container runs the `nova:2026.1` service image the leg loads for its other
+  container runs the `nova:2026.1` service image the CI job loads for its other
   suites, joins the manager's process namespace (`--target=manager`) and runs
   as the pod's uid under the restricted profile.
 - A finding names the variable and never prints its value. The catch prints
@@ -1369,7 +1378,7 @@ tests/e2e/nova/
 │   ├── chainsaw-test.yaml             Nova rejection corpus
 │   ├── _generate.py                   Generator for the fixtures below
 │   ├── test_generate.py               Unit test of the generator
-│   └── 00-…-30-….yaml                 Thirty-one rejection fixtures
+│   └── 00-…-45-….yaml                 Forty-six rejection fixtures
 ├── invalid-novacompute-cr/
 │   ├── chainsaw-test.yaml             NovaCompute rejection corpus
 │   ├── _generate.py                   Generator for the fixtures below
@@ -1453,8 +1462,8 @@ tests/e2e-nova-libvirt/
 
 - [Nova CRD](../nova/nova-crd.md): CRD types, webhooks and the rendered configuration
 - [Nova Reconciler Architecture](../nova/nova-reconciler.md): sub-reconciler contracts and unit tests
-- [Chaos E2E Test Suites](./chaos-e2e-tests.md): the three Nova outage suites on the chaos `nova` leg
-- [CI Workflow](../ci-cd/ci-workflow.md): the `e2e-operator` matrix leg that runs these suites
+- [Chaos E2E Test Suites](./chaos-e2e-tests.md): the three Nova outage suites in the chaos `nova` job
+- [CI Workflow](../ci-cd/ci-workflow.md): the `e2e-operator` matrix job that runs these suites
 - [CI Workflow](../ci-cd/ci-workflow.md#e2e-nova-libvirt): the `e2e-nova-libvirt` job that runs the libvirt suites
 - [Infrastructure E2E Deployment](../infrastructure/e2e-deployment.md): infrastructure stack deployment and `WITH_MESSAGING`
 - `tests/e2e/chainsaw-config.yaml`: shared Chainsaw configuration

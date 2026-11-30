@@ -74,7 +74,7 @@ tempest is branchless (released tags never receive fixes) and upstream
 validates current plus recent stable releases with the latest tag. The
 2026.1 directory pins tempest `46.3.0` and the 2026.2 directory `47.0.0`;
 `renovate.json` disables major updates under `releases/**/test-refs.yaml`, so
-2026.1 stays on 46.x. The glance legs
+2026.1 stays on 46.x. Glance matrix jobs
 need `>= 46.2.0`, where the web-download bad-URL negative test accepts the
 synchronous 400 that glance's DNS-based URI filtering returns.
 
@@ -158,13 +158,14 @@ the host and the same `BUILD_IMAGE=false` rerun.
 
 ## Test Configuration
 
-Per-service Tempest configuration lives under `tests/tempest/<service>/`. Each service
-directory contains three files: a Tempest configuration file, an include list, and an
+Per-service Tempest configuration lives under
+`tests/tempest/<service>-<slug>/`, with one directory per release. Each
+directory contains a Tempest configuration file, an include list, and an
 exclude list.
 
 ### tempest.conf
 
-**Location:** `tests/tempest/<service>/tempest.conf`
+**Location:** `tests/tempest/<service>-<slug>/tempest.conf`
 
 INI-format configuration file for the Tempest testing framework. Key sections for the
 Keystone service:
@@ -201,7 +202,7 @@ the 9696 forward and substitutes its id with the same `sed`.
 
 ### include-tests.txt
 
-**Location:** `tests/tempest/<service>/include-tests.txt`
+**Location:** `tests/tempest/<service>-<slug>/include-tests.txt`
 
 One regex pattern per line. Lines starting with `#` are comments. Blank lines are
 ignored. Patterns are matched against Tempest test IDs.
@@ -213,7 +214,7 @@ For Keystone, two patterns include all identity-related tests:
 | `tempest.api.identity` | Core Tempest identity API tests |
 | `keystone_tempest_plugin.tests` | Keystone-specific plugin tests |
 
-The neutron legs select the core `tempest.api.network` CRUD modules
+The Neutron matrix jobs select the core `tempest.api.network` CRUD modules
 (networks, ports, security groups, subnet pools) and the matching
 `neutron_tempest_plugin.api` ones. They also run the router, floating-IP and
 external-network suites against the flat external network `tempest-public`
@@ -229,9 +230,9 @@ project by default, so `04-neutron-cr.yaml` raises `[quotas] quota_router` to
 100 through `spec.extraConfig`.
 
 `exclude-tests.txt` leaves out the classes gated on the `dvr` extension, which
-ML2/OVN does not serve. `api_extensions = all` tells Tempest every extension is
-there, so those classes would run and fail on the `distributed` attribute. The
-reachability suites (`tempest.scenario`, `neutron_tempest_plugin.scenario`)
+ML2/OVN does not serve. `api_extensions = all` makes Tempest run those classes; ML2/OVN does not serve
+the `distributed` attribute they require, so they fail. The reachability suites
+(`tempest.scenario`, `neutron_tempest_plugin.scenario`)
 stay out: there is no gateway chassis with an uplink and no guest.
 
 Four `tempest.scenario` tests run outside this matrix, in the
@@ -331,9 +332,9 @@ retry subunit stream). The phase + retry + exit-code sequence itself lives
 in `hack/tempest/run-tests.sh`, which is invoked inside the container by
 both `hack/ci-run-tempest.sh` and `hack/run-tempest.sh`. All three files
 are staged next to `tempest.conf` so they are available at `/etc/tempest/`
-inside the container. A failure inside either Python helper (missing
-dependency, parse error) is caught by the runner and falls back to the
-original stestr exit code rather than aborting the whole Tempest run.
+inside the container. If either Python helper fails, for example because a
+dependency is missing or the report cannot be parsed, the runner skips the
+retry, keeps the original stestr exit code, and completes the run.
 
 The final exit code is derived from the (possibly retry-adjusted) JUnit
 report: any remaining failures or errors fail the job. If the retry
@@ -344,7 +345,7 @@ failures or errors remain, and no retry was merged.
 
 ### exclude-tests.txt
 
-**Location:** `tests/tempest/<service>/exclude-tests.txt`
+**Location:** `tests/tempest/<service>-<slug>/exclude-tests.txt`
 
 Same format as `include-tests.txt`. Patterns exclude tests that require services or
 infrastructure not available in the CI kind cluster:
@@ -393,13 +394,13 @@ The plugin runs that test with a credential that holds only
 quotas. The exclude is tracked by
 [#991](https://github.com/C5C3/cobaltcore/issues/991) and carries
 `re-evaluate-on: barbican-tempest-plugin > 4.5.0` on 2026.1 and
-`re-evaluate-on: barbican-tempest-plugin > 4.6.0` on 2026.2. The excluded
-test was the leg's only runtime sign of that policy posture, so the leg's
-`04-policy-check-job.yaml` Job asserts the posture before Tempest runs. The
-2026.2 keystone list carries neither the #1127 group nor the
+`re-evaluate-on: barbican-tempest-plugin > 4.6.0` on 2026.2. Because the
+excluded test was the suite's only check of that policy,
+`04-policy-check-job.yaml` asserts the posture before Tempest runs. The
+2026.2 Keystone include list carries neither the #1127 group nor the
 [#480](https://github.com/C5C3/cobaltcore/issues/480) RBAC groups of the 2026.1
-list, so the 2026.2 keystone leg runs those tests until a 2026.2 run shows
-their outcome.
+list, so the 2026.2 Keystone matrix job runs those tests; its result will show
+whether they need exclusion.
 
 ### Compute configuration of the nova legs
 
@@ -424,10 +425,9 @@ live chassis, so a second compute could not bind ports.
 
 Four tests are excluded outright. `exclude-tests.txt` holds them as one group
 under the `# tracked-by:` / `# re-evaluate-on:` convention described above,
-tracked by [#1014](https://github.com/C5C3/cobaltcore/issues/1014), with two
-conditions that retire it: a compute driver other than nova's fake driver on
-this leg for the last three patterns, and a leg that creates a default external
-network and subnet pool for the first.
+tracked by [#1014](https://github.com/C5C3/cobaltcore/issues/1014). Remove the
+group when the matrix provides a non-fake Nova compute driver for the last
+three patterns, or a default external network and subnet pool for the first.
 
 | Excluded test | Reason |
 | --- | --- |
@@ -443,8 +443,8 @@ servers carry no NIC, which is what lets `test_incremental_backup` run there:
 that test boots a server between its full and its incremental backup and has no
 compute guard.
 
-Two compute-tagged volume tests are excluded on every cinder leg, as their own
-group under the same convention and tracked by
+Two compute-tagged volume tests are excluded on every Cinder matrix job. They
+share a group under the same convention, tracked by
 [#1014](https://github.com/C5C3/cobaltcore/issues/1014):
 `test_volumes_backup.VolumesBackupsTest.test_backup_create_attached_volume` and
 `test_volumes_backup.VolumesBackupsTest.test_volume_backup_incremental`. Both
@@ -454,32 +454,30 @@ online snapshot through Nova's assisted-snapshot API; the fake driver has no
 `volume_snapshot_create`, so cinder-volume waits 600 s for a progress update
 that never comes, the backup stays `creating` past tempest's 300 s, and the
 test spends another 300 s failing to delete the still-attached volume. The
-group retires with a compute driver other than the fake one on this leg, or an
-NFS backend that supports snapshots (#979 D3 keeps `nfs_snapshot_support` at
-false).
+group retires if a Cinder matrix job uses a non-fake compute driver or an NFS
+backend that supports snapshots (#979 D3 keeps `nfs_snapshot_support` at false).
 
 ### Adding a New Service
 
 Tempest coverage is keyed per **service × release**. `glance` is the worked
 example: `hack/ci-generate-tempest-matrix.sh` emits a `keystone`, a `glance`,
-a `barbican`, a `neutron`, a `cinder` and a `nova` leg for every release, so a
-new service needs one config directory per release, not a single directory. To
-add another service:
+a `barbican`, a `neutron`, a `cinder` and a `nova` matrix job for every release.
+Create a separate config directory for each release when adding a service:
 
 1. Create a `tests/tempest/<service>-<slug>/` directory for each release (e.g.
    `<service>-2026-1` and `<service>-2026-2`), each with `tempest.conf`,
    `include-tests.txt`, `exclude-tests.txt`, and the `00-keystone-cr.yaml`
    identity CR the job waits on. The matrix generator fails the `changes` job if a
-   release is missing the directory, so no `tempest` leg starts. A service with its own
+   release is missing the directory, so no `tempest` job starts. A service with its own
    operator payload also ships the CRs the job applies before Tempest runs — glance
    carries `01-catalog-setup-job.yaml` (registers the image service + endpoints in
    Keystone), `02-glance-cr.yaml`, `03-glancebackend-cr.yaml`, and
    `04-glancebackend2-cr.yaml` (a second, non-default store: the copy-image import test
    only executes a real copy when there is a store the image is not already in).
 2. Set `[service_available]` flags to match the deployed services and point
-   `[identity]` `uri_v3` at the leg's identity CR (glance authenticates against
-   its own `keystone-glance-tempest-<slug>` CR, not the shared keystone leg's CR).
-3. Extend `hack/ci-generate-tempest-matrix.sh` to emit the new `service` leg. If
+   `[identity]` `uri_v3` at the matrix job's identity CR. For Glance, use its
+   own `keystone-glance-tempest-<slug>` CR.
+3. Extend `hack/ci-generate-tempest-matrix.sh` to emit the new `service` entry. If
    the service needs an extra port-forward, thread it through
    `hack/ci-run-tempest.sh` the way glance uses the optional `GLANCE_K8S_NAME`
    env (9292 forward + `/healthcheck` poll + host mappings), barbican the
@@ -494,17 +492,17 @@ add another service:
 
 The scope-split needs no edit for a new plugin: `phase-2-plugin.txt` is filled
 by `^[a-z0-9_]+_tempest_plugin\.`, which already matches any
-`<service>_tempest_plugin.` pattern. A leg that selects only plugin tests, or
-only core `tempest.` ones, leaves the other phase empty, which both runners
-allow.
+`<service>_tempest_plugin.` pattern. An include list that selects only plugin
+tests or only core `tempest.` tests leaves the other phase empty, which both
+runners allow.
 
 A service tested through core `tempest.api.*` alone needs no image change. One
 that brings its own Tempest plugin adds its key to the plugin list of
 `hack/nix-lock.sh` plus a version pin to every release's `test-refs.yaml`,
 and runs `make nix-lock`, the way `barbican-tempest-plugin`,
 `neutron-tempest-plugin` and `cinder-tempest-plugin` are wired.
-`hack/run-tempest.sh` (local execution) runs a single keystone leg and accepts
-`SERVICE`, `RELEASE`, and `ADMIN_SECRET` overrides.
+`hack/run-tempest.sh` (local execution) runs the Keystone configuration and
+accepts `SERVICE`, `RELEASE`, and `ADMIN_SECRET` overrides.
 
 ## Image Verification
 
@@ -561,17 +559,27 @@ resolution, and configurable variables.
 SERVICE=keystone hack/run-tempest.sh
 ```
 
+The local wrapper forwards only one API on port 5000, so it supports the
+Keystone configuration. Use the CI matrix for the other service configurations.
+
 **Environment variables:**
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `SERVICE` | *(required)* | OpenStack service to test (e.g., `keystone`) |
+| `SERVICE` | *(required)* | Tempest configuration to select; use `keystone` for the locally supported Keystone API |
+| `SERVICE_NAME` | `$SERVICE` | Kubernetes Service name to forward to `localhost:5000` |
 | `RELEASE` | `2026.1` | Release version (selects `test-refs.yaml` and `upper-constraints.txt`) |
+| `BUILD_IMAGE` | `true` | Build and load the Tempest image with Nix before running |
 | `TEMPEST_IMAGE` | `c5c3/tempest:local` | Docker image name for the Tempest container |
 | `OUTPUT_DIR` | `_output/tempest` | Directory for test results (JUnit XML, subunit stream) |
-| `TEMPEST_TIMEOUT` | `1800` | Timeout for Tempest execution in seconds |
+| `TEMPEST_TIMEOUT` | `1800` | Timeout for Tempest execution in seconds; enforced by the `timeout` command |
+| `TEMPEST_CONCURRENCY` | `4` | `stestr` worker count; do not exceed replicas × `uwsgi.processes` |
 | `NAMESPACE` | `openstack` | Kubernetes namespace for the service under test |
+| `ADMIN_SECRET` | `keystone-admin` | Kubernetes Secret containing the Keystone admin password |
 | `TEMPEST_KEYSTONE_LEAK_CHECK` | `fail` for `SERVICE=keystone`, `off` otherwise | `off` or `fail`, the [Keystone leak check](#keystone-leak-check). Set `off` when other clients write to the Keystone during the run |
+
+The script requires a `timeout` executable on `PATH`; it does not check for
+that command during pre-flight.
 
 **Execution steps:**
 
@@ -626,23 +634,23 @@ The `tempest` job is a dedicated job that deploys services into a kind
 cluster and runs the OpenStack Tempest test suite. `hack/ci-generate-tempest-matrix.sh`
 fans the matrix out over two dimensions — a `release` and a `service` — so each
 OpenStack release is validated independently for `keystone`, `glance`,
-`barbican`, `neutron`, `cinder` and `nova`, each leg with its own Tempest
+`barbican`, `neutron`, `cinder` and `nova`, each matrix job with its own Tempest
 configuration and identity CR (and, for glance, an image CR and backend; for
 barbican, a key-manager CR and its secret store; for neutron, an OVNCentral and
 a network CR; for cinder, a volume CR with its NFS backend and backup target,
 plus an image CR of its own).
 
-The nova leg carries a compute stack: an OVNCentral, a Neutron, a Placement, a
-Glance, a Nova, one fake compute registered under the kind node's name, an OVN
-chassis and a metadata agent. The cinder legs carry the same stack without the
-chassis and the agent, because the servers their volume tests boot bind no
-port. "Compute stack" names those two legs everywhere below.
+The Nova matrix job carries a compute stack: an OVNCentral, a Neutron, a
+Placement, a Glance, a Nova, one fake compute registered under the kind node's
+name, an OVN chassis and a metadata agent. Cinder matrix jobs carry the same
+stack without the chassis and the agent, because their volume-test servers
+bind no port.
 
 **Release matrix:**
 
-The generator scans `releases/*/` and emits one `keystone`, one `glance`, one
-`barbican`, one `neutron`, one `cinder` and one `nova` leg per release. One
-`keystone-upgrade` entry for the newest release follows them (see
+The generator scans `releases/*/` and emits one matrix entry for each of
+`keystone`, `glance`, `barbican`, `neutron`, `cinder` and `nova` per release. It
+adds one `keystone-upgrade` entry for the newest release (see
 [Keystone upgrade leg](#keystone-upgrade-leg)), which makes thirteen entries
 across the two releases in the tree. Each service requires a matching
 `tests/tempest/<service>-<slug>` directory or the generator fails the `changes` job.
@@ -657,19 +665,19 @@ plus `ovn-cr-name` (the OVNCentral the Neutron needs Ready before it renders
 `glance-cr-name` of their own, for the image service their volume tests create volumes
 from.
 
-Both compute-stack legs add `nova-cr-name` (the Nova CR, waited on and
+Both compute-stack entries add `nova-cr-name` (the Nova CR, waited on and
 port-forwarded on 8774), a `neutron-cr-name` (waited on and port-forwarded on
 9696), `placement-cr-name` (waited on and port-forwarded on 8778) and
 `ovn-cr-name`. The last one is waited on and not forwarded: nothing outside the
 cluster talks to the OVN databases. The Placement is forwarded because both
-legs register a placement endpoint in their catalog on a cluster-internal name
+entries register a placement endpoint in their catalog on a cluster-internal name
 and declare the service available in `tempest.conf`; a test that builds the
 placement client would otherwise die on name resolution, which Tempest reports
-as an error rather than a skip. The nova legs carry a
+as an error; Tempest does not skip the test. The Nova entries carry a
 `glance-cr-name` too, for the images their servers boot from, and they are the
 only legs that reach a console: the run step derives
 `<nova-cr-name>-novncproxy` and the runner forwards it on 6080, which is what
-`test_novnc_bad_token` dials. The neutron, cinder and nova legs all carry
+`test_novnc_bad_token` dials. The Neutron, Cinder and Nova entries all carry
 `tempest-concurrency` (`2`), which the run step passes to
 `hack/ci-run-tempest.sh` in place of its default of four workers. The
 `keystone-upgrade` entry carries the five keys of the newest `keystone` entry
@@ -746,14 +754,14 @@ pattern matches one file in either directory, and a pattern that matches
 nothing reaches `kubectl` as its own literal text, which fails the step instead
 of skipping it.
 
-**Job wall:** `timeout-minutes` is 68 on most legs, 150 on the nova legs and
-120 on the cinder legs. Run 35083301017 measured the cinder 2025.2 leg at 56
-minutes, 40 of them bring-up, and the Phase-0 lab of #1015 ran the compute
-suite in 42 minutes at two workers. Both raised numbers are estimates;
-re-derive each from the first green run of its leg. Run 39564032378 measured
-the fresh keystone 2026.2 leg at 45.6 minutes: 8.7 in `Setup E2E
+**Job wall:** `timeout-minutes` is 68 on most entries, 150 on the Nova entries and
+120 on the Cinder entries. Run 35083301017 measured the Cinder 2025.2 matrix
+job at 56 minutes, 40 of them bring-up, and the Phase-0 lab of #1015 ran the
+compute suite in 42 minutes at two workers. Both raised numbers are estimates;
+re-derive each from the first green run for that service and release. Run
+39564032378 measured the fresh Keystone 2026.2 entry at 45.6 minutes: 8.7 in `Setup E2E
 infrastructure`, 40 s in `Deploy Keystone CR for Tempest` and 33.1 in the
-Tempest run. The keystone-upgrade leg adds one image pull and kind load plus the
+Tempest run. The Keystone upgrade entry adds one image pull and kind load plus the
 upgrade, an estimated 5 minutes, which puts it near 51 of its 68.
 
 **CI-specific adaptations** (compared to local execution):
@@ -812,7 +820,7 @@ too.
 
 ### Keystone leak check
 
-The keystone legs prove that a Tempest run leaves Keystone as it found it.
+The Keystone entries verify that a Tempest run leaves Keystone as it found it.
 `hack/tempest/run-tests.sh` reads `TEMPEST_KEYSTONE_LEAK_CHECK`:
 
 | Value | Effect |
