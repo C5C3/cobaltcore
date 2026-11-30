@@ -9,8 +9,8 @@
 # busy, bats waits a full second before it looks for a free one, and most
 # tests take a fraction of that. Run side by side, the tests of each file
 # made the suite take about two minutes longer with four workers, close to
-# the 10 minutes of the test-shell job. The slowest files start first, so
-# that no long file runs alone at the end of a run.
+# the 10 minutes that the test-shell job had then. The slowest files start
+# first, so that no long file runs alone at the end of a run.
 #
 # The runner calls a bats that only prints its arguments.
 #
