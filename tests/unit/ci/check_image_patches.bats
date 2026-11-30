@@ -9,11 +9,11 @@
 #
 # The script changes to the directory four levels above itself, so each test
 # copies it into a temporary tree. The tree has one release, which pins
-# keystone, the two workflows with their paths filters, the documentation
-# page, and the patches of the test. add_patch writes a patch that passes
-# every check, and a test changes the one thing it is about. The list of
-# warnings and failures is compared as a whole, so a test also fails on a
-# finding it does not expect.
+# keystone, build-images.yaml and ci-filters.yaml with their paths filters,
+# the documentation page, and the patches of the test. add_patch writes a
+# patch that passes every check, and a test changes the one thing it is
+# about. The list of warnings and failures is compared as a whole, so a test
+# also fails on a finding it does not expect.
 #
 # git is a fake: ls-files lists the files under patches/, and the --apply
 # tests answer ls-remote, clone and apply. No test needs a git checkout or
@@ -51,7 +51,7 @@ setup() {
   cp "$PROJECT_ROOT/$SCRIPT" "$TREE/$SCRIPT"
   add_release 2026.1
   echo "              - 'patches/keystone/**'" >"$TREE/.github/workflows/build-images.yaml"
-  echo "              - 'patches/keystone/**'" >"$TREE/.github/workflows/ci.yaml"
+  echo "  - 'patches/keystone/**'" >"$TREE/.github/ci-filters.yaml"
   : >"$TREE/$DOCS"
   stub_on git 'ls-files --cached --others --exclude-standard -- patches' --exec 'find patches -type f'
 }
@@ -109,7 +109,7 @@ upstream_calls() {
   assert_eq "every check reports its result" "[PASS] $PATCH
 [PASS] $DIR: keystone 29.0.0 pinned in releases/2026.1/source-refs.yaml
 [PASS] .github/workflows/build-images.yaml filters on patches/keystone/**
-[PASS] .github/workflows/ci.yaml filters on patches/keystone/**
+[PASS] .github/ci-filters.yaml filters on patches/keystone/**
 [PASS] $PATCH: git diff (2 file(s))
 [PASS] $DIR: 1 patch(es), 0001
 [PASS] $PATCH: named in $DOCS
@@ -168,11 +168,11 @@ upstream_calls() {
   add_patch "patches/nova/2026.1/0001-fix-boot.patch" nova/api.py nova/tests/unit/test_api.py
   run_check
   assert_eq "the script exits 1" 1 "$status"
-  assert_eq "the release, the key and the filter in each workflow fail" \
+  assert_eq "the release, the key and the filter in each file fail" \
     "[FAIL] patches/keystone/2099.1: release 2099.1 does not exist under releases/ — no matrix leg ever applies these patches
 [FAIL] patches/nova/2026.1: nova is not a key of releases/2026.1/source-refs.yaml — the service is never built for 2026.1
 [FAIL] .github/workflows/build-images.yaml: no 'patches/nova/**' paths filter — a patch-only PR would not rebuild or retest nova
-[FAIL] .github/workflows/ci.yaml: no 'patches/nova/**' paths filter — a patch-only PR would not rebuild or retest nova
+[FAIL] .github/ci-filters.yaml: no 'patches/nova/**' paths filter — a patch-only PR would not rebuild or retest nova
 [FAIL] 4 image-patch finding(s)" "$(findings)"
 }
 
