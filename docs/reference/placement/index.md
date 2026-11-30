@@ -56,11 +56,13 @@ The v1 operator resolves the onboarding decisions as follows:
   subcommands (`db sync`, `db version`, `db stamp`, `db online_data_migrations`)
   and none of them purges, archives, or cleans up. The placement schema does not
   soft-delete either, so no backlog of dead rows accumulates to reclaim. The
-  operator projects no maintenance CronJob, and the validating webhook carries
-  no `metadata.name` length bound. Glance needs one because Kubernetes caps a
-  CronJob name at 52 characters, which its `db-purge` suffix spends down to 43
-  for the CR name; every placement-owned object fits inside the 63 characters
-  Kubernetes already allows a CR name.
+  operator projects no maintenance CronJob. Glance needs a webhook name bound
+  because Kubernetes caps a CronJob name at 52 characters, which its
+  `db-purge` suffix spends down to 43 for the CR name. Placement has no webhook
+  bound: Kubernetes allows CR names longer than the 63-character limit for
+  Service names, and the operator names its Service after the CR. A longer name
+  can pass admission while Service creation fails; keep Placement names to 63
+  characters or fewer.
 - **Service-user and DSN delivery.** `[keystone_authtoken]` renders without the
   password. The service-user password arrives as the
   `OS_KEYSTONE_AUTHTOKEN__PASSWORD` environment variable and the assembled DSN
@@ -101,7 +103,8 @@ For a Placement CR named `{name}` the operator manages:
 | ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable; 3 historical retained) |
 | Secret | `{name}-db-connection` | Derived pymysql DSN, consumed via `OS_PLACEMENT_DATABASE__CONNECTION` |
 | Job | `{name}-db-sync` | Schema migration, online data migrations, and the upgrade check |
-| MariaDB `Database` / `User` / `Grant` | `{name}` | Managed mode only (`spec.database.clusterRef`); a brownfield database is left alone |
+| MariaDB `Database` | `{name}` | Managed mode only (`spec.database.clusterRef`); a brownfield database is left alone |
+| MariaDB `User` / `Grant` | `{name}` | Managed mode unless `spec.database.credentialsMode` is `Dynamic`; brownfield databases are left alone |
 
 ## Reference pages
 
