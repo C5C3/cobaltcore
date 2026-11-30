@@ -802,9 +802,15 @@ The bootstrap Job does not rerun when the CR generation changes. Its rerun key
 is the admin-password digest, so changing the image, configuration, or another
 spec field does not refresh the catalog URLs. After the Service rename, the
 existing `identity` service catalog can therefore retain the old internal and
-admin URLs. Update those endpoints directly with the OpenStack CLI.
+admin URLs. The catalog self-heal path is to run `keystone-manage bootstrap`
+after a Generation bump when the catalog must be rebuilt. Otherwise update
+those endpoints directly with the OpenStack CLI.
 
 ### Operator Workflows
+
+The two supported operator workflows are a Generation bump, which lets the
+bootstrap Job rebuild the catalog, and a manual `openstack endpoint set` when
+only the renamed internal or admin URL needs correction.
 
 List the `identity` service endpoints, then update the admin and internal
 entries to the new Service DNS:

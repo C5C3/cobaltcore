@@ -167,6 +167,39 @@ at all, which is why the Migrate Job tolerates exit 2 and the operator records
 
 ---
 
+## Aborting an Upgrade
+
+Revert `spec.openStackRelease` to the value in `status.installedRelease` while
+an upgrade is active. The operator deletes the phase Jobs, clears the upgrade
+state, emits `UpgradeAborted`, and resumes the steady-state sync path.
+
+```bash
+# Abort an in-flight upgrade by reverting both fields to the installed release.
+# Digest-pinned image: revert "digest" in the same patch. A tag alone is
+# admitted beside the digest and leaves the new build running.
+kubectl patch cinder <name> --type=merge \
+  -p '{"spec":{"openStackRelease":"<installed-release>","image":{"tag":"<installed-release>"}}}'
+
+# Image with tag and digest: revert all three in one patch.
+kubectl patch cinder <name> --type=merge \
+  -p '{"spec":{"openStackRelease":"<installed-release>","image":{"tag":"<installed-release>","digest":"<installed-digest>"}}}'
+```
+
+Revert `spec.image` in the same patch. The abort trigger itself needs only the
+release field, but after the abort the lockstep guard runs again. Reverting the
+release alone therefore parks the CR on `ImageReleaseMismatch` while the
+Deployment keeps running the target image.
+
+::: warning Abort is only safe before the contract phase
+Expand and migrate are additive, so aborting during `Expanding`, `Migrating`,
+or `RollingUpdate` is safe. Contracting can remove fields the installed
+release expects; validate the database before relying on an abort during that
+phase. Once contract completes, reverting the release is a downgrade, which
+the operator rejects.
+:::
+
+---
+
 ## Condition Reasons
 
 Every phase reports through `DatabaseReady`; the upgrade adds no new condition

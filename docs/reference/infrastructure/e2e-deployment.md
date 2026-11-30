@@ -488,7 +488,7 @@ and `WITH_NFS`.
      check of the release already holds Ready until the webhook admits a
      request. The dry-run is the script's own gate for an upgrade, which runs
      no hook, and for an overlay that turns the check off.
-   - Phase 2 applies the four TLS prerequisites
+   - Phase 2: applies the four TLS prerequisites
      `cluster-issuer.yaml`, `openbao-ca-issuer.yaml`, `openbao-tls-cert.yaml`
      and `db-ca-issuer.yaml` from `deploy/bases/infrastructure/`, which
      OpenBao and MariaDB require before startup.
