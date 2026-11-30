@@ -41,15 +41,12 @@ reinstalled baseline: it kills every operator pod while the upgrade rolls.
 
 ## Baseline
 
-### The chart-version image tag
+### Component versions
 
-The `merge-operator-images` job tags every operator image it publishes from `main`
-with the version the operator's `Chart.yaml` names, beside `sha-<sha>` and `latest`
-(see [CI Workflow](../ci-cd/ci-workflow.md#merge-operator-images)). On `main`,
-`<op>-operator:<chart version>` and `latest` therefore name one digest.
-`hack/ghcr-prune-stale-versions.py` keeps a version with a bare `X.Y.Z` tag forever,
-and charts are never pruned. Once `Chart.yaml` moves past a version, no push writes
-that tag again, so the chart and the image of a past version stay fixed.
+A stable operator version identifies both the published Helm chart and the
+multi-platform controller image. The registry cleanup keeps images with a bare
+`X.Y.Z` tag. Chart versions are also retained. Development images use separate
+tags. [CI workflow](../ci-cd/ci-workflow.md#merge-operator-images)
 
 ### The pin
 
@@ -75,62 +72,13 @@ operator's CI job.
   names it;
 - writes `chart_dir` and `image_tag` to `GITHUB_OUTPUT`.
 
-It also says whether the baseline is fixed. A pin equal to the checkout's
-`Chart.yaml` version is still the version `main` publishes, so its chart and image
-move with every push until `Chart.yaml` moves past it:
+### Choosing a baseline
 
-```text
-::notice::baseline keystone-operator 0.16.0 is the version main still publishes; its chart and image move with every push until Chart.yaml moves past 0.16.0
-```
-
-Any lower pin is fixed:
-
-```text
-Baseline keystone-operator 0.15.0 is frozen (main publishes 0.16.0)
-```
-
-`tests/unit/ci/operator_upgrade_wiring.bats` fails when a chart has no suite, or
-when a pin is not `X.Y.Z` or lies above its chart's version, compared field by field.
-
-### Bump rule
-
-The pull request that moves an operator's `Chart.yaml` version from V to V' sets that
-operator's pin to V. The baseline is then always the version deployments run before
-they upgrade. Renovate does not track the pins: its docker datasource would propose
-the newest version tag, which is the one `main` still moves, and it cannot tell that
-tag from a fixed one.
-
-### The `v*` tag hazard
-
-A `v*` tag push re-tags every chart and every operator image with the tag's version:
-`helm-push` packages each chart under it, and `type=semver` tags each image with it.
-A `v*` tag whose version equals a pin therefore overwrites both artifacts that pin
-names. Release versioning does not avoid this today, so pick a tag version that no
-pin uses.
-
-### Bootstrap
-
-The chart-version tags exist only for pushes made since the tagging step was added,
-so the pull request that introduced the suites needed the ten tags created once by
-hand. Before it merged, `main` had moved every chart past the version the suites
-first pinned (e60973db4 released operator-library 0.12.0 to every chart), and the
-nightly `cleanup-images` sweep had deleted every image of those versions, because
-it removes a `sha-<sha40>` tag a day after its push. The ten pins therefore named
-the versions of 8d01ec302, the last push before e60973db4, whose `sha-<sha40>` tags
-still existed. For each operator, the person with a `write:packages` login:
-
-1. picks the newest `sha-<sha40>` tag of `ghcr.io/c5c3/<op>-operator` whose
-   commit's `operators/<op>/helm/<op>-operator/Chart.yaml` names the pinned version
-   (`git show <sha40>:operators/<op>/helm/<op>-operator/Chart.yaml`);
-2. runs `docker buildx imagetools create -t ghcr.io/c5c3/<op>-operator:<version> ghcr.io/c5c3/<op>-operator:sha-<sha40>`
-   before the next sweep deletes the source tag.
-
-A single-source `imagetools create` copies the index, so the new tag names the same
-digest, and running the command again writes the same digest under the same tag. The
-bare `X.Y.Z` tag is a keeper, so the sweep keeps the image from then on. Without a
-`sha-<sha40>` tag of the pinned version, nothing is tagged by guess: pin a version
-that still has one. The merge push of that pull request tags only the versions its
-`Chart.yaml` files name, which are newer than the pins.
+Select a published stable component version that represents the upgrade's
+starting point. Check its chart and image before updating the corresponding
+`baseline.yaml`. Component CI owns the numeric version. Main CI publishes
+development images under `sha-<commit>` and `latest`. A distribution tag
+selects previously published components through its lock.
 
 ## Suite contract
 
@@ -477,10 +425,8 @@ Two workflows run the suites, both through the reusable workflow
   succeed, or came from another repository, and only a run it does not skip joins
   the concurrency group that cancels the run in flight.
   `hack/ci-operator-upgrade-main-matrix.sh` selects the operators and maps their
-  `:dev` ref to the published digest. It leaves out an operator whose pin equals the
-  commit's `Chart.yaml` version: that commit's publish moved the pinned tag and chart
-  onto the commit itself, so the suite would upgrade the commit onto itself. The
-  operator joins the matrix once a bump freezes its pin.
+  `:dev` ref to the published digest. The suite compares it to the independently
+  released baseline.
 
 On both paths the keystone job runs its second pass after a first suite that
 passed: `Reinstall released operator (pod-kill baseline)` and
@@ -493,17 +439,12 @@ for the steps of the job and the filters.
 
 ## Moving a baseline
 
-When a pull request moves an operator's `Chart.yaml` version from V to V':
-
-1. Set `tests/e2e-operator-upgrade/<op>-helm-upgrade/baseline.yaml` to V. The change
-   schedules that operator's upgrade job.
-2. Check that the job logs `Baseline <op>-operator V is frozen (main publishes V')`.
-3. When the new chart drops a field the copied fixtures still set, or the old CRD
-   rejects a field they gained, edit the copies in the suite directory and leave the
-   e2e fixtures they came from as they are.
-
-V's image tag exists once `main` published V, which every push did while
-`Chart.yaml` named it. The fetch script fails on a pin that `main` never published.
+1. Select the previously published stable operator version that the upgrade
+   should exercise. Confirm both its chart and image are available.
+2. Update `tests/e2e-operator-upgrade/<op>-helm-upgrade/baseline.yaml` and
+   check that the operator’s upgrade job installs that version.
+3. If the new chart drops a fixture field or the baseline CRD rejects a field
+   the fixtures gained, adjust the suite's own copies.
 
 ## Related Resources
 

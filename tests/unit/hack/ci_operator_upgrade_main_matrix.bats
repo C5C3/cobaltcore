@@ -9,9 +9,7 @@
 #     order, and the image map sends their :dev ref to that digest, every other
 #     operator's :dev ref to :latest, and each further ref their suites load to
 #     itself;
-#   - a published operator whose pin equals its Chart.yaml version is left out
-#     with a notice, because its baseline is the commit itself, while its :dev
-#     ref still maps to the digest for a suite that runs it as a sibling;
+#   - a matching source Chart.yaml version still runs its upgrade suite;
 #   - a commit that published nothing yields the __none__ sentinel and
 #     has-operators=false;
 #   - a flaky inspect is retried, a failing one fails the script after three
@@ -267,7 +265,7 @@ pin() {
     >"$TMP_DIR/tree/tests/e2e-operator-upgrade/$1-helm-upgrade/baseline.yaml"
 }
 
-@test "a published operator pinned to its own Chart.yaml version is left out" {
+@test "a published operator pinned to its own Chart.yaml version still tests the stable baseline" {
   local script
   script="$(stage_tree keystone nova)"
   pin keystone 0.2.0
@@ -277,31 +275,8 @@ pin() {
 
   run_matrix "$script"
   assert_eq "the script exits 0" "0" "$RC"
-  assert_eq "operators names nova only" '{"operator":["nova"]}' "$(output operators)"
-  assert_contains "the notice names the pin and the commit" "$OUT" \
-    "::notice::keystone-operator: the baseline 0.2.0 is what 0123456 published, so the suite would upgrade the commit onto itself; skipped until Chart.yaml moves past 0.2.0"
-  assert_eq "the left-out suite's images are not inspected" "0" "$(calls_for "$P/keystone:2026.1")"
-  assert_eq "keystone's :dev ref still maps to its digest" \
-    "$P/keystone-operator@$(digest_of "$P/keystone-operator:sha-$SHA")" \
-    "$(map_value "$P/keystone-operator:dev")"
-
-  pin nova 0.2.0
-  run_matrix "$script"
-  assert_eq "with both pins unfrozen the script exits 0" "0" "$RC"
-  assert_eq "operators is the sentinel" '{"operator":["__none__"]}' "$(output operators)"
-  assert_eq "has-operators is false" "false" "$(output has-operators)"
-
-  # A sibling whose own suite is left out still runs as the published image.
-  script="$(stage_tree neutron ovn)"
-  pin ovn 0.2.0
-  reset_registry
-  set_mode digest "$P/ovn-operator:sha-$SHA" "$P/neutron-operator:sha-$SHA" "$P/neutron:2026.1" \
-    "$P/ovn:$(bash "$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")"
-  run_matrix "$script"
-  assert_eq "the sibling case exits 0" "0" "$RC"
-  assert_eq "operators names neutron only" '{"operator":["neutron"]}' "$(output operators)"
-  assert_eq "neutron's sibling ovn-operator maps to its published digest" \
-    "$P/ovn-operator@$(digest_of "$P/ovn-operator:sha-$SHA")" "$(map_value "$P/ovn-operator:dev")"
+  assert_eq "checkout chart versions do not suppress a baseline upgrade" \
+    '{"operator":["keystone","nova"]}' "$(output operators)"
 }
 
 @test "a published operator without a leg row fails the script" {

@@ -1,0 +1,173 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+# SPDX-License-Identifier: Apache-2.0
+
+name: Component releases
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One workflow owns bare numeric versions. Each plan considers the complete
+# history after each component's last tag, including skipped pending runs.
+concurrency:
+  group: cobaltcore-component-releases
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+env:
+  HELM_VERSION: v4.3.1
+
+jobs:
+  plan:
+    if: github.repository == 'C5C3/cobaltcore' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    outputs:
+      planned: ${{ steps.plan.outputs.planned }}
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - run: npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/setup-docker-registry
+        with:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          setup-buildx: 'false'
+      - name: Install registry client
+        run: go install github.com/regclient/regclient/cmd/regctl@v0.9.2
+      - name: Adopt verified existing versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 hack/ci-component-artifacts.py adopt
+      - name: Restore notes for a tag recorded before a failed GitHub release upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/actions/semantic-release/components.mjs restore-notes
+      - name: Plan independent versions and notes
+        id: plan
+        run: node .github/actions/semantic-release/components.mjs plan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.planned != '[]'
+        with:
+          name: component-notes
+          path: '*.notes.md'
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/registry-login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
+      - uses: ./.github/actions/build-nix-image
+        with:
+          attribute: ${{ matrix.component }}-image
+          image-name: ghcr.io/c5c3/${{ matrix.component }}
+          push-by-digest: 'true'
+          manifest-format: oci
+          artifact-name: component-${{ matrix.component }}-${{ matrix.arch }}
+          vulnix-artifact-name: component-vulnix-${{ matrix.component }}-${{ matrix.arch }}
+
+  publish:
+    needs: [plan, build]
+    # Missing native digests fail just the affected component. Chart-only
+    # releases and operators whose two builds succeeded can still publish.
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.planned != '[]'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.planned) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+      VERSION: ${{ matrix.version }}
+      SOURCE: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - run: npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --no-fund
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: ./.github/actions/setup-docker-registry
+        with:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          setup-buildx: 'false'
+      - name: Install registry client
+        run: go install github.com/regclient/regclient/cmd/regctl@v0.9.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.component != 'target-cluster-access'
+        with:
+          pattern: component-${{ matrix.component }}-*
+          path: digests
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        if: matrix.component != 'target-cluster-access'
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Run the component unit suite
+        if: matrix.component != 'target-cluster-access'
+        run: make test-operator OPERATOR="${COMPONENT%-operator}"
+      - name: Package and render the standalone chart
+        run: |
+          if [[ "$COMPONENT" == target-cluster-access ]]; then
+            make helm-package-target-cluster CHART_VERSION="$VERSION" CHART_APP_VERSION="$VERSION"
+            helm lint "$COMPONENT-$VERSION.tgz" --set 'namespaces[0]=test'
+            helm template test "$COMPONENT-$VERSION.tgz" --set 'namespaces[0]=test' > /dev/null
+          else
+            make helm-package OPERATOR="${COMPONENT%-operator}" CHART_VERSION="$VERSION" CHART_APP_VERSION="$VERSION"
+            helm lint "$COMPONENT-$VERSION.tgz"
+            helm template test "$COMPONENT-$VERSION.tgz" > /dev/null
+          fi
+      - name: Check planned commit belongs to main
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          git merge-base --is-ancestor "$SOURCE" FETCH_HEAD
+      - name: Publish and verify immutable artifacts
+        run: /usr/bin/python3 hack/ci-component-artifacts.py publish "$COMPONENT" "$VERSION" "$SOURCE" digests
+      - name: Record component tag and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          node .github/actions/semantic-release/components.mjs record "$COMPONENT" "$VERSION"

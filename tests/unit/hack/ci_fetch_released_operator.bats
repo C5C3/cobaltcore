@@ -7,8 +7,6 @@
 # on PATH and a scratch pin file behind BASELINE_FILE:
 #   - the chart and the image of the pinned version are pulled for the named
 #     operator, and chart_dir and image_tag reach GITHUB_OUTPUT;
-#   - a pin equal to the checkout's Chart.yaml version prints the ::notice::
-#     that it still moves, and a lower pin prints that it is frozen;
 #   - a missing or malformed OPERATOR and a missing, empty or non-X.Y.Z pin
 #     fail before anything is pulled;
 #   - a failed chart pull, a pulled chart of another version and a missing
@@ -125,12 +123,6 @@ run_fetch() {
   ) 2>&1
 }
 
-# glance_chart_version — the version the checkout's glance Chart.yaml names.
-glance_chart_version() {
-  grep -E '^version:' "$PROJECT_ROOT/operators/glance/helm/glance-operator/Chart.yaml" |
-    head -1 | awk '{print $2}' | tr -d '"'
-}
-
 # ---------------------------------------------------------------------------
 # Test 1: the pinned chart and image are pulled, and both outputs are written
 # ---------------------------------------------------------------------------
@@ -153,27 +145,6 @@ glance_chart_version() {
 image_tag=0.6.0" "$(cat "$tmp/gh_output")"
   assert_contains "fetch echoes the resolved chart version" "$output" \
     "Resolved released chart version: 0.6.0"
-}
-
-# ---------------------------------------------------------------------------
-# Test 2: the freshness line tells a moving pin from a frozen one
-# ---------------------------------------------------------------------------
-@test "a pin equal to the checkout's Chart.yaml version still moves; a lower one is frozen" {
-  local tmp current
-  tmp="$(new_tmp)"
-  current="$(glance_chart_version)"
-
-  write_pin "$tmp/baseline.yaml" "version: \"${current}\""
-  run run_fetch "$tmp"
-  assert_contains "the current version prints the ::notice::" "$output" \
-    "::notice::baseline glance-operator ${current} is the version main still publishes; its chart and image move with every push until Chart.yaml moves past ${current}"
-  assert_not_contains "it does not call the pin frozen" "$output" "is frozen"
-
-  write_pin "$tmp/baseline.yaml" 'version: "0.0.1"'
-  run run_fetch "$tmp"
-  assert_contains "a lower version is frozen" "$output" \
-    "Baseline glance-operator 0.0.1 is frozen (main publishes ${current})"
-  assert_not_contains "it prints no ::notice::" "$output" "::notice::"
 }
 
 # ---------------------------------------------------------------------------
@@ -264,7 +235,7 @@ image_tag=0.6.0" "$(cat "$tmp/gh_output")"
   run run_fetch "$tmp" DOCKER_MISSING=1
   assert_eq "a missing image exits 1" "1" "$status"
   assert_contains "the error says the tag does not exist and why" "$output" \
-    "::error::ghcr.io/c5c3/glance-operator:0.6.0 does not exist; main tags every operator image it publishes with its chart version since #1495, so pin a version main has published since"
+    "::error::ghcr.io/c5c3/glance-operator:0.6.0 does not exist; pin a published component version"
   assert_file_not_matches "nothing is loaded into kind" "$STUB_DIR/calls.log" "kind load"
 
   run run_fetch "$tmp" DOCKER_FAIL=1

@@ -3,25 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify the publish jobs of .github/workflows/ci.yaml sign what they push:
-#   - merge-operator-images, helm-push and helm-push-target-cluster, and no
-#     other job and not the workflow-level permissions, get id-token: write
-#     for keyless signing;
-#   - each of the three sets up the registry through setup-docker-registry,
-#     which installs cosign by default and runs the docker login cosign reads,
-#     and merge-operator-images has no buildx or login step of its own;
-#   - the two chart jobs, which build no image, pass setup-buildx: 'false',
-#     and the action skips its Buildx step for that input;
-#   - the step that pushes has an id, and a sign step after it passes the
-#     digest that step wrote to hack/ci-cosign-sign.sh;
-#   - ci.yaml runs no cosign command itself, the three jobs still run on a
-#     push only, and the target_cluster_chart filter lists the chart and the
-#     two scripts that push and sign it.
-#
-# The three jobs run on a push only, so no pull request run shows a dropped
-# permission or a sign step that names an empty output before the artifacts
-# are public. hack/ci-cosign-sign.sh itself is covered by
-# tests/unit/hack/ci_cosign_sign.bats.
+# Main signs the development index. Component-release owns stable artifacts.
 #
 # Usage: bin/bats tests/unit/ci/publish_signing.bats
 
@@ -34,7 +16,7 @@ SETUP_ACTION="$PROJECT_ROOT/.github/actions/setup-docker-registry/action.yaml"
 # shellcheck source=tests/lib/ci_yaml.sh
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
-SIGNING_JOBS="merge-operator-images helm-push helm-push-target-cluster"
+SIGNING_JOBS="merge-operator-images"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -66,7 +48,7 @@ uncommented() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "the three publish jobs, and no other job, have id-token: write" {
+@test "the development publisher, and no other job, have id-token: write" {
   local job
   for job in $SIGNING_JOBS; do
     soft assert_contains "$job has id-token: write" "$(job_block "$job")" "      id-token: write"
@@ -107,13 +89,6 @@ uncommented() {
   assert_not_contains "merge-operator-images sets up no buildx of its own" "$merge" "docker/setup-buildx-action"
   assert_not_contains "merge-operator-images runs no registry-login of its own" "$merge" "./.github/actions/registry-login"
 
-  local chart
-  for chart in helm-push helm-push-target-cluster; do
-    soft assert_step_before "$chart" "Setup Docker registry" "Package and push Helm chart"
-    soft assert_contains "$chart builds no image and starts no Buildx builder" \
-      "$(job_step "$chart" "Setup Docker registry")" "          setup-buildx: 'false'"
-  done
-
   assert_contains "setup-docker-registry skips Buildx when setup-buildx is 'false'" \
     "$(grep -A1 -xF "    - name: Set up Docker Buildx" "$SETUP_ACTION")" \
     "      if: inputs.setup-buildx != 'false'"
@@ -133,22 +108,6 @@ uncommented() {
     'run: hack/ci-cosign-sign.sh "${IMAGE}@${DIGEST}"'
   assert_step_before merge-operator-images "Setup Docker registry" "Create and push manifest list"
   assert_step_before merge-operator-images "Create and push manifest list" "Sign the manifest list"
-}
-
-@test "helm-push and helm-push-target-cluster sign the chart digest their push step wrote" {
-  local job step
-  for job in helm-push helm-push-target-cluster; do
-    soft assert_contains "$job: the push step has id push" \
-      "$(job_step "$job" "Package and push Helm chart")" "        id: push"
-    step="$(job_step "$job" "Sign the chart")"
-    soft assert_not_empty "$job has a Sign the chart step" "$step"
-    soft assert_contains "$job: the sign step reads the push step's ref" "$step" \
-      'CHART_REF: ${{ steps.push.outputs.ref }}'
-    soft assert_contains "$job: the sign step runs the script on it" "$step" \
-      'run: hack/ci-cosign-sign.sh "${CHART_REF}"'
-    soft assert_step_before "$job" "Setup Docker registry" "Sign the chart"
-    soft assert_step_before "$job" "Package and push Helm chart" "Sign the chart"
-  done
 }
 
 @test "ci.yaml runs no cosign itself, and the signing jobs run on a push only" {

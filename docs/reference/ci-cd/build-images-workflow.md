@@ -197,10 +197,9 @@ sequence (buildx + login + cosign) that was previously inlined in every job.
 `prepare`, `generate-matrix` and `test-service-images`. Jobs
 that do not need cosign (build jobs, verification jobs) pass `install-cosign: 'false'`.
 Only merge jobs (which run attestation and signing) leave it at the default `'true'`.
-The three publish jobs of `ci.yaml` (`merge-operator-images`, `helm-push` and
-`helm-push-target-cluster`) also call the action with `install-cosign` at its default,
-for the signatures [Cosign Signing](ci-workflow.md#cosign-signing) describes. The two
-chart jobs build no image and pass `setup-buildx: 'false'`.
+The main CI workflow also uses the action to sign development image indexes.
+Stable component artifacts use the component release workflow's identity.
+[Cosign signing](ci-workflow.md#cosign-signing)
 
 ### supply-chain-attest
 

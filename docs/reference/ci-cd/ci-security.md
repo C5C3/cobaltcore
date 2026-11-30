@@ -96,17 +96,22 @@ access to the repository. The fork clauses above and the
 
 ## Publishing refs and signature identities
 
-Two workflows publish. `ci.yaml` pushes and signs the operator images and charts,
-and `build-images.yaml` the service images and the release-independent images.
+Development images, versioned components and distribution releases have separate publishing jobs.
 
 | Workflow | Publishes on | Condition |
 | --- | --- | --- |
-| `ci.yaml` | a push to `main`, a push of a `v*` tag | the `push` trigger names `branches: [main]` and `tags: ["v*"]`; `build-and-push`, `merge-operator-images`, `helm-push` and `helm-push-target-cluster` require `github.event_name == 'push'`, `github-release` requires `startsWith(github.ref, 'refs/tags/v')` |
+| `ci.yaml` development images | a push to `main` | `build-and-push` and `merge-operator-images` require both the push event and the main ref |
+| `component-release.yaml` | a push or dispatch on `main` | `plan` checks the repository and main ref. The build and publish jobs depend on its plan |
+| `ci.yaml` distributions | a dispatch on `release/X.Y`, or on `promote/X.Y` for stable only | `candidate-state` checks the repository, event, branch prefix and mode. The release configuration checks the numeric series. `github-release` requires the resulting version |
 | `build-images.yaml` | a push or a dispatch on `main` or `stable/**` | each of the nine merge jobs requires `github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/heads/stable/'))` |
 
 A dispatch of `build-images.yaml` on any other ref skips the `changes` job, which
-every image job needs, so the run builds and publishes nothing. The
-[rulesets](#rulesets) protect `main`, `stable/**` and the `v*` tags.
+every image job needs. A `v*` tag push runs `test-shell` in `ci.yaml` and skips
+publishing. The [rulesets](#rulesets) below describe the original targets for
+`main`, `stable/**` and the `v*` tags. Before enabling automated releases,
+protect the release and promotion branches and allow the release identity to
+create its tags. The example tag-creation ruleset grants bypass only to human
+roles, so it would block distribution tags created with the workflow token.
 `tests/unit/ci/publish_refs.bats` pins the triggers and every condition in the
 table.
 
@@ -115,8 +120,8 @@ so a consumer checks the exact identity:
 
 | Artifact | Certificate identity |
 | --- | --- |
-| Operator image or chart, published on `main` | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
-| Operator image or chart, published for a release tag | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/tags/v1.2.3`, with the tag of the release |
+| Development operator image, or an adopted legacy image or chart | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
+| Newly versioned operator image or owned chart | `https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main` |
 | Service or release-independent image, published on `main` | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/main` |
 | Service or release-independent image, published on a stable branch | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/stable/2026.1`, with the name of the branch |
 
@@ -150,9 +155,9 @@ Nix Image Build says.
 The workflows follow four further conventions:
 
 - Every `actions/checkout` step sets `persist-credentials: false`, so no token lies
-  in the git configuration of the workspace for a later step to read. The one remote
-  fetch inside a checked-out workspace is `dorny/paths-filter` in the `changes` job
-  of `ci.yaml` on a push, which fetches anonymously from the public repository. The
+  in the git configuration of the workspace for a later step to read. The path filter and the component ancestry check fetch from the public repository.
+  The component adoption and publication steps pass `GH_TOKEN` to the GitHub CLI
+  credential helper for their tag push. The
   scripts that clone another repository, `hack/ci-deploy-korc.sh`,
   `hack/nix-lock.sh` and `make install-bats`, never used the checkout token:
   `hack/ci-deploy-korc.sh` takes its token from `GITHUB_TOKEN` in the step's `env:`.
@@ -196,20 +201,20 @@ reviews an entry when the condition in the last column changes.
 | --- | --- | --- | --- |
 | `self-repository` | disabled in `.github/zizmor.yml` | A style migration of the local references to the `$/...` syntax, not a trust finding | the tests that pin `./.github/...` references move |
 | `cache-poisoning` | `ci.yaml`, in `.github/zizmor.yml` | The nine jobs that restore a cache run on `pull_request` only, and no publishing job restores one; `publish_refs.bats` enforces the latter | a job on `push` or a tag restores a cache |
-| `superfluous-actions` | `ci.yaml`, in `.github/zizmor.yml` | `github-release` uses `softprops/action-gh-release`; replacing it with `gh release` is a separate change | the job changes |
 | `dangerous-triggers` | `operator-upgrade.yaml`, in `.github/zizmor.yml` | The `workflow_run` jobs act on a successful push run of this repository only and hold a read-only token | the workflow gains a write scope or a job without the conditions |
 | `github-env` | `setup-test-deps/action.yaml`, inline | The line appended to `GITHUB_PATH` is the constant `${HOME}/.local/bin` | the step writes another value |
 
 zizmor reads no ignore from `.github/zizmor.yml` for a composite action, so the
 `github-env` finding is accepted where it occurs, on the line of the step's
 `run: |` followed by the reason. A file-level ignore would also hide a cache added
-to a publishing job later, which is why `publish_refs.bats` checks the five
-publishing jobs of `ci.yaml` and the local actions they use for one of the
+to a publishing job later, which is why `publish_refs.bats` checks the publishing jobs of
+`ci.yaml` and `component-release.yaml` and the local actions they use for one of the
 cache-aware actions it names, `actions/cache` and `actions/cache/restore` among
 them, and for a `type=gha` build cache. `docker/setup-buildx-action` and
 `docker/setup-qemu-action` cache by default and count unless the step's `with:` sets
 `cache-binary: false` or `cache-image: false`; `setup-docker-registry` sets
-`cache-binary: false`.
+`cache-binary: false`. Release jobs that set up Go disable its cache, and those
+that set up Node disable automatic package-manager caching and omit `cache`.
 
 The online audits of zizmor, among them the 15 `ref-version-mismatch` findings on the
 version comments, stay off: an offline gate depends on the tree alone, and Renovate
@@ -425,8 +430,7 @@ use, each pinned to a commit SHA.
     "golangci/golangci-lint-action@*",
     "helm/kind-action@*",
     "mikefarah/yq@*",
-    "sigstore/cosign-installer@*",
-    "softprops/action-gh-release@*"
+    "sigstore/cosign-installer@*"
   ]
 }
 ```

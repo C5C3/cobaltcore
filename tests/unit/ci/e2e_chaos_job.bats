@@ -193,7 +193,7 @@ job_line() {
 
 @test "the publish jobs do not wait for e2e-chaos" {
   local job line
-  for job in build-and-push merge-operator-images helm-push github-release; do
+  for job in build-and-push merge-operator-images github-release; do
     line=$(job_line "$job" needs)
     soft assert_not_empty "$job has a needs line" "$line"
     soft assert_not_contains "$job does not wait for e2e-chaos" "$line" "e2e-chaos"

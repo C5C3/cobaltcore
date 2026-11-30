@@ -111,23 +111,18 @@ The workflow triggers on four event types:
 | Event | Scope | Description |
 | --- | --- | --- |
 | `push` | `branches: [main]` | Runs on every push to the main branch |
-| `push` | `tags: ["v*"]` | Runs on every v-prefixed tag push (triggers publish and release jobs) |
-| `pull_request` | `branches: [main]`, `types: [opened, synchronize, reopened, labeled]` | Runs on every pull request targeting main; the `labeled` type lets a `ci:*` label schedule jobs the paths alone did not |
+| `push` | `tags: ["v*"]` | Runs shell tests on manually pushed tags |
+| `pull_request` | `branches: [main, release/**]`, `types: [opened, synchronize, reopened, labeled]` | Runs on pull requests targeting main or a release series; the `labeled` type lets a `ci:*` label schedule jobs the paths alone did not |
 | `schedule` | `cron: "0 22 * * *"` | The nightly chaos run against `main` at 22:00 UTC |
-| `workflow_dispatch` | no inputs | The same run on demand, for example `gh workflow run ci.yaml --ref main` |
+| `workflow_dispatch` | `distribution` | Defaults to `nightly`. Select `candidate` or `stable` to publish a distribution. |
 
 Most gate, test, and E2E jobs run **only on `pull_request` events** — they each carry a
 `github.event_name == 'pull_request'` guard. `test-shell` is the exception. It carries no
-guard and also runs on pushes to `main` and on tag pushes. A breakage that lands on `main`
+guard and also runs on pushes to `main` and on dispatches. A breakage that lands on `main`
 therefore turns main's own run red at the commit that caused it, instead of surfacing on
-the next PR branch. Otherwise, pushes to `main` and tag pushes
-(`v*`) run only the publish and release jobs (`build-and-push`, `merge-operator-images`,
-`helm-push`, `helm-push-target-cluster`, `github-release`): the merged commit's PR was
-already green, so the E2E suite is not re-run on push ("publish-only-on-merge"). On tag
-pushes the `changes` job forces all areas and all operators active, so every operator's
-images and charts are published regardless of which files the tagged commit touched.
+the next PR branch. A push to `main` publishes development image tags. A candidate dispatch verifies the reviewed component pins and publishes a distribution installation bundle. A stable dispatch promotes the validated candidate at that commit. See [GitHub release publishing](#github-release).
 
-A scheduled or dispatched run is the nightly chaos run of #1388. It runs `changes`,
+A scheduled run or a dispatch with the default input is the nightly chaos run of #1388. It runs `changes`,
 `test-shell`, `build-e2e-images`, the seven [`e2e-chaos`](#e2e-chaos) matrix entries,
 the random chaos run [`e2e-chaos-random`](#e2e-chaos-random) of #1395 and
 `cleanup-e2e-tags`, and on a schedule [`report-nightly-chaos`](#report-nightly-chaos)
@@ -170,7 +165,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `e2e_shared`, `e2e_openbao`, `ci_plumbing`, `makefile` | the deploy stack, the infra scripts, the shared composite actions, the workflow file, the remaining CI helpers | the canary: `e2e-infra` plus the keystone `e2e-operator` leg. `deploy/bases/shared-openbao/**` adds the barbican leg |
 | `actionlint` | `.github/**` | `actionlint` and `zizmor` |
 | `docs`, `helm` | as before | `docs` and `docs-overlay`, `helm-validate` |
-| `target_cluster_chart` | `deploy/bases/target-cluster-access/**`, `hack/ci-helm-push.sh`, `hack/ci-cosign-sign.sh` | `helm-push-target-cluster` |
+| `target_cluster_chart` | `deploy/bases/target-cluster-access/**`, `hack/ci-helm-push.sh`, `hack/ci-cosign-sign.sh` | Target-cluster chart change detection |
 | `publish_legacy` | the wide paths a push publishes from | push events only, ignored on pull requests |
 
 The canary is the deliberate gap. A change to the substrate every e2e job stands
@@ -190,7 +185,7 @@ Seven labels add jobs. None of them ever removes one.
 | `ci:controlplane` | `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-external-keystone`, `e2e-autoscaling`, `e2e-orders-multicluster` |
 | `ci:multicluster` | `e2e-multicluster`, `e2e-orders-multicluster` |
 | `ci:pressure` | `keystone-pressure`, one leg per release that ships a Keystone image |
-| `ci:measure-sizing` | `e2e-controlplane`, `e2e-controlplane-sso` and all thirteen Tempest legs, each with the [sizing measurement](#sizing-measurement). Neither `ci:full` nor a tag push implies it |
+| `ci:measure-sizing` | `e2e-controlplane`, `e2e-controlplane-sso` and all thirteen Tempest legs, each with the [sizing measurement](#sizing-measurement). Only the sizing label enables it |
 
 The `labeled` trigger means a label applied after the last push starts a run that
 evaluates the new label set. A label outside this set resolves to nothing: the
@@ -198,9 +193,7 @@ evaluates the new label set. A label outside this set resolves to nothing: the
 concurrency group of its own so it does not cancel the pipeline in flight. See
 [Concurrency](#concurrency).
 
-On a `v*` tag push every flag is forced on. On a push to `main` the operator
-matrix keeps its publish semantics, driven by the `publish_legacy` class, so what
-a merge publishes is unchanged.
+On a push to `main`, the `publish_legacy` class selects operators for the development image matrix. A distribution dispatch reads the series branch’s component lock.
 
 ### Sizing measurement
 
@@ -237,9 +230,8 @@ env:
   HELM_VERSION: v4.3.1
 ```
 
-`REGISTRY` and `IMAGE_PREFIX` are referenced by the publish jobs (`build-and-push`,
-`merge-operator-images`, `helm-push`, `helm-push-target-cluster`) to construct image
-names and registry URLs. The workflows the E2E jobs call do not inherit this env, so
+The development image jobs (`build-and-push` and `merge-operator-images`) use
+`REGISTRY` and `IMAGE_PREFIX` to construct image names and registry URLs. The workflows the E2E jobs call do not inherit this env, so
 each declares `REGISTRY`, `IMAGE_PREFIX` and `KIND_CLUSTER: cobaltcore` itself, the
 kind cluster name that mirrors the `CLUSTER_NAME` default in `hack/deploy-infra.sh`.
 
@@ -260,15 +252,9 @@ version. `GOFUMPT_VERSION` is used by `format-check` to pin gofumpt to a specifi
 version; the same version is mirrored in the Makefile (`GOFUMPT_VERSION ?= v0.12.0`) so
 that `make fmt` and `make format-check` use a consistent version locally.
 `GOLANGCI_LINT_VERSION` pins the golangci-lint binary installed by the `lint` job and
-keys its analysis cache. `HELM_VERSION` is the Helm CLI that every
-`azure/setup-helm` step installs (`helm-validate`, `helm-push`,
-`helm-push-target-cluster` and `github-release`, and the `upgrade` job of the
-reusable `.github/workflows/e2e-operator-upgrade.yaml`, which repeats the pin in its
-own env). Without a version input the action installs the newest Helm release when
-the job starts. Renovate bumps both copies in one pull request without automerge,
-because `helm-push` runs only after a merge and no pull request run pushes a chart
-with the new Helm. `tests/unit/ci/helm_wiring.bats` fails when a `setup-helm`
-step passes no `version` or when the two copies disagree. The other E2E jobs use the Helm of the runner image. `setup-envtest` is installed via `@release-0.23` because the
+keys its analysis cache. `HELM_VERSION` pins the CLI for chart validation,
+release preparation and the reusable operator upgrade workflow.
+`tests/unit/ci/helm_wiring.bats` checks the Helm installation steps. The other E2E jobs use the Helm of the runner image. `setup-envtest` is installed via `@release-0.23` because the
 sub-module does not publish its own release tags.
 
 ## Permissions
@@ -292,24 +278,22 @@ same permissions at its top level; it can lower them, never raise them:
 | `cleanup-e2e-tags` | `packages: write` | Delete the run-scoped tags from GHCR |
 | `build-and-push` | `packages: write` | Push per-platform operator image digests to GHCR |
 | `merge-operator-images` | `packages: write`, `id-token: write` | Push final multi-arch operator image manifest list; sign its digest with cosign keyless signing through Sigstore OIDC |
-| `helm-push` | `packages: write`, `id-token: write` | Push Helm charts to GHCR OCI registry; sign their digests with cosign keyless signing through Sigstore OIDC |
-| `helm-push-target-cluster` | `packages: write`, `id-token: write` | Push the `target-cluster-access` chart to GHCR OCI registry; sign its digest with cosign keyless signing through Sigstore OIDC |
-| `github-release` | `contents: write` | Create GitHub Releases |
+| `github-release` | `contents: write`, `packages: read` | Verify the selected artifacts and publish the GitHub Release |
+| `candidate-state` | `contents: write` | Preview the version and notes with semantic-release |
 
 ## Job Dependency DAG
 
-The workflow defines 44 jobs. `changes` and `test-shell` run on every event. The
+The workflow defines 43 jobs. `test-shell` runs on every event. Distribution dispatches and tag pushes skip `changes`. The
 gate, test and E2E jobs carry a `github.event_name == 'pull_request'` guard.
 `build-e2e-images`, `e2e-chaos` and `e2e-chaos-random` also run on a `schedule` or
 `workflow_dispatch` event, the nightly chaos run, and `report-nightly-chaos` runs on a `schedule` event
-alone. `cleanup-e2e-tags` follows `build-e2e-images`. The publish and release jobs
-run on push events only.
+alone. `cleanup-e2e-tags` follows `build-e2e-images`. The development images publish on main pushes. Distribution releases run on dispatch.
 
 The figure groups the jobs into stages and draws the order of the stages. The
 table lists every job with its stage and its `needs:` list, and links the
 section that describes the job.
 
-![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
+![The jobs of the CI workflow, grouped into stages. The changes job selects work for pull requests, main pushes and nightly runs. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a main push, build-and-push and merge-operator-images publish development images. On a distribution dispatch, candidate-state plans the version and github-release publishes the selected combination.](../../diagrams/ci-stage-overview.svg)
 
 | Job | Stage | `needs` |
 | --- | --- | --- |
@@ -352,11 +336,10 @@ section that describes the job.
 | [`keystone-pressure`](#keystone-pressure) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`tempest`](#tempest) | Tempest | `changes`, `build-e2e-images`, `e2e-infra`, `e2e-operator`, `e2e-chaos`, `e2e-prometheus` |
 | [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
+| [`candidate-state`](#candidate-state) | Release planning | none |
 | [`build-and-push`](#build-and-push) | Publish images | `changes` |
 | [`merge-operator-images`](#merge-operator-images) | Publish images | `changes`, `build-and-push` |
-| [`helm-push`](#helm-push) | Publish charts | `changes` |
-| [`helm-push-target-cluster`](#helm-push-target-cluster) | Publish charts | `changes` |
-| [`github-release`](#github-release) | Release | `changes`, `merge-operator-images`, `helm-push` |
+| [`github-release`](#github-release) | Release | `candidate-state` |
 
 `e2e-infra`, `e2e-bgp-fabric`, the jobs of the E2E fan-out, `e2e-chaos` and
 `tempest` bring up a kind cluster through the `create-kind-cluster` and `setup-e2e-infra` composite
@@ -370,11 +353,10 @@ the `self-hosted` runners, as do `test-integration` and `build-e2e-images`.
 Classifies the paths an event changed and resolves them into the outputs the
 other jobs read: one flag per job, the change sets `build-e2e-images` builds
 from, and the matrices of the test, Tempest, publish and cleanup jobs. Every
-other job except `test-shell` lists it in `needs`.
+job in the PR and main image matrices consumes its outputs.
 
 **Dependencies:** none (the job has no `needs:`)
-**Condition:** none. The job has no `if:` and runs on every event that starts
-the workflow: a push to `main`, a `v*` tag push, a `pull_request` event of
+**Condition:** Runs on a push to `main`, a `pull_request` event of
 type `opened`, `synchronize`, `reopened` or `labeled`, and the `schedule` and
 `workflow_dispatch` events of the nightly chaos run.
 
@@ -393,7 +375,7 @@ The job runs on `ubuntu-latest` with `timeout-minutes: 8`.
 Step 3 has four special cases. A `labeled` event whose label is
 neither a `ci:*` label nor `run-chaos` resolves to `noop=true`: every other flag
 is `false`, the change sets are `[]`, and `test-targets`, `e2e-operators` and
-`e2e-operator-upgrade-operators` hold the placeholder `__none__`. The `ci:full` label and a `v*` tag push force
+`e2e-operator-upgrade-operators` hold the placeholder `__none__`. The `ci:full` label forces
 every job flag on and select every operator. `measure-sizing` is the exception:
 only the `ci:measure-sizing` label sets it. On a push to `main` the script sets
 `build-e2e-images` to `false`, and `e2e-operators` holds every operator when the
@@ -418,7 +400,7 @@ The flags come first. Each one is `true` or `false`:
 | `go` | Gates `lint`, `format-check`, `test`, `test-integration`, `test-race`, `govulncheck` and `verify-codegen` |
 | `docs` | Gates `docs` and `docs-overlay` |
 | `helm` | Gates `helm-validate` |
-| `target-cluster-chart` | Gates `helm-push-target-cluster` |
+| `target-cluster-chart` | Indicates a change to the target-cluster chart |
 | `e2e-infra` | Gates `e2e-infra` |
 | `e2e-chaos` | Gates `e2e-chaos` |
 | `e2e-prometheus` | Gates `e2e-prometheus` |
@@ -449,15 +431,15 @@ four to `hack/ci-resolve-e2e-images.sh`:
 | `changed-ovn` | `true` when the `image_ovn` class changed: the ovn and backup-shifter image sources, `flake.nix`, `flake.lock`, `nix/lib/**` or `hack/ci-nix-build-e2e-images.sh`. Passed as `CHANGED_OVN` |
 | `changed-libvirt` | `true` when the `image_libvirt` class changed: the libvirt image sources, `nix/pkgs/libvirt.nix`, `flake.nix`, `flake.lock`, `nix/lib/**` or `hack/ci-nix-build-e2e-images.sh`. Passed as `CHANGED_LIBVIRT` |
 | `build-e2e-images` | `true` when `has-e2e-operators`, `tempest`, `keystone-pressure` or an `e2e-*` flag other than `e2e-infra` is `true`. Gates `build-e2e-images` |
-| `has-e2e-operators` | `true` when `e2e-operators` holds at least one operator. Gates `e2e-operator`, `build-and-push` and `helm-push` |
+| `has-e2e-operators` | `true` when `e2e-operators` holds at least one operator. Gates `e2e-operator` and `build-and-push` |
 
 The matrices come last:
 
 | Output | Meaning |
 | --- | --- |
-| `e2e-operators` | `{"operator":[...]}`. The matrix of `merge-operator-images` and `helm-push` and the `operator` dimension of `build-and-push`. `github-release` loops over it to package the charts |
+| `e2e-operators` | `{"operator":[...]}`. The matrix of `merge-operator-images` and the `operator` dimension of `build-and-push` |
 | `e2e-operator-legs` | Written by step 7: the operators of `e2e-operators` as `include` entries, with `nova` split into shards `1` and `2`. The matrix of `e2e-operator` |
-| `e2e-operator-upgrade-operators` | `{"operator":[...]}` in `ALL_OPERATORS` order: every operator whose Go code is affected (`go_common` included) or whose `tests_operator_upgrade_<op>` class changed, every operator when `tests_operator_upgrade` changed or under `ci:full` and a `v*` tag, the `__none__` placeholder when none. The matrix `e2e-operator-upgrade` passes to the reusable workflow; the `e2e-operator-upgrade` flag is `true` when it names an operator |
+| `e2e-operator-upgrade-operators` | `{"operator":[...]}` in `ALL_OPERATORS` order: every operator whose Go code is affected (`go_common` included) or whose `tests_operator_upgrade_<op>` class changed, every operator when `tests_operator_upgrade` changed or under `ci:full`, the `__none__` placeholder when none. The matrix `e2e-operator-upgrade` passes to the reusable workflow; the `e2e-operator-upgrade` flag is `true` when it names an operator |
 | `test-targets` | `{"target":[...]}` with `common` and operator names. The matrix of `test` and `test-integration` |
 | `tempest-releases` | Written by step 4: `{"include":[...]}` with one entry per service and release, plus one `keystone-upgrade` entry for the newest release when `keystone` is selected and two or more releases exist. The matrix of `tempest` |
 | `keystone-pressure-releases` | Written by step 5: `{"release":[...]}` with the releases that ship a Keystone image. The matrix of `keystone-pressure` |
@@ -684,9 +666,8 @@ fails the job.
 | 2 | Install zizmor | Downloads the pinned release with `curl -fsSL`, verifies `ZIZMOR_SHA256` with `sha256sum --check --strict` before it unpacks the archive, installs to `/usr/local/bin`. A failed download or a wrong checksum ends the step with exit code 1 and installs nothing |
 | 3 | `zizmor --offline .github` | Audits every workflow and action; exits 0 only without a finding |
 
-`.github/zizmor.yml` accepts four finding classes, each under a comment with its
-reason: it disables `self-repository` and ignores `cache-poisoning` and
-`superfluous-actions` in `ci.yaml` and `dangerous-triggers` in
+`.github/zizmor.yml` accepts three finding classes, each under a comment with its
+reason: it disables `self-repository` and ignores `cache-poisoning` in `ci.yaml` and `dangerous-triggers` in
 `operator-upgrade.yaml`. zizmor reads no ignore from that file for a composite
 action, so the one finding accepted there, `github-env` in `setup-test-deps`, is
 accepted inline, as `run: | # zizmor: ignore[github-env]` followed by the reason.
@@ -1008,7 +989,7 @@ validated without editing the job.
 
 **Dependencies:** `needs: [changes]`
 **Condition:** `if: github.event_name == 'pull_request' && needs.changes.outputs.helm == 'true'`
-**Path filter:** `operators/*/helm/**`, `deploy/bases/target-cluster-access/**`, `hack/gen-helm-values-schema.py`, `hack/gen-helm-rbac-rules.py`, `hack/verify-helm-released-values.sh`, `hack/helm-removed-values.yaml`, `Makefile` (forced `true` on `v*` tag pushes)
+**Path filter:** `operators/*/helm/**`, `deploy/bases/target-cluster-access/**`, `hack/gen-helm-values-schema.py`, `hack/gen-helm-rbac-rules.py`, `hack/verify-helm-released-values.sh`, `hack/helm-removed-values.yaml`, `Makefile`
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -1437,11 +1418,7 @@ The same workflow runs after every publish on `main`.
 from this repository, since `workflow_run` also fires for pull-request runs, and a
 fork's branch may be named `main`. It checks out the commit that run built and runs
 `hack/ci-operator-upgrade-main-matrix.sh`, which asks the registry for each
-operator's `sha-<commit>` tag. The operators that have one form the matrix, except
-those whose `baseline.yaml` pin equals the commit's `Chart.yaml` version: the same
-publish tagged the commit's image and pushed its chart under that version, so the
-baseline is the commit itself, and the script leaves the operator out with a
-`::notice::` until a `Chart.yaml` bump freezes the pin. The image map sends every
+operator's `sha-<commit>` tag. The operators that have one form the upgrade matrix. The image map sends every
 published operator's `:dev` ref to the published digest and every other operator's
 to `:latest`. Each further image their suites load maps to itself once the registry
 confirms it exists. A ref that is not published yet, typically an `ovn:<version>`
@@ -1761,8 +1738,7 @@ runner for a fork's pull request. `_output/reports/` is uploaded as the
 
 **Path filter:** `tests/e2e-bgp-fabric/**` and `deploy/overlays/kind/frr-k8s/**`
 (the `tests_bgp_fabric` class). A change elsewhere under `deploy/` or `hack/`
-does not schedule the job, and `ci:full` forces it on. A `v*` tag push sets
-the flag but does not run the job, which runs on `pull_request` events only.
+does not schedule the job, and `ci:full` forces it on. The job runs on pull requests.
 
 ### e2e-nova-libvirt
 
@@ -2098,7 +2074,7 @@ are estimates to confirm against the first green run.
 `deploy/overlays/kind/metrics-server/**`, `deploy/overlays/kind/vpa/**`,
 `internal/common/deployment/builders.go`,
 `internal/common/deployment/hpa_flow.go` and
-`internal/common/deployment/vpa_flow.go`. `ci:full` and a `v*` tag force it on,
+`internal/common/deployment/vpa_flow.go`. `ci:full` forces it on,
 and a labeled no-op resolves it to `false`.
 
 ### e2e-external-keystone
@@ -2461,19 +2437,24 @@ can add a new run's tag to a version older than 24 hours
 
 Timeout: 15 minutes.
 
+### candidate-state
+
+On a release dispatch, semantic-release previews the version and notes from
+the selected commit. The job saves the plan as a workflow artifact and passes
+the planned version to `github-release`. The saved SHA and plan identify the release for retries.
+
 ### build-and-push
 
 Builds operator container images per platform on native runners and pushes each
-single-arch image by digest. Runs only on push events (main branch or
-v* tags) — skipped on pull requests. The multi-arch manifest list and final tags are
+single-arch image by digest. Runs on main pushes. The multi-arch manifest list and final tags are
 assembled by the subsequent `merge-operator-images` job.
 
 Publish-only-on-merge: the merged commit's PR was already green, so the E2E suite is
-not re-run on push. The job depends only on `changes` (for the operator matrix) and
-builds the image from the flake, independent of `build-e2e-images`.
+not re-run on push. The job uses the operator matrix from `changes`. It builds from the flake independently of
+`build-e2e-images`.
 
 **Dependencies:** `needs: [changes]`
-**Condition:** `if: github.event_name == 'push' && needs.changes.outputs.has-e2e-operators == 'true'`
+**Condition:** A main push with operators in the publish matrix.
 **Permissions:** `contents: read`, `packages: write`
 
 | Step | Action | Details |
@@ -2510,281 +2491,143 @@ list, pushes it with the final tags, and signs its digest with cosign
 ([Cosign Signing](#cosign-signing)).
 
 **Dependencies:** `needs: [changes, build-and-push]`
-**Condition:** `if: github.event_name == 'push' && needs.build-and-push.result == 'success'`
+**Condition:** The operator image builds succeeded.
 **Permissions:** `contents: read`, `packages: write`, `id-token: write`
 
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `Setup Docker registry` | The `setup-docker-registry` composite action: sets up Buildx, authenticates to GHCR with the `registry-login` composite action, and installs cosign |
-| 3 | `Read the chart version` | Step id `chart`. Reads the version of `operators/<op>/helm/<op>-operator/Chart.yaml` with `hack/ci-read-chart-version.sh` and writes it as `version`; a value that is not `X.Y.Z` writes nothing and logs a `::warning::`, so the index gets no chart-version tag but keeps `sha-<full-sha>` and `latest` |
-| 4 | `docker/metadata-action@v6` | Generates final image tags and, with `DOCKER_METADATA_ANNOTATIONS_LEVELS: index`, the index annotations (`created`, `revision`, `source`, `url`, `version`, and title, description, licenses and vendor as the image labels set them) |
-| 5 | Download digests | `actions/download-artifact@v8` | Downloads all `digests-operator-<operator>-*` artifacts |
-| 6 | `Create and push manifest list` | `docker buildx imagetools create` with the annotations from step 4 and `--annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}"` assembles per-platform digests under the final tags from step 4; `hack/ci-resolve-e2e-images.sh` reads the revision annotation. Step id `manifest`: `--metadata-file "${RUNNER_TEMP}/imagetools-metadata.json"` reports the digest of the pushed index, and the step writes it as `digest`. A metadata file without a `sha256:` digest fails the step |
-| 7 | `Sign the manifest list` | Runs `hack/ci-cosign-sign.sh` on `ghcr.io/c5c3/<operator>-operator@<digest>` with the `digest` of step 6 |
-
-**Matrix strategy:** Same `operator` dimension as `build-and-push` (via `fromJson(needs.changes.outputs.e2e-operators)`).
-
-**Image tagging strategy:**
-
-| Trigger | Tags Applied |
-| --- | --- |
-| Push to main | `sha-<full-sha>`, `latest`, `<chart version>` (the operator's `Chart.yaml` version, e.g. `0.14.0`) |
-| Push v* tag (from main) | `sha-<full-sha>`, `latest`, `<version>` (e.g. `0.1.0`, v prefix stripped) |
-| Push v* tag (from non-main) | `sha-<full-sha>`, `<version>` (no `latest` — restricted to default branch) |
-
-Images are published at `ghcr.io/c5c3/<operator>-operator:<tag>`. The chart-version
-tag carries the `enable={{is_default_branch}}` rule of `latest`, so on `main` the two
-name one digest. `hack/ghcr-prune-stale-versions.py` keeps a version with a bare
-`X.Y.Z` tag forever, and once `Chart.yaml` moves past a version no push writes that
-tag again. The operator upgrade suites pin their baseline to it
-([Operator Upgrade E2E Tests](../testing/operator-upgrade-e2e-tests.md)).
-
-### helm-push
-
-Packages and pushes operator Helm charts to the GHCR OCI registry and signs each
-chart's digest with cosign ([Cosign Signing](#cosign-signing)).
-Runs only on push events — skipped on pull requests. Like `build-and-push`, this is
-publish-only-on-merge: the chart is packaged and pushed for every changed operator on
-push without re-running the E2E suite.
-
-**Dependencies:** `needs: [changes]`
-**Condition:** `if: github.event_name == 'push' && needs.changes.outputs.has-e2e-operators == 'true'`
-**Permissions:** `contents: read`, `packages: write`, `id-token: write`
-
-| Step | Action | Details |
-| --- | --- | --- |
-| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | `azure/setup-helm@v5` | Installs Helm CLI `HELM_VERSION` |
-| 3 | `Setup Docker registry` | The `setup-docker-registry` composite action with `setup-buildx: 'false'`: runs the `docker login` whose configuration `helm push` and cosign read, and installs cosign. The job builds no image and starts no Buildx builder |
-| 4 | Package and push | Step id `push`. Packages chart and pushes it to `oci://ghcr.io/c5c3/charts/` with `hack/ci-helm-push.sh`, which writes the outputs `digest` and `ref` |
-| 5 | `Sign the chart` | Runs `hack/ci-cosign-sign.sh` on the `ref` of step 4 |
-
-**Chart version derivation:**
-
-| Trigger | Version |
-| --- | --- |
-| Push to main | Default version from `Chart.yaml` |
-| Push v* tag | SemVer derived from tag (v prefix stripped, e.g. `v0.1.0` → `0.1.0`) |
-
-**Matrix strategy:** Same `operator` dimension as `build-and-push` (via
-`fromJson(needs.changes.outputs.e2e-operators)`), so every changed operator's chart is
-packaged and pushed.
-
-The `make helm-package` target packages `operators/<operator>/helm/<operator>-operator/`.
-When `CHART_VERSION` is set (for tag pushes), it overrides the version in `Chart.yaml`.
-
-**Push retry:** `helm push` uploads the chart manifest by digest, fetches that
-digest back and uploads it again under the chart version. ghcr.io now and then
-answers the fetch with 404, and helm fails with `Error: failed to perform "Tag"
-on destination: sha256:<digest>: not found`. The manifest is in the registry by
-then, but the chart version still points at the previous push. Runs 39266486878
-(`helm-push (horizon)`) and 39922685226 (`helm-push (placement)`) failed this
-way. `hack/ci-helm-push.sh` retries this one error, up to three attempts in
-total with a 5 s and a 15 s pause, the backoff `hack/ci-merge-manifest.sh` uses
-for the same ghcr.io behaviour. Helm stamps the archive's modification time as
-the manifest's creation time, so the retry builds the same manifest, skips what
-the registry already serves and repeats the tag step. Every other error fails on
-the first attempt. `tests/unit/hack/ci_helm_push.bats` covers the script, and
-`tests/unit/ci/helm_wiring.bats` fails when a workflow runs `helm push`
-directly.
-
-**Pushed digest:** helm ends a successful push with `Pushed: <repository>:<version>`
-and `Digest: sha256:<digest>`. `hack/ci-helm-push.sh` reads the last of each from
-the attempt that succeeded and, when `GITHUB_OUTPUT` is set, writes `digest`
-(`sha256:<digest>`) and `ref` (`<repository>@sha256:<digest>`). A push that
-succeeds without either line exits 1, because the sign step would have no
-digest to sign.
-
-### helm-push-target-cluster
-
-Packages the `target-cluster-access` chart and pushes it to the GHCR OCI
-registry. Runs only on push events and is skipped on pull requests. Like
-`helm-push`, this is publish-only-on-merge. It is a job of its own because
-`helm-push` is a per-operator matrix: a step inside that matrix would package
-and push this single chart once per matrix entry, and the entries would race on
-the same registry tag.
-
-**Dependencies:** `needs: [changes]`
-**Condition:** Runs on `push` events when the `target-cluster-chart` output of
-`changes` is `true`.
-**Permissions:** `contents: read`, `packages: write`, `id-token: write`
-
-`hack/ci-resolve-changes.sh` sets `target-cluster-chart` when the
-`target_cluster_chart` class changed, and forces it on for a `v*` tag push. The
-class has three paths: `deploy/bases/target-cluster-access/**`, and
-`hack/ci-helm-push.sh` and `hack/ci-cosign-sign.sh`, which push and sign the
-chart, so a change to either script publishes and signs it again.
-`.github/workflows/ci.yaml` is not in the class. It changes in most pull
-requests, and each match would push the same chart version again under a new
-digest.
-
-| Step | Action | Details |
-| --- | --- | --- |
-| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | `azure/setup-helm@v5` | Installs Helm CLI `HELM_VERSION` |
-| 3 | `Setup Docker registry` | As in `helm-push`: the `docker login` `helm push` and cosign read, and cosign, without a Buildx builder |
-| 4 | `Package and push Helm chart` | Step id `push`. Removes stale `target-cluster-access-*.tgz` files, runs `make helm-package-target-cluster` and pushes the tarball to `oci://ghcr.io/c5c3/charts` with `hack/ci-helm-push.sh` (see [push retry](#helm-push)), which writes the outputs `digest` and `ref` |
-| 5 | `Sign the chart` | Runs `hack/ci-cosign-sign.sh` on the `ref` of step 4 |
-
-**Chart version derivation:**
-
-| Trigger | Version |
-| --- | --- |
-| Push to main | Default version from `Chart.yaml` |
-| Push v* tag | The tag name without its `v` prefix, passed as `CHART_VERSION="${GITHUB_REF_NAME#v}"` |
-
-The `make helm-package-target-cluster` target packages
-`deploy/bases/target-cluster-access/`. When `CHART_VERSION` is set, the
-target passes it to `helm package` as `--version`, which overrides the version in
-`Chart.yaml`. The target runs no `helm dependency build`, because the chart has
-no subchart.
-
-No other job lists `helm-push-target-cluster` in `needs`. `github-release` waits
-for `helm-push` only, and its `files: "*-operator-*.tgz"` pattern does not match
-this chart's tarball.
-
-Runs on `ubuntu-latest`. Timeout: 15 minutes.
+| 3 | Generate image metadata | Selects `sha-<full-sha>` and `latest` and supplies the source revision annotation |
+| 4 | Download digests and create the manifest | Assembles the architecture-specific images into a multi-platform index |
+| 5 | Sign the index | Signs the published digest with cosign |
 
 ### github-release
 
-Creates a GitHub Release with auto-generated release notes on v* tag pushes.
+Dispatch the candidate workflow on the series branch:
 
-**Dependencies:** `needs: [changes, merge-operator-images, helm-push]`
-**Condition:** `if: startsWith(github.ref, 'refs/tags/v') && needs.merge-operator-images.result == 'success' && needs.helm-push.result == 'success'`
-**Permissions:** `contents: write`
+```bash
+gh workflow run ci.yaml --ref release/0.1 -f distribution=candidate
+```
 
-| Step | Action | Details |
-| --- | --- | --- |
-| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | `azure/setup-helm@v5` | Installs Helm CLI `HELM_VERSION` for chart packaging |
-| 3 | Package Helm charts | Packages operator Helm charts with release version |
-| 4 | `softprops/action-gh-release@v3` | Creates release with `generate_release_notes: true` and attaches chart tarballs |
+The first release creates a Git baseline tag `v0.0.0` on the root commit.
+The first published distribution is `v0.1.0-rc.1`. The baseline has no
+GitHub Release or OCI artifacts. Later candidate runs use the landed commits
+and semantic-release's channel history. A later series branch must contain
+its preceding stable tag. Features advance minor and fixes advance patch.
+For the initial series, breaking changes count as minor. After `v0.1.0`
+the standard breaking-change rule advances major.
 
-This job runs only after both `merge-operator-images` and `helm-push` complete
-successfully, ensuring the final multi-arch manifest list and charts are published before
-the release is created. Helm chart tarballs
-are attached as release assets for direct download. Timeout: 8 minutes.
+The series branch selects the independent component releases in
+`distribution/components.lock.json`. CI verifies the pinned artifacts and
+publishes their versions, original source revisions and a digest-pinned
+installation bundle as GitHub prerelease assets. The ten owned operators each
+supply a chart and controller image. The eleventh chart, `target-cluster-access`,
+installs RBAC on a target cluster. Upstream dependencies retain their own versions.
+
+The version tag identifies a GitHub Release. Download `components.lock.json`
+for the machine-readable pins, `release-manifest.json` for their association
+with the candidate and source commit, and `COMPONENTS.md` for the component
+list, prerequisites and target-cluster instructions. To install the management
+operators, download the assets for the selected tag into an empty directory.
+For example, with the desired tag in `DIST_TAG`:
+
+```bash
+gh release download "$DIST_TAG" --repo C5C3/cobaltcore
+sha256sum -c SHA256SUMS
+kubectl --context "$MANAGEMENT_CONTEXT" apply -f install.yaml
+```
+
+The bundle uses Flux OCIRepository digests and HelmRelease values. Install
+the chart-only access package on each target cluster with that target's
+namespace configuration. The bundle covers operators. OpenStack workload
+images and the infrastructure prerequisites have their own release lifecycles.
+
+To select a newly published operator on a series branch, refresh one pin
+and review the diff before cutting the next candidate. For example:
+
+```bash
+python3 hack/ci-distribution-assets.py capture --component keystone-operator --version "$KEYSTONE_VERSION"
+git diff -- distribution/components.lock.json
+python3 hack/ci-distribution-assets.py verify
+```
+
+Validate the RC installation and upgrade in the intended environments. To
+promote the highest validated RC at the selected SHA, dispatch stable:
+
+```bash
+gh workflow run ci.yaml --ref release/0.1 -f distribution=stable
+```
+
+If the series branch advanced, dispatch on a `promote/X.Y` branch at the
+approved SHA. Stable copies the verified candidate manifest and installation
+content byte-for-byte. The release body identifies the RC. For an interrupted
+upload, rerun the failed jobs of the original run. The publisher checks the
+saved version, commit and uploaded asset digests before resuming.
+
+## Component releases on main
+
+`.github/workflows/component-release.yaml` discovers operator Go modules and
+their matching charts, plus the separately distributed `target-cluster-access`
+chart. The `c5c3` module produces `c5c3-operator`, the control-plane
+controller. The shared Helm library is vendored into the operator archives.
+
+For each component, semantic-release compares main to the last
+`<component>-vX.Y.Z` tag and uses the same path-filtered commits for its
+version and release notes. The operator's own module, shared Go code, image
+build inputs, shared chart library and imported sibling APIs can all affect
+that result. A change under the Nova controller alone can release Nova alone.
+A change to Nova's API also affects the control-plane operator that imports it.
+A change to the shared Helm library affects all ten operator charts.
+
+The publisher packages the chart with that version and appVersion. For an
+operator it also publishes a multi-platform image under the same version.
+Standalone users can select a newly released chart directly, for example:
+
+```bash
+helm upgrade --install keystone-operator oci://ghcr.io/c5c3/charts/keystone-operator \
+  --version "$KEYSTONE_VERSION" --namespace keystone-system --create-namespace
+```
+
+Adopted charts retain their historical appVersion. For those versions, pass
+`--set-string image.tag="$KEYSTONE_VERSION"` and
+`--set-string image.digest="$KEYSTONE_DIGEST"` using the selected image from
+the lock. The distribution bundle sets both values for every owned operator.
+
+At cutover, finish or cancel in-flight runs of the legacy main publisher
+before adopting any numeric tags. Review `releases/component-adoption.json`
+against the final legacy artifacts on GHCR. Adoption verifies the exact
+version, each digest and the signing workflow's source commit before creating
+the initial component tags. If a legacy tag moved before cutover, recapture
+and review its final digest and source revision. To inspect a replacement
+baseline, run `python3 hack/ci-component-artifacts.py capture NAME VERSION FULL_SIGNING_SHA`.
+Review its output against the registry and update the named adoption entry. The adoption baseline is a
+one-time history anchor. Later series branches can independently select older
+or newer releases of each component in `distribution/components.lock.json`.
 
 ## Cosign Signing
 
-`merge-operator-images`, `helm-push` and `helm-push-target-cluster` sign what they
-push with cosign, keylessly through Sigstore OIDC. A signature names a digest: the
-index digest of each of the ten operator images, and the manifest digest of each of
-the ten operator charts and of `target-cluster-access`. The three jobs run on a push
-to `main` and on a `v*` tag push, and both sign. A pull request signs nothing. An
-image or chart digest pushed before the publish jobs signed has no signature, among
-them the baseline versions the operator upgrade suites pin.
-
-### Signing script
-
-Each job passes the digest its own push reported to `hack/ci-cosign-sign.sh`, as
-`<repository>@sha256:<digest>`. `merge-operator-images` reads it from the metadata
-file of `docker buildx imagetools create`, and the chart jobs from the `Digest:`
-line of `helm push`. The script runs `cosign sign --yes` and then `cosign verify`
-against the identity below, the command a consumer runs, with cosign's stdout
-discarded. Each command gets three attempts, with a 5 s and a 15 s pause
-(`COSIGN_ATTEMPTS` and `COSIGN_DELAY` change them). Every failure is retried: a
-second signature of one digest adds a second bundle, and `cosign verify` accepts
-either. A sign that still fails runs no verify.
-
-When either command fails on its last attempt, the job fails. The artifact is in
-the registry under its tags by then, unsigned, and a consumer that verifies rejects
-it. Re-running the failed job pushes again and signs what it pushed.
-
-### Identity
-
-cosign exchanges the job's GitHub OIDC token for a Fulcio certificate whose subject
-is `https://github.com/` followed by the run's `GITHUB_WORKFLOW_REF`:
-
-| Field | Value |
-| --- | --- |
-| Issuer | `https://token.actions.githubusercontent.com` |
-| Subject, push to `main` | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
-| Subject, `v*` tag push | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/tags/<tag>` |
-
-The subject names the workflow file, so it changes if the publish jobs move to
-another workflow. The images of the image workflow carry the subject of
-`build-images.yaml` instead
-([Verifying Signatures](build-images-workflow.md#verifying-signatures)). Each
-signature also adds an entry to the public Rekor transparency log that names the
-repository, the workflow and the digest.
-
-### Where the signature is stored
-
-cosign writes a Sigstore bundle as an OCI referrer of the signed digest. ghcr.io
-serves no referrers API, so cosign stores the bundle under a `sha256-<digest>` tag in
-the same package. `hack/ghcr-prune-stale-versions.py` keeps such a version for as
-long as it keeps the digest the tag names, so the nightly cleanup does not delete
-the signature of an operator image it keeps. No cleanup job covers the chart
-packages. `helm pull` without `--version` and a Flux `HelmRepository` of type `oci`
-choose among the tags that parse as semantic versions, and `sha256-<digest>` is not
-one.
+The component release workflow signs the stable chart manifest and the
+multi-platform controller image index by digest. The development image job
+signs its index separately. A distribution retains the signatures and original
+source revisions of the components it selected.
 
 ### Verifying a signature
 
+For a new stable component, take the full digest reference from the distribution
+manifest or component release. Verify the component publisher's identity:
+
 ```bash
-digest="$(crane digest ghcr.io/c5c3/keystone-operator:latest)"
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main \
-  "ghcr.io/c5c3/keystone-operator@${digest}"
-
-digest="$(crane digest ghcr.io/c5c3/charts/keystone-operator:<version>)"
-cosign verify \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main \
-  "ghcr.io/c5c3/charts/keystone-operator@${digest}"
+  --certificate-identity https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main \
+  "$artifact_ref"
 ```
 
-Each command verifies the digest the tag names when `crane digest` reads it. The
-publish jobs move `latest` and push a chart version again under a new digest, so
-a tag can name another digest by the time it is pulled; a deployment that names
-`@${digest}` runs the artifact that was verified.
-
-For an artifact a `v*` tag push published, the identity ends in `@refs/tags/<tag>`
-in place of `@refs/heads/main`.
-
-A Flux `OCIRepository` verifies the chart signature with `spec.verify`. `layerSelector`
-hands the chart tarball to a `HelmRelease` `chartRef` unaltered, as in
-`deploy/bases/operators/sources/openbao-operator.yaml`:
-
-```yaml
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: OCIRepository
-metadata:
-  name: keystone-operator
-  namespace: flux-system
-spec:
-  interval: 1h
-  url: oci://ghcr.io/c5c3/charts/keystone-operator
-  layerSelector:
-    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
-    operation: copy
-  ref:
-    semver: ">=0.16.0 <1.0.0"
-  verify:
-    provider: cosign
-    matchOIDCIdentity:
-      - issuer: ^https://token\.actions\.githubusercontent\.com$
-        subject: ^https://github\.com/C5C3/cobaltcore/\.github/workflows/ci\.yaml@refs/heads/main$
-```
-
-Flux verifies this signature format from version 2.8 (source-controller v1.8.0).
-No job of this repository runs Flux against these signatures; CI proves them with
-`cosign verify` alone, in the job that signs. The lower bound of `ref.semver` is
-0.16.0, the version `operators/keystone/helm/keystone-operator/Chart.yaml` named when
-the publish jobs began to sign, so the source selects no version pushed without a
-signature.
-
-### Test coverage
-
-| Test | Covers |
-| --- | --- |
-| `tests/unit/hack/ci_cosign_sign.bats` | `hack/ci-cosign-sign.sh` under a stubbed `cosign`: the sign and verify arguments for a branch and a tag, the retries and their limit, the verify that never runs after a failed sign, and the usage and environment errors |
-| `tests/unit/hack/ci_helm_push.bats` | The `digest` and `ref` outputs of `hack/ci-helm-push.sh`, and the exit 1 when helm prints no `Pushed` or `Digest` line |
-| `tests/unit/ci/operator_image_jobs.bats` | The `--metadata-file` of the manifest step and the `digest` it writes, and the failure without one |
-| `tests/unit/ci/publish_signing.bats` | `id-token: write` on the three jobs alone and not in the workflow-level permissions, their `Setup Docker registry` and sign steps in order, `setup-buildx: 'false'` in the two chart jobs, no `cosign` command in `ci.yaml`, the push-only condition, and the `target_cluster_chart` paths |
+For an adopted chart or image originally signed by the main CI workflow,
+use `ci.yaml@refs/heads/main` in that identity. Development images published by
+`merge-operator-images` also use the main CI identity. Service images use
+their own build workflow. [Verifying service image signatures](build-images-workflow.md#verifying-signatures)
 
 ## Reusable CI Scripts
 
@@ -3554,7 +3397,7 @@ The CI workflow depends on the following artifacts:
 | `Makefile` (`test-integration-common` target) | `test-integration` job (`common` leg) | Runs envtest integration tests for `internal/common` with coverage profile |
 | `Makefile` (`image` target) | none, the local build only | Builds and loads an operator image; `build-e2e-images` builds the flake attribute through `hack/ci-nix-build-e2e-images.sh` |
 | `Makefile` (`nix-lock-check-operators` target) | `verify-codegen` job | Checks the operator vendor hashes against the Go module files |
-| `Makefile` (`helm-package` target) | `helm-push` job | Packages operator Helm charts |
+| `Makefile` (`helm-package` target) | component release workflow | Packages operator Helm charts |
 | `.golangci.yml` | `lint` job | Provides linter configuration (enabled linters, exclusion rules, timeout) |
 | `go.work` | All Go-based jobs | Provides the Go version for `actions/setup-go@v7` |
 | `hack/*.sh` | `shellcheck` job | Shell scripts validated by shellcheck |
@@ -3568,9 +3411,9 @@ The CI workflow depends on the following artifacts:
 | `hack/ci-deploy-korc.sh` | `e2e-operator` (c5c3 leg), `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone` jobs | Applies K-ORC from an authenticated clone at the pinned commit |
 | `hack/ci-deploy-operator.sh` | the `tempest` job and every `e2e-*` job except `e2e-infra` and `e2e-bgp-fabric` | Deploys operator via Helm; `e2e-controlplane` sets `OPERATOR_REPLICAS=1` |
 | `hack/ci-fetch-released-operator.sh`, `hack/ci-operator-upgrade-leg.sh` | `e2e-operator-upgrade.yaml` | Fetch the pinned baseline chart and image; name what an operator's upgrade suite loads and deploys |
-| `hack/ci-read-chart-version.sh` | `merge-operator-images`, `hack/ci-fetch-released-operator.sh`, `hack/ci-operator-upgrade-main-matrix.sh` | Prints the version a `Chart.yaml` or a `baseline.yaml` pin names |
-| `hack/ci-cosign-sign.sh` | `merge-operator-images`, `helm-push`, `helm-push-target-cluster` jobs | Signs one digest reference with cosign and verifies the signature against the workflow identity ([Cosign Signing](#cosign-signing)) |
-| `hack/ci-operator-upgrade-main-matrix.sh` | `operator-upgrade.yaml` | Selects the operators a push to `main` published whose pin is frozen, and maps the images their suites load |
+| `hack/ci-read-chart-version.sh` | `hack/ci-fetch-released-operator.sh` | Prints the version a `Chart.yaml` or a `baseline.yaml` pin names |
+| `hack/ci-cosign-sign.sh` | `merge-operator-images` and component release workflow | Signs one digest reference with cosign and verifies the signature against the workflow identity ([Cosign Signing](#cosign-signing)) |
+| `hack/ci-operator-upgrade-main-matrix.sh` | `operator-upgrade.yaml` | Selects the operators a push to `main` published, and maps the images their suites load |
 | `hack/ci-ensure-disk-space.sh` | `e2e-chaos` job, `multinode` entry | Prunes every unused image and the build cache when the runner's Docker disk has less free than the entry needs, and fails when it is still short |
 | `hack/ci-check-node-budget.sh` | `e2e-controlplane` job, through the full-chain suite's Link 6z | Fails when the pods on the kind node request more than 4000m CPU or 16Gi memory |
 | `hack/ci-vpa-recommendations.sh` | `e2e-controlplane`, `e2e-controlplane-sso`, `tempest` jobs under `ci:measure-sizing`, and by hand in the [lab measurement](../testing/sizing-calibration.md#lab-measurement) | Records the VPA recommendations of the `openstack` workloads for the [sizing measurement](#sizing-measurement); its `prepare` subcommand removes the MariaDB scale subresource on the lab, which refuses `WITH_VPA=true` |

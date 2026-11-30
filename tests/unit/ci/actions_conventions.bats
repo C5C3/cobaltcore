@@ -482,8 +482,8 @@ $(rel "$copy"): /nix/ is not owned by @berendt alone: /nix/ @berendt @second-own
 @test "the allow list of the security page names every external action in use" {
   local actions
   actions="$(external_actions ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"})"
-  assert_gte "the workflows and actions use at least 15 external actions" \
-    "$(grep -c . <<<"$actions")" 15
+  assert_gte "the workflows and actions use at least 14 external actions" \
+    "$(grep -c . <<<"$actions")" 14
   assert_contains "a sub-path action keeps its path" "$actions" "fluxcd/flux2/action"
 
   run unlisted_actions "$SECURITY_PAGE" ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} \
