@@ -159,16 +159,95 @@ behind the committed batches. For an unset field the
 operator passes no flag, so an image built before the two options keeps
 cleaning with its own default.
 
-The passes over secrets, orders and containers delete the soft-deleted rows
-that still reference a parent they delete, whatever the `deleted_at` of those
-rows. Barbican sets `deleted_at` on a parent and on each of its child rows
-separately, in whole seconds, so a child row can carry a later value than its
-parent. Such a row can therefore be deleted before its own retention ends, by
-at most the gap between the two values, and a batch of these passes can change
-more than `batchSize` rows. A row that references such a parent and was never
-soft-deleted fails the run with MariaDB error 1451, and `DBCleanReady` turns
-False with reason `DBCleanJobFailed`. A failed run logs how many rows its
-batches committed before the failure.
+The passes over secrets, orders and containers delete the rows that still
+reference a parent they delete through one of these foreign keys, whether those
+rows were soft-deleted or not:
+
+| Parent | Foreign keys |
+| --- | --- |
+| `Order` | `OrderPluginMetadatum.order_id`, `OrderBarbicanMetadatum.order_id` |
+| `Secret` | `EncryptedDatum.secret_id`, `SecretUserMetadatum.secret_id`, `SecretStoreMetadatum.secret_id`, `ContainerSecret.secret_id`, `SecretConsumerMetadatum.secret_id` |
+| `Container` | `ContainerConsumerMetadatum.container_id`, `ContainerSecret.container_id` |
+
+A row stays while every parent it references through these keys is live or
+still inside its retention. A `container_secret` row references both a
+container and a secret and is deleted with either one. A live container can
+therefore lose its reference to a purged secret, and `GET /v1/containers/{id}`
+no longer returns that reference.
+
+A row that was never soft-deleted has no `deleted_at` and is deleted when its
+parent is past the retention. This includes the consumers of an expired secret,
+which the pass over expired secrets does not soft-delete. Nothing limits the
+number of these rows below one parent, so a pass deletes them before its first
+parent, at most `batchSize` rows per commit, with the pause after each commit.
+Rows of `secret_store_metadata` are the exception. Barbican writes only a few
+of them per payload, and the clean-up deletes them in the transaction of their
+secret. Each batch that deletes rows that were never soft-deleted logs a WARNING
+per table that names up to ten of the parents and counts the rest.
+
+Barbican sets `deleted_at` on a parent and on each of its child rows
+separately, in whole seconds, so a soft-deleted child row can carry a later
+value than its parent. Such a row can be deleted before its own retention ends,
+by at most the gap between the two values. It is deleted in the transaction of
+its parent, and so is a row that appears after the pass deleted the rows that
+were never soft-deleted. That batch can therefore change more than `batchSize`
+rows.
+
+The `key_id` row of `secret_store_metadata` is the only reference to a payload
+in OpenBao. If this row was never soft-deleted, the `DELETE` of the secret did
+not read it, and the payload may still be in OpenBao. The clean-up deletes the
+row together with its secret, but not the payload. Before that it logs a WARNING
+for every such row, however many there are:
+`Clean-up batch for Secret/no-Order deletes the live key_id <key_id> of secret <id>; its payload may still be in the secret store`.
+A batch that is retried or fails can log the line and keep the row. The batch
+that deletes the row logs the line again. After that batch is committed, only
+this line names the payload, and later attempts do not repeat it.
+
+Before its first batch of secrets, the pass checks whether a table outside these
+keys references a secret that it would delete. The run would fail on that
+secret, after it had committed the batches before it. If there is such a secret,
+the run keeps every other secret with a `key_id` row that was never
+soft-deleted, and still deletes the other secrets in those batches. The first
+run that finds no such secret deletes the secrets that were kept, and logs the
+line for each of these `key_id` rows.
+
+Kubernetes does not keep the log of every run. The CronJob keeps the pods of its
+last three successful Jobs. A run can still fail after it has deleted `key_id`
+rows, for example on a `container_acls` row in the pass over containers, or on a
+`secret_acls` row that was committed after the check. Its container then
+restarts in the same pod, and by default the kubelet keeps the log of the last
+terminated container only. When the Job reaches its backoff limit or its
+deadline, the Job controller deletes the running pod, and its logs go with it.
+To keep the lines, collect the logs of the clean-up pods while they run, for
+example with a log collector on each node.
+
+To look for a payload and to delete it with all its versions, run these commands
+against the OpenBao server of the store. Replace `barbican` with the
+`kvMountpoint` of the store, and set `BAO_NAMESPACE` if the store has a
+`namespace`:
+
+```bash
+bao kv metadata get -mount=barbican <key_id>
+bao kv metadata delete -mount=barbican <key_id>
+```
+
+If the payload is gone, the first command prints `No value found` and exits
+with code 2. The second command needs a token with the `delete` capability on
+`barbican/metadata/*`, which the AppRole of Barbican does not have.
+
+A row in a table outside these keys still fails the run with MariaDB error
+1451: a `secret_acls` row when `softDeleteExpiredSecrets` is `false`, or a
+`container_acls` row. Each batch tries to delete its blocked parents before any
+other row, whatever the `batchSize`. A batch that fails on one deletes no row
+and logs no delete, and the rows below a blocked parent stay. The rows of other
+parents that were never soft-deleted are already deleted and committed by then,
+except those of `secret_store_metadata`. Only the batches before the failed one
+delete these, together with their secrets. If the check above found a blocked
+secret, these batches keep the secrets with a `key_id` row that was never
+soft-deleted. The run logs an ERROR that names the referencing column and up to
+ten of the parents, and `DBCleanReady` turns False with reason
+`DBCleanJobFailed`. A failed run logs how many rows its batches committed before
+the failure.
 
 A batch that conflicts with a concurrent API write (MariaDB error 1020, 1213 or
 1205) is rolled back, logged at WARNING and retried, up to ten times. A run that

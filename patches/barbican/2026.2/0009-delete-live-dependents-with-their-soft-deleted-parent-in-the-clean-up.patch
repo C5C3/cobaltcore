@@ -1,0 +1,1373 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Delete live dependents with their soft-deleted parent in the clean-up
+
+A row with `deleted = 0` (a live row) below a soft-deleted parent fails
+`barbican-manage db clean` with MariaDB error 1451 in every run, as
+soon as the parent is past the cutoff. Such a row stopped the hourly
+clean-up of the C5C3/playground cluster for more than 18 hours: 114 of
+114 attempts failed in the `Secret` pass, and the `Container` and
+`KEKDatum` passes never ran. The Galera volumes grew by about 0.6 GiB a
+day, and the ControlPlane was not Ready (C5C3/cobaltcore#1914). Only a
+correction of the row by hand would have ended it. The lock patch
+before this one stops a write that overlaps the delete of its secret
+from leaving such a row on one writer. Rows from before that patch,
+from a second Galera writer, from container requests and from the
+expired-secret pass remain. That pass leaves the consumers of the
+secrets it soft-deletes live.
+
+Decided on 2026-11-30 (C5C3/cobaltcore#1914): the clean-up deletes live
+rows with their soft-deleted parent, for the nine `dependent_keys` of
+the previous clean-up patch. This revises the decision of
+C5C3/cobaltcore#1861 that a live child row keeps failing the run, and
+includes the consumers of an expired secret, which that decision left
+out.
+
+`_delete_soft_deleted_dependents` becomes `_delete_dependents` and no
+longer filters on `deleted`. It reads the id, the parent and the
+`deleted` flag of every row that a criterion selects, and deletes all of
+them by id, at most `_IDS_PER_STATEMENT` per statement. Its return value
+includes the live rows, so they count in the totals and in
+`_rows_committed`. The selection of the parents does not change:
+soft-deleted, `deleted_at` at or before the cutoff, no row in the child
+model of the pass. A row stays while every parent it references through
+these keys is live or still inside its retention. A `container_secret`
+row references both a container and a secret and is deleted with either
+one. A live container can therefore lose its reference to a purged
+secret, and GET /containers/{id} no longer returns that reference. The
+set of keys does not change.
+
+Nothing limits the live rows of one parent. The DELETE of a secret
+soft-deletes ten of its consumers at most (`default_limit_paging`), the
+expired-secret pass none, and `quota_consumers` is unlimited by default.
+In the transaction of the parents, such rows form one Galera write set
+of any size, which `--batch-size` does not bound and the pause does not
+divide. A pass therefore first deletes the live rows of each key through
+`_run_batches`, at most `--batch-size` rows per commit, with the pause
+after each commit. Rows that appear after that, and soft-deleted rows
+that were stamped after their parent, still go in the transaction of
+their parents. So do the live rows of `SecretStoreMetadatum`. Barbican
+writes only a few of them per payload, and a `key_id` row must not go
+before its secret, see below.
+
+`_live_id_query` selects the live rows for that. It takes the parents
+with the filters of the pass and skips a parent that a column outside
+the keys still references (`blocking_columns`, the result of
+`_foreign_keys_into` without the keys). The delete of such a parent
+fails, so its rows stay. The live rows of the other parents, except
+store metadata, are committed before that failure. Without a hint,
+MariaDB read a join of that shape from `secrets` and sorted the result
+for every batch. With `SELECT STRAIGHT_JOIN`, as in the ACL pass,
+EXPLAIN shows all eight queries read the dependent table in the order of
+its primary key and each parent by its primary key, and none sorts.
+
+The pass over the parents still selects a blocked parent, because its
+delete has to fail the run. `_run_batch` and `_run_batches` gain the
+optional `before_fn`, which is called for all ids of a batch before the
+first call of `apply_fn`, at most `_IDS_PER_STATEMENT` ids per call. In
+this pass it is `_delete_blocked`. It reads which of the parents a
+blocking column references (`_referenced_ids`, answered from an index)
+and deletes those parents. That DELETE fails before the batch deletes a
+dependent or logs it as deleted, also with a `--batch-size` above
+`_IDS_PER_STATEMENT`. In the other order, any number of live rows would
+be deleted in one transaction and rolled back. The first DELETE can
+succeed if the blocking row was deleted after the snapshot of the batch
+started. The batch then goes on with all of its ids, because the next
+batch reads on after the last of them. If such a parent still has
+dependents, its DELETE fails this run, and the next attempt deletes them
+all.
+
+For the soft-deleted rows the INFO line stays as it is, with their
+count only. For the live rows each batch logs one WARNING per model:
+`Clean-up batch for Secret/no-Order deletes 1 SecretUserMetadatum
+entries that were never soft-deleted, with the soft-deleted parents
+they reference: <id>`. The new `_format_ids` sorts the parent ids,
+names the first ten (`_IDS_PER_LOG_LINE`) and counts the rest, as in
+` and 2 more`. The INFO line of a pass with `dependent_keys` ends with
+`, their dependents included`.
+
+With the vault plugin, the `key_id` row of `secret_store_metadata` is
+the only reference to a payload in OpenBao. The DELETE of a secret
+removes the payload of each `key_id` row it reads and soft-deletes the
+row. A live `key_id` row below a deleted secret means that the DELETE
+did not read it, for example because a payload PUT stored it meanwhile.
+Its payload may still be in OpenBao. Before the row is deleted,
+`_log_live_key_ids` logs a WARNING for each one, without a limit:
+`Clean-up batch for Secret/no-Order deletes the live key_id <key_id> of
+secret <id>; its payload may still be in the secret store`. The row goes
+in the transaction of its secret. A batch that is retried or fails can
+log the `key_id` and keep the row, and the batch that deletes the row
+logs it again. After that commit, only the WARNING names the payload,
+and no later attempt repeats it. If the run fails after that, the
+WARNING can be lost with the log of its container or pod.
+
+A blocked secret fails the run in its own batch, after the batches
+before it have committed. The pass over the secrets therefore checks
+once, before its first batch of secrets, whether a blocking column
+references a secret that it selects. If one does, `_delete` leaves out
+the secrets with a live `key_id` row (`_secrets_with_live_key_id`), and
+this run commits no delete of such a row. It still deletes the other
+secrets in the batches before the blocked one. `_delete_blocked` fails
+the run on a blocked secret whether it has a live `key_id` or not. The
+first run that finds no blocked secret deletes the secrets that were
+left out, so all nine keys are still purged.
+
+This does not cover a blocking row that is committed after the check,
+or a failure of a later pass, for example on a `container_acls` row in
+the `Container` pass. This patch keeps no other record of the `key_id`.
+
+The check is an inner join. With `EXISTS` filters in the id query
+instead, EXPLAIN shows that MariaDB materializes each subquery in full,
+and every batch runs that query. With 200,000 live secrets, each with an
+order and three store metadata rows, 100,000 `secret_acls` rows and
+2,000 soft-deleted secrets with a live `key_id` row each, the check took
+0.16 s in the run with a blocked secret. The read of the `key_id` rows
+took 0.14 s at most per batch, through the index on `secret_id`.
+
+A `key_id` is a reference to the payload and not the payload, and the
+storage index patch already logs it. The clean-up does not delete the
+payload. The expired-secret pass soft-deletes the metadata of its
+secrets, so their `key_id` rows are not named, and it makes no call to
+the secret store either.
+
+A row of a table outside the nine keys can still fail the DELETE of the
+parents: `secret_acls` when the run has no
+`--soft-delete-expired-secrets`, and `container_acls`. The error names
+up to 500 ids and marks none of them. `_delete_parents` now catches the
+`DBReferenceError`, calls the new `_log_blocking_references` and raises
+the error again. For every blocking column that still references
+parents of the statement, the helper logs one ERROR:
+`Clean-up batch for Secret/no-Order cannot delete 1 Secret entries that
+secret_acls.secret_id still references: <id>`. oslo.log appends the
+`DBReferenceError` to that line. The helper does not read the columns of
+the keys: the dependents of a blocked parent are still there, and they
+do not block it. It reads in the snapshot of the batch. A blocking row
+committed after that snapshot started is not named, and the run still
+fails with the `DBReferenceError`.
+
+The helper only logs. Whatever fails in it, be it a lost connection, an
+aborted transaction or a bug, must not replace the `DBReferenceError`.
+`_delete_parents` catches every `Exception` it raises, logs `Clean-up
+batch for Secret/no-Order could not read which rows block it: <error>`
+at WARNING, and raises the original error. The run fails as before:
+exit code 1, the committed batches kept, `DBCleanReady` False.
+
+Measured on 2026-11-30 on one mariadb:12.3 (12.3.4) with a prototype of
+this change: `db clean --min-days 0 --soft-delete-expired-secrets`
+exited 0 and deleted 1,606 soft-deleted secrets together with 204 live
+`secret_user_metadata` and 188 live `secret_consumer_metadata` rows.
+Without `--soft-delete-expired-secrets`, 142 `secret_acls` rows blocked
+the run. The 2026.1 image built from this patch ran on the leftovers of
+the image without it: 993 soft-deleted secrets, with 216 live
+`secret_user_metadata`, 387 live `secret_consumer_metadata` and 154
+`secret_acls` rows below them, restored before each run:
+
+  --soft-delete-expired-secrets          exit code   result
+  without the patch, with the option     1           1451
+  with the patch, without the option     1           1451, one ERROR
+                                                     for 80 secrets,
+                                                     the 603 live rows
+                                                     deleted
+  with the patch, with the option        0           1,596 rows deleted
+                                                     in the Secret pass,
+                                                     no live row left
+
+In the run without the option, no secret with an ACL row had other live
+rows.
+
+The same image then cleaned 2,000 soft-deleted secrets, one of them with
+20,000 live consumers, next to 200,000 live secrets with 600,000 store
+metadata rows. With a batch size of 500 the run deleted 22,000 rows in
+44 transactions of 500 rows each, in 2.1 s in each of two runs.
+With the live rows in the transaction of their parents it took 1.4 s,
+and the largest of its four transactions had 20,500 rows.
+
+In another database, two soft-deleted secrets each had a live `key_id`
+row, and one of them also 20,000 live consumers and a `secret_acls` row.
+With this patch the run deletes no row, logs only the ERROR and keeps
+both `key_id` rows. With the dependents deleted before the parents and
+the live store metadata ahead of both, the failed run committed the
+delete of the `key_id` row of the other secret. It also logged the
+`key_id` of the blocked secret as deleted, and then rolled back the
+20,001 rows of that secret.
+
+Of 1,200 soft-deleted secrets, sorted by id, the 3rd had a live `key_id`
+row and the 700th a `secret_acls` row. With a batch size of 500 the run
+deleted the other 499 secrets of its first batch, failed on the 700th
+secret and kept the `key_id` row. After the `secret_acls` row was
+deleted, the next run logged the `key_id` and deleted the remaining 701
+secrets. Without the check, the failed run committed the delete of the
+`key_id` row, and the next run did not log it.
+
+Of 10,000 soft-deleted secrets, each with a live store metadata row that
+is not a `key_id`, the 9,800th had a `secret_acls` row. With a batch
+size of 10,000 the run failed after 0.15 s, deleted no row and logged no
+WARNING. With the blocked secrets looked up in each call of `apply_fn`,
+it deleted and rolled back 19,000 rows and logged 19 WARNING lines.
+
+Tests: five tests in barbican/tests/cmd/test_db_cleanup.py move:
+
+- the upstream test_db_cleanup_raise_integrity_error: a `SecretACL`
+  row blocks the secret instead of a live secret metadatum,
+- test_live_dependent_fails_the_batch_and_keeps_its_rows becomes
+  test_blocked_batch_keeps_its_rows_and_names_the_parent. It expects the
+  ERROR line, no WARNING, and no DELETE but the one of the secret,
+- test_dependents_are_deleted_in_bounded_statements: the live row is
+  deleted as well and logged at WARNING,
+- test_parent_without_dependents_issues_no_dependent_delete: the new
+  end of the INFO line and no WARNING,
+- test_clean_command_counts_the_batches_of_a_failed_pass: a `SecretACL`
+  row blocks the secret.
+
+`_clean_command` of that file gains the keyword `args`. Seventeen tests
+are new:
+
+- test_cleanup_all_deletes_live_dependents_of_a_soft_deleted_secret,
+  test_cleanup_all_deletes_live_metadata_of_a_soft_deleted_order and
+  test_cleanup_all_deletes_live_dependents_of_a_soft_deleted_container
+  cover the nine keys, and the container of a deleted secret and the
+  secret of a deleted container stay,
+- test_live_dependents_of_a_live_parent_stay and
+  test_live_dependents_of_a_parent_inside_retention_stay,
+- test_expired_secret_with_a_consumer_is_cleaned, with one fixed time:
+  `clean_command` takes its cutoff before the expired-secret pass takes
+  `deleted_at`, and sqlite keeps the microseconds between them,
+- test_live_dependents_warning_names_ten_parents_and_counts_the_rest
+  and test_every_live_key_id_is_named,
+- test_live_dependents_are_deleted_in_batches_of_batch_size,
+- test_blocked_parent_keeps_its_live_dependents, while the live rows of
+  the other parents go,
+- test_failed_batch_keeps_the_live_key_ids_of_its_secrets and
+  test_live_store_metadata_goes_in_the_commit_of_its_secret,
+- test_blocked_secret_keeps_the_live_key_ids_of_earlier_batches, where
+  the next run deletes them,
+- test_blocked_parent_fails_its_batch_before_any_other_delete, with the
+  blocked secret in the second statement of its batch,
+- test_batch_goes_on_when_its_blocking_row_is_gone, also for the other
+  secrets of the batch,
+- test_retried_batch_deletes_its_live_dependents_once,
+- test_blocking_references_read_failure_keeps_the_reference_error, with
+  a read that fails in the session of the failed DELETE, after it.
+
+Proof: tests/container-images/verify_barbican.sh. In Test 15 a
+`SecretACL` row now fails the run instead of a live store metadatum.
+Test 17 cleans a soft-deleted secret with three live rows on the built
+image, with a batch size of 1 and in three commits, the last one for the
+`key_id` row and the secret, and keeps those of a live secret. It checks
+the WARNING lines, the one for the `key_id` included. Then a `SecretACL`
+row blocks a secret, and another secret with a lower id has a live
+`key_id`. With both in one batch, it checks the ERROR line, that no
+WARNING is logged and no other DELETE is sent. Then each secret has a
+batch of its own. Both times the live rows of both secrets have to stay.
+
+Applies to barbican 23.0.0 (2026.2), on top of 0001, 0005 and 0007.
+
+Upstream status: not yet proposed.
+
+diff --git a/barbican/model/clean.py b/barbican/model/clean.py
+index 02501444..a8722127 100644
+--- a/barbican/model/clean.py
++++ b/barbican/model/clean.py
+@@ -71,13 +71,17 @@ CLEANUP_BATCH_MAX_RETRIES = 10
+ # rows of the batch, for tables of a few thousand rows and more.
+ _IDS_PER_STATEMENT = 500
+ 
++# Most parent ids one log line names.
++_IDS_PER_LOG_LINE = 10
++
+ 
+ @oslo_db_api.wrap_db_retry(max_retries=CLEANUP_BATCH_MAX_RETRIES,
+                            retry_interval=1,
+                            inc_retry_interval=True,
+                            max_retry_interval=10,
+                            retry_on_deadlock=True)
+-def _run_batch(label, id_query_fn, apply_fn, batch_size, after=None):
++def _run_batch(label, id_query_fn, apply_fn, batch_size, after=None,
++               before_fn=None):
+     """Change one batch of rows and commit it.
+ 
+     Reads up to ``batch_size`` ids through ``id_query_fn``, in the order of
+@@ -108,6 +112,8 @@ def _run_batch(label, id_query_fn, apply_fn, batch_size, after=None):
+                      changed.
+     :param batch_size: max rows changed per committed batch.
+     :param after: the last id of the batch before, or None for the first.
++    :param before_fn: like apply_fn, but called for all ids of the batch
++                      before the first call of apply_fn, or None.
+     :returns: the rows changed and the last id read, or None when
+               id_query_fn finds no id.
+     """
+@@ -121,10 +127,14 @@ def _run_batch(label, id_query_fn, apply_fn, batch_size, after=None):
+                query.order_by(id_column).limit(batch_size).all()]
+         if not ids:
+             return None
++        chunks = [ids[start:start + _IDS_PER_STATEMENT]
++                  for start in range(0, len(ids), _IDS_PER_STATEMENT)]
+         count = 0
+-        for start in range(0, len(ids), _IDS_PER_STATEMENT):
+-            count += apply_fn(session,
+-                              ids[start:start + _IDS_PER_STATEMENT])
++        if before_fn is not None:
++            for chunk in chunks:
++                count += before_fn(session, chunk)
++        for chunk in chunks:
++            count += apply_fn(session, chunk)
+         # Detach all ORM objects before commit so that expire_on_commit
+         # does not clear their __dict__. Test code and callers holding
+         # object references can still read pk attributes from the
+@@ -140,7 +150,7 @@ def _run_batch(label, id_query_fn, apply_fn, batch_size, after=None):
+         raise
+ 
+ 
+-def _run_batches(label, id_query_fn, apply_fn, batch_size):
++def _run_batches(label, id_query_fn, apply_fn, batch_size, before_fn=None):
+     """Change rows in committed batches until the id query finds none.
+ 
+     Each batch is run by _run_batch, so a failure keeps the batches
+@@ -154,6 +164,7 @@ def _run_batches(label, id_query_fn, apply_fn, batch_size):
+     :param id_query_fn: see _run_batch.
+     :param apply_fn: see _run_batch.
+     :param batch_size: max rows changed per committed batch.
++    :param before_fn: see _run_batch.
+     :returns: the rows changed over all batches.
+     """
+     global _rows_committed
+@@ -162,7 +173,8 @@ def _run_batches(label, id_query_fn, apply_fn, batch_size):
+     batch_no = 0
+     after = None
+     while True:
+-        batch = _run_batch(label, id_query_fn, apply_fn, batch_size, after)
++        batch = _run_batch(label, id_query_fn, apply_fn, batch_size, after,
++                           before_fn)
+         if batch is None:
+             return total
+         count, after = batch
+@@ -225,46 +237,154 @@ def cleanup_unassociated_projects(
+     return total
+ 
+ 
+-def _delete_soft_deleted_dependents(session, label, dependent_key,
+-                                    parent_ids):
+-    """Delete the soft-deleted rows that still reference the given parents.
++def _format_ids(ids):
++    """Return the first _IDS_PER_LOG_LINE sorted ids and count the rest."""
++    ids = sorted(ids)
++    text = ', '.join(ids[:_IDS_PER_LOG_LINE])
++    if len(ids) > _IDS_PER_LOG_LINE:
++        text += ' and %d more' % (len(ids) - _IDS_PER_LOG_LINE)
++    return text
++
++
++def _foreign_keys_into(parent_model):
++    """Return the columns with a foreign key into the table of a model."""
++    return [key.parent
++            for table in models.BASE.metadata.sorted_tables
++            for key in table.foreign_keys
++            if key.column.table is parent_model.__table__]
++
++
++def _referenced_ids(session, column, parent_ids):
++    """Return those of the given parents that a foreign key references."""
++    return {row[0] for row in
++            session.query(column).filter(column.in_(parent_ids)).distinct()}
++
++
++def _secrets_with_live_key_id(session, secret_ids):
++    """Return those of the given secrets that have a live key_id row."""
++    model = models.SecretStoreMetadatum
++    return {row[0] for row in session.query(model.secret_id).filter(
++        model.secret_id.in_(secret_ids), ~model.deleted,
++        model.key == 'key_id')}
++
++
++def _log_live_key_ids(session, label, criterion):
++    """Name every live key_id row that a batch deletes.
++
++    The key_id row of the Castellan secret store refers to the payload.
++    The delete of a secret removes the payload and soft-deletes this row,
++    so a live row means that the delete did not see it. The payload may
++    still be in the secret store, and no other row refers to it. Unlike
++    the parents, every key_id is named, so that each payload can be found.
++    The line is logged before the commit. A batch that then fails keeps
++    the row, and the batch that deletes it names the key_id again.
++
++    :param session: the session of the batch.
++    :param label: name of the parent rows in log lines.
++    :param criterion: selects the SecretStoreMetadatum rows of the batch.
++    """
++    model = models.SecretStoreMetadatum
++    for secret_id, key_id in session.query(
++            model.secret_id, model.value).filter(
++                criterion, ~model.deleted, model.key == 'key_id'):
++        LOG.warning("Clean-up batch for %(label)s deletes the live key_id "
++                    "%(key_id)s of secret %(secret_id)s; its payload may "
++                    "still be in the secret store",
++                    {'label': label, 'key_id': key_id,
++                     'secret_id': secret_id})
++
++
++def _delete_dependents(session, label, dependent_key, criterion):
++    """Delete the rows of a dependent model that a criterion selects.
+ 
+     A soft delete stamps the parent first and each child afterwards with a
+     time of its own, and the columns hold whole seconds, so a child can
+     carry a later deleted_at than its parent. When the cutoff of a run
+     falls between the two, the pass over the child table leaves the row and
+-    the delete of the parent fails on the foreign key. The rows are read
+-    first, so the usual batch, which finds none, locks nothing in the child
+-    table, and they are deleted by id, at most _IDS_PER_STATEMENT per
+-    statement. A row that was never soft-deleted is left alone, and the
+-    delete of its parent fails on it.
++    the delete of the parent fails on the foreign key.
++
++    A live row, one that was never soft-deleted, fails that delete in
++    every run. A request that inserts a row while its parent is being
++    deleted can leave one, and the expired-secret pass leaves the
++    consumers of the secrets it soft-deletes. The API no longer returns
++    the soft-deleted parent. A live container can still return its
++    ContainerSecret row as a reference to a deleted secret, and the
++    clean-up removes that reference. A WARNING names the parents of the
++    live rows, and _log_live_key_ids names the payloads they refer to.
++
++    The rows are read first, so the usual batch, which finds none, locks
++    nothing in the child table, and they are deleted by id, at most
++    _IDS_PER_STATEMENT per statement.
+ 
+     :param session: the session of the batch.
+     :param label: name of the parent rows in log lines.
+     :param dependent_key: the foreign key column of the dependent model
+                           that references the parent, for example
+                           models.SecretStoreMetadatum.secret_id.
+-    :param parent_ids: ids of the parents this batch deletes.
++    :param criterion: selects the rows, by their id or by their parent.
++                      Each must reference a parent the pass deletes.
+     :returns: the rows deleted.
+     """
+     model = dependent_key.class_
+-    ids = [row[0] for row in
+-           session.query(model.id).filter(
+-               dependent_key.in_(parent_ids)).filter(model.deleted).all()]
++    rows = session.query(model.id, dependent_key, model.deleted).filter(
++        criterion).all()
++    ids = [row_id for row_id, _, _ in rows]
++    # One entry per live row: the id of its soft-deleted parent.
++    parents_of_live_rows = [parent_id for _, parent_id, deleted in rows
++                            if not deleted]
++    if parents_of_live_rows and model is models.SecretStoreMetadatum:
++        _log_live_key_ids(session, label, criterion)
+     count = 0
+     for start in range(0, len(ids), _IDS_PER_STATEMENT):
+         count += session.query(model).filter(
+             model.id.in_(ids[start:start + _IDS_PER_STATEMENT])
+         ).delete(synchronize_session=False)
+-    if count:
++    soft_deleted = len(rows) - len(parents_of_live_rows)
++    if soft_deleted:
+         LOG.info("Clean-up batch for %(label)s deletes %(count)s "
+                  "soft-deleted %(model_name)s entries ahead of their own "
+                  "cutoff, with the parents they reference",
+-                 {'label': label, 'count': count,
++                 {'label': label, 'count': soft_deleted,
+                   'model_name': model.__name__})
++    if parents_of_live_rows:
++        LOG.warning("Clean-up batch for %(label)s deletes %(count)s "
++                    "%(model_name)s entries that were never soft-deleted, "
++                    "with the soft-deleted parents they reference: "
++                    "%(parent_ids)s",
++                    {'label': label, 'count': len(parents_of_live_rows),
++                     'model_name': model.__name__,
++                     'parent_ids': _format_ids(set(parents_of_live_rows))})
+     return count
+ 
+ 
++def _log_blocking_references(session, label, parent_model, columns,
++                             parent_ids):
++    """Name the parents that rows of other tables still reference.
++
++    Called when the delete of these parents failed on a foreign key. Logs
++    one ERROR per column that still references some of them, so the rows
++    that block the clean-up can be found.
++
++    :param session: the session of the failed batch.
++    :param label: name of the parent rows in log lines.
++    :param parent_model: table class of the parents.
++    :param columns: the foreign keys into the parent table whose rows the
++                    pass does not delete.
++    :param parent_ids: ids of the parents the failed statement names.
++    """
++    for column in columns:
++        blocked = _referenced_ids(session, column, parent_ids)
++        if blocked:
++            LOG.error("Clean-up batch for %(label)s cannot delete "
++                      "%(count)s %(parent_name)s entries that "
++                      "%(table)s.%(column)s still references: "
++                      "%(parent_ids)s",
++                      {'label': label, 'count': len(blocked),
++                       'parent_name': parent_model.__name__,
++                       'table': column.table.name, 'column': column.name,
++                       'parent_ids': _format_ids(blocked)})
++
++
+ def cleanup_parent_with_no_child(parent_model, child_model,
+                                  threshold_date=None,
+                                  batch_size=DEFAULT_CLEANUP_BATCH_SIZE,
+@@ -289,12 +409,20 @@ def cleanup_parent_with_no_child(parent_model, child_model,
+     :param batch_size: max rows hard-deleted per committed batch.
+     :param dependent_keys: foreign key columns of dependent models, such as
+                            models.SecretStoreMetadatum.secret_id. Before the
+-                           parents of a batch are deleted, the soft-deleted
+-                           rows that reference them through these columns
+-                           are deleted in the same transaction, whatever
+-                           their deleted_at; see
+-                           _delete_soft_deleted_dependents. Empty by
+-                           default: only the parents are deleted.
++                           first parent, the live rows that reference the
++                           parents through these columns are deleted, at
++                           most ``batch_size`` per committed batch, except
++                           those of SecretStoreMetadatum. The live rows of
++                           a parent that another table still references
++                           stay, because the delete of that parent fails.
++                           If there is such a secret before the first
++                           batch of secrets, the other secrets with a live
++                           key_id stay as well. The rows that are left,
++                           such as soft-deleted ones and store metadata,
++                           are deleted in the same transaction as their
++                           parents, whatever their deleted_at; see
++                           _delete_dependents. Empty by default: only the
++                           parents are deleted.
+     :returns: total entries removed from the database, the dependents
+               included.
+     """
+@@ -303,36 +431,119 @@ def cleanup_parent_with_no_child(parent_model, child_model,
+               {'parent_name': parent_model.__name__,
+                'child_name': child_model.__name__})
+ 
++    def _filter_parents(query):
++        query = query.filter(parent_model.deleted)
++        if threshold_date:
++            query = query.filter(parent_model.deleted_at <= threshold_date)
++        return query
++
+     def _id_query(session):
+         sub_query = session.query(parent_model.id)
+         sub_query = sub_query.outerjoin(child_model)
+         sub_query = sub_query.filter(child_model.id == None)  # noqa
+-        sub_query = sub_query.filter(parent_model.deleted)
+-        if threshold_date:
+-            sub_query = sub_query.filter(
+-                parent_model.deleted_at <= threshold_date)
+-        return sub_query
++        return _filter_parents(sub_query)
+ 
+     label = "%s/no-%s" % (parent_model.__name__, child_model.__name__)
+ 
++    # A row that references a parent through one of these columns, the
++    # foreign key of child_model included, keeps the parent.
++    dependent_columns = {key.property.columns[0] for key in dependent_keys}
++    blocking_columns = [column for column in _foreign_keys_into(parent_model)
++                        if column not in dependent_columns]
++
++    def _delete_live_dependents(dependent_key):
++        dependent = dependent_key.class_
++
++        # MariaDB can read this join from the parents and sort all of
++        # their rows for every batch. SELECT STRAIGHT_JOIN, see
++        # _hard_delete_acls_for_soft_deleted_secrets, reads the dependents
++        # in the order of their primary key and stops at the batch size.
++        def _live_id_query(session):
++            live = session.query(dependent.id)
++            live = live.prefix_with('STRAIGHT_JOIN', dialect='mysql')
++            live = live.prefix_with('STRAIGHT_JOIN', dialect='mariadb')
++            live = live.join(parent_model, parent_model.id == dependent_key)
++            for column in blocking_columns:
++                live = live.outerjoin(column.table,
++                                      column == parent_model.id)
++                live = live.filter(column == None)  # noqa
++            return _filter_parents(live.filter(~dependent.deleted))
++
++        def _delete_live(session, ids):
++            return _delete_dependents(session, label, dependent_key,
++                                      dependent.id.in_(ids))
++
++        return _run_batches("%s below %s" % (dependent.__name__, label),
++                            _live_id_query, _delete_live, batch_size)
++
++    def _delete_parents(session, ids):
++        try:
++            return session.query(parent_model).filter(
++                parent_model.id.in_(ids)).delete(synchronize_session=False)
++        except db_exc.DBReferenceError:
++            try:
++                _log_blocking_references(session, label, parent_model,
++                                         blocking_columns, ids)
++            except Exception as exc:
++                # The helper only logs. Whatever fails in it, be it a lost
++                # connection, an aborted transaction or a bug, must not
++                # replace the error that fails the run.
++                LOG.warning("Clean-up batch for %(label)s could not read "
++                            "which rows block it: %(error)s",
++                            {'label': label, 'error': exc})
++            raise
++
++    # The delete of a blocked parent fails. Each batch tries it first,
++    # before it deletes and logs the dependents of any of its parents, of
++    # which there can be any number, only to roll them back. If it
++    # succeeds, because the blocking row is gone by now, the batch goes on
++    # with all of its ids: the next batch reads on after the last of them.
++    def _delete_blocked(session, ids):
++        blocked = set()
++        for column in blocking_columns:
++            blocked |= _referenced_ids(session, column, ids)
++        return _delete_parents(session, blocked) if blocked else 0
++
+     def _delete(session, ids):
++        if keep_key_ids:
++            ids = set(ids) - _secrets_with_live_key_id(session, ids)
+         count = 0
+         for dependent_key in dependent_keys:
+-            count += _delete_soft_deleted_dependents(
+-                session, label, dependent_key, ids)
+-        count += session.query(parent_model).filter(
+-            parent_model.id.in_(ids)).delete(synchronize_session=False)
+-        return count
+-
+-    # Each batch re-issues the id query against a fresh session state.
+-    # Because each batch hard-deletes the matched rows, the candidate set
+-    # strictly shrinks across batches and the loop terminates.
+-    total = _run_batches(label, _id_query, _delete, batch_size)
++            count += _delete_dependents(session, label, dependent_key,
++                                        dependent_key.in_(ids))
++        return count + _delete_parents(session, ids)
++
++    # Nothing limits the live rows of one parent, such as the consumers of
++    # a secret, so they do not go in the transaction of their parent. Store
++    # metadata do: Barbican writes only a few of these rows per payload. A
++    # key_id stays until the batch that deletes its secret commits, because
++    # the log of a failed run, which would name it, can be lost.
++    total = 0
++    for dependent_key in dependent_keys:
++        if dependent_key.class_ is not models.SecretStoreMetadatum:
++            total += _delete_live_dependents(dependent_key)
++
++    # A blocked secret fails the run in its batch, after the batches before
++    # it have committed. If there is one, the other secrets with a live
++    # key_id stay for a later run, so that this run commits no such delete.
++    # _id_query leaves out the parents that child_model references, so its
++    # column is not read here.
++    keep_key_ids = parent_model is models.Secret and any(
++        _id_query(repo.get_session()).join(
++            column.table, column == parent_model.id).first()
++        for column in blocking_columns
++        if column.table is not child_model.__table__)
++
++    # Each batch re-issues the id query against a fresh session state and
++    # reads on after the last id of the batch before, so the loop
++    # terminates even when a batch keeps some of its secrets.
++    total += _run_batches(label, _id_query, _delete, batch_size,
++                          before_fn=_delete_blocked)
+ 
+     message = ("Cleaned up %(delete_count)s entries for %(parent_name)s "
+                "with no children in %(child_name)s")
+     if dependent_keys:
+-        message += ", their soft-deleted dependents included"
++        message += ", their dependents included"
+     LOG.info(message,
+              {'delete_count': total,
+               'parent_name': parent_model.__name__,
+@@ -410,13 +621,15 @@ def cleanup_all(threshold_date=None, batch_size=DEFAULT_CLEANUP_BATCH_SIZE):
+     # every foreign key into the parent whose rows Barbican soft-deletes
+     # apart from the parent: _do_delete_children, the secret and container
+     # controllers for the consumers, and the expired-secret pass. Their
+-    # deleted_at can therefore be later than the parent's.
++    # deleted_at can therefore be later than the parent's. Rows that were
++    # never soft-deleted are deleted ahead of their parent as well.
+     # ContainerSecret.container_id is listed because Container reaches its
+     # secrets through a relationship that skips soft-deleted rows.
+-    # SecretACL and ContainerACL are hard-deleted with their parent and
+-    # need no key. A new soft-deleted child model needs its
+-    # cleanup_softdeletes pass ahead of its parent's pass and its key in
+-    # the dependent_keys of that pass.
++    # SecretACL and ContainerACL have no key: they are hard-deleted with
++    # their parent. An ACL row that is left over still fails the pass, and
++    # an ERROR line names its parent. A new soft-deleted child model needs
++    # its cleanup_softdeletes pass ahead of its parent's pass and its key
++    # in the dependent_keys of that pass.
+     total += cleanup_parent_with_no_child(
+         models.Order, models.OrderRetryTask,
+         threshold_date=threshold_date,
+diff --git a/barbican/tests/cmd/test_db_cleanup.py b/barbican/tests/cmd/test_db_cleanup.py
+index cf6e640f..54a078f5 100644
+--- a/barbican/tests/cmd/test_db_cleanup.py
++++ b/barbican/tests/cmd/test_db_cleanup.py
+@@ -113,6 +113,9 @@ def _commit_failing_on(error, calls):
+ # log_file are off.
+ _CLEAN_ALL_ARGS = (None, -1, False, False, False, None)
+ 
++# As _CLEAN_ALL_ARGS, with do_soft_delete_expired_secrets on.
++_CLEAN_EXPIRED_ARGS = (None, -1, False, True, False, None)
++
+ # A parent soft-deleted at _PARENT_AT whose dependents carry _LATER, and a
+ # cutoff between the two: the passes over the dependent tables keep the
+ # rows, the pass over the parent table takes the parent.
+@@ -128,6 +131,18 @@ def _soft_delete_at(entry, deleted_at):
+     entry.save(repos.get_session())
+ 
+ 
++def _log_lines(mock_log):
++    """Return the rendered lines of a mocked LOG method."""
++    return [c.args[0] % c.args[1] for c in mock_log.call_args_list]
++
++
++def _live_dependents_line(label, count, model, parent_ids):
++    """Return the WARNING for the live dependents a batch deletes."""
++    return ('Clean-up batch for %s deletes %d %s entries that were never '
++            'soft-deleted, with the soft-deleted parents they reference: %s'
++            % (label, count, model.__name__, parent_ids))
++
++
+ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+ 
+     def tearDown(self):
+@@ -483,16 +498,15 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+         """Test that an integrity error is thrown
+ 
+         This test tests the invalid scenario where
+-        the secret meta was not marked for deletion during the secret deletion.
++        the secret ACL was not deleted during the secret deletion.
+         We want to make sure an integrity error is thrown during clean up.
+         """
+         # create secret
+         secret = _setup_entry('secret', project=project)
+-        secret_metadatum = _setup_entry('secret_metadatum', secret=secret)
++        _setup_entry('acl_secret', secret=secret)
+ 
+         # delete parent but not child and assert integrity error
+         secret.deleted = True
+-        secret_metadatum.deleted = False
+ 
+         self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all)
+ 
+@@ -856,7 +870,8 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+     # Tests for the batch size and the pause after each committed batch.
+     # ------------------------------------------------------------------
+ 
+-    def _clean_command(self, commit=None, raises=None, **kwargs):
++    def _clean_command(self, commit=None, raises=None, args=_CLEAN_ALL_ARGS,
++                       **kwargs):
+         """Run clean_command on the test database and return its waits.
+ 
+         The engine, the session factory and the logging set-up of the test
+@@ -867,6 +882,7 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+ 
+         :param commit: replaces repo.commit; the real commit by default.
+         :param raises: the exception clean_command must raise, if any.
++        :param args: the required arguments of clean_command.
+         :returns: the non-zero waits and the mock of repo.commit.
+         """
+         with mock.patch('barbican.model.clean.time.sleep') as mock_sleep, \
+@@ -878,9 +894,9 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+                            side_effect=commit or repos.commit) as mock_commit:
+             if raises:
+                 self.assertRaises(raises, clean.clean_command,
+-                                  *_CLEAN_ALL_ARGS, **kwargs)
++                                  *args, **kwargs)
+             else:
+-                clean.clean_command(*_CLEAN_ALL_ARGS, **kwargs)
++                clean.clean_command(*args, **kwargs)
+         waits = [c.args[0] for c in mock_sleep.call_args_list if c.args[0]]
+         return waits, mock_commit
+ 
+@@ -1197,30 +1213,82 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+                           models.Secret, models.Order,
+                           threshold_date=_BETWEEN)
+ 
+-    def test_live_dependent_fails_the_batch_and_keeps_its_rows(self):
+-        """A live dependent fails the batch at once, and all its rows stay."""
+-        project = utils.create_project(external_id='p-live')
++    def test_blocked_batch_keeps_its_rows_and_names_the_parent(self):
++        """A blocked batch fails at once, keeps its rows, names the parent.
++
++        It fails before it changes a dependent, so no line says that a
++        dependent is deleted, and the dependents are not named as rows
++        that block the parent.
++        """
++        project = utils.create_project(external_id='p-blocked')
+         secret = _setup_entry('secret', project=project)
+         stamped = _setup_entry('secret_metadatum', secret=secret)
+         live = _setup_entry('secret_user_metadatum', secret=secret)
++        key_id = _setup_entry('secret_metadatum', secret=secret,
++                              key='key_id', value='stored')
++        acl = _setup_entry('acl_secret', secret=secret)
+         _soft_delete_at(secret, _PARENT_AT)
+         _soft_delete_at(stamped, _LATER)
+-        ids = (secret.id, stamped.id, live.id)
++        secret_id = secret.id
++        entries = [(entry.__class__, entry.id)
++                   for entry in (secret, stamped, live, key_id, acl)]
+         repos.commit()
+-        attempts = self._record_statements('DELETE FROM secrets')
++        statements = self._record_statements('DELETE')
+ 
+-        self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
+-                          threshold_date=_BETWEEN)
+-        self.assertEqual(1, len(attempts))
++        with mock.patch.object(clean.LOG, 'error') as mock_error, \
++                mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                              threshold_date=_BETWEEN)
++        self.assertEqual(['secrets'], [statement.split()[2]
++                                       for statement, _ in statements])
++        repos.rollback()
++
++        mock_warning.assert_not_called()
++        self.assertEqual(
++            ['Clean-up batch for Secret/no-Order cannot delete 1 Secret '
++             'entries that secret_acls.secret_id still references: %s'
++             % secret_id], _log_lines(mock_error))
++        session = repos.get_session()
++        for model, entry_id in entries:
++            self.assertEqual(1, session.query(model).filter_by(
++                id=entry_id).count(), model)
++
++    def test_blocking_references_read_failure_keeps_the_reference_error(
++            self):
++        """A failed read of the blocking rows does not hide the error."""
++        project = utils.create_project(external_id='p-unread')
++        secret = _setup_entry('secret', project=project)
++        acl = _setup_entry('acl_secret', secret=secret)
++        _soft_delete_at(secret, _PARENT_AT)
++        ids = {entry.__class__: entry.id for entry in (secret, acl)}
++        repos.commit()
++        deletes = self._record_statements('DELETE FROM secrets')
++        failed = []
++
++        def fail_read(conn, cursor, statement, parameters, context, many):
++            if deletes and statement.startswith('SELECT DISTINCT'):
++                failed.append(statement)
++                raise db_exc.DBConnectionError()
++
++        engine = repos.get_session().get_bind()
++        event.listen(engine, 'before_cursor_execute', fail_read)
++        self.addCleanup(event.remove, engine, 'before_cursor_execute',
++                        fail_read)
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                              threshold_date=_BETWEEN)
+         repos.rollback()
+ 
++        self.assertEqual(1, len(failed))
+         session = repos.get_session()
+-        self.assertEqual(1, session.query(models.Secret).filter_by(
+-            id=ids[0]).count())
+-        self.assertEqual(1, session.query(
+-            models.SecretStoreMetadatum).filter_by(id=ids[1]).count())
+-        self.assertEqual(1, session.query(
+-            models.SecretUserMetadatum).filter_by(id=ids[2]).count())
++        for model, entry_id in ids.items():
++            self.assertEqual(1, session.query(model).filter_by(
++                id=entry_id).count(), model)
++        lines = _log_lines(mock_warning)
++        self.assertEqual(1, len(lines))
++        self.assertTrue(lines[0].startswith(
++            'Clean-up batch for Secret/no-Order could not read which rows '
++            'block it: '), lines[0])
+ 
+     def test_retried_batch_deletes_its_dependents_once(self):
+         """A retried batch deletes parent and dependents, counted once."""
+@@ -1262,21 +1330,27 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+         statements = self._record_statements(
+             'DELETE FROM secret_store_metadata')
+         with mock.patch.object(clean, '_IDS_PER_STATEMENT', 2), \
+-                mock.patch.object(clean.LOG, 'info') as mock_info:
+-            count = clean._delete_soft_deleted_dependents(
++                mock.patch.object(clean.LOG, 'info') as mock_info, \
++                mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            count = clean._delete_dependents(
+                 session, 'Secret/no-Order',
+-                models.SecretStoreMetadatum.secret_id, [secret.id])
++                models.SecretStoreMetadatum.secret_id,
++                models.SecretStoreMetadatum.secret_id.in_([secret.id]))
+ 
+-        self.assertEqual(5, count)
+-        self.assertEqual([2, 2, 1], [len(parameters)
++        self.assertEqual(6, count)
++        self.assertEqual([2, 2, 2], [len(parameters)
+                                      for _, parameters in statements])
+-        self.assertTrue(_entry_exists(live))
++        self.assertFalse(_entry_exists(live))
+         mock_info.assert_called_once_with(
+             "Clean-up batch for %(label)s deletes %(count)s "
+             "soft-deleted %(model_name)s entries ahead of their own "
+             "cutoff, with the parents they reference",
+             {'label': 'Secret/no-Order', 'count': 5,
+              'model_name': 'SecretStoreMetadatum'})
++        self.assertEqual(
++            [_live_dependents_line('Secret/no-Order', 1,
++                                   models.SecretStoreMetadatum, secret.id)],
++            _log_lines(mock_warning))
+ 
+     @_create_project("my keystone id")
+     def test_parent_without_dependents_issues_no_dependent_delete(
+@@ -1285,10 +1359,12 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+         secret = _setup_entry('secret', project=project)
+         _soft_delete_at(secret, _PARENT_AT)
+         statements = self._record_statements('DELETE')
+-        with mock.patch.object(clean.LOG, 'info') as mock_info:
++        with mock.patch.object(clean.LOG, 'info') as mock_info, \
++                mock.patch.object(clean.LOG, 'warning') as mock_warning:
+             total = clean.cleanup_all(threshold_date=_BETWEEN)
+ 
+         self.assertEqual(1, total)
++        mock_warning.assert_not_called()
+         self.assertEqual(['secrets'], [statement.split()[2]
+                                        for statement, _ in statements])
+         lines = [c.args[0] % c.args[1] for c in mock_info.call_args_list
+@@ -1296,13 +1372,13 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+         self.assertFalse([line for line in lines
+                           if line.startswith('Clean-up batch')])
+         self.assertIn('Cleaned up 1 entries for Secret with no children in '
+-                      'Order, their soft-deleted dependents included', lines)
++                      'Order, their dependents included', lines)
+ 
+     def test_clean_command_counts_the_batches_of_a_failed_pass(self):
+         """A failed run reports the rows its batches committed."""
+         project = utils.create_project(external_id='p-count')
+         secret = _setup_entry('secret', project=project)
+-        _setup_entry('secret_user_metadatum', secret=secret)
++        _setup_entry('acl_secret', secret=secret)
+         key_ids = _committed_soft_deleted_transport_keys(3)
+         _soft_delete_at(secret, timeutils.utcnow())
+         repos.commit()
+@@ -1322,7 +1398,7 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+         # The next run starts its count at zero.
+         repos.rollback()
+         session = repos.get_session()
+-        session.query(models.SecretUserMetadatum).delete()
++        session.query(models.SecretACL).delete()
+         repos.commit()
+         with mock.patch.object(clean.LOG, 'info') as mock_info:
+             self._clean_command()
+@@ -1361,3 +1437,423 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+                           0), mock_exc.call_args.args)
+         self.assertIn(mock.call('Cleaning of database affected %s entries',
+                                 0), mock_info.call_args_list)
++
++    # ------------------------------------------------------------------
++    # Tests for live dependents, rows that were never soft-deleted.
++    # ------------------------------------------------------------------
++
++    @_create_project("my keystone id")
++    def test_cleanup_all_deletes_live_dependents_of_a_soft_deleted_secret(
++            self, project):
++        """A live row for each key of a soft-deleted secret goes with it."""
++        secret = _setup_entry('secret', project=project)
++        container = _setup_entry('container', project=project)
++        kek_datum = _setup_entry('kek_datum', project=project)
++        dependents = [
++            _setup_entry('encrypted_datum', secret=secret,
++                         kek_datum=kek_datum),
++            _setup_entry('secret_user_metadatum', secret=secret),
++            _setup_entry('secret_metadatum', secret=secret),
++            _setup_entry('container_secret', container=container,
++                         secret=secret),
++            _setup_entry('secret_consumer', secret=secret)]
++        _soft_delete_at(secret, _PARENT_AT)
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(6, total)
++        for entry in [secret] + dependents:
++            self.assertFalse(_entry_exists(entry))
++        self.assertTrue(_entry_exists(container))
++        self.assertCountEqual(
++            [_live_dependents_line('Secret/no-Order', 1, entry.__class__,
++                                   secret.id) for entry in dependents],
++            _log_lines(mock_warning))
++
++    @_create_project("my keystone id")
++    def test_cleanup_all_deletes_live_metadata_of_a_soft_deleted_order(
++            self, project):
++        """A live row for each key of a soft-deleted order goes with it."""
++        order = _setup_entry('order', project=project)
++        dependents = [_setup_entry('order_plugin_metadatum', order=order),
++                      _setup_entry('order_meta_datum', order=order)]
++        _soft_delete_at(order, _PARENT_AT)
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(3, total)
++        for entry in [order] + dependents:
++            self.assertFalse(_entry_exists(entry))
++        self.assertEqual(
++            [_live_dependents_line('Order/no-OrderRetryTask', 1,
++                                   entry.__class__, order.id)
++             for entry in dependents], _log_lines(mock_warning))
++
++    @_create_project("my keystone id")
++    def test_cleanup_all_deletes_live_dependents_of_a_soft_deleted_container(
++            self, project):
++        """A live row for each key of a container goes, its secret stays."""
++        secret = _setup_entry('secret', project=project)
++        container = _setup_entry('container', project=project)
++        dependents = [_setup_entry('container_consumer_meta',
++                                   container=container),
++                      _setup_entry('container_secret', container=container,
++                                   secret=secret)]
++        _soft_delete_at(container, _PARENT_AT)
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(3, total)
++        for entry in [container] + dependents:
++            self.assertFalse(_entry_exists(entry))
++        self.assertTrue(_entry_exists(secret))
++        self.assertEqual(
++            [_live_dependents_line('Container/no-Order', 1, entry.__class__,
++                                   container.id) for entry in dependents],
++            _log_lines(mock_warning))
++
++    @_create_project("my keystone id")
++    def test_live_dependents_of_a_live_parent_stay(self, project):
++        """A batch deletes the live rows of its own parents only."""
++        gone = _setup_entry('secret', project=project)
++        gone_meta = _setup_entry('secret_user_metadatum', secret=gone)
++        live = _setup_entry('secret', project=project)
++        live_meta = _setup_entry('secret_user_metadatum', secret=live)
++        _soft_delete_at(gone, _PARENT_AT)
++
++        total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(2, total)
++        for entry in (gone, gone_meta):
++            self.assertFalse(_entry_exists(entry))
++        for entry in (live, live_meta):
++            self.assertTrue(_entry_exists(entry))
++
++    @_create_project("my keystone id")
++    def test_live_dependents_of_a_parent_inside_retention_stay(
++            self, project):
++        """A parent soft-deleted after the cutoff keeps its live rows."""
++        recent = _setup_entry('secret', project=project)
++        recent_meta = _setup_entry('secret_user_metadatum', secret=recent)
++        _soft_delete_at(recent, _LATER)
++
++        total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(0, total)
++        self.assertTrue(_entry_exists(recent))
++        self.assertTrue(_entry_exists(recent_meta))
++
++    def test_expired_secret_with_a_consumer_is_cleaned(self):
++        """The consumer the expired-secret pass leaves goes with its secret.
++
++        clean_command takes its cutoff before that pass takes the
++        deleted_at of the secrets, and sqlite keeps the microseconds
++        between the two. With one fixed time the run that soft-deletes the
++        secret also cleans it.
++        """
++        now = timeutils.utcnow()
++        project = utils.create_project(external_id='p-expired')
++        secret = _setup_entry('secret', project=project)
++        secret.expiration = now - datetime.timedelta(days=1)
++        consumer = _setup_entry('secret_consumer', secret=secret)
++        ids = {entry.__class__: entry.id for entry in (secret, consumer)}
++        repos.commit()
++
++        with mock.patch('barbican.model.clean.timeutils.utcnow',
++                        return_value=now):
++            self._clean_command(args=_CLEAN_EXPIRED_ARGS)
++
++        session = repos.get_session()
++        for model, entry_id in ids.items():
++            self.assertEqual(0, session.query(model).filter_by(
++                id=entry_id).count(), model)
++
++    def test_live_dependents_warning_names_ten_parents_and_counts_the_rest(
++            self):
++        """The WARNING names each parent once, and at most ten of them."""
++        project = utils.create_project(external_id='p-twelve')
++        secrets = [_setup_entry('secret', project=project)
++                   for _ in range(12)]
++        for secret in secrets:
++            _setup_entry('secret_user_metadatum', secret=secret)
++            _soft_delete_at(secret, _PARENT_AT)
++        secret_ids = sorted(secret.id for secret in secrets)
++        # a second row of one parent
++        _setup_entry('secret_user_metadatum', secret=secrets[0], key='k2')
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(25, total)
++        self.assertEqual(
++            [_live_dependents_line('Secret/no-Order', 13,
++                                   models.SecretUserMetadatum,
++                                   ', '.join(secret_ids[:10]) +
++                                   ' and 2 more')],
++            _log_lines(mock_warning))
++
++    def test_live_dependents_are_deleted_in_batches_of_batch_size(self):
++        """No commit deletes more live rows than the batch size."""
++        project = utils.create_project(external_id='p-many')
++        secret = _setup_entry('secret', project=project)
++        for number in range(5):
++            _setup_entry('secret_consumer', secret=secret,
++                         resource_id='resource-%d' % number)
++        _soft_delete_at(secret, _PARENT_AT)
++        repos.commit()
++        real_commit = repos.commit
++        left = []
++
++        def commit():
++            real_commit()
++            session = repos.get_session()
++            left.append((
++                session.query(models.SecretConsumerMetadatum).count(),
++                session.query(models.Secret).count()))
++
++        with mock.patch('barbican.model.clean.repo.commit',
++                        side_effect=commit), \
++                mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN, batch_size=2)
++
++        self.assertEqual(6, total)
++        self.assertEqual([(3, 1), (1, 1), (0, 1), (0, 0)], left)
++        self.assertEqual(3, mock_warning.call_count)
++
++    def test_blocked_parent_keeps_its_live_dependents(self):
++        """The live rows of the other parents are gone when the run fails."""
++        project = utils.create_project(external_id='p-mixed')
++        blocked = _setup_entry('secret', project=project)
++        blocked_meta = _setup_entry('secret_user_metadatum', secret=blocked)
++        _setup_entry('acl_secret', secret=blocked)
++        other = _setup_entry('secret', project=project)
++        other_meta = _setup_entry('secret_user_metadatum', secret=other)
++        for secret in (blocked, other):
++            _soft_delete_at(secret, _PARENT_AT)
++        secret_ids = {blocked.id, other.id}
++        meta_ids = {blocked_meta.id, other_meta.id}
++        kept = {blocked_meta.id}
++        repos.commit()
++
++        self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                          threshold_date=_BETWEEN)
++        repos.rollback()
++
++        session = repos.get_session()
++        self.assertEqual(secret_ids, {row.id for row in session.query(
++            models.Secret.id).filter(models.Secret.id.in_(secret_ids))})
++        self.assertEqual(kept, {row.id for row in session.query(
++            models.SecretUserMetadatum.id).filter(
++                models.SecretUserMetadatum.id.in_(meta_ids))})
++
++    def test_failed_batch_keeps_the_live_key_ids_of_its_secrets(self):
++        """A key_id row stays, and is not logged, while its secret stays.
++
++        It can be the last reference to a stored payload, and the log of a
++        failed run can be lost.
++        """
++        project = utils.create_project(external_id='p-key-id')
++        blocked = _setup_entry('secret', project=project)
++        _setup_entry('acl_secret', secret=blocked)
++        other = _setup_entry('secret', project=project)
++        key_id = _setup_entry('secret_metadatum', secret=other,
++                              key='key_id', value='stored').id
++        for secret in (blocked, other):
++            _soft_delete_at(secret, _PARENT_AT)
++        repos.commit()
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                              threshold_date=_BETWEEN)
++        repos.rollback()
++
++        mock_warning.assert_not_called()
++        self.assertEqual(1, repos.get_session().query(
++            models.SecretStoreMetadatum).filter_by(id=key_id).count())
++
++    def test_blocked_secret_keeps_the_live_key_ids_of_earlier_batches(self):
++        """A run that a blocked secret fails commits no live key_id.
++
++        The blocked secret comes last. It has a live key_id as well, and
++        still fails the run. A secret whose key_id is soft-deleted is
++        cleaned. The next run, without the blocking row, cleans the rest.
++        """
++        project = utils.create_project(external_id='p-two-batches')
++        plain, held, blocked = sorted(
++            (_setup_entry('secret', project=project) for _ in range(3)),
++            key=lambda secret: secret.id)
++        for secret in (plain, held, blocked):
++            _soft_delete_at(secret, _PARENT_AT)
++        for secret in (held, blocked):
++            _setup_entry('secret_metadatum', secret=secret, key='key_id',
++                         value='stored')
++        _setup_entry('secret_metadatum', secret=plain, key='plugin_name')
++        _soft_delete_at(_setup_entry('secret_metadatum', secret=plain,
++                                     key='key_id', value='removed'), _LATER)
++        _setup_entry('acl_secret', secret=blocked)
++        kept = {held.id, blocked.id}
++        repos.commit()
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                              threshold_date=_BETWEEN, batch_size=1)
++        repos.rollback()
++
++        self.assertFalse([line for line in _log_lines(mock_warning)
++                          if 'key_id' in line])
++        session = repos.get_session()
++        self.assertEqual(kept, {row.id for row in
++                                session.query(models.Secret.id)})
++        self.assertEqual(kept, {row.secret_id for row in session.query(
++            models.SecretStoreMetadatum.secret_id)})
++
++        session.query(models.SecretACL).delete()
++        repos.commit()
++        self.assertEqual(4, clean.cleanup_all(threshold_date=_BETWEEN,
++                                              batch_size=1))
++
++    def test_blocked_parent_fails_its_batch_before_any_other_delete(self):
++        """A batch over several statements looks for blocked parents first.
++
++        The blocked secret is in the second statement, so the rows of the
++        first must not be deleted, or logged as deleted, before it fails.
++        """
++        project = utils.create_project(external_id='p-two-statements')
++        first, blocked = sorted(
++            (_setup_entry('secret', project=project) for _ in range(2)),
++            key=lambda secret: secret.id)
++        _setup_entry('secret_metadatum', secret=first)
++        _setup_entry('acl_secret', secret=blocked)
++        for secret in (first, blocked):
++            _soft_delete_at(secret, _PARENT_AT)
++        blocked_id = blocked.id
++        repos.commit()
++        statements = self._record_statements('DELETE')
++
++        with mock.patch.object(clean, '_IDS_PER_STATEMENT', 1), \
++                mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            self.assertRaises(db_exc.DBReferenceError, clean.cleanup_all,
++                              threshold_date=_BETWEEN, batch_size=2)
++        repos.rollback()
++
++        mock_warning.assert_not_called()
++        self.assertEqual(
++            [('secrets', (blocked_id,))],
++            [(statement.split()[2], tuple(parameters))
++             for statement, parameters in statements])
++
++    def test_live_store_metadata_goes_in_the_commit_of_its_secret(self):
++        """No commit deletes a key_id row without its secret."""
++        project = utils.create_project(external_id='p-one-commit')
++        secret = _setup_entry('secret', project=project)
++        _setup_entry('secret_metadatum', secret=secret, key='key_id',
++                     value='stored')
++        _soft_delete_at(secret, _PARENT_AT)
++        repos.commit()
++        real_commit = repos.commit
++        left = []
++
++        def commit():
++            real_commit()
++            session = repos.get_session()
++            left.append((session.query(models.SecretStoreMetadatum).count(),
++                         session.query(models.Secret).count()))
++
++        with mock.patch('barbican.model.clean.repo.commit',
++                        side_effect=commit):
++            total = clean.cleanup_all(threshold_date=_BETWEEN, batch_size=1)
++
++        self.assertEqual(2, total)
++        self.assertEqual([(0, 0)], left)
++
++    def test_batch_goes_on_when_its_blocking_row_is_gone(self):
++        """A blocking row deleted meanwhile does not shorten the batch.
++
++        The next batch reads on after the last id of this one, so a parent
++        this batch left out would stay until the next run.
++        """
++        project = utils.create_project(external_id='p-unblocked')
++        unblocked = _setup_entry('secret', project=project)
++        _setup_entry('acl_secret', secret=unblocked)
++        other = _setup_entry('secret', project=project)
++        _setup_entry('secret_metadatum', secret=other)
++        for secret in (unblocked, other):
++            _soft_delete_at(secret, _PARENT_AT)
++        repos.commit()
++
++        def delete_acls(conn, cursor, statement, parameters, context, many):
++            if statement.startswith('DELETE FROM secrets'):
++                cursor.execute('DELETE FROM secret_acls')
++
++        engine = repos.get_session().get_bind()
++        event.listen(engine, 'before_cursor_execute', delete_acls)
++        self.addCleanup(event.remove, engine, 'before_cursor_execute',
++                        delete_acls)
++        total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(3, total)
++        session = repos.get_session()
++        for model in (models.Secret, models.SecretStoreMetadatum):
++            self.assertEqual(0, session.query(model).count(), model)
++
++    @_create_project("my keystone id")
++    def test_every_live_key_id_is_named(self, project):
++        """A live key_id can be the last reference to a stored payload.
++
++        A soft-deleted key_id and the other store metadata are not named.
++        """
++        expected = []
++        for number in range(12):
++            secret = _setup_entry('secret', project=project)
++            _setup_entry('secret_metadatum', secret=secret, key='key_id',
++                         value='live-%d' % number)
++            _setup_entry('secret_metadatum', secret=secret,
++                         key='plugin_name', value='plugin')
++            _soft_delete_at(secret, _PARENT_AT)
++            expected.append(
++                'Clean-up batch for Secret/no-Order deletes the live key_id '
++                'live-%d of secret %s; its payload may still be in the '
++                'secret store' % (number, secret.id))
++        secret = _setup_entry('secret', project=project)
++        key_id = _setup_entry('secret_metadatum', secret=secret,
++                              key='key_id', value='soft-deleted')
++        _soft_delete_at(secret, _PARENT_AT)
++        _soft_delete_at(key_id, _LATER)
++
++        with mock.patch.object(clean.LOG, 'warning') as mock_warning:
++            total = clean.cleanup_all(threshold_date=_BETWEEN)
++
++        self.assertEqual(13 + 24 + 1, total)
++        self.assertEqual(
++            sorted(expected),
++            sorted(line for line in _log_lines(mock_warning)
++                   if 'key_id' in line))
++
++    def test_retried_batch_deletes_its_live_dependents_once(self):
++        """A retried batch of live rows and their parent count once."""
++        project = utils.create_project(external_id='p-live-retry')
++        secret = _setup_entry('secret', project=project)
++        _setup_entry('secret_user_metadatum', secret=secret)
++        _soft_delete_at(secret, _PARENT_AT)
++        repos.commit()
++
++        with mock.patch('barbican.model.clean.time.sleep'), \
++                mock.patch.object(clean, '_rows_committed', 0), \
++                mock.patch('barbican.model.clean.repo.commit',
++                           side_effect=_commit_failing_on(
++                               db_exc.DBDeadlock(), {1})) as mock_commit:
++            total = clean.cleanup_parent_with_no_child(
++                models.Secret, models.Order, threshold_date=_BETWEEN,
++                dependent_keys=(models.SecretUserMetadatum.secret_id,))
++            self.assertEqual(2, clean._rows_committed)
++
++        self.assertEqual(2, total)
++        # the failed commit, its retry and the batch of the parent
++        self.assertEqual(3, mock_commit.call_count)
++        session = repos.get_session()
++        self.assertEqual(0, session.query(models.Secret).count())
++        self.assertEqual(0, session.query(
++            models.SecretUserMetadatum).count())
