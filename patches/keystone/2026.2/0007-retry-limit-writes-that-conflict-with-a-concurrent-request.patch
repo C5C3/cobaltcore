@@ -1,0 +1,696 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Retry limit writes that conflict with a concurrent request
+
+A project delete can fail when another request writes a limit of any
+project while it cleans up the limits of its own. `_delete_project` in
+keystone/resource/core.py first commits the delete of the project row
+(`driver.delete_project`, or `delete_projects_from_ids` for a cascade).
+`_post_delete_cleanup_project` then deletes the role assignments, the
+credentials and the trusts of the project. Its last clean-up is
+`delete_limits_for_project` in keystone/limit/backends/sql.py, which
+runs a SELECT and `DELETE FROM limit WHERE project_id = ?` in one
+transaction without a retry. The table has no index on project_id, so
+the DELETE reads every row. Since the mariadb-operator chart 26.10.2
+(C5C3/cobaltcore#1243) a fresh database of CobaltCore OpenStack runs
+MariaDB 12.3.3 with innodb_snapshot_isolation=ON. There the DELETE
+fails with error 1020 ("Record has changed since last read in table
+'limit'; try restarting transaction") when another transaction
+inserted, updated or deleted a limit of any project after the SELECT.
+oslo.db raises `DBConsistencyError`, a subclass of `DBDeadlock`, and
+DELETE /v3/projects/{id} or DELETE /v3/domains/{id} answers 500.
+
+After that 500 the project row is gone, and a repeated DELETE of the
+project answers 404. The limits of the project stay, because the failed
+transaction is rolled back and limit.project_id has no foreign key.
+`invalidate_token_cache_notification` does not run; the Audit.deleted
+event of the project is still sent. A domain is a project row as well.
+When its own clean-up fails, `_delete_domain` also skips its two cache
+invalidations, `delete_config_options`, `release_registration` and the
+Audit.deleted event of the domain, and a repeated DELETE answers 404.
+When the clean-up of a project in the domain fails, the domain stays and
+can be deleted again.
+
+In the C5C3/playground cluster (keystone 29.0.0, three replicas, a
+Galera cluster of three MariaDB 12.3.3 members) one project delete and
+three domain deletes answered that 500 from 2026-11-28 to 2026-11-30
+(C5C3/cobaltcore#1915). All four fell into the nightly Tempest run, and
+a write under /v3/limits was in progress during two of them.
+
+Measured on 2026-11-30 in a Docker rig with mariadb:12.3.3; the rig and
+the probe are in C5C3/cobaltcore#1915. "Published" are the images
+ghcr.io/c5c3/keystone@sha256:eaa4b2324a1ff0d1e6e638cc91e4fb6296acc590089dd6b485a626f00466cb25
+(keystone 29.0.0, oslo.db 18.0.0) and
+ghcr.io/c5c3/keystone@sha256:093a120f639dc0cb2fdba76328560c5bd869046c150aad0c6a08b42abefa2fdf
+(keystone 30.0.0, oslo.db 18.1.1), "built" are the Nix images with this
+patch. The scan mode deletes 300 projects without limits while two
+threads create, update and delete limits of two other projects. The
+same mode lets 8 threads make one write to the same row at the same
+time, 20 rounds, 160 calls per method. Calls that failed with a
+database error:
+
+                                    published         built
+                                 2026.1  2026.2  2026.1  2026.2
+  scan, of 300 project deletes       30      35       0       0
+  same, of 160 calls:
+    update_registered_limit         118     104       0       0
+    delete_registered_limit          84      80       0       0
+    update_limit                    118     104       0       0
+    delete_limit                     85      80       0       0
+    delete_limits_for_project        78      77       0       0
+
+Every failure is `DBConsistencyError` with error 1020. On the published
+images the project row was gone after each failed delete, and each of
+the five methods failed in 20 of 20 rounds. On the built images 20 of
+160 calls of `delete_limit` and of `delete_registered_limit` succeed,
+one per round, and the other 140 raise `LimitNotFound` or
+`RegisteredLimitNotFound`.
+
+The patch puts `retry_on_write_conflict` from patch 0004 on five
+methods of `UnifiedLimit` as their outermost decorator, above
+`handle_conflicts` on the two updates, and changes nothing else outside
+the tests. It depends on 0004, which is applied first.
+`handle_conflicts` re-raises a `DBDeadlock` unchanged, so the retry sees
+it. Each method opens its outermost write transaction itself, and the
+reads nested in it join that transaction. A retry therefore starts a
+new transaction with a new snapshot, and its second attempt reads:
+
+- update_registered_limit: the committed row. The reference check runs
+  again, so a limit that another request created meanwhile makes it
+  raise `RegisteredLimitError` (403). When the row is gone, it raises
+  `RegisteredLimitNotFound` (404).
+- delete_registered_limit: the same, with the same two errors.
+- update_limit: the committed row, or it raises `LimitNotFound` (404)
+  when the row is gone. It sets resource_limit and description only
+  when its own request carries a truthy value for them, so the last
+  writer wins per column.
+- delete_limit: `LimitNotFound` (404) when the other request deleted the
+  row.
+- delete_limits_for_project: the limits of the project as committed,
+  including a limit created meanwhile. `limit_ids` is created inside the
+  method, so each attempt builds it anew and returns an id once.
+
+Upstream uses the same remedy for `delete_credentials_for_user` in
+keystone/credential/backends/sql.py, with oslo.db's default waits.
+openstack/keystone master at ffeba71ad (2026-11-27) has no retry on the
+five methods and no index on limit.project_id.
+
+The waits are those of patch 0004: the ten retries of one call wait
+6.55 s at most in total. The time of the attempts comes on top, and the
+call holds one uWSGI worker for all of it. A domain delete calls the
+clean-up once per project of the domain and once for the domain, and
+each call has its own ten retries. A retry logs "Performing DB retry
+for function ..." at DEBUG only. When the retries run out, oslo.db logs
+"DB exceeded retry limit." with the traceback at ERROR and re-raises,
+patch 0003 answers a JSON 500, and the delete is left in the state
+described above. As in patch 0004, the retry takes `DBDeadlock` (MySQL
+errors 1213 and 1205) and `DBConsistencyError` (1020).
+`DBConnectionError`, `DBDuplicateEntry` and every other error leave on
+their first occurrence.
+
+An attempt can also wait for a row lock. The DELETE of
+`delete_limits_for_project` reads every row, so it waits for an
+uncommitted write to a limit of any project, also when its own project
+has no limits. With read_timeout=10, which the operator sets by default,
+the first lock wait that reaches about 10 s ends the call with
+`DBConnectionError`. Shorter lock waits can still add up over the
+retries. When innodb_lock_wait_timeout (50 s by default) is shorter than
+read_timeout, or connection_parameters sets no read_timeout, the lock
+wait ends with error 1205, which is retried. When each attempt ends that
+way after one lock wait, the lock waits and the waits between the
+attempts add up to 11 x the lock wait timeout + 6.55 s at most (556.55 s
+at 50 s). The worker then ends the request with a 500, but the client
+may have stopped waiting. Through Envoy Gateway, the identity route
+keeps Envoy's default request timeout of 15 s, and the client gets a
+504. On a direct connection to uWSGI, its HTTP router closes the
+connection without a response after 60 s without data, because the
+operator sets no --http-timeout. Neither limit stops the worker. A
+repeated DELETE of the project can answer 404 while the first clean-up
+is still running. If spec.uwsgi.harakiri is set and expires first, uWSGI
+kills the worker and the request gets no 500. Measured on 2026-11-30
+with mariadb:12.3.3, while another connection held the lock on a limit
+of another project and the project of the call had no limits:
+
+- innodb_lock_wait_timeout=2 and read_timeout=10: the published 2026.1
+  image raised error 1205 after one attempt and 2.00 s, the built one
+  after 11 attempts and 26.94 s. Without a read_timeout the built one
+  took 27.84 s for 11 attempts.
+- innodb_lock_wait_timeout=50 and read_timeout=10: the built 2026.1
+  image raised `DBConnectionError` after one attempt and 10.01 s.
+- DELETE /v3/projects/{id} with innodb_lock_wait_timeout=10 and
+  read_timeout=60, on the published 2026.1 image with the code hunks of
+  this patch and the uWSGI command of the operator: the client got a 504
+  after 15.00 s through Envoy 1.39.5 without a route timeout, and an
+  empty reply after 60.27 s on a direct connection. In both runs a
+  DELETE repeated after 5 s answered 404, and the worker logged the 500
+  after 116 s. With --harakiri 20 and a direct connection, uWSGI killed
+  the worker and logged no 500.
+
+Not covered:
+
+- `create_registered_limits` and `create_limits` stay undecorated. They
+  insert rows and change none, and 160 concurrent calls of each raised
+  no error on the published 2026.1 image (C5C3/cobaltcore#1915).
+- `Manager.update_limit` in keystone/limit/core.py calls `check_limit`
+  before the driver, and a retry does not repeat that check. MariaDB
+  11.4 let the second writer wait and overwrite without a new check as
+  well.
+- The DELETE still reads every row, so a clean-up still conflicts with
+  concurrent limit writes and is retried. The method body stays as
+  upstream wrote it, and an index on limit.project_id would need a
+  migration inside upstream's migration chain.
+- Limits that earlier 500s left without a project stay in the table.
+
+Tests: no upstream test moves. No existing test asserts that a conflict
+escapes or how many transactions a method opens. The patch adds nineteen
+tests to keystone/tests/unit/test_backend_sql.py, which use
+`conflicting_writes` from patch 0004. They are in the SQL classes and
+not in keystone/tests/unit/limit/test_backends.py, because a write
+conflict is a property of the SQL backend.
+
+- SqlRegisteredLimit:
+  test_update_registered_limit_retries_a_conflicting_write,
+  test_update_registered_limit_refuses_a_concurrent_reference
+  (RegisteredLimitError, the row unchanged),
+  test_update_registered_limit_reports_a_concurrent_delete
+  (RegisteredLimitNotFound),
+  test_delete_registered_limit_retries_a_conflicting_write,
+  test_delete_registered_limit_refuses_a_concurrent_reference
+  (RegisteredLimitError, the registered limit and the new limit stay)
+  and test_delete_registered_limit_reports_a_concurrent_delete
+  (RegisteredLimitNotFound).
+- SqlLimit, writes to one limit:
+  test_update_limit_retries_a_conflicting_write,
+  test_update_limit_keeps_what_a_concurrent_request_wrote,
+  test_update_limit_reports_a_concurrent_delete (LimitNotFound),
+  test_delete_limit_retries_a_conflicting_write and
+  test_delete_limit_reports_a_concurrent_delete (LimitNotFound).
+- SqlLimit, the clean-up of a project:
+  test_delete_limits_for_project_retries_a_conflicting_write,
+  test_delete_limits_for_project_retries_a_changed_record
+  (DBConsistencyError),
+  test_delete_limits_for_project_retries_without_limits,
+  test_delete_limits_for_project_raises_after_the_last_retry (11
+  transactions, the limits unchanged),
+  test_delete_limits_for_project_deletes_a_concurrent_limit,
+  test_delete_limits_for_project_does_not_retry_a_lost_connection,
+  test_delete_project_retries_a_conflicting_limit_cleanup and
+  test_delete_domain_retries_a_conflicting_limit_cleanup. The last two
+  go through `resource_api` and start the conflict at the limit
+  clean-up, because a project delete commits other transactions first.
+
+With only the test hunk applied, 18 of the nineteen fail, and
+test_delete_limits_for_project_does_not_retry_a_lost_connection passes.
+
+Proof: test_limit_write_retry_patch_applied in
+tests/container-images/verify_keystone.sh makes the first write
+transaction of each of the five methods raise `DBDeadlock` in the built
+image and asserts that the method opens a second one.
+
+keystone/limit/backends/sql.py differs between keystone 29.0.0 and
+30.0.0 in `_check_referenced_limit_reference` and
+`_check_and_fill_registered_limit_id`. The five methods and
+keystone/tests/unit/test_backend_sql.py are the same. The twins under
+patches/keystone/2026.1/ and patches/keystone/2026.2/ therefore differ
+only in the index line and the four hunk offsets of
+keystone/limit/backends/sql.py and in their Applies-to line.
+
+Applies to keystone 30.0.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/keystone/limit/backends/sql.py b/keystone/limit/backends/sql.py
+index 9539099..4593a0a 100644
+--- a/keystone/limit/backends/sql.py
++++ b/keystone/limit/backends/sql.py
+@@ -184,6 +184,7 @@ class UnifiedLimit(base.UnifiedLimitDriverBase):
+                 new_registered_limits.append(ref.to_dict())
+             return new_registered_limits
+ 
++    @sql.retry_on_write_conflict
+     @sql.handle_conflicts(conflict_type='registered_limit')
+     def update_registered_limit(self, registered_limit_id, registered_limit):
+         try:
+@@ -230,6 +231,7 @@ class UnifiedLimit(base.UnifiedLimitDriverBase):
+                 session, registered_limit_id
+             ).to_dict()
+ 
++    @sql.retry_on_write_conflict
+     def delete_registered_limit(self, registered_limit_id):
+         try:
+             with sql.session_for_write() as session:
+@@ -281,6 +283,7 @@ class UnifiedLimit(base.UnifiedLimitDriverBase):
+         except db_exception.DBReferenceError:
+             raise exception.NoLimitReference()
+ 
++    @sql.retry_on_write_conflict
+     @sql.handle_conflicts(conflict_type='limit')
+     def update_limit(self, limit_id, limit):
+         with sql.session_for_write() as session:
+@@ -309,11 +312,13 @@ class UnifiedLimit(base.UnifiedLimitDriverBase):
+         with sql.session_for_read() as session:
+             return self._get_limit(session, limit_id).to_dict()
+ 
++    @sql.retry_on_write_conflict
+     def delete_limit(self, limit_id):
+         with sql.session_for_write() as session:
+             ref = self._get_limit(session, limit_id)
+             session.delete(ref)
+ 
++    @sql.retry_on_write_conflict
+     def delete_limits_for_project(self, project_id):
+         limit_ids = []
+         with sql.session_for_write() as session:
+diff --git a/keystone/tests/unit/test_backend_sql.py b/keystone/tests/unit/test_backend_sql.py
+index df8c75c..5fe4bba 100644
+--- a/keystone/tests/unit/test_backend_sql.py
++++ b/keystone/tests/unit/test_backend_sql.py
+@@ -12,6 +12,7 @@
+ # License for the specific language governing permissions and limitations
+ # under the License.
+ 
++import contextlib
+ import datetime
+ from unittest import mock
+ import uuid
+@@ -34,6 +35,7 @@ import keystone.conf
+ from keystone.credential.providers import fernet as credential_provider
+ from keystone import exception
+ from keystone.identity.backends import sql_model as identity_sql
++from keystone.limit.backends import sql as limit_sql
+ from keystone.resource.backends import base as resource
+ from keystone.tests import unit
+ from keystone.tests.unit.assignment import test_backends as assignment_tests
+@@ -46,6 +48,7 @@ from keystone.tests.unit.limit import test_backends as limit_tests
+ from keystone.tests.unit.policy import test_backends as policy_tests
+ from keystone.tests.unit.resource import test_backends as resource_tests
+ from keystone.tests.unit.trust import test_backends as trust_tests
++from keystone.tests.unit import utils as test_utils
+ from keystone.trust.backends import sql as trust_sql
+ 
+ CONF = keystone.conf.CONF
+@@ -1567,6 +1570,134 @@ class SqlRegisteredLimit(SqlTests, limit_tests.RegisteredLimitTests):
+             fixtures_to_cleanup.append(attrname)
+         self.addCleanup(self.cleanup_instance(*fixtures_to_cleanup))
+ 
++    def test_update_registered_limit_retries_a_conflicting_write(self):
++        ref = self._create_registered_limit()
++        with test_utils.conflicting_writes() as transactions:
++            res = PROVIDERS.unified_limit_api.update_registered_limit(
++                ref['id'], {'default_limit': 8}
++            )
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(8, res['default_limit'])
++        res = PROVIDERS.unified_limit_api.get_registered_limit(ref['id'])
++        self.assertEqual(8, res['default_limit'])
++
++    def test_update_registered_limit_refuses_a_concurrent_reference(self):
++        ref = self._create_registered_limit()
++
++        def create_limit(session):
++            # another request creates a limit that references it first
++            session.add(
++                limit_sql.LimitModel(
++                    id=uuid.uuid4().hex,
++                    project_id=self.project_bar['id'],
++                    resource_limit=5,
++                    registered_limit_id=ref['id'],
++                )
++            )
++
++        with test_utils.conflicting_writes(
++            winner=create_limit
++        ) as transactions:
++            self.assertRaises(
++                exception.RegisteredLimitError,
++                PROVIDERS.unified_limit_api.update_registered_limit,
++                ref['id'],
++                {'default_limit': 8},
++            )
++        self.assertEqual(2, len(transactions))
++        res = PROVIDERS.unified_limit_api.get_registered_limit(ref['id'])
++        self.assertEqual(10, res['default_limit'])
++
++    def test_update_registered_limit_reports_a_concurrent_delete(self):
++        ref = self._create_registered_limit()
++
++        def delete(session):
++            # another request deletes the registered limit first
++            session.query(limit_sql.RegisteredLimitModel).filter_by(
++                id=ref['id']
++            ).delete()
++
++        with test_utils.conflicting_writes(winner=delete) as transactions:
++            self.assertRaises(
++                exception.RegisteredLimitNotFound,
++                PROVIDERS.unified_limit_api.update_registered_limit,
++                ref['id'],
++                {'default_limit': 8},
++            )
++        self.assertEqual(2, len(transactions))
++
++    def test_delete_registered_limit_retries_a_conflicting_write(self):
++        ref = self._create_registered_limit()
++        with test_utils.conflicting_writes() as transactions:
++            PROVIDERS.unified_limit_api.delete_registered_limit(ref['id'])
++        self.assertEqual(2, len(transactions))
++        self.assertRaises(
++            exception.RegisteredLimitNotFound,
++            PROVIDERS.unified_limit_api.get_registered_limit,
++            ref['id'],
++        )
++
++    def test_delete_registered_limit_refuses_a_concurrent_reference(self):
++        ref = self._create_registered_limit()
++        late = uuid.uuid4().hex
++
++        def create_limit(session):
++            # another request creates a limit that references it first
++            session.add(
++                limit_sql.LimitModel(
++                    id=late,
++                    project_id=self.project_bar['id'],
++                    resource_limit=5,
++                    registered_limit_id=ref['id'],
++                )
++            )
++
++        with test_utils.conflicting_writes(
++            winner=create_limit
++        ) as transactions:
++            self.assertRaises(
++                exception.RegisteredLimitError,
++                PROVIDERS.unified_limit_api.delete_registered_limit,
++                ref['id'],
++            )
++        self.assertEqual(2, len(transactions))
++        res = PROVIDERS.unified_limit_api.get_registered_limit(ref['id'])
++        self.assertEqual(ref['id'], res['id'])
++        self.assertEqual(
++            [late],
++            [
++                limit['id']
++                for limit in PROVIDERS.unified_limit_api.list_limits()
++            ],
++        )
++
++    def test_delete_registered_limit_reports_a_concurrent_delete(self):
++        ref = self._create_registered_limit()
++
++        def delete(session):
++            # another request deletes the registered limit first
++            session.query(limit_sql.RegisteredLimitModel).filter_by(
++                id=ref['id']
++            ).delete()
++
++        with test_utils.conflicting_writes(winner=delete) as transactions:
++            self.assertRaises(
++                exception.RegisteredLimitNotFound,
++                PROVIDERS.unified_limit_api.delete_registered_limit,
++                ref['id'],
++            )
++        self.assertEqual(2, len(transactions))
++
++    def _create_registered_limit(self):
++        ref = unit.new_registered_limit_ref(
++            service_id=self.service_one['id'],
++            region_id=self.region_one['id'],
++            resource_name='volume',
++            default_limit=10,
++            id=uuid.uuid4().hex,
++        )
++        return PROVIDERS.unified_limit_api.create_registered_limits([ref])[0]
++
+ 
+ class SqlLimit(SqlTests, limit_tests.LimitTests):
+     def setUp(self):
+@@ -1610,3 +1741,268 @@ class SqlLimit(SqlTests, limit_tests.LimitTests):
+         PROVIDERS.unified_limit_api.create_registered_limits(
+             [registered_limit_1, registered_limit_2, registered_limit_3]
+         )
++
++    def test_update_limit_retries_a_conflicting_write(self):
++        limit = self._create_limits(self.project_bar['id'])[0]
++        with test_utils.conflicting_writes() as transactions:
++            res = PROVIDERS.unified_limit_api.update_limit(
++                limit['id'], {'resource_limit': 8}
++            )
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(8, res['resource_limit'])
++        res = PROVIDERS.unified_limit_api.get_limit(limit['id'])
++        self.assertEqual(8, res['resource_limit'])
++
++    def test_update_limit_keeps_what_a_concurrent_request_wrote(self):
++        limit = self._create_limits(self.project_bar['id'])[0]
++
++        def update(session):
++            # another request updates the limit first
++            ref = (
++                session.query(limit_sql.LimitModel)
++                .filter_by(id=limit['id'])
++                .one()
++            )
++            ref.resource_limit = 7
++            ref.description = 'theirs'
++
++        with test_utils.conflicting_writes(winner=update) as transactions:
++            res = PROVIDERS.unified_limit_api.update_limit(
++                limit['id'], {'resource_limit': 8}
++            )
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(8, res['resource_limit'])
++        self.assertEqual('theirs', res['description'])
++        res = PROVIDERS.unified_limit_api.get_limit(limit['id'])
++        self.assertEqual(8, res['resource_limit'])
++        self.assertEqual('theirs', res['description'])
++
++    def test_update_limit_reports_a_concurrent_delete(self):
++        limit = self._create_limits(self.project_bar['id'])[0]
++
++        def delete(session):
++            # another request deletes the limit first
++            session.query(limit_sql.LimitModel).filter_by(
++                id=limit['id']
++            ).delete()
++
++        with test_utils.conflicting_writes(winner=delete) as transactions:
++            self.assertRaises(
++                exception.LimitNotFound,
++                PROVIDERS.unified_limit_api.update_limit,
++                limit['id'],
++                {'resource_limit': 8},
++            )
++        self.assertEqual(2, len(transactions))
++
++    def test_delete_limit_retries_a_conflicting_write(self):
++        limit = self._create_limits(self.project_bar['id'])[0]
++        with test_utils.conflicting_writes() as transactions:
++            PROVIDERS.unified_limit_api.delete_limit(limit['id'])
++        self.assertEqual(2, len(transactions))
++        self.assertRaises(
++            exception.LimitNotFound,
++            PROVIDERS.unified_limit_api.get_limit,
++            limit['id'],
++        )
++
++    def test_delete_limit_reports_a_concurrent_delete(self):
++        limit = self._create_limits(self.project_bar['id'])[0]
++
++        def delete(session):
++            # another request deletes the limit first
++            session.query(limit_sql.LimitModel).filter_by(
++                id=limit['id']
++            ).delete()
++
++        with test_utils.conflicting_writes(winner=delete) as transactions:
++            self.assertRaises(
++                exception.LimitNotFound,
++                PROVIDERS.unified_limit_api.delete_limit,
++                limit['id'],
++            )
++        self.assertEqual(2, len(transactions))
++
++    def test_delete_limits_for_project_retries_a_conflicting_write(self):
++        self._assert_delete_limits_for_project_retries(db_exception.DBDeadlock)
++
++    def test_delete_limits_for_project_retries_a_changed_record(self):
++        # oslo.db raises DBConsistencyError for MariaDB error 1020
++        self._assert_delete_limits_for_project_retries(
++            db_exception.DBConsistencyError
++        )
++
++    def test_delete_limits_for_project_retries_without_limits(self):
++        # a project without limits, as most deleted projects are
++        kept = self._create_limits(self.project_baz['id'])
++        with test_utils.conflicting_writes() as transactions:
++            deleted = (
++                PROVIDERS.unified_limit_api.driver.delete_limits_for_project(
++                    self.project_bar['id']
++                )
++            )
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], deleted)
++        self.assertEqual(
++            len(kept), len(PROVIDERS.unified_limit_api.list_limits())
++        )
++
++    def test_delete_limits_for_project_raises_after_the_last_retry(self):
++        self._create_limits(self.project_bar['id'])
++        with test_utils.conflicting_writes(
++            failures=sql.WRITE_CONFLICT_MAX_RETRIES + 1
++        ) as transactions, mock.patch('time.sleep'):
++            self.assertRaises(
++                db_exception.DBDeadlock,
++                PROVIDERS.unified_limit_api.driver.delete_limits_for_project,
++                self.project_bar['id'],
++            )
++        self.assertEqual(sql.WRITE_CONFLICT_MAX_RETRIES + 1, len(transactions))
++        self.assertEqual(2, len(PROVIDERS.unified_limit_api.list_limits()))
++
++    def test_delete_limits_for_project_deletes_a_concurrent_limit(self):
++        limits = self._create_limits(self.project_bar['id'])
++        late = uuid.uuid4().hex
++        backup = [
++            ref
++            for ref in PROVIDERS.unified_limit_api.list_registered_limits()
++            if ref['resource_name'] == 'backup'
++        ][0]
++
++        def create(session):
++            # another request creates a third limit of the project first
++            session.add(
++                limit_sql.LimitModel(
++                    id=late,
++                    project_id=self.project_bar['id'],
++                    resource_limit=5,
++                    registered_limit_id=backup['id'],
++                )
++            )
++
++        with test_utils.conflicting_writes(winner=create) as transactions:
++            deleted = (
++                PROVIDERS.unified_limit_api.driver.delete_limits_for_project(
++                    self.project_bar['id']
++                )
++            )
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(
++            sorted([limit['id'] for limit in limits] + [late]), sorted(deleted)
++        )
++        self.assertEqual([], PROVIDERS.unified_limit_api.list_limits())
++
++    def test_delete_limits_for_project_does_not_retry_a_lost_connection(self):
++        self._create_limits(self.project_bar['id'])
++        with test_utils.conflicting_writes(
++            error=db_exception.DBConnectionError
++        ) as transactions:
++            self.assertRaises(
++                db_exception.DBConnectionError,
++                PROVIDERS.unified_limit_api.driver.delete_limits_for_project,
++                self.project_bar['id'],
++            )
++        self.assertEqual(1, len(transactions))
++        self.assertEqual(2, len(PROVIDERS.unified_limit_api.list_limits()))
++
++    def test_delete_project_retries_a_conflicting_limit_cleanup(self):
++        self._create_limits(self.project_bar['id'])
++        kept = self._create_limits(self.project_baz['id'])
++        with self._conflicting_limit_cleanups() as cleanups:
++            PROVIDERS.resource_api.delete_project(self.project_bar['id'])
++        self.assertEqual([(self.project_bar['id'], 2)], cleanups)
++        self.assertRaises(
++            exception.ProjectNotFound,
++            PROVIDERS.resource_api.get_project,
++            self.project_bar['id'],
++        )
++        self.assertEqual(
++            sorted(limit['id'] for limit in kept),
++            sorted(
++                limit['id']
++                for limit in PROVIDERS.unified_limit_api.list_limits()
++            ),
++        )
++
++    def test_delete_domain_retries_a_conflicting_limit_cleanup(self):
++        domain = unit.new_domain_ref()
++        PROVIDERS.resource_api.create_domain(domain['id'], domain)
++        project = unit.new_project_ref(domain_id=domain['id'])
++        PROVIDERS.resource_api.create_project(project['id'], project)
++        self._create_limits(project['id'])
++        PROVIDERS.resource_api.update_domain(domain['id'], {'enabled': False})
++        with self._conflicting_limit_cleanups() as cleanups:
++            PROVIDERS.resource_api.delete_domain(domain['id'])
++        # the project of the domain, then the project that is the domain
++        self.assertEqual([(project['id'], 2), (domain['id'], 2)], cleanups)
++        self.assertRaises(
++            exception.DomainNotFound,
++            PROVIDERS.resource_api.get_domain,
++            domain['id'],
++        )
++        self.assertEqual([], PROVIDERS.unified_limit_api.list_limits())
++
++    def _assert_delete_limits_for_project_retries(self, error):
++        limits = self._create_limits(self.project_bar['id'])
++        kept = self._create_limits(self.project_baz['id'])
++        with test_utils.conflicting_writes(error=error) as transactions:
++            deleted = (
++                PROVIDERS.unified_limit_api.driver.delete_limits_for_project(
++                    self.project_bar['id']
++                )
++            )
++        self.assertEqual(2, len(transactions))
++        # the second attempt builds its list anew: each id is named once
++        self.assertEqual(
++            sorted(limit['id'] for limit in limits), sorted(deleted)
++        )
++        self.assertEqual(
++            sorted(limit['id'] for limit in kept),
++            sorted(
++                limit['id']
++                for limit in PROVIDERS.unified_limit_api.list_limits()
++            ),
++        )
++
++    @contextlib.contextmanager
++    def _conflicting_limit_cleanups(self):
++        """Fail the first write transaction of every limit clean-up.
++
++        A project delete commits the project row and three other clean-ups
++        before it reaches the limits, so the conflict starts with the call
++        that _post_delete_cleanup_project makes. Yields a list with the
++        project id and the number of write transactions of each call.
++        """
++        real = PROVIDERS.unified_limit_api.delete_limits_for_project
++        cleanups = []
++
++        def delete_limits_for_project(project_id):
++            with test_utils.conflicting_writes() as transactions:
++                real(project_id)
++            cleanups.append((project_id, len(transactions)))
++
++        with mock.patch.object(
++            PROVIDERS.unified_limit_api,
++            'delete_limits_for_project',
++            delete_limits_for_project,
++        ):
++            yield cleanups
++
++    def _create_limits(self, project_id):
++        limit_1 = unit.new_limit_ref(
++            project_id=project_id,
++            service_id=self.service_one['id'],
++            region_id=self.region_one['id'],
++            resource_name='volume',
++            resource_limit=10,
++            id=uuid.uuid4().hex,
++        )
++        limit_2 = unit.new_limit_ref(
++            project_id=project_id,
++            service_id=self.service_one['id'],
++            region_id=self.region_two['id'],
++            resource_name='snapshot',
++            resource_limit=5,
++            id=uuid.uuid4().hex,
++        )
++        return PROVIDERS.unified_limit_api.create_limits([limit_1, limit_2])

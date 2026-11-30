@@ -559,6 +559,71 @@ for name, list_entities, create, existing in LISTS:
   assert_eq "a list cut at max_db_limit says so" "0" "$exit_code"
 }
 
+# --- Test 11: a limit write that lost to a concurrent request is retried ---
+test_limit_write_retry_patch_applied() {
+  echo "Test: a limit write whose transaction raises DBDeadlock is retried"
+  # Proves the image build applied
+  # patches/keystone/<release>/0007-retry-limit-writes-that-conflict-with-a-concurrent-request.patch
+  # (#1915). Five methods of the limit backend read rows and write them in a
+  # transaction of their own. On MariaDB 12.3.3 such a write fails with error
+  # 1020 when a concurrent request changed a row it reads. oslo.db raises
+  # DBConsistencyError, a subclass of DBDeadlock. Each method is called once
+  # with a first write transaction that raises DBDeadlock: the patched image
+  # opens a second one, an unpatched image lets the error escape. The sessions
+  # are mocked and the retry's wait is patched, so neither a database nor a
+  # configuration file is needed. _check_referenced_limit_reference is patched
+  # as well, because a mocked read session returns a truthy object, which the
+  # method takes for a referencing limit. Stderr is echoed on failure so the
+  # reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+from unittest import mock
+
+from oslo_db import exception as db_exc
+
+from keystone.common import sql
+from keystone.limit.backends import sql as limit_sql
+
+driver = object.__new__(limit_sql.UnifiedLimit)
+CALLS = (
+    ("update_registered_limit",
+     lambda: driver.update_registered_limit("r", {})),
+    ("delete_registered_limit", lambda: driver.delete_registered_limit("r")),
+    ("update_limit", lambda: driver.update_limit("l", {})),
+    ("delete_limit", lambda: driver.delete_limit("l")),
+    ("delete_limits_for_project",
+     lambda: driver.delete_limits_for_project("p")),
+)
+for name, call in CALLS:
+    attempts = []
+
+    def session_for_write():
+        attempts.append(None)
+        if len(attempts) == 1:
+            raise db_exc.DBDeadlock()
+        return mock.MagicMock()
+
+    with mock.patch.object(sql, "session_for_write", session_for_write), \
+            mock.patch.object(sql, "session_for_read"), \
+            mock.patch.object(limit_sql.UnifiedLimit,
+                              "_check_referenced_limit_reference"), \
+            mock.patch("time.sleep"):
+        try:
+            call()
+        except db_exc.DBDeadlock:
+            sys.exit("%s lets a DBDeadlock escape: the write is not retried"
+                     % name)
+    if len(attempts) != 2:
+        sys.exit("%s opened %d write transactions, want 2"
+                 % (name, len(attempts)))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "every limit write is retried after a DBDeadlock" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -582,6 +647,8 @@ echo ""
 test_key_repository_mode_patch_applied
 echo ""
 test_list_truncation_patch_applied
+echo ""
+test_limit_write_retry_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
