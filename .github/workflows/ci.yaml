@@ -290,12 +290,13 @@ jobs:
   # set instead of skipping their kustomize-build checks. The renovate/
   # tests pull renovate-config-validator via npx, taking ~30s on a cold
   # runner. The serial run took 9 to 13 minutes. With one worker per CPU
-  # of the runner the job takes 8 to 9 minutes, a cold npx download
-  # included. The slowest files start first, so that no long file runs
-  # alone at the end. The JUnit report is uploaded on every outcome.
+  # of the runner the job takes 5 to 10 minutes, depending on the runner, a
+  # cold npx download included. The slowest files start first, so that no
+  # long file runs alone at the end. The JUnit report is uploaded on every
+  # outcome.
   test-shell:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install kustomize
