@@ -22,9 +22,8 @@ set them, [Reconciler Architecture](./ovn-reconciler.md).
 
 - Reason strings are stable PascalCase identifiers. They are part of the
   controllers' public API and will not change without a deprecation notice.
-- Every event this operator emits is of type **Warning**. It records no Normal
-  event: what the two controllers surface are failed background Jobs and a
-  teardown that gave up on its target cluster.
+- Backup and maintenance events and abandoned remote children are **Warning**;
+  suspension and resumption are **Normal**.
 - No event is emitted for an in-progress or polling state, which keeps a requeue
   cycle from producing event noise.
 - An event on an `OVNCentral` (`involvedObject.kind: OVNCentral`) carries the
