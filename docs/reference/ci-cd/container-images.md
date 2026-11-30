@@ -423,6 +423,90 @@ patches need no operator configuration, because the keystone-operator renders
 neither `max_db_limit` nor `list_limit`. Upstream status: proposed as
 [openstack/keystone change 1001033](https://review.opendev.org/c/openstack/keystone/+/1001033).
 
+**Source patch:**
+`patches/keystone/2026.1/0007-retry-limit-writes-that-conflict-with-a-concurrent-request.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0007-retry-limit-writes-that-conflict-with-a-concurrent-request.patch`
+retry five limit writes that conflict with a concurrent request (issue #1915).
+The twins differ in their `Applies to` line, and in the `index` line and the
+four hunk offsets of `keystone/limit/backends/sql.py`, because keystone 30.0.0
+changed two helper methods of that file. Upstream `_delete_project` in
+`keystone/resource/core.py` first commits the delete of the project row. Its
+last clean-up is `delete_limits_for_project`, which runs a `SELECT` and a
+`DELETE` by `project_id` in one transaction without a retry. The table `limit`
+has no index on `project_id`, so the `DELETE` reads every row. On MariaDB
+12.3.3 with `innodb_snapshot_isolation=ON` it fails with error 1020 when
+another transaction inserted, updated or deleted a limit of any project after
+the `SELECT`. `DELETE /v3/projects/{id}` or `DELETE /v3/domains/{id}` then
+answers 500, although the project row is already gone, and a repeated `DELETE`
+of the project answers 404. The limits of the project stay, and the token cache
+is not invalidated. A domain whose own clean-up fails also keeps its stored
+configuration options and its registration. The playground cluster (2026.1,
+keystone 29.0.0) answered one project delete and three domain deletes this way
+from 2026-11-28 to 2026-11-30, all four during the nightly Tempest run. A
+Docker rig with `mariadb:12.3.3` deleted 300 projects without limits while two
+threads wrote limits of other projects. The published 2026.1 image failed 30 of
+these deletes and the published 2026.2 image 35. In the same rig, eight threads
+made one write to the same row at the same time, 160 calls per method in 20
+rounds. On the published 2026.1 and 2026.2 images, 118 and 104 calls of
+`update_registered_limit` failed, 84 and 80 of `delete_registered_limit`, 118
+and 104 of `update_limit`, 85 and 80 of `delete_limit`, and 78 and 77 of
+`delete_limits_for_project`. With the patches no project delete failed, and no
+call had a database error. The patches put `retry_on_write_conflict` of patch
+0004 on these five methods of `UnifiedLimit` as the outermost decorator. A
+retry opens a new transaction and reads what the other request committed.
+`update_registered_limit` and `delete_registered_limit` look again for limits
+that reference the registered limit, and a new one answers 403. Both methods
+answer 404 when the row is gone, and so do `update_limit` and `delete_limit`.
+`update_limit` writes only the truthy values of its own request, so the last
+writer wins per column. `delete_limits_for_project` deletes the limits of the
+project as committed, including one created meanwhile, and returns each id
+once. The waits, the retried errors and the log lines are those of patch 0004
+above. The waits between the attempts of one call total 6.55 s at most. The
+attempts take additional time, and the call holds one uWSGI worker throughout.
+An attempt can also wait for a row lock. The `DELETE` of the clean-up reads
+every row, so it waits for an uncommitted write to a limit of any project. With
+the operator default `read_timeout=10`, the first lock wait that reaches about
+10 s ends the call with `DBConnectionError`, which is not retried. Shorter lock
+waits can still add up over the retries. When `innodb_lock_wait_timeout` (50 s
+by default) is shorter than `read_timeout`, or `connection_parameters` sets no
+`read_timeout`, the lock wait ends with error 1205, which is retried. When each
+attempt ends that way after one lock wait, the lock waits and the waits between
+the attempts add up to eleven times the lock wait timeout plus 6.55 s at most
+(556.55 s at 50 s). The worker then ends the request with a 500, but the client
+may have stopped waiting. Through Envoy Gateway, the identity route keeps
+Envoy's default request timeout of 15 s, and the client gets a 504 (see
+[HTTPRoute resource mapping](../keystone/keystone-crd.md#httproute-resource-mapping)).
+On a direct connection to uWSGI, its HTTP router closes the connection without
+a response after 60 s without data, because the operator sets no
+`--http-timeout`. Neither limit stops the worker. A repeated `DELETE` of the
+project can answer 404 while the first clean-up is still running. If
+`spec.uwsgi.harakiri` is set and expires first, uWSGI kills the worker and the
+request gets no 500. With `mariadb:12.3.3`, a lock wait timeout of 2 s and a
+locked limit of another project, the clean-up of a project without limits
+failed after 2.00 s on the published 2026.1 image and after 26.94 s with the
+patch. Over HTTP, with the same lock, a lock wait timeout of 10 s,
+`read_timeout=60` and the uWSGI command of the operator, the client got a 504
+after 15.00 s through Envoy 1.39.5 without a route timeout, and an empty reply
+after 60.27 s on a direct connection. In both runs a `DELETE` repeated after
+5 s answered 404, and the worker logged the 500 after 116 s. See
+[Database socket timeouts](../../guides/advanced-configuration.md#database-socket-timeouts)
+for `read_timeout` and `connection_parameters`. A domain delete calls the
+clean-up once per project of the domain and once for the domain. When the
+retries run out, the request answers 500. A project or domain delete then
+leaves the state described above. `create_registered_limits` and
+`create_limits` insert rows without changing any, and stay without a retry. The
+`DELETE` still reads every row, so it still conflicts with concurrent limit
+writes and is retried. `Manager.update_limit` calls `check_limit` before it
+calls the backend, and a retry does not repeat that check. No existing upstream
+test moves; the patches add nineteen tests to `SqlRegisteredLimit` and
+`SqlLimit` in `keystone/tests/unit/test_backend_sql.py`.
+`test_limit_write_retry_patch_applied` in
+`tests/container-images/verify_keystone.sh` makes the first write transaction
+of each method raise `DBDeadlock` in the built image and asserts that the
+method opens a second one. The patches need no operator configuration.
+Upstream status: not yet proposed.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock
