@@ -73,8 +73,11 @@ year:
 | --- | --- | --- |
 | Release | `YYYY.N` where N is 1 or 2 | `2026.1`, `2026.2`, `2027.1` |
 
-The CRD pattern, the validating webhook, and `release.ParseRelease` agree on
-this shape, so a non-cadence minor such as `2025.9` is rejected at admission.
+The CRD pattern requires the spec value to match `YYYY.[12]`, so a non-cadence
+minor such as `2025.9` is rejected at admission. The validating webhook applies
+the release floor, while the shared `release.ParseRelease` parser splits off any
+text after the first hyphen without validating it. Its comment describes only
+the optional `-pN` form. Hyphenated values do not pass the CRD pattern.
 
 ### Accepted Transitions
 
@@ -224,7 +227,7 @@ type. The message carries the source and target release strings.
 
 | Reason | Cause |
 | --- | --- |
-| `VersionParseError` | The installed or target release is not a valid `YYYY.N` string |
+| `VersionParseError` | The installed or target release cannot be parsed into a supported OpenStack year and minor version |
 | `DowngradeNotSupported` | The target release is older than the installed release |
 | `UpgradePathInvalid` | The requested jump is not a single sequential step |
 | `UpgradeTargetChanged` | `spec.openStackRelease` changed to a third value during an active upgrade |
@@ -256,7 +259,7 @@ example messages in [Controller Events](./nova-events.md#upgrade).
 | Normal | `UpgradeComplete` | The contract phase Job succeeded; the upgrade finished |
 | Normal | `UpgradeAborted` | `spec.openStackRelease` was reverted to the installed release |
 | Warning | `UpgradeCheckEventEmissionDeferred` | Patching the last-observed Job UID annotation failed; the check report moves to the next reconcile |
-| Warning | `VersionParseError` | Unparseable installed or target release |
+| Warning | `VersionParseError` | Installed or target release cannot be parsed into a supported OpenStack year and minor version |
 | Warning | `DowngradeNotSupported` | Target older than installed |
 | Warning | `UpgradePathInvalid` | Non-sequential jump |
 | Warning | `UpgradeTargetChanged` | Spec target changed mid-upgrade |
