@@ -59,10 +59,11 @@ The v1 operator resolves the onboarding decisions as follows:
   operator projects no maintenance CronJob. Glance needs a webhook name bound
   because Kubernetes caps a CronJob name at 52 characters, which its
   `db-purge` suffix spends down to 43 for the CR name. Placement has no webhook
-  bound: Kubernetes allows CR names longer than the 63-character limit for
-  Service names, and the operator names its Service after the CR. A longer name
-  can pass admission while Service creation fails; keep Placement names to 63
-  characters or fewer.
+  bound: Kubernetes permits CR names with broader DNS syntax than Service
+  names, and the operator names its Service after the CR. A name that is too
+  long or otherwise invalid as a Service name can pass admission while Service
+  creation fails; keep Placement names within Kubernetes' Service-name
+  constraints, including its 63-character limit.
 - **Service-user and DSN delivery.** `[keystone_authtoken]` renders without the
   password. The service-user password arrives as the
   `OS_KEYSTONE_AUTHTOKEN__PASSWORD` environment variable and the assembled DSN
