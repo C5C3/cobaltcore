@@ -26,22 +26,22 @@ plain API-server shape.
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | Opts the Placement API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `jobs` | [`*JobSpec`](../keystone/keystone-crd.md#jobspec) | no | Sizes, prioritizes and places the pods of the db-sync Job and the db-expand, db-migrate and db-contract upgrade phases. A field left unset falls back to `spec.deployment`; unset resources default to a `70m` CPU request and `368Mi` memory as request and limit |
 | `image` | `ImageSpec` | yes | Container image. At least one of `tag` or `digest` is required (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
-| `database` | `DatabaseSpec` | yes | MariaDB connection, rendered into `[placement_database]`. One of `clusterRef` (managed) or `host` (brownfield), never both; plus `database`, `secretRef`, and the optional `port`, `credentialsMode`, and `tls`. `credentialsMode` selects how the credential in `secretRef` is provisioned: `Static` (the default) keeps a long-lived password and has the operator manage the MariaDB `User`/`Grant` CRs, `Dynamic` takes short-lived engine-issued credentials and manages neither. `Dynamic` requires `clusterRef`. The mutual-exclusivity and Dynamic-requires-clusterRef rules are inherited from `commonv1.DatabaseSpec`, and so are `replicas` (minimum 1) and `storageSize`: both sit in the schema without a default, and only the c5c3 operator's managed-mode projection reads them (it fills an unset value from the ControlPlane's sizing), so the Placement operator ignores whatever they say |
+| `database` | [`DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | yes | MariaDB connection, rendered into `[placement_database]`. One of `clusterRef` (managed) or `host` (brownfield), never both; plus `database`, `secretRef`, and the optional `port`, `credentialsMode`, and `tls`. `credentialsMode` selects how the credential in `secretRef` is provisioned: `Static` (the default) keeps a long-lived password and has the operator manage the MariaDB `User`/`Grant` CRs, `Dynamic` takes short-lived engine-issued credentials and manages neither. `Dynamic` requires `clusterRef`. The mutual-exclusivity and Dynamic-requires-clusterRef rules are inherited from `commonv1.DatabaseSpec`, and so are `replicas` (minimum 1) and `storageSize`: both sit in the schema without a default, and only the c5c3 operator's managed-mode projection reads them (it fills an unset value from the ControlPlane's sizing), so the Placement operator ignores whatever they say |
 | `cache` | `CacheSpec` | yes | Memcached backing the keystonemiddleware token cache, rendered as `[keystone_authtoken] memcached_servers`. One of `clusterRef` (managed) or `servers` (brownfield), never both. `backend` is webhook-defaulted to `dogpile.cache.pymemcache`. `replicas` (no default) is inherited from `commonv1.CacheSpec` on the same terms as the database counterparts: schema-visible, honoured by the c5c3 operator's managed-mode projection, ignored here: managed mode renders the per-pod `status.serverList` of the referenced Memcached, and `<clusterRef.name>:11211` while it publishes none (see [CacheSpec](../keystone/keystone-crd.md#cachespec)) |
 | `keystoneEndpoint` | `string` | yes | The Keystone auth URL rendered as `[keystone_authtoken] auth_url`; must match `^https?://` and parse with a host. keystonemiddleware validates a token against it server-side on every authenticated request, so it must be reachable from inside the cluster: use the cluster-local Service URL, not an externally routable address |
 | `keystonePublicEndpoint` | `string` | no | The browser-facing Keystone base URL rendered as `[keystone_authtoken] www_authenticate_uri`, the address a 401 points unauthenticated clients at; must match `^https?://` when set. When empty the operator falls back to `keystoneEndpoint` at render time (see `EffectiveKeystonePublicEndpoint`), which holds only when the internal and public Keystone URLs coincide |
 | `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | yes | The Keystone service account Placement authenticates as, and the Secret holding its password |
 | `region` | `string` | no | The Keystone region (`[keystone_authtoken] region_name`); when empty the option is omitted and Placement uses the catalog's default region |
 | `apiServer` | [`*APIServerSpec`](#apiserverspec) | no | uWSGI process tuning. When nil the reconciler applies the same defaults the webhook writes into a present block |
-| `gateway` | `*GatewaySpec` | no | External exposure via a Gateway API HTTPRoute forwarding to the `{name}` Service on port 8778; requires `hostname` and `parentRef.name`, and takes an optional `path` (default `/`) and an optional `annotations` map, copied verbatim onto the generated HTTPRoute's metadata for implementation-specific settings such as rate limits or CORS (the route timeout stays operator-managed). Removing the block deletes the HTTPRoute |
-| `networkPolicy` | `*NetworkPolicySpec` | no | Ingress restricted to TCP 8778 from the listed sources; egress auto-derived (DNS, the database, the Keystone endpoint's port, and the cache), with `additionalEgress` appended after it. At least one ingress source is required (fail-closed) |
-| `autoscaling` | `*AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior. At least one of `targetCPUUtilization` or `targetMemoryUtilization` is required, and an unset `minReplicas` resolves to `spec.deployment.replicas` |
+| `gateway` | [`*GatewaySpec`](../keystone/keystone-crd.md#gatewayspec) | no | External exposure via a Gateway API HTTPRoute forwarding to the `{name}` Service on port 8778; requires `hostname` and `parentRef.name`. Optional `parentRef.namespace` and `parentRef.sectionName` select the Gateway namespace and listener. `path` defaults to `/`; optional `annotations` are copied verbatim onto the generated HTTPRoute's metadata for implementation-specific settings such as rate limits or CORS (the route timeout stays operator-managed). Removing the block deletes the HTTPRoute |
+| `networkPolicy` | [`*NetworkPolicySpec`](../keystone/keystone-crd.md#networkpolicyspec) | no | Ingress restricted to TCP 8778 from the listed sources; egress auto-derived (DNS, the database, the Keystone endpoint's port, and the cache), with `additionalEgress` appended after it. At least one ingress source is required (fail-closed) |
+| `autoscaling` | [`*AutoscalingSpec`](../keystone/keystone-crd.md#autoscalingspec) | no | HPA bounds, CPU/memory utilization targets and scaling behavior. At least one of `targetCPUUtilization` or `targetMemoryUtilization` is required. A target above 100% is rejected when container limits make it unreachable, and an unset `minReplicas` resolves to `spec.deployment.replicas` |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false`. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
 | `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used. A namespaced store is resolved in the Placement's own namespace. Normally projected from the owning [ControlPlane](../c5c3/controlplane-crd.md) |
-| `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster that receives this Placement's children: the Deployment, the ConfigMaps, the Secrets, and the database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
+| `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where the operator creates all Placement child resources, including the Deployment, Service, and database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `policyOverrides` | `*PolicySpec` | no | Custom oslo.policy rules. A CEL rule requires at least one of `rules` or `configMapRef`; when set, the operator renders a `policy.yaml` into the config ConfigMap and wires `[oslo_policy] policy_file` at it. Inline `rules` win over `configMapRef` entries of the same name |
-| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with three exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
+| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with three exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. When a catalog is embedded, Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Placement. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. It is the only pause switch a Placement has, since the CR runs no CronJob. `kubectl get placements` shows the value in the Suspended column. See [Suspension](./placement-reconciler.md#suspension). |
 
 ### ServiceUserSpec
@@ -73,8 +73,8 @@ sibling Glance operator's `workers` field has no counterpart here.
 | --- | --- | --- | --- |
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | no | uWSGI application-server parameters |
 
-The process and thread counts, together with the replica count, size the
-database user's `max_user_connections`; see
+In managed Static-credentials mode, the process and thread counts together
+with the replica count size the MariaDB User's `max_user_connections`; see
 [Connection cap](./placement-reconciler.md#connection-cap).
 
 ### UWSGISpec
@@ -101,7 +101,7 @@ launches with the documented command.
 ### Defaulting and validation
 
 The mutating webhook applies the shared `DeploymentSpec` default (replicas 3),
-materializes the `dogpile.cache.pymemcache` cache backend and the `LoggingSpec`
+sets the `dogpile.cache.pymemcache` cache backend and the `LoggingSpec`
 baseline, fills the `ServiceUserSpec` identity defaults (`placement` / `service`
 / `Default` / `Default`, `secretRef.key` → `password`), and, only when
 `spec.apiServer.uwsgi` is present, the uWSGI sub-field defaults (`processes` 2,
@@ -110,12 +110,15 @@ resolves them when it renders the Deployment, sizing memory from the uWSGI
 process and thread count, because each worker carries its own interpreter,
 SQLAlchemy session pool, and oslo stack.
 
-There is no `metadata.name` length bound. Glance carries one because Kubernetes
-caps a CronJob name at 52 characters, its controller appending an 11-character
+There is no `metadata.name` bound. Glance carries one because Kubernetes caps a
+CronJob name at 52 characters, its controller appending an 11-character
 timestamp suffix to every Job it spawns, and the `-db-purge` suffix spends that
-budget down to 43 for the CR name. Placement projects no CronJob, so every child
-object name fits inside the 63 characters Kubernetes already allows a CR name,
-and any admissible name stays admissible.
+budget down to 43 for the CR name. Placement projects no CronJob, but it does
+create a Service named after the CR. Kubernetes permits CR names with broader
+DNS syntax than Service names, so a name that is too long or otherwise invalid
+as a Service name can pass admission while Service creation fails. Keep
+Placement names within Kubernetes' Service-name constraints, including its
+63-character limit.
 
 The validating webhook accumulates every violation into one admission response,
 reusing the shared validators: replicas floor, the image tag-or-digest rule, the
@@ -126,9 +129,10 @@ which has no schema-layer counterpart), the graceful-termination arithmetic
 (`preStopSleepSeconds < terminationGracePeriodSeconds`, and `harakiri` strictly
 inside the drain window), the `httpKeepAliveTimeout` pairing, the
 `Recreate`-vs-`rollingUpdate` sanity check, autoscaling bounds (including the
-implicit `minReplicas` default from `deployment.replicas`, and a non-zero
-`spec.deployment.resources` request for each utilization target), network-policy
-ingress, gateway hostname and `parentRef.name`, resource requests-vs-limits,
+implicit `minReplicas` default from `deployment.replicas`, a non-zero
+`spec.deployment.resources` request for each utilization target, and a target
+above 100% that container limits make unreachable), network-policy ingress,
+gateway hostname and `parentRef.name`, resource requests-vs-limits,
 PriorityClass existence, topology-spread selectors (matching the `placement`
 and instance labels), the `spec.deployment.nodeSelector` label grammar and
 `tolerations` (the API server's toleration rules), and the `spec.jobs` block
@@ -159,8 +163,8 @@ Every other owned key is honored and reported. The full registry covers
 `[placement_database]` (`connection`, `max_retries`,
 `connection_recycle_time`), the `[keystone_authtoken]` keys
 `keystoneauth.Section` renders, and `[oslo_policy] policy_file`. Conditionally
-rendered keys are registered unconditionally: the registry records that a key is
-not the user's to set, not that it is currently rendered.
+rendered keys are registered unconditionally: the registry records ownership
+even when a key is not currently rendered.
 `[placement_database] connection_parameters` is not in the registry and stays
 the user's. While `spec.extraConfig.placement_database` carries no
 `connection_parameters` key, the API container carries
@@ -235,13 +239,13 @@ multi-release jumps) are checked by the release gate before any Job runs. See
 
 ## Sub-Resource Naming Convention
 
-Operator-managed sub-resources (Deployment, Service, PodDisruptionBudget,
-HorizontalPodAutoscaler, NetworkPolicy, HTTPRoute, and the MariaDB
-`Database`/`User`/`Grant`) use the bare CR name with no suffix, matching the
-keystone convention. A Placement CR named `placement` in the `openstack`
-namespace is therefore reachable in-cluster at
-`placement.openstack.svc.cluster.local:8778`, since the Service DNS name is the
-CR name.
+Operator-managed sub-resources use the bare CR name with no suffix, matching
+the keystone convention. This includes the Deployment, Service,
+PodDisruptionBudget, HorizontalPodAutoscaler, NetworkPolicy, HTTPRoute, and,
+when provisioned, the MariaDB `Database`, `User`, and `Grant`. A Placement CR
+named `placement` in the `openstack` namespace is therefore reachable
+in-cluster at `placement.openstack.svc.cluster.local:8778`, since the Service
+DNS name is the CR name.
 
 The content-addressed and derived resources are the exceptions:
 
