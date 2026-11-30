@@ -38,13 +38,19 @@ export function distributionCommits({ cwd, commits }) {
 export const distributionHistory = {
   async analyzeCommits({ bootstrap }, context) {
     const bump = await analyzeCommits(conventional, { ...context, commits: distributionCommits(context) })
+    // The root marker is v0.0.0. A qualifying change opens the first
+    // distribution series at 0.1.0. An empty result still skips publication.
     return bump && bootstrap ? 'minor' : bump
   },
   async generateNotes(_, context) {
     if (context.env.RELEASE_MODE === 'stable' && context.env.CANDIDATE_TAG) {
+      // Promotion already verified and downloaded the candidate's notes.
+      // Reuse that text even if this branch has different release history.
       return readFileSync(join(context.cwd, 'assets', 'RELEASE_NOTES.md'), 'utf8')
     }
     const notes = await generateNotes(conventional, { ...context, commits: distributionCommits(context) })
+    // The first RC already covers changes since stable. Later RCs also
+    // need that full history for people upgrading directly from stable.
     if (!context.lastRelease.gitTag?.includes('-rc.')) return notes
 
     const git = (...args) => execFileSync('git', args, {

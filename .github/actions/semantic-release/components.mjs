@@ -23,8 +23,9 @@ const isStableVersion = version => typeof version === 'string' &&
 function componentCatalog() {
   const catalog = JSON.parse(readFileSync(catalogFile, 'utf8'))
   if (!catalog || !isStableVersion(catalog.defaultInitialVersion) ||
-      Object.keys(catalog).some(key => !['defaultInitialVersion', 'components'].includes(key))) {
-    throw Error('Invalid defaultInitialVersion or unexpected field in ' + catalogFile)
+      (Object.hasOwn(catalog, '$comment') && typeof catalog.$comment !== 'string') ||
+      Object.keys(catalog).some(key => !['$comment', 'defaultInitialVersion', 'components'].includes(key))) {
+    throw Error('Invalid defaultInitialVersion, $comment or unexpected field in ' + catalogFile)
   }
   const {components} = catalog
   if (!components || typeof components !== 'object' || Array.isArray(components) || !Object.hasOwn(components, target)) {
@@ -63,12 +64,16 @@ function chartPath(name) {
 }
 
 export function componentPaths(name) {
+  // target-cluster-access ships a chart only. Operators also depend on Go,
+  // the shared Helm library and the Nix files that build their images.
   if (name === target) return [chartPath(name)]
   const dir = 'operators/' + name.slice(0, -9)
   const module = readFileSync(dir + '/go.mod', 'utf8')
   const paths = [dir, 'internal/common', 'operators/shared/helm/operator-library', 'flake.nix',
     'flake.lock', 'nix/lib/operator-image.nix', 'nix/lib/static-image.nix', 'nix/lib/image-defaults.nix']
   for (const [, sibling] of module.matchAll(/^replace github\.com\/c5c3\/cobaltcore\/operators\/([a-z0-9-]+) => \.\.\/\1$/gm)) {
+    // A local replacement pulls the sibling's API and module dependencies
+    // into this build. Its private controller changes stay with the sibling.
     paths.push(`operators/${sibling}/api`, `operators/${sibling}/go.mod`, `operators/${sibling}/go.sum`)
   }
   return paths
@@ -81,6 +86,8 @@ const conventional = { parserOpts: {
 }}
 
 function releaseDetails(name, startingVersion, {lastRelease, nextRelease}) {
+  // An adopted tag counts as release history. Once a tag exists, the
+  // commit analyzer owns the bump. Only the first release uses the catalog.
   if (lastRelease.version) return nextRelease
   const gitTag = name + '-v' + startingVersion
   return {...nextRelease, version: startingVersion, gitTag, name: gitTag}
@@ -99,6 +106,8 @@ export function componentPlugin(name, startingVersion) {
       const releasePaths = since ? paths : paths.slice(0, 1)
       included = new Set(git('log', '--full-history', '--format=%H', range, '--', ...releasePaths).split('\n'))
     }
+    // Keep only commits that touched these paths. Using the same list in
+    // both hooks keeps the version bump and the release notes in sync.
     return {...context, commits: context.commits.filter(commit => included.has(commit.hash))}
   }
   return {
@@ -118,6 +127,8 @@ async function release(name, repositoryUrl, startingVersion, expected) {
     plugins: [componentPlugin(name, startingVersion)], dryRun: true, ci: false,
   })
   if (!result?.nextRelease) {
+    // During planning this means there is no work. During recording it can
+    // also mean a previous attempt tagged HEAD before uploading its notes.
     if (expected && !git('tag', '--points-at', 'HEAD', '--list', name + '-v' + expected)) {
       throw Error('Missing component tag after publication for ' + name)
     }
@@ -137,6 +148,8 @@ async function cli([command, name, expected]) {
   const catalog = componentCatalog()
   if (command === 'inventory') return console.log(JSON.stringify([...catalog.keys()]))
   if (command === 'restore-notes') {
+    // New releases store their notes in annotated tags. Adoption creates
+    // lightweight tags solely to mark the original published commits.
     for (const component of catalog.keys()) {
       const tag = git('tag', '--merged', 'HEAD', '--sort=-version:refname', '--list', component + '-v*').split('\n')[0]
       if (tag && git('cat-file', '-t', tag) === 'tag') ensureNotes(tag)
@@ -162,7 +175,8 @@ async function run(command, name, expected, catalog, repositoryUrl) {
     const tag = name + '-v' + expected
     const result = await release(name, repositoryUrl, catalog.get(name), expected)
     if (result) {
-      // Keep the notes with its source before publishing the tag to GitHub.
+      // The publisher wrote this pin after signing. Bind each digest to the
+      // planned version and commit before making the tag a release baseline.
       const pin = JSON.parse(readFileSync(name + '.pins.json', 'utf8'))
       const kinds = name === target ? ['chart'] : ['chart', 'image']
       const refs = kinds.map(kind => {

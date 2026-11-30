@@ -2439,9 +2439,14 @@ Timeout: 15 minutes.
 
 ### candidate-state
 
-On a release dispatch, semantic-release previews the version and notes from
-the selected commit. The job saves the plan as a workflow artifact and passes
-the planned version to `github-release`. The saved SHA and plan identify the release for retries.
+On a distribution dispatch, `preview.mjs` runs semantic-release at the selected
+commit. The `distributionCommits` function in `distribution-history.mjs`
+filters its commit list to changes in the bundle inputs, including the component
+lock and Flux manifests. For example, a Nova controller fix can release Nova
+on `main`. Selecting that Nova version in the distribution lock is the change
+the distribution planner sees. If the filtered history warrants a release,
+the job saves the version, source SHA and notes in `release-plan.json` and
+passes the version to `github-release`. Otherwise the publish job is skipped.
 
 ### build-and-push
 
@@ -2560,12 +2565,27 @@ gh workflow run ci.yaml --ref release/0.1 -f distribution=stable
 ```
 
 If the series branch advanced, dispatch on a `promote/X.Y` branch at the
-approved SHA. Stable copies the verified candidate manifest and installation
-content byte-for-byte. The release body identifies the RC. For an interrupted
-upload, rerun the failed jobs of the original run. The publisher checks the
-saved version, commit and uploaded asset digests before resuming.
+approved SHA. In `hack/ci-distribution-assets.py`, `stable()` finds the
+highest RC number for the planned stable version, then checks its commit.
+If a newer RC exists at another commit, promotion stops. For a matching RC,
+the script verifies the downloaded files against GitHub's asset digests and
+the checked-in lock, then reuses those bytes for stable. The release body
+identifies the RC.
+
+For an interrupted upload, rerun the failed jobs of the original run.
+`publish.mjs` reads its saved plan and checks where publication stopped.
+If only the Git tag exists, it creates the GitHub Release at that tag. If a
+draft exists, it verifies each uploaded digest before sending the missing
+files and making the release public. A mismatch stops the retry.
 
 ## Component releases on main
+
+`initialVersion` in the release catalog records where each existing component
+enters semantic-release. For example, Keystone already shipped Helm chart
+`0.16.0`, so its entry specifies `0.16.0`. Adoption verifies the signed
+artifacts in `releases/component-adoption.json` and tags their original
+commit as `keystone-operator-v0.16.0`. A subsequent Keystone fix releases
+`0.16.1`. The catalog keeps the original `0.16.0` baseline.
 
 `.github/actions/semantic-release/components.json` lists the components that
 `.github/workflows/component-release.yaml` may publish. A new operator can be
@@ -2601,7 +2621,11 @@ node .github/actions/semantic-release/components.mjs inventory
 | Existing component tag | CI starts at the latest reachable `<component>-vX.Y.Z` and applies the highest matching Conventional Commit bump. A `fix` or `perf` gives a patch, a `feat` gives a minor, and a breaking change gives a major. Editing either starting-version setting has no effect on an existing tag history. |
 | Previously published by legacy CI | Adoption verifies the signed artifacts and records their published version at the original source commit. CI then calculates bumps from that tag. |
 
-The component planner uses the same commits for the version and notes. After
+In `.github/actions/semantic-release/components.mjs`, `componentPaths()`
+lists the inputs for one component. Inside `componentPlugin()`, `filter()`
+intersects the commits touching those paths with semantic-release's commit
+list. The Conventional Commit type of each surviving commit determines the
+bump. The same filtered list supplies the notes. After
 the first tag, an operator's inputs include its module, shared Go code, the
 shared Helm library, selected Nix image inputs, and the API, `go.mod` and
 `go.sum` of locally replaced sibling operators. A fix confined to Nova's

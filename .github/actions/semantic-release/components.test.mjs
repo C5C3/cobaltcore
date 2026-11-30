@@ -76,11 +76,15 @@ function fixture(t) {
   return {cwd, git, entry, write, commit, plan, pins, failure, github}
 }
 
-test('validate registered modules and charts in the repository catalog', () => {
+test('validate registered modules, charts and adopted starting versions in the repository catalog', () => {
   const catalog = JSON.parse(readFileSync(catalogPath))
   const result = spawnSync(process.execPath, [cli, 'inventory'], {encoding: 'utf8'})
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), Object.keys(catalog.components).sort())
+  const adopted = JSON.parse(readFileSync('releases/component-adoption.json'))
+  for (const [name, settings] of Object.entries(catalog.components)) {
+    if (Object.hasOwn(adopted, name)) assert.equal(settings.initialVersion, adopted[name].version, name)
+  }
 })
 
 test('plan, record and recover releases for registered components', t => {

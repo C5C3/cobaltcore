@@ -11,6 +11,9 @@ import { distributionHistory } from './.github/actions/semantic-release/distribu
 const branch = process.env.GITHUB_REF_NAME ?? execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim()
 const mode = process.env.RELEASE_MODE
 const series = /^(release|promote)\/(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(branch)
+// Component runs supply their own main-branch rules in components.mjs.
+// A promote/X.Y branch lets maintainers promote the tested RC commit after
+// release/X.Y has moved. A fresh candidate belongs on the release branch.
 if (!process.env.RELEASE_COMPONENT && (!series || !['candidate', 'stable'].includes(mode) || (series[1] === 'promote' && mode !== 'stable'))) {
   throw new Error('Select a release/X.Y branch and candidate or stable. A promote/X.Y branch may only promote stable.')
 }

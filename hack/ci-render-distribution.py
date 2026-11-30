@@ -57,6 +57,8 @@ def check_install(inventory):
                 helm_name = settings.get("releaseName", metadata["name"])
                 namespace = settings.get("targetNamespace", metadata["namespace"])
             elif name == "target-cluster-access":
+                # This chart installs on each target cluster. Supply a sample
+                # placement namespace to exercise its templates in CI.
                 values = {"namespaces": ["distribution-test"]}
                 helm_name, namespace = name, "default"
             else:
@@ -70,6 +72,8 @@ def check_install(inventory):
                 raise ValueError(f"empty Helm render for {ref}")
             if name != "target-cluster-access":
                 image = values["image"]
+                # Our charts render repository:tag@digest. OpenBao renders
+                # repository@digest and passes helper images to its manager via env.
                 tag = "" if name == "openbao-operator" else ":" + image["tag"]
                 expected = f'{image["repository"]}{tag}@{image["digest"]}'
                 containers = subprocess.check_output(

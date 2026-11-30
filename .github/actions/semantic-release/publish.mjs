@@ -24,6 +24,8 @@ if (version !== env.EXPECTED_VERSION || gitTag !== 'v' + version || gitHead !== 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' })
 if (!git('tag', '--list', gitTag)) {
+  // The first attempt lets semantic-release create the tag and the release.
+  // verifyRelease checks EXPECTED_VERSION before either becomes visible.
   const result = await semanticRelease()
   if (result?.nextRelease.gitTag !== gitTag) throw new Error('Release branch moved. Dispatch a new release.')
 } else {
@@ -34,6 +36,8 @@ if (!git('tag', '--list', gitTag)) {
   const pages = JSON.parse(gh('api', '--paginate', '--slurp', 'repos/{owner}/{repo}/releases?per_page=100'))
   const release = pages.flat().find(item => item.tag_name === gitTag)
   if (!release) {
+    // Only the Git tag survived. Resume at the GitHub publisher with the
+    // saved plan so the existing tag cannot suppress this release.
     await publish(github, {
       cwd: process.cwd(), env, logger: console, nextRelease, lastRelease,
       branch: { name: env.GITHUB_REF_NAME, type: prerelease ? 'prerelease' : 'release', main: !prerelease },
@@ -48,6 +52,8 @@ if (!git('tag', '--list', gitTag)) {
       if (files.get(asset.name) !== asset.digest) throw new Error('Existing asset differs: ' + asset.name)
       files.delete(asset.name)
     }
+    // Remaining names are missing uploads. A draft can be completed.
+    // A public release may already be in use, so any missing file is an error.
     if (!release.draft && files.size) throw new Error('Published release is missing assets')
     if (release.draft) {
       for (const name of files.keys()) gh('release', 'upload', gitTag, 'assets/' + name)

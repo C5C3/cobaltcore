@@ -100,6 +100,7 @@ def signing_revision(ref):
 
 
 def resolve(repository, version, kind, identity, pin=None):
+    """Capture a signed tag by digest, or recheck the digest and revision in an existing pin."""
     tag = f"{repository}:{version}"
     actual = run("crane", "digest", tag).decode().strip()
     require(re.fullmatch(DIGEST, actual), f"Invalid registry digest for {tag}")
@@ -109,6 +110,9 @@ def resolve(repository, version, kind, identity, pin=None):
     ref = f"{repository}@{actual}"
     manifest = json.loads(run("crane", "manifest", ref))
     annotation = manifest.get("annotations", {}).get("org.opencontainers.image.revision")
+    # Older charts can lack a source annotation. During capture their
+    # signing certificate supplies the SHA. During verification the reviewed
+    # pin supplies it, so a tag moving to a different build fails the check.
     revision = (annotation or signing_revision(ref)) if pin is None else pin.get("revision")
     require(isinstance(revision, str) and re.fullmatch(SHA, revision), f"Invalid revision for {tag}")
     if annotation or (kind == "image" and identity in {LEGACY_SIGNER, COMPONENT_SIGNER}):
@@ -132,6 +136,9 @@ def owned(name, version, selected=None):
     if selected is not None:
         require(set(selected) == {"version", *kinds}, f"Wrong artifact set for {name}")
     baseline = json.loads(ADOPTION.read_bytes()).get(name)
+    # Accept the legacy CI identity only for the version recorded at cutover.
+    # Every later version must carry the component workflow's signature and
+    # have a matching component Git tag at the signed commit.
     legacy = baseline is not None and baseline["version"] == version
     if legacy and selected is not None:
         require(selected == baseline, f"Adopted version changed for {name}:{version}")
@@ -208,6 +215,8 @@ def update_lock(name, version):
             lock["upstream"][name] = pin
         else:
             old = lock["components"].get(name)
+            # Selecting the same version again verifies the reviewed digest.
+            # Selecting a different version captures its signed artifacts.
             lock["components"][name] = owned(name, version, old if old and old["version"] == version else None)
     else:
         require(not LOCK.exists(), "Bootstrap requires an absent lock; update one component at a time")
@@ -215,6 +224,9 @@ def update_lock(name, version):
         adopted = json.loads(ADOPTION.read_bytes())
         def current(item):
             component, path = item
+            # A legacy release can predate component Git tags. For those
+            # charts, start with the checkout's chart version. For components
+            # added later, select the newest stable tag reachable from this branch.
             if component in adopted:
                 return component, owned(component, yaml_file(path)["version"])
             prefix = component + "-v"
@@ -244,6 +256,8 @@ def installation(lock):
                            "layerSelector": {"mediaType": CHART_LAYER, "operation": "copy"}}}
         items.append(source)
         if name == TARGET:
+            # Each target cluster supplies its own placement namespaces.
+            # The management inventory exposes the chart for that separate install.
             continue
         path = (Path("deploy/bases/controlplane-operator/helmrelease.yaml") if name == "c5c3-operator"
                 else RELEASES / f"{name}.yaml")
@@ -252,6 +266,9 @@ def installation(lock):
         spec.pop("chart", None)
         spec["chartRef"] = {"kind": "OCIRepository", "name": name, "namespace": "flux-system"}
         if "image" in pin:
+            # Deployments tracking :latest can supply its digest from a
+            # ConfigMap. The bundle takes that digest from the signed pin and
+            # keeps the other Helm values supplied by the deployment.
             spec["valuesFrom"] = [v for v in spec.get("valuesFrom", [])
                                   if v["name"] != "operator-image-digests" and
                                   v["name"] != f"{name}-image-digest"]
@@ -339,9 +356,12 @@ def candidate(tag, commit):
 
 
 def stable(tag, commit):
+    """Promote the highest numbered RC for this version using its published asset bytes."""
     tags = run("git", "tag", "--list", f"{tag}-rc.*").decode().splitlines()
     candidates = [t for t in tags if re.fullmatch(re.escape(tag) + r"-rc\.[1-9][0-9]*", t)]
     require(candidates, f"No candidate for {tag}")
+    # Choose the RC across all commits first. Choosing only among tags at
+    # this commit would allow promotion of an older RC after a newer one shipped.
     rc = max(candidates, key=lambda t: int(t.rsplit(".", 1)[1]))
     require(run("git", "rev-parse", f"{rc}^{{commit}}").decode().strip() == commit,
             f"{rc} points to a different source commit")
@@ -354,6 +374,9 @@ def stable(tag, commit):
         run("gh", "release", "download", rc, "--dir", tmp)
         content = {name: (Path(tmp) / name).read_bytes() for name in assets}
     require(all(digest(content[n]) == d for n, d in assets.items()), "Candidate asset digest differs")
+    # GitHub reports a digest for each uploaded file. The candidate's own
+    # checksum file also names the source commit. Its lock must match the
+    # reviewed checkout before the downloaded bytes can ship as stable.
     sums = content.pop(SUMS)
     require(sums == checksums(content, commit), "Candidate checksums or source commit differ")
     require(LOCK.read_bytes() == content[LOCK.name], "Candidate and reviewed lock differ")

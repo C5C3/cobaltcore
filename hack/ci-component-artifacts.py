@@ -42,6 +42,7 @@ def descriptor(media_type, data):
 
 
 def head(ref):
+    """Return None only when the registry confirms a missing manifest."""
     result = subprocess.run(["regctl", "manifest", "head", ref, "--require-digest"], capture_output=True)
     if result.returncode:
         error = result.stderr.decode()
@@ -81,7 +82,11 @@ def capture(name, version, source):
 
 
 def adopt(path):
-    """Run on protected main with the old numeric-tag publisher disabled."""
+    """Seed Git history from reviewed legacy artifacts after the old publisher stops.
+
+    A new component has no adoption entry. Its first release goes through
+    the normal planner using the starting version in the release catalog.
+    """
     pins = json.loads(path.read_text())
     names = json.loads(command("node", ".github/actions/semantic-release/components.mjs", "inventory"))
     pending = []
@@ -97,12 +102,17 @@ def adopt(path):
             raise ValueError(f"Invalid original revision for {tag}")
         command("git", "merge-base", "--is-ancestor", source, "HEAD")
         if command("git", "tag", "--list", tag).strip():
+            # Adoption runs on every main build. After the first adoption,
+            # newer versions can exist in GHCR. The original tag must still
+            # point to the commit that signed this version.
             if command("git", "rev-parse", tag + "^{commit}").decode().strip() != source:
                 raise ValueError(f"Adopted tag {tag} moved")
             continue
         if pin != capture(name, version, source):
             raise ValueError(f"Reviewed artifacts of {tag} differ from the verified registry content")
         pending.append((tag, source))
+    # Check every outstanding pin before creating tags. The atomic push lets
+    # the planner see all of these historical baselines together.
     for tag, source in pending:
         command("git", "tag", tag, source)
     if pending:
@@ -126,6 +136,7 @@ def canonical_archive(path):
 
 
 def push_manifest(repo, version, manifest, blobs=()):
+    """Publish an unused version or resume when its manifest already matches byte for byte."""
     data = encode(manifest)
     expected = descriptor(manifest["mediaType"], data)["digest"]
     ref = repo + ":" + version
@@ -171,6 +182,8 @@ def publish(name, version, source, directory):
             if manifest["mediaType"] != MANIFEST or child["digest"] != digest:
                 raise ValueError(f"Invalid {arch} manifest digest or media type")
             config = json.loads(command("regctl", "blob", "get", repo, manifest["config"]["digest"]))
+            # The artifact directory names the intended runner. Read the
+            # image config to confirm what platform that runner actually built.
             if (config["os"], config["architecture"]) != ("linux", arch):
                 raise ValueError(f"Wrong platform for {repo}@{digest}")
             child["platform"] = {"os": "linux", "architecture": arch}

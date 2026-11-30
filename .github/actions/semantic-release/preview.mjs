@@ -8,6 +8,8 @@ import { appendFileSync, writeFileSync } from 'node:fs'
 import semanticRelease from 'semantic-release'
 
 const result = await semanticRelease({ dryRun: true })
+// With no release-worthy distribution commits, leave the version output
+// unset. The workflow uses that output to decide whether to prepare assets.
 if (result) {
   const { nextRelease, lastRelease } = result
   if (nextRelease.gitHead !== process.env.GITHUB_SHA) throw new Error('Release branch moved')
