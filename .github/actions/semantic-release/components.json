@@ -1,0 +1,16 @@
+{
+  "defaultInitialVersion": "1.0.0",
+  "components": {
+    "barbican-operator": {},
+    "c5c3-operator": {},
+    "cinder-operator": {},
+    "glance-operator": {},
+    "horizon-operator": {},
+    "keystone-operator": {},
+    "neutron-operator": {},
+    "nova-operator": {},
+    "ovn-operator": {},
+    "placement-operator": {},
+    "target-cluster-access": {}
+  }
+}

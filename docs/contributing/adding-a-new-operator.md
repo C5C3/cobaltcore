@@ -93,6 +93,14 @@ bottom when scaffolding `operators/<op>/`:
   in `roleName=<op>-webhook` beside the webhook, and `make sync-helm-rbac`
   turns those markers into `templates/_webhook-rbac-rules.tpl`, the
   ClusterRole of a `webhook.standalone` release.
+- **Component releases.** When the operator is ready to publish, add its
+  full chart name under `components` in
+  `.github/actions/semantic-release/components.json`. An empty object uses
+  the default first version. An entry such as `{"initialVersion": "0.1.0"}`
+  starts a new component at that version. If another operator will import
+  this module through a local `replace`, use a lowercase alphanumeric module
+  directory name. The Nix image builder and vendor-lock generator expect
+  that form for sibling imports. [Component release and pinning rules](../reference/ci-cd/ci-workflow.md#component-releases-on-main)
 - **Option catalog** (oslo-INI services only): map the service to its
   upstream oslo-config-generator config in `hack/gen-option-catalog.sh`, add
   it to the service loops of the `gen-option-catalogs` and

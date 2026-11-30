@@ -14,7 +14,10 @@ authorized. Base the pin PR on that series.
 
 ## Select component releases
 
-On main, each operator has its own `<name>-vX.Y.Z` tag history. The
+The [release catalog](../../../.github/actions/semantic-release/components.json)
+lists the components published from main and the starting version for each.
+A new component qualifies for its first release through changes in its own
+directory. Once a component has a `<name>-vX.Y.Z` tag, the
 [component planner](../../../.github/actions/semantic-release/components.mjs)
 selects commits that changed the operator module, shared Go or Helm code,
 shared Nix image inputs, or an imported sibling’s API or module files. The

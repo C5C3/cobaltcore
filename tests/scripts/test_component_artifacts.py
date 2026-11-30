@@ -12,6 +12,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 from contextlib import chdir
@@ -26,6 +27,15 @@ spec.loader.exec_module(artifacts)
 
 
 class PublicationTests(unittest.TestCase):
+    def test_unregistered_component_rejected_at_artifact_cli(self):
+        for action, argument in (("capture", []), ("publish", ["digests"])):
+            with self.subTest(action=action):
+                result = subprocess.run([sys.executable, ROOT / "hack/ci-component-artifacts.py", action,
+                                         "unregistered-operator", "0.1.0", "a" * 40, *argument],
+                                        cwd=ROOT, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unregistered component: unregistered-operator", result.stderr)
+
     def test_rebuilt_chart_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             archives = []
@@ -92,11 +102,11 @@ class PublicationTests(unittest.TestCase):
                     if kind in pin:
                         pin[kind]["revision"] = revision
             path = Path("adoption.json")
-            path.write_text(json.dumps(pins))
+            path.write_text(json.dumps({**pins, "retired-operator": pins["barbican-operator"]}))
 
             def local_command(*args):
                 if args[0] == "node":
-                    return json.dumps(sorted(pins)).encode()
+                    return json.dumps([*pins, "new-operator"]).encode()
                 self.assertEqual(args[0], "git")
                 return run(*args)
 

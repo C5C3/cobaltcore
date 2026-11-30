@@ -11,13 +11,19 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy/bases,operators/shared/helm,blobs,bin}
 cp -R "$repo/operators/shared/helm/operator-library" "$tmp/operators/shared/helm/"
 cp -R "$repo/deploy/bases/target-cluster-access" "$tmp/deploy/bases/"
+# Render operators already selected for this series. $registered is a yq variable.
+# shellcheck disable=SC2016
+operator_names=$(yq ea -r 'select(fi == 0).components as $registered |
+  select(fi == 1).components | keys | .[] | select($registered[.] != null and . != "target-cluster-access")' \
+  "$repo/.github/actions/semantic-release/components.json" "$repo/distribution/components.lock.json")
 cd "$tmp"
-for path in "$repo"/operators/*/helm/*-operator; do
-  op=$(basename "$path" -operator)
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  op=${name%-operator}
   mkdir -p "operators/$op/helm"
-  cp -R "$path" "operators/$op/helm/"
+  cp -R "$repo/operators/$op/helm/$name" "operators/$op/helm/"
   make -s -f "$repo/Makefile" helm-package OPERATOR="$op" CHART_VERSION=1.2.3 CHART_APP_VERSION=1.2.3
-done
+done <<< "$operator_names"
 make -s -f "$repo/Makefile" helm-package-target-cluster CHART_VERSION=1.2.3 CHART_APP_VERSION=1.2.3
 cat >bin/crane <<'PY'
 #!/usr/bin/env python3
@@ -50,7 +56,8 @@ for chart in tmp.glob("*-1.2.3.tgz"):
     pins[name] = {"chart": {"repository": "ghcr.io/c5c3/charts/" + name, "digest": digest}, "version": "1.2.3"}
     if name != "target-cluster-access":
         pins[name]["image"] = {"repository": "ghcr.io/c5c3/" + name, "digest": "sha256:" + "a" * 64}
-assert set(pins) == set(assets["inventory"]())
+locked = json.loads(assets["LOCK"].read_bytes())["components"]
+assert pins.keys() == assets["inventory"]().keys() & locked.keys()
 (tmp / "install.yaml").write_bytes(assets["installation"]({"components": pins, "upstream": {}}))
 PY
 python3 hack/ci-render-distribution.py "$tmp/install.yaml"

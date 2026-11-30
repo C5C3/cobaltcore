@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 
 LOCK = Path("distribution/components.lock.json")
+CATALOG = Path(".github/actions/semantic-release/components.json")
 ASSETS = Path("assets")
 MANIFEST = "release-manifest.json"
 SUMS = "SHA256SUMS"
@@ -60,15 +61,20 @@ def digest(data):
 
 
 def inventory():
+    names = json.loads(CATALOG.read_bytes())["components"]
+    require(isinstance(names, dict) and TARGET in names and "openbao-operator" not in names,
+            f"Invalid owned component inventory in {CATALOG}")
     charts = {}
-    for module in Path("operators").glob("*/go.mod"):
-        name = module.parent.name + "-operator"
-        charts[name] = module.parent / "helm" / name / "Chart.yaml"
-    require(charts, "No operator charts found")
-    charts[TARGET] = Path("deploy/bases/target-cluster-access/Chart.yaml")
-    for name, path in charts.items():
+    for name in names:
+        if name == TARGET:
+            path = Path("deploy/bases") / name / "Chart.yaml"
+        else:
+            require(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*-operator", name),
+                    f"Invalid operator name in {CATALOG}: {name}")
+            path = Path("operators") / name.removesuffix("-operator") / "helm" / name / "Chart.yaml"
         require(path.is_file() and ("name: " + name) in path.read_text().splitlines(),
                 f"Missing or incorrect component chart: {path}")
+        charts[name] = path
     return charts
 
 
@@ -125,8 +131,8 @@ def owned(name, version, selected=None):
         kinds["image"] = f"ghcr.io/c5c3/{name}"
     if selected is not None:
         require(set(selected) == {"version", *kinds}, f"Wrong artifact set for {name}")
-    baseline = json.loads(ADOPTION.read_bytes())[name]
-    legacy = baseline["version"] == version
+    baseline = json.loads(ADOPTION.read_bytes()).get(name)
+    legacy = baseline is not None and baseline["version"] == version
     if legacy and selected is not None:
         require(selected == baseline, f"Adopted version changed for {name}:{version}")
     signer = LEGACY_SIGNER if legacy else COMPONENT_SIGNER
@@ -201,14 +207,23 @@ def update_lock(name, version):
             require(pin["version"] == version, "Update the OpenBao deployment pin first")
             lock["upstream"][name] = pin
         else:
-            old = lock["components"][name]
-            lock["components"][name] = owned(name, version, old if old["version"] == version else None)
+            old = lock["components"].get(name)
+            lock["components"][name] = owned(name, version, old if old and old["version"] == version else None)
     else:
         require(not LOCK.exists(), "Bootstrap requires an absent lock; update one component at a time")
         require(not version, "--version requires --component")
+        adopted = json.loads(ADOPTION.read_bytes())
         def current(item):
             component, path = item
-            return component, owned(component, yaml_file(path)["version"])
+            if component in adopted:
+                return component, owned(component, yaml_file(path)["version"])
+            prefix = component + "-v"
+            tags = run("git", "tag", "--merged", "HEAD", "--sort=-version:refname",
+                       "--list", prefix + "*").decode().splitlines()
+            versions = (tag.removeprefix(prefix) for tag in tags)
+            published = next((v for v in versions if re.fullmatch(VERSION, v)), None)
+            require(published, f"No released component tag for {component}")
+            return component, owned(component, published)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             components = dict(pool.map(current, charts.items()))
         lock = {"schemaVersion": 1, "components": components, "upstream": {"openbao-operator": openbao()}}

@@ -26,6 +26,7 @@ INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 HELM_CONFIG = "application/vnd.cncf.helm.config.v1+json"
 HELM_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+CATALOG = Path(".github/actions/semantic-release/components.json")
 
 
 def command(*args, data=None):
@@ -83,10 +84,10 @@ def adopt(path):
     """Run on protected main with the old numeric-tag publisher disabled."""
     pins = json.loads(path.read_text())
     names = json.loads(command("node", ".github/actions/semantic-release/components.mjs", "inventory"))
-    if set(pins) != set(names):
-        raise ValueError("Every owned component needs a reviewed adoption baseline")
     pending = []
     for name, pin in pins.items():
+        if name not in names:
+            continue  # Retired components retain their historical adoption evidence.
         version = pin["version"]
         if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
             raise ValueError(f"Invalid adoption version for {name}")
@@ -207,6 +208,8 @@ def main():
     pub.add_argument("source")
     pub.add_argument("directory", type=Path)
     args = parser.parse_args()
+    if args.command in ("capture", "publish") and args.name not in json.loads(CATALOG.read_bytes())["components"]:
+        parser.error(f"Unregistered component: {args.name}")
     if args.command == "adopt":
         adopt(Path("releases/component-adoption.json"))
     elif args.command == "capture":

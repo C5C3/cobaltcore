@@ -2567,18 +2567,53 @@ saved version, commit and uploaded asset digests before resuming.
 
 ## Component releases on main
 
-`.github/workflows/component-release.yaml` discovers operator Go modules and
-their matching charts, plus the separately distributed `target-cluster-access`
-chart. The `c5c3` module produces `c5c3-operator`, the control-plane
-controller. The shared Helm library is vendored into the operator archives.
+`.github/actions/semantic-release/components.json` lists the components that
+`.github/workflows/component-release.yaml` may publish. A new operator can be
+built and tested while its directory is unlisted. To enable releases, add its
+full chart name to `components`. An empty object inherits
+`defaultInitialVersion` (currently `1.0.0`). Set `initialVersion` on that
+entry to choose the exact first stable version. For example, adding these
+two entries inside the existing `components` object would start them at
+`1.0.0` and `0.3.0` respectively.
 
-For each component, semantic-release compares main to the last
-`<component>-vX.Y.Z` tag and uses the same path-filtered commits for its
-version and release notes. The operator's own module, shared Go code, image
-build inputs, shared chart library and imported sibling APIs can all affect
-that result. A change under the Nova controller alone can release Nova alone.
-A change to Nova's API also affects the control-plane operator that imports it.
-A change to the shared Helm library affects all ten operator charts.
+```json
+{
+  "example-operator": {},
+  "preview-operator": { "initialVersion": "0.3.0" }
+}
+```
+
+For `example-operator`, provide `operators/example/go.mod` and
+`operators/example/helm/example-operator/Chart.yaml` with
+`name: example-operator`. Each registered operator ships a Helm chart and
+controller image at the same version. The required chart-only entry
+`target-cluster-access` uses `deploy/bases/target-cluster-access/`. OpenBao uses its upstream
+release and signing identity. To print the roster from a checkout:
+
+```bash
+npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --no-fund
+node .github/actions/semantic-release/components.mjs inventory
+```
+
+| Component history on main | How CI chooses the version |
+| --- | --- |
+| First release | CI considers the component's own directory, including commits made before registration. A release-worthy commit triggers the configured starting version exactly. A scaffold containing only ordinary `chore` or `docs` commits waits. |
+| Existing component tag | CI starts at the latest reachable `<component>-vX.Y.Z` and applies the highest matching Conventional Commit bump. A `fix` or `perf` gives a patch, a `feat` gives a minor, and a breaking change gives a major. Editing either starting-version setting has no effect on an existing tag history. |
+| Previously published by legacy CI | Adoption verifies the signed artifacts and records their published version at the original source commit. CI then calculates bumps from that tag. |
+
+The component planner uses the same commits for the version and notes. After
+the first tag, an operator's inputs include its module, shared Go code, the
+shared Helm library, selected Nix image inputs, and the API, `go.mod` and
+`go.sum` of locally replaced sibling operators. A fix confined to Nova's
+controller can release Nova alone. Changing Nova's API can also release the
+control-plane operator that imports it. Each uses its own last tag.
+
+The workflow records the tag after publishing and verifying the artifacts.
+If publication stops after uploading one artifact, rerun the failed jobs at
+the original commit so the workflow can finish that version. Once recorded,
+rerunning at that commit reuses the tag and can restore its GitHub Release
+from the annotated tag's notes. The planner's `Planned <component>-vX.Y.Z`
+line gives the version used for publication, including a custom first version.
 
 The publisher packages the chart with that version and appVersion. For an
 operator it also publishes a multi-platform image under the same version.
@@ -2601,9 +2636,24 @@ version, each digest and the signing workflow's source commit before creating
 the initial component tags. If a legacy tag moved before cutover, recapture
 and review its final digest and source revision. To inspect a replacement
 baseline, run `python3 hack/ci-component-artifacts.py capture NAME VERSION FULL_SIGNING_SHA`.
-Review its output against the registry and update the named adoption entry. The adoption baseline is a
-one-time history anchor. Later series branches can independently select older
-or newer releases of each component in `distribution/components.lock.json`.
+Review its output against the registry and update the named adoption entry.
+Keep adoption entries for components published by the legacy workflow.
+Later series branches can independently select older or newer releases of
+each component in `distribution/components.lock.json`. Once a new component
+has published its first version, add its verified pin before cutting a
+distribution from a branch that includes it.
+
+To retire an operator, remove its catalog entry on the affected branch.
+Align that branch's distribution lock, Flux deployment inputs and dependents
+before cutting a distribution. Existing series use the catalog at their
+selected commit. A different component name has its own tag history, so
+review a rename as a retirement and a new registration.
+
+This design uses two established release practices. Kubernetes lists the
+source directories and destinations eligible for publication in its
+[publishing rules](https://github.com/kubernetes/kubernetes/blob/master/staging/publishing/rules.yaml).
+Flux selects independently released controller artifacts when assembling its
+distribution, as in its [source-controller base](https://github.com/fluxcd/flux2/blob/main/manifests/bases/source-controller/kustomization.yaml).
 
 ## Cosign Signing
 
