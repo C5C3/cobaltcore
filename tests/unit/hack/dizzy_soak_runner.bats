@@ -81,6 +81,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 RUNNER_SH="$PROJECT_ROOT/hack/dizzy-soak-runner.sh"
 

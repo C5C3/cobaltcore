@@ -31,7 +31,8 @@ setup() {
 runner_args() {
   env -u TEST_SHELL_NAME BATS="$FAKE_BATS" TEST_SHELL_JOBS="$1" \
     TEST_SHELL_FILTER="${2:-unit/ci/test_shell_workers}" \
-    TEST_SHELL_REPORT_DIR="$BATS_TEST_TMPDIR/report" "$PROJECT_ROOT/hack/test-shell.sh"
+    TEST_SHELL_EXECUTED=off TEST_SHELL_REPORT_DIR="$BATS_TEST_TMPDIR/report" \
+    "$PROJECT_ROOT/hack/test-shell.sh"
 }
 
 @test "with several workers, bats runs whole files side by side" {

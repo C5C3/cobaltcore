@@ -51,6 +51,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 SOAK_SH="$PROJECT_ROOT/hack/dizzy-soak.sh"
 DIZZY_SH="$PROJECT_ROOT/hack/dizzy.sh"

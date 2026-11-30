@@ -20,6 +20,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 LIB="$PROJECT_ROOT/tests/e2e/neutron/metadata-agent/memory-lib.sh"
 MI=1048576

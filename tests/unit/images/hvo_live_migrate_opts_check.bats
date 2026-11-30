@@ -33,6 +33,7 @@
 # Usage: bin/bats tests/unit/images/hvo_live_migrate_opts_check.bats
 
 load '../../lib/bats/common'
+trace_test_body
 
 HVO_DIR="$PROJECT_ROOT/images/openstack-hypervisor-operator"
 

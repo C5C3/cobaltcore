@@ -183,9 +183,11 @@ run_runner() {
 }
 
 # runner <env assignment>...
-# Runs hack/tempest/run-tests.sh in TMP_DIR, for run_runner.
+# Runs hack/tempest/run-tests.sh in TMP_DIR, for run_runner. env -i keeps the
+# two variables that trace it for the executed-script check.
 runner() {
-  cd "$TMP_DIR" && env -i PATH="$STUB_DIR/bin" \
+  cd "$TMP_DIR" && env -i PATH="$STUB_DIR/bin" BASH_ENV="${BASH_ENV:-}" \
+    TEST_SHELL_EXECUTED_LOG="${TEST_SHELL_EXECUTED_LOG:-}" \
     TEMPEST_CONCURRENCY=1 "$@" "$BASH_BIN" "$RUNNER" 2>&1
 }
 

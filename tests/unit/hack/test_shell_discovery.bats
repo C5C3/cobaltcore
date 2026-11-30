@@ -139,7 +139,7 @@ run_target() {
     BATS_SUPPORT_COMMIT="$SCRATCH_COMMIT" BATS_ASSERT_COMMIT="$SCRATCH_COMMIT" \
     BATS_FILE_COMMIT="$SCRATCH_COMMIT" \
     TEST_SHELL_JOBS=1 TEST_SHELL_FILTER= TEST_SHELL_NAME= \
-    TEST_SHELL_REPORT_DIR="$TREE/report" \
+    TEST_SHELL_EXECUTED=off TEST_SHELL_REPORT_DIR="$TREE/report" \
     "$@" >"$TREE/stdout" 2>"$TREE/stderr" || exit_code=$?
   echo "$exit_code"
 }
@@ -155,7 +155,7 @@ run_script() {
   : > "$TREE/run.log"
   RUN_LOG="$TREE/run.log" BATS="$1" TEST_SHELL_BATS_LIBS="${2:-$TREE/bin}" \
     TEST_SHELL_JOBS=1 TEST_SHELL_FILTER='' TEST_SHELL_NAME='' \
-    TEST_SHELL_REPORT_DIR="$TREE/report" "$TREE/hack/test-shell.sh" \
+    TEST_SHELL_EXECUTED=off TEST_SHELL_REPORT_DIR="$TREE/report" "$TREE/hack/test-shell.sh" \
     >"$TREE/stdout" 2>"$TREE/stderr" || exit_code=$?
   echo "$exit_code"
 }
@@ -620,7 +620,8 @@ run_count() {
   # A name filter of the run this test is part of must not reach the script.
   unset TEST_SHELL_NAME
   (cd "$TREE/sub" && RUN_LOG="$TREE/run.log" BATS="$TREE/bin/bats" \
-    TEST_SHELL_JOBS=1 TEST_SHELL_FILTER='' TEST_SHELL_REPORT_DIR=rel/report \
+    TEST_SHELL_JOBS=1 TEST_SHELL_FILTER='' TEST_SHELL_EXECUTED=off \
+    TEST_SHELL_REPORT_DIR=rel/report \
     "$TREE/hack/test-shell.sh") >"$TREE/stdout" 2>"$TREE/stderr" || code=$?
 
   assert_eq "the runner exits 0 with a relative TEST_SHELL_REPORT_DIR" "0" "$code"

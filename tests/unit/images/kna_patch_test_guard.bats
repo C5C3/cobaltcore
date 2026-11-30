@@ -23,6 +23,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 KNA_DIR="$PROJECT_ROOT/images/kvm-node-agent"
 CHECKS="$KNA_DIR/patch-checks.sh"

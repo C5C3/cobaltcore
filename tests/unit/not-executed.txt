@@ -1,0 +1,10 @@
+# The shell scripts that no test under tests/unit/ executes, with the reason
+# for each. hack/test-shell.sh reads this list after a full run and fails on
+# a script that no test executes and this list does not name, and on an entry
+# a test made unnecessary (docs/contributing/shell-unit-tests.md).
+#
+# One script per line: <repository-relative path>: <reason>
+
+operators/keystone/internal/controller/scripts/admin_password_rotate.sh: run by operators/keystone/internal/controller/rotation_scripts_test.go
+operators/keystone/internal/controller/scripts/credential_rotate.sh: run by operators/keystone/internal/controller/rotation_scripts_test.go
+operators/keystone/internal/controller/scripts/fernet_rotate.sh: run by operators/keystone/internal/controller/rotation_scripts_test.go

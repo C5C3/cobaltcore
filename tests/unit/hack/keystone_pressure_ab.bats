@@ -35,6 +35,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+trace_test_body
 
 AB_SH="$PROJECT_ROOT/hack/keystone-pressure-ab.sh"
 DIZZY_SH="$PROJECT_ROOT/hack/dizzy.sh"
