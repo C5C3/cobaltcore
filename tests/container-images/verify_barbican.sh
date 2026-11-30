@@ -730,6 +730,278 @@ if failure != "DBReferenceError" or log_exception.call_args.args[1] != 4 \
   assert_eq "soft-deleted metadata stamped after their secret go with it, and a failed run counts its batches" "0" "$exit_code"
 }
 
+# --- Test 16: a request that writes below a secret locks it first ---
+test_secret_lock_patch_applied() {
+  echo "Test: a request that writes below a secret locks the secret first"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0009-lock-the-secret-before-a-request-writes-below-it.patch
+  # and patches/barbican/2026.2/0008-lock-the-secret-before-a-request-writes-below-it.patch.
+  # The requests go to the WSGI application over an in-memory database, as in
+  # Test 12. SQLite renders no FOR UPDATE, so a wrapper around
+  # Query.with_for_update records how many statements were sent before each
+  # locking read, and a listener records the statements, BEGIN left out.
+  # Three GET requests must not lock, and seven writing requests must lock
+  # first. A consumer that is registered again after its delete must lock a
+  # second time, right after its failed INSERT. A DELETE must have read its
+  # whole JSON body when it locks, from a stream that WebOb takes for one that
+  # cannot seek, as under uWSGI. A metadata PUT whose first lock fails must
+  # answer 500 with a JSON body and store nothing. Both create_replace_*
+  # methods must raise NotFound for a soft-deleted secret. Four more requests
+  # must answer 404 with a JSON body and leave no live row: a metadata PUT
+  # whose second lock finds no secret, and three requests whose secret is
+  # deleted right after their rollback (the consumer that is registered again,
+  # and a POST /consumers and a payload PUT that lose the insert of their
+  # project).
+  # deleted_after_rollback and lost_project_insert force these cases, as the
+  # helpers in barbican/tests/database_utils.py do. An unpatched image exits 1
+  # with one line per failed check, and stderr is echoed on failure.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import contextlib
+import io
+import json
+import sys
+from unittest import mock
+
+from oslo_db import exception as db_exc
+from oslo_utils import timeutils
+from sqlalchemy import event
+from sqlalchemy import orm as sa_orm
+from sqlalchemy.engine import Engine
+import webob
+
+from barbican.api import app
+from barbican.common import config
+from barbican.common import exception
+from barbican import context
+from barbican.model import models
+from barbican.model import repositories as repo
+
+LOCK = "SELECT secrets.id AS secrets_id FROM secrets WHERE"
+
+CONF = config.CONF
+CONF.set_override("connection", "sqlite://", "database")
+CONF.set_override("db_auto_create", True)
+repo.setup_database_engine_and_factory()
+
+session = repo.get_session()
+project = models.Project()
+project.external_id = "verify"
+project.save(session=session)
+project_id = project.id
+repo.commit()
+repo.clear()
+
+wsgi_app = app.build_wsgi_app(transactional=True)
+real_with_for_update = sa_orm.Query.with_for_update
+real_rollback = sa_orm.Session.rollback
+real_find = repo.ProjectRepo.find_by_external_project_id
+statements = []
+locks = []
+unread = []
+stream = io.BytesIO(b"{}")
+bad = []
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _record(conn, cursor, statement, parameters, context_, executemany):
+    if statement != "BEGIN":
+        statements.append(" ".join(statement.split()))
+
+
+def with_for_update(query, *args, **kwargs):
+    locks.append(len(statements))
+    unread.append(len(stream.getvalue()) - stream.tell())
+    return real_with_for_update(query, *args, **kwargs)
+
+
+@contextlib.contextmanager
+def deleted_after_rollback(secret_id):
+    rollbacks = []
+
+    def rollback(session):
+        real_rollback(session)
+        rollbacks.append(session)
+        if len(rollbacks) == 1:
+            session.query(models.Secret).filter_by(id=secret_id).update(
+                {"deleted": True, "deleted_at": timeutils.utcnow()},
+                synchronize_session=False)
+            session.commit()
+
+    with mock.patch.object(sa_orm.Session, "rollback", rollback):
+        yield
+
+
+@contextlib.contextmanager
+def lost_project_insert():
+    lookups = []
+
+    def find(*args, **kwargs):
+        lookups.append(args)
+        return real_find(*args, **kwargs) if len(lookups) > 1 else None
+
+    with mock.patch.object(repo.ProjectRepo, "find_by_external_project_id",
+                           find):
+        yield
+
+
+def new_secret(deleted=False):
+    secret = models.Secret()
+    secret.project_id = project_id
+    secret.deleted = deleted
+    secret.save(session=repo.get_session())
+    secret_id = secret.id
+    repo.commit()
+    repo.clear()
+    return secret_id
+
+
+def call(method, path, body=None):
+    del statements[:], locks[:]
+    request = webob.Request.blank(path, method=method)
+    request.accept = "application/json"
+    if isinstance(body, dict):
+        request.content_type = "application/json"
+        request.body = json.dumps(body).encode()
+    elif body is stream:
+        request.content_type = "application/json"
+        request.body_file_raw = stream
+        request.content_length = len(stream.getvalue())
+    elif body is not None:
+        request.content_type = "text/plain"
+        request.body = body.encode()
+    ctx = context.RequestContext(project_id="verify", is_admin=True)
+    ctx.policy_enforcer = None
+    request.environ["barbican.context"] = ctx
+    return request.get_response(wsgi_app)
+
+
+def live_rows(model, secret_id):
+    return repo.get_session().query(model).filter_by(
+        secret_id=secret_id, deleted=False).count()
+
+
+def expect(what, got, want):
+    if got != want:
+        bad.append("%s: %r, want %r" % (what, got, want))
+
+
+def expect_not_found(what, response, secret_id):
+    got = (response.status_int, response.content_type) + tuple(
+        live_rows(model, secret_id) for model in (
+            models.SecretUserMetadatum, models.SecretConsumerMetadatum,
+            models.SecretStoreMetadatum, models.EncryptedDatum))
+    repo.clear()
+    expect(what, got, (404, "application/json", 0, 0, 0, 0))
+
+
+def deleted_consumer():
+    secret_id = new_secret()
+    path = "/secrets/%s/consumers" % secret_id
+    for method in ("POST", "DELETE"):
+        response = call(method, path, consumer)
+        expect("%s of a consumer" % method, response.status_int, 200)
+    return secret_id, path
+
+
+consumer = {"service": "s", "resource_type": "t", "resource_id": "r"}
+
+with mock.patch.object(sa_orm.Query, "with_for_update", with_for_update):
+    live = new_secret()
+    for path in ("", "/metadata", "/acl"):
+        response = call("GET", "/secrets/%s%s" % (live, path))
+        expect("GET {id}%s, its status and locks" % path,
+               (response.status_int, locks), (200, []))
+    for method, path, body in (
+            ("PUT", "/metadata", {"metadata": {"k": "v"}}),
+            ("POST", "/metadata", {"key": "k2", "value": "v"}),
+            ("PUT", "/metadata/k", {"key": "k", "value": "w"}),
+            ("DELETE", "/metadata/k", None),
+            ("POST", "/consumers", consumer),
+            ("PUT", "/acl", {"read": {"users": ["u"]}}),
+            ("DELETE", "", None)):
+        response = call(method, "/secrets/%s%s" % (live, path), body)
+        expect("%s {id}%s, its status class, the statements ahead of its "
+               "first lock and its first statement" % (method, path),
+               (response.status_int // 100, locks[:1],
+                statements[0][:len(LOCK)]), (2, [0], LOCK))
+
+    secret_id, path = deleted_consumer()
+    response = call("POST", path, consumer)
+    lock = 1 + next(i for i, statement in enumerate(statements)
+                    if statement.startswith(
+                        "INSERT INTO secret_consumer_metadata"))
+    expect("a consumer registered again, its status, locks, the statement "
+           "after its failed INSERT and its live rows",
+           (response.status_int, locks, statements[lock][:len(LOCK)],
+            live_rows(models.SecretConsumerMetadatum, secret_id)),
+           (200, [0, lock], LOCK, 1))
+    repo.clear()
+
+    del unread[:]
+    response = call("DELETE", "/secrets/%s" % new_secret(), stream)
+    expect("DELETE with a JSON body, its status and the bytes left to read "
+           "at its lock", (response.status_int, unread), (204, [0]))
+
+gone = new_secret(deleted=True)
+for name, args in (("create_replace_user_metadata", ({"k": "v"},)),
+                   ("create_replace_user_metadatum", ("k", "v"))):
+    raised = False
+    try:
+        getattr(repo.get_secret_user_meta_repository(), name)(gone, *args)
+    except exception.NotFound:
+        raised = True
+    expect("%s of a deleted secret, NotFound and its live rows" % name,
+           (raised, live_rows(models.SecretUserMetadatum, gone)), (True, 0))
+    repo.rollback()
+    repo.clear()
+
+if hasattr(repo.SecretRepo, "lock_secret_by_id"):
+    secret_id = new_secret()
+    with mock.patch.object(repo.SecretRepo, "lock_secret_by_id",
+                           side_effect=[True, False]):
+        response = call("PUT", "/secrets/%s/metadata" % secret_id,
+                        {"metadata": {"k": "v"}})
+    expect_not_found("PUT metadata of a secret deleted after its lookup",
+                     response, secret_id)
+    with mock.patch.object(repo.SecretRepo, "lock_secret_by_id",
+                           side_effect=db_exc.DBDeadlock()):
+        try:
+            response = call("PUT", "/secrets/%s/metadata" % secret_id,
+                            {"metadata": {"k": "v"}})
+            got = (response.status_int, response.content_type)
+        except db_exc.DBDeadlock:
+            got = "DBDeadlock left the application"
+    expect("PUT metadata whose first lock fails, and its live rows",
+           (got, live_rows(models.SecretUserMetadatum, secret_id)),
+           ((500, "application/json"), 0))
+    repo.clear()
+else:
+    bad.append("SecretRepo has no lock_secret_by_id")
+
+secret_id, path = deleted_consumer()
+with deleted_after_rollback(secret_id):
+    response = call("POST", path, consumer)
+expect_not_found("a consumer registered again below a secret deleted "
+                 "after the rollback", response, secret_id)
+
+for method, path, body in (("POST", "/consumers", consumer),
+                           ("PUT", "", "payload")):
+    secret_id = new_secret()
+    with lost_project_insert(), deleted_after_rollback(secret_id):
+        response = call(method, "/secrets/%s%s" % (secret_id, path), body)
+    expect_not_found("%s {id}%s of a secret deleted after a lost project "
+                     "insert" % (method, path), response, secret_id)
+
+if bad:
+    sys.exit("\n".join(bad))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "writes below a secret lock it first, after their body, and answer 404 once it is deleted" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -763,6 +1035,8 @@ echo ""
 test_request_session_cleared_patch_applied
 echo ""
 test_db_clean_dependents_patch_applied
+echo ""
+test_secret_lock_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

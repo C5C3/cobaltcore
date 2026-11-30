@@ -1180,6 +1180,130 @@ without the change to `clean.py`. Upstream status: not yet proposed.
 `deleted_at` 1 s after its own, and expects a failed run in the built image to
 report the 4 rows its batches committed.
 
+**Source patch:**
+`patches/barbican/2026.1/0009-lock-the-secret-before-a-request-writes-below-it.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0008-lock-the-secret-before-a-request-writes-below-it.patch`
+lock the row of a secret before a request writes below that secret or deletes
+it. The changed lines of the twins are the same. Their `Applies to` lines, some
+blob ids and some hunk positions differ, because 23.0.0 changes `secrets.py`,
+`exception.py` and `test_secrets.py`.
+
+Without the lock, a write and the `DELETE` of the same secret both read the
+secret first. The write commits its row, and the delete reads the child rows in
+an older snapshot. The row stays with `deleted = 0` below a secret with
+`deleted = 1`. The client got 201 or 200 for data that is gone with the secret,
+and `barbican-manage db clean` fails on the row with MariaDB error 1451 in
+every run. One such row stopped the hourly clean-up of the playground for more
+than 18 hours (issue #1914). A probe sent 200 overlapping pairs of a write and a
+`DELETE` through the WSGI application to one MariaDB 12.3.4 node on 2026-11-30.
+It counted the rows with `deleted = 0` below deleted secrets, and the writes
+answered 404 by the patched image:
+
+| Write | Rows, unpatched 2026.1 image | Rows, patched | Writes answered 404, patched |
+|---|---|---|---|
+| `PUT /v1/secrets/{id}/metadata` | 91 | 0 | 34 |
+| `POST /v1/secrets/{id}/metadata` | 120 | 0 | 34 |
+| `POST /v1/secrets/{id}/consumers` | 195 | 0 | 39 |
+| `PUT /v1/secrets/{id}/acl` | 147 | 0 | 35 |
+| `POST /v1/secrets/{id}/consumers`, for a consumer deleted before | 197 | 0 | 186 |
+
+All 1,000 deletes of the patched image answered 204, and no request answered
+500.
+
+`SecretsController._lookup` calls the new `SecretRepo.lock_secret_by_id`, a
+`SELECT ... FOR UPDATE` of the secret id, before it loads the secret. The lock
+covers eleven requests: the payload `PUT` and the `DELETE` of
+`/v1/secrets/{id}`, `PUT` and `POST` of `/metadata`, `PUT` and `DELETE` of
+`/metadata/{key}`, `POST` and `DELETE` of `/consumers`, and `PUT`, `PATCH` and
+`DELETE` of `/acl`. A write that overlaps the delete either commits before the
+delete reads the child rows, or answers 404 `Secret not found.` `GET` and
+`HEAD` requests take no lock and do not wait. The lock has to be the first
+statement of its transaction. A transaction that has read before keeps its
+older snapshot, and a late lock can fail with MariaDB error 1020.
+
+`_lookup` reads the whole body of the request before it takes the lock. Pecan
+reads a JSON body between `_lookup` and the policy check, and the payload `PUT`
+reads its body after the check. Without the early read, a client that sends its
+body slowly would hold the lock for that time, even if the policy rejects the
+request. With the uWSGI command of the operator and `read_timeout=10`, one
+client sent its body over 20 s, one byte per second, and another client wrote
+metadata to the same secret. The second client received 201 after at most
+0.07 s. Without the early read it received an empty reply after 70 s. WebOb
+copies a body of more than 10 KiB to a temporary file, and the API pods of the
+operator have no writable temporary directory. Such a write therefore fails
+there. It answers 500 and takes no lock. On an unpatched image a payload `PUT`
+of that size answers 500 as well, and a metadata `PUT` gets an empty reply
+after 60 s.
+
+A rollback releases the lock. Where a request goes on after one and can still
+insert rows, `SecretRepo.lock_secret_again` takes the lock before the next read,
+and the request answers 404 when the secret is gone. This happens in each
+attempt of the two metadata methods that insert rows, after the failed insert
+of a consumer that exists already, and after the failed insert of a project
+that another request inserted first (`POST /consumers` and the payload `PUT`).
+A retried `DELETE /metadata/{key}` runs without the lock, because it inserts
+nothing. With the default policy, only a `POST /consumers` that a read ACL
+allows for another project can lose the insert of its project.
+
+A wait for the row lock ends after the shorter of the `read_timeout` of the
+connection and `innodb_lock_wait_timeout` (50 s by default). The operator sets
+`read_timeout=10` unless `connection_parameters` is set, see
+[Database socket timeouts](../../guides/advanced-configuration.md#database-socket-timeouts).
+A `DBConnectionError` from the socket timeout is not retried. No request below
+stores anything when its lock fails:
+
+| Lock | `innodb_lock_wait_timeout` is shorter, or there is no socket timeout | Operator default |
+|---|---|---|
+| First lock | One wait, then error 1205 and a 500. | One wait of about 10 s, then `DBConnectionError` and a 500. |
+| After a duplicate consumer or a lost project insert | One wait per lock, then error 1205 and a 500. If the earlier waits succeed, a payload `PUT` can wait twice and a `POST /consumers` three times. | One wait of about 10 s, then `DBConnectionError` and a 500. |
+| In the metadata writes | Error 1205 is retried. After a conflict, the waits and pauses add up to ten times the lock wait timeout plus 6.55 s (506.55 s at 50 s), then a 500. | The first wait that reaches about 10 s ends the request with `DBConnectionError` and a 500. Shorter waits can still add up over the retries. |
+
+`_lookup` is part of the routing, outside the error handling of the request
+methods. When an error leaves it, uWSGI logs the request with status 500 but
+sends no response. On an unpatched image whose lookup failed with error 1205,
+the client received an empty reply after 63 s, with a lock wait timeout of 3 s
+and the uWSGI command of the operator. The patch handles an error of the early
+read and of the first lock with the `handle_exceptions` decorator of the request
+methods. It logs the error, and the client received the 500 after 3.05 s. An
+error of the query that loads the secret after the lock still sends no response.
+
+`_lookup` runs before the policy check. A request that the policy rejects
+therefore holds the lock until its 403 rolls the transaction back, but not while
+its client sends the body. The payload `PUT` and the `DELETE` call the secret
+store while they hold the lock. Each writing request costs one locking read by
+primary key, plus one for each time it takes the lock again.
+
+The lock does not cover `POST /v1/containers`,
+`POST /v1/containers/{id}/secrets`, and the consumers and ACLs of containers.
+The expired-secret pass and the Keystone listener also soft-delete secrets
+without it. A row lock is local to one Galera member, and Galera does not
+certify the insert of a child row against an update of its parent. With the
+write on one member and the delete on another, 100 runs with a prototype of the
+patch on 2026-11-30 gave these results. A failed delete answered 500, or its
+commit failed with error 1213:
+
+| Write | Rows with `deleted = 0`, without the lock | With the lock | Failed deletes, without the lock | With the lock |
+|---|---|---|---|---|
+| `PUT /v1/secrets/{id}/metadata` | 62 | 1 | 7 | 78 |
+| `POST /v1/secrets/{id}/consumers` | 55 | 9 | 22 | 67 |
+
+The lock closes the race when one member takes all writes. That is the case in
+CobaltCore OpenStack, because MaxScale
+[sends every statement to the Galera primary](../infrastructure/infrastructure-manifests.md#mariadb-galera-cluster).
+With several writers the lock makes the race rarer, and more deletes fail.
+
+No upstream test moves. The patch adds 73 tests, with
+`barbican/tests/common/test_resources.py` as a new file. SQLite renders no
+`FOR UPDATE`, so they check the order of the body read, the calls and the
+statements, the 404 and 500 responses and the stored rows, and that the query
+compiled for MySQL ends with `FOR UPDATE`. `verify_barbican.sh` Test 16 sends
+requests through the WSGI application of the built image. It checks that writing
+requests lock first and that `GET` requests do not, that a JSON body is read
+before the lock, the 500 of a failed first lock, the 404 of the metadata writes,
+the consumer that is registered again, and both requests after a lost project
+insert. Upstream status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1208,7 +1332,10 @@ body and their 400 and 404 answers carry JSON, that `barbican-manage db clean`
 defaults to 500 rows per commit and no pause and pauses after each committed
 batch when asked to, that a request whose commit raises leaves a new session
 behind, that the clean-up deletes soft-deleted metadata stamped after their
-secret together with it and counts the committed batches of a failed run,
+secret together with it and counts the committed batches of a failed run, that a
+request that writes below a secret reads its body, locks the secret first and
+answers 404 once the secret is deleted, also for a consumer that is registered
+again and after a lost project insert, that it answers 500 when the lock fails,
 non-root execution, and the absence of build tools. Both plugin halves are loaded through their entry-point metadata
 rather than imported by module path, because that is how barbican and
 castellan resolve them at runtime — an import would go green off the `.py`
