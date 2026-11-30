@@ -25,8 +25,8 @@ status contract the conditions belong to, see
 
 All events follow these conventions:
 
-- **Reason strings** are stable PascalCase identifiers. They are part of the
-  controller's public API and will not change without a deprecation notice.
+- **Reason strings** are PascalCase identifiers. Use the current controller
+  source as the authority for the reasons emitted by a given release.
 - **Normal** type indicates successful completion of a lifecycle transition.
 - **Warning** type indicates a failure, validation error, or unexpected condition
   that requires operator attention.
@@ -36,9 +36,10 @@ All events follow these conventions:
 - Every event is emitted on the **Placement** CR (`involvedObject.kind:
   Placement`) by the recorder named `placement-controller`, which is what the
   `reportingComponent` field selector matches.
-- The Kubernetes API server deduplicates events by (involvedObject, reason,
-  message, source). Repeated identical events increment a counter rather than
-  creating new event objects.
+- Kubernetes event recording correlates repeated events for the same involved
+  object, reason, action, and reporting controller. Repeated events update the
+  existing event's count instead of creating an unbounded stream of event
+  objects.
 
 ---
 
@@ -156,8 +157,9 @@ brownfield CRs (no MariaDB CRs) and repeated requeue polls do not produce noise.
 
 ## Alerting Configuration
 
-Event reason strings are designed to be stable identifiers for alerting rules.
-Use `kubectl get events --field-selector` to filter by reason:
+Use the current event reasons as alerting-rule filters. The reasons shown here
+are the values emitted by this controller release. Use
+`kubectl get events --field-selector` to filter by reason:
 
 ```bash
 # Watch for db-sync failures
