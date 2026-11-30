@@ -11,7 +11,8 @@
 # after 40 lines, every passed check appends one line to the ledger
 # TEST_SHELL_CHECK_LOG and nothing is written while it is unset, soft records
 # a failed check and goes on, common_teardown fails a test with what soft
-# recorded, and require_tool skips for a missing tool only.
+# recorded, and require_tool skips for a missing tool only. common.bash
+# defines every function of the three libraries as their load.bash does.
 #
 # The checks here use bats-assert, which common.bash loads, so a helper is
 # never checked by itself.
@@ -322,4 +323,22 @@ EOF
   assert_output --partial 'item 1 is even'
   assert_output --partial 'item 3 is even'
   refute_output --partial 'item 2 is even'
+}
+
+# common.bash sources the files below src/ itself, so a library whose
+# load.bash does more than that turns this test red.
+@test "common.bash defines the functions of the three libraries as their load.bash does" {
+  local libs="${TEST_SHELL_BATS_LIBS:-$PROJECT_ROOT/bin}" names
+  # shellcheck disable=SC2016 # expanded by the inner Bash
+  env -i PATH="$PATH" bash -c '
+    for lib in bats-support bats-assert bats-file; do source "$1/$lib/load.bash"; done
+    declare -f' _ "$libs" >"$BATS_TEST_TMPDIR/loaded"
+  names="$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\) () $/\1/p' "$BATS_TEST_TMPDIR/loaded")"
+  assert_gte "the libraries define functions" "$(printf '%s\n' "$names" | wc -l)" 40
+  # A function common.bash lacks leaves its lines out, which diff reports.
+  # shellcheck disable=SC2086 # one argument per name
+  declare -f $names >"$BATS_TEST_TMPDIR/sourced" || true
+
+  run diff "$BATS_TEST_TMPDIR/loaded" "$BATS_TEST_TMPDIR/sourced"
+  assert_success
 }

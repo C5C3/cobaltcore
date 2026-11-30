@@ -46,9 +46,13 @@ for _common_lib in bats-support bats-assert bats-file; do
     echo "common.bash: $_common_libs/$_common_lib/load.bash is missing; run make install-bats" >&2
     exit 1
   fi
-  load "$_common_libs/$_common_lib/load"
+  # The files that load.bash sources, without load.bash itself: it runs
+  # dirname for each of them, about 26 ms per test and per file bats counts.
+  for _common_src in "$_common_libs/$_common_lib"/src/*.bash; do
+    source "$_common_src"
+  done
 done
-unset _common_lib _common_libs
+unset _common_lib _common_libs _common_src
 
 # ---------------------------------------------------------------------------
 # Reporting
