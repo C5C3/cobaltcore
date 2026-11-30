@@ -11,7 +11,8 @@
 # defines the description-first assertions of the old tests/lib/assertions.sh
 # and assert_before as checks that end the test at the first failure, soft
 # for checks that go on, the check ledger hack/test-shell-parity.sh reads, a
-# default teardown, and the skips for a missing tool.
+# default teardown, the skips for a missing tool, and trace_test_body and
+# mark_executed for the executed-script check of hack/test-shell.sh.
 # docs/contributing/shell-unit-tests.md describes the form.
 #
 # bats evaluates a test file once to count its tests and once per test, so
@@ -26,6 +27,9 @@
 #                         caller's value.
 #   TEST_SHELL_CHECK_LOG  file that every passed check appends a line to;
 #                         unset or empty, nothing is written
+#   TEST_SHELL_EXECUTED_LOG
+#                         trace of the executed-script check, which the
+#                         runner exports while that check runs
 #
 # Runs under Bash 3.2, like every native test file.
 
@@ -324,4 +328,45 @@ require_tool() {
 require_mikefarah_yq() {
   command -v yq >/dev/null 2>&1 && yq --version 2>&1 | grep -q 'mikefarah' ||
     skip "mikefarah yq is not installed"
+}
+
+# ---------------------------------------------------------------------------
+# The executed-script check of hack/test-shell.sh
+# ---------------------------------------------------------------------------
+
+# trace_test_body
+# Turns the trace of hack/test-shell-trace.bash on in the test process, which
+# is not traced otherwise. A test file whose tests source the script under
+# test calls it at file level, directly after its load lines. Without
+# TEST_SHELL_EXECUTED_LOG it changes nothing.
+#
+# Before each command of a test, bats runs bats_debug_trap, whose own commands
+# would be two thirds of the trace of the whole suite. Its first command
+# becomes "local -; set +x", which turns the trace off until the function
+# returns. No frame is added, so bats still reports the line of a failure.
+# "local -" needs Bash 4.4, and an older Bash traces these commands.
+trace_test_body() {
+  local trap
+  if [ -n "${TEST_SHELL_EXECUTED_LOG:-}" ] && [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -ge 44 ] &&
+    trap="$(declare -f bats_debug_trap)"; then
+    eval "${trap/\{/{ local -; set +x;}"
+  fi
+  # shellcheck disable=SC2034 # the hook reads it
+  TEST_SHELL_TRACE_BODY=1
+  source "$PROJECT_ROOT/hack/test-shell-trace.bash"
+}
+
+# mark_executed <repository-relative path>
+# Records that the test ran the script in a way the trace cannot see: with sh,
+# or as a rewritten copy at another path. Call it directly after the run.
+# Fails the test when the repository has no such file. Without
+# TEST_SHELL_EXECUTED_LOG, or when that names no existing path, it writes
+# nothing.
+mark_executed() {
+  if [ ! -f "$PROJECT_ROOT/$1" ]; then
+    fail "mark_executed: $1 is no file of the repository"
+    return 1
+  fi
+  [ ! -e "${TEST_SHELL_EXECUTED_LOG:-}" ] ||
+    printf '+test-shell-executed|%s|%s| mark\n' "$PROJECT_ROOT/$1" "$PWD" >>"$TEST_SHELL_EXECUTED_LOG"
 }
