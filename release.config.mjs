@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
 
+// Sets semantic-release rules for candidate and stable distribution releases.
+// Shared rules keep preview and publication on the selected series and commit.
+
 import { execFileSync } from 'node:child_process'
 
 import { distributionHistory } from './.github/actions/semantic-release/distribution-history.mjs'

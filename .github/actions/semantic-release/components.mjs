@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
 
+// Plans and records releases per component so each can ship independently.
+// Annotated tags preserve verified artifact digests and recoverable release notes.
+
 import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

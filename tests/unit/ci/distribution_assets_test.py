@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run candidate, stable, and capture CLIs against read-only registry and release fixtures."""
+"""Test candidate assembly, stable promotion, and pin updates with read-only fixtures.
+
+Check asset reuse on promotion and rejection of drift or untrusted artifacts.
+"""
 
 import hashlib
 import json

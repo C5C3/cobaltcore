@@ -2,6 +2,11 @@
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
 
+"""Test OCI artifact adoption and publication with local fixtures.
+
+Guard against conflicting versions, unsafe retries, and partial adoption.
+"""
+
 import importlib.util
 import io
 import json

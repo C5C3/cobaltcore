@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Lock independently published components and assemble or promote a distribution."""
+"""Pin verified components by digest and assemble or promote distribution assets.
+
+Keep each build reproducible and reuse the candidate bundle for stable promotion.
+"""
 
 import argparse
 import base64

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
-"""Adopt verified legacy tags or publish immutable, independently versioned OCI artifacts."""
+
+"""Adopt verified legacy artifacts and publish immutable OCI component versions.
+
+Preserve release history at cutover and make publication safe to retry.
+"""
 
 import argparse
 import gzip

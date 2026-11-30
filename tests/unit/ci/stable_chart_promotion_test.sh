@@ -2,9 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
 
-# Exercise the candidate's real inventory generator and pinned Helm render for
-# every owned chart. The registry fixture serves only immutable manifest/layer
-# requests. Stable promotion has no registry write permission or build jobs.
+# Render every owned chart from digest-pinned fixtures and reject corrupted layers.
+# Check that the release job has read-only registry access for stable promotion.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 tmp=$(mktemp -d)

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
-"""Render the Flux inventory against the actual OCI chart layers selected by digest."""
+
+"""Render the Flux inventory using the Helm charts pinned by OCI digest.
+
+Catch corrupt chart layers and Helm rendering errors before publication.
+"""
 
 import hashlib
 import json

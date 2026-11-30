@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
 
+// Saves the dry-run version, source commit, and notes so CI can prepare assets
+// for the exact distribution release it will publish.
+
 import { appendFileSync, writeFileSync } from 'node:fs'
 import semanticRelease from 'semantic-release'
 

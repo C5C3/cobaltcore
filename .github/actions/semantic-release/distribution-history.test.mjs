@@ -1,5 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
+
+// Tests version bumps and notes across distribution tags in a temporary Git repo.
+// This guards the boundary between component and distribution history.
+
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'

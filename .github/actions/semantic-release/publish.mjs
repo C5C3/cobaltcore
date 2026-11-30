@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
 
+// Publishes the planned GitHub release and verifies uploaded assets by checksum.
+// This lets retries finish an interrupted publication with the same assets.
+
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
