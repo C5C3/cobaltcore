@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+---
+# The configuration of the zizmor job of ci.yaml, which runs
+# zizmor --offline .github and fails on a finding of any severity. Each rule
+# below accepts a finding class with its reason; docs/reference/ci-cd/ci-security.md
+# lists them. An ignore names a file without a line, because a line number
+# moves with every edit above it.
+rules:
+  # A style migration, not a trust finding: the audit asks to write the local
+  # references ./.github/... as $/.github/..., a syntax GitHub introduced in
+  # July 2026, and the tests that pin them would move with them.
+  self-repository:
+    disable: true
+  # The nine jobs of ci.yaml that restore a cache (lint, format-check, test,
+  # test-integration, test-race, govulncheck, verify-codegen, docs and
+  # docs-overlay) run on pull_request only, and no publishing job restores
+  # one, which tests/unit/ci/publish_refs.bats enforces.
+  cache-poisoning:
+    ignore:
+      - ci.yaml
+  # github-release creates the release with softprops/action-gh-release;
+  # replacing it with gh release is outside the change that added this gate.
+  superfluous-actions:
+    ignore:
+      - ci.yaml
+  # The workflow_run trigger acts only on a successful push run of this
+  # repository, which every job that runs states in its own if:, and the
+  # workflow holds a read-only token.
+  dangerous-triggers:
+    ignore:
+      - operator-upgrade.yaml

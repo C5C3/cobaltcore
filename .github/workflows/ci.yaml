@@ -392,6 +392,40 @@ jobs:
       - name: Lint workflows
         run: actionlint -no-color
 
+  # Audit every workflow and composite action for the security findings of
+  # zizmor, beside the correctness checks of actionlint. The run is offline, so
+  # the gate depends on the tree alone, and any finding fails the job. The
+  # findings accepted with a reason are in .github/zizmor.yml and in one inline
+  # comment of setup-test-deps; docs/reference/ci-cd/ci-security.md lists them.
+  zizmor:
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.actionlint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Pinned and checksummed like actionlint. Renovate bumps ZIZMOR_VERSION;
+      # the checksum then fails until it is updated with it. A failed download
+      # or a wrong checksum ends the step before tar runs, so no binary is
+      # installed.
+      - name: Install zizmor
+        env:
+          ZIZMOR_VERSION: 1.33.1
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        run: |
+          curl -fsSL -o /tmp/zizmor.tar.gz \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" ||
+            { echo "::error::the download of zizmor ${ZIZMOR_VERSION} failed"; exit 1; }
+          echo "${ZIZMOR_SHA256}  /tmp/zizmor.tar.gz" | sha256sum --check --strict
+          sudo tar -xzf /tmp/zizmor.tar.gz -C /usr/local/bin zizmor
+          zizmor --version
+      - name: Audit workflows
+        run: zizmor --offline .github
+
   # Matrix over [common, keystone, c5c3] to deduplicate common coverage
   # into a single leg (review comment #7/#8).
   test:

@@ -30,6 +30,6 @@ runs:
 
     - name: Install test dependencies
       shell: bash
-      run: |
+      run: | # zizmor: ignore[github-env] the line appended to GITHUB_PATH is the constant ${HOME}/.local/bin
         make install-test-deps
         echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
