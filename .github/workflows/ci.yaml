@@ -229,7 +229,7 @@ jobs:
           key: ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-gofumpt-${{ env.GOFUMPT_VERSION }}
       - name: Install gofumpt
         if: steps.gofumpt-cache.outputs.cache-hit != 'true'
-        run: go install mvdan.cc/gofumpt@${{ env.GOFUMPT_VERSION }}
+        run: go install "mvdan.cc/gofumpt@${GOFUMPT_VERSION}"
       # Only check git-tracked Go files to skip generated, vendored,
       # or tooling code that may not follow gofumpt conventions (review #1).
       - name: Check formatting
@@ -410,11 +410,13 @@ jobs:
         with:
           go-version-file: go.work
       - name: Run unit tests
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          if [ "${{ matrix.target }}" = "common" ]; then
+          if [ "${MATRIX_TARGET}" = "common" ]; then
             make test-common
           else
-            make test-operator OPERATOR=${{ matrix.target }}
+            make test-operator OPERATOR="${MATRIX_TARGET}"
           fi
       - name: Upload coverage
         if: always()
@@ -457,11 +459,13 @@ jobs:
       - name: Install setup-envtest
         run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.23
       - name: Run integration tests
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          if [ "${{ matrix.target }}" = "common" ]; then
+          if [ "${MATRIX_TARGET}" = "common" ]; then
             make test-integration-common
           else
-            make test-integration OPERATOR=${{ matrix.target }}
+            make test-integration OPERATOR="${MATRIX_TARGET}"
           fi
       - name: Upload coverage
         if: always()
@@ -549,7 +553,7 @@ jobs:
           key: ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-controller-gen-${{ env.CONTROLLER_GEN_VERSION }}
       - name: Install controller-gen
         if: steps.controller-gen-cache.outputs.cache-hit != 'true'
-        run: go install sigs.k8s.io/controller-tools/cmd/controller-gen@${{ env.CONTROLLER_GEN_VERSION }}
+        run: go install "sigs.k8s.io/controller-tools/cmd/controller-gen@${CONTROLLER_GEN_VERSION}"
       - name: Run code generation
         run: |
           make manifests
@@ -1229,11 +1233,12 @@ jobs:
       - name: Delete run-scoped tags for ${{ matrix.package }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_PACKAGE: ${{ matrix.package }}
         run: |
           python3 hack/ghcr-prune-stale-versions.py \
-            --org "${{ github.repository_owner }}" \
-            --package "${{ matrix.package }}" \
-            --only-tag-pattern "^e2e-${{ github.run_id }}-" \
+            --org "${GITHUB_REPOSITORY_OWNER}" \
+            --package "${MATRIX_PACKAGE}" \
+            --only-tag-pattern "^e2e-${GITHUB_RUN_ID}-" \
             --min-age-hours 0 \
             --max-deletions 0
 
@@ -1387,10 +1392,11 @@ jobs:
         id: manifest
         env:
           IMAGE: ${{ env.IMAGE_PREFIX }}/${{ matrix.operator }}-operator
+          MATRIX_OPERATOR: ${{ matrix.operator }}
         run: |
           cd /tmp/digests
           # shellcheck disable=SC2012 # deliberate: counting entries, not parsing names
-          [[ $(ls | wc -l) -ge 1 ]] || { echo "::error::No digests found for ${{ matrix.operator }}-operator"; exit 1; }
+          [[ $(ls | wc -l) -ge 1 ]] || { echo "::error::No digests found for ${MATRIX_OPERATOR}-operator"; exit 1; }
           # The commit goes onto the index as an annotation:
           # hack/ci-resolve-e2e-images.sh reads it to decide whether :latest
           # is current. The metadata annotations carry the same revision; the
@@ -1477,7 +1483,7 @@ jobs:
           fi
           # ghcr.io now and then 404s the manifest helm has just uploaded when
           # helm fetches it back to tag it; the script retries that one error.
-          hack/ci-helm-push.sh "${OPERATOR}"-operator-*.tgz oci://${{ env.REGISTRY }}/c5c3/charts
+          hack/ci-helm-push.sh "${OPERATOR}"-operator-*.tgz "oci://${REGISTRY}/c5c3/charts"
       # Keyless signature of the pushed chart digest; see "Cosign Signing" in
       # docs/reference/ci-cd/ci-workflow.md.
       - name: Sign the chart
@@ -1526,7 +1532,7 @@ jobs:
             make helm-package-target-cluster
           fi
           # Retries ghcr.io's 404 on the tag step, as in helm-push.
-          hack/ci-helm-push.sh target-cluster-access-*.tgz oci://${{ env.REGISTRY }}/c5c3/charts
+          hack/ci-helm-push.sh target-cluster-access-*.tgz "oci://${REGISTRY}/c5c3/charts"
       # Keyless signature of the pushed chart digest, as in helm-push.
       - name: Sign the chart
         env:
@@ -1554,8 +1560,10 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       # Package Helm chart tarballs to attach as release assets.
       - name: Package Helm charts
+        env:
+          E2E_OPERATORS: ${{ needs.changes.outputs.e2e-operators }}
         run: |
-          for op in $(echo '${{ needs.changes.outputs.e2e-operators }}' | jq -r '.operator[]'); do
+          for op in $(jq -r '.operator[]' <<<"${E2E_OPERATORS}"); do
             make helm-package OPERATOR="${op}" CHART_VERSION="${GITHUB_REF_NAME#v}"
           done
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3

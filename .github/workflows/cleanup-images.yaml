@@ -103,10 +103,11 @@ jobs:
       - name: Prune stale e2e-* tags for ${{ matrix.package }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_PACKAGE: ${{ matrix.package }}
         run: |
           python3 hack/ghcr-prune-stale-versions.py \
-            --org "${{ github.repository_owner }}" \
-            --package "${{ matrix.package }}" \
+            --org "${GITHUB_REPOSITORY_OWNER}" \
+            --package "${MATRIX_PACKAGE}" \
             --only-tag-pattern '^e2e-' \
             --min-age-hours "${MIN_AGE_HOURS}" \
             --max-deletions "${MAX_DELETIONS}"
@@ -133,10 +134,11 @@ jobs:
       - name: Prune commit-SHA tags for ${{ matrix.package }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_PACKAGE: ${{ matrix.package }}
         run: |
           python3 hack/ghcr-prune-stale-versions.py \
-            --org "${{ github.repository_owner }}" \
-            --package "${{ matrix.package }}" \
+            --org "${GITHUB_REPOSITORY_OWNER}" \
+            --package "${MATRIX_PACKAGE}" \
             --only-sha-tags \
             --min-age-hours "${MIN_AGE_HOURS}" \
             --max-deletions "${MAX_DELETIONS}"
@@ -166,9 +168,10 @@ jobs:
       - name: Sweep versions without a keeper tag for ${{ matrix.package }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_PACKAGE: ${{ matrix.package }}
         run: |
           python3 hack/ghcr-prune-stale-versions.py \
-            --org "${{ github.repository_owner }}" \
-            --package "${{ matrix.package }}" \
+            --org "${GITHUB_REPOSITORY_OWNER}" \
+            --package "${MATRIX_PACKAGE}" \
             --min-age-hours "${MIN_AGE_HOURS}" \
             --max-deletions "${MAX_DELETIONS}"
