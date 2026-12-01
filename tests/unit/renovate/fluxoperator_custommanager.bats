@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,19 +13,9 @@
 #     two-cluster devstack bootstrap the same flux-operator)
 #   - packageRules disable major bumps and automerge minor/patch with a
 #     3-day minimumReleaseAge, and scope both files
-# Usage: bash tests/unit/renovate/fluxoperator_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/fluxoperator_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -42,40 +32,31 @@ RENOVATE_VALIDATOR_VERSION="44.8.0"
 DEPLOY_INFRA_FILE="$PROJECT_ROOT/hack/deploy-infra.sh"
 DEPLOY_MGMT_FILE="$PROJECT_ROOT/hack/deploy-mgmt-cluster.sh"
 
-# --- Test 1: renovate.json passes renovate-config-validator ---
-test_renovate_config_valid() {
-  echo "Test: renovate.json validates via renovate-config-validator"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v npx >/dev/null 2>&1; then
-    echo "  SKIP: npx not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+# --- Test 1: renovate.json passes renovate-config-validator ---
+@test "renovate.json validates via renovate-config-validator" {
+  require_tool npx
 
   local output status=0
   output="$(cd "$PROJECT_ROOT" && npx --yes --package "renovate@${RENOVATE_VALIDATOR_VERSION}" -- \
     renovate-config-validator renovate.json 2>&1)" || status=$?
 
   if [ "$status" -ne 0 ]; then
-    echo "  FAIL: renovate-config-validator rejected renovate.json"
     echo "$output" | head -40
-    FAIL=$((FAIL + 1))
-    return
+    fail "renovate-config-validator rejected renovate.json"
   fi
-  echo "  PASS: renovate-config-validator accepted renovate.json"
-  PASS=$((PASS + 1))
+  check_passed "renovate-config-validator accepted renovate.json"
 }
 
 # --- Test 2: customManager targets hack/deploy-infra.sh and captures the
 #             current FLUX_OPERATOR_VERSION value ---
-test_custom_manager_regex_captures_version() {
-  echo "Test: customManagers regex matches FLUX_OPERATOR_VERSION in the deploy scripts"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "customManagers regex matches FLUX_OPERATOR_VERSION in the deploy scripts" {
+  require_tool jq
 
   # Locate the flux-operator customManagers entry — identified by the
   # hack/deploy-infra.sh managerFilePatterns so the assertions don't
@@ -88,9 +69,7 @@ test_custom_manager_regex_captures_version() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry with packageNameTemplate=controlplaneio-fluxcd/flux-operator"
-    FAIL=$((FAIL + 6))
-    return
+    fail "no customManagers entry with packageNameTemplate=controlplaneio-fluxcd/flux-operator"
   fi
 
   assert_eq "customManagers.datasourceTemplate is github-releases" \
@@ -116,11 +95,7 @@ test_custom_manager_regex_captures_version() {
   # Extract the FLUX_OPERATOR_VERSION line verbatim, strip the quotes, and
   # confirm the matchStrings regex captures the same value via Perl (which
   # speaks the same PCRE-style named-group syntax Renovate uses).
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+  require_tool perl
 
   local match_string
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
@@ -129,7 +104,7 @@ test_custom_manager_regex_captures_version() {
   for file in "$DEPLOY_INFRA_FILE" "$DEPLOY_MGMT_FILE"; do
     expected_value="$(grep -E '^FLUX_OPERATOR_VERSION=' "$file" \
       | head -1 | sed -E 's/^FLUX_OPERATOR_VERSION="([^"]+)".*/\1/')"
-    assert_not_empty "FLUX_OPERATOR_VERSION line present in ${file##*/}" \
+    soft assert_not_empty "FLUX_OPERATOR_VERSION line present in ${file##*/}" \
       "$expected_value"
 
     line="$(grep -E '^FLUX_OPERATOR_VERSION=' "$file" | head -1)"
@@ -142,7 +117,7 @@ test_custom_manager_regex_captures_version() {
       }
     ')"
 
-    assert_eq "matchStrings regex captures the FLUX_OPERATOR_VERSION value in ${file##*/}" \
+    soft assert_eq "matchStrings regex captures the FLUX_OPERATOR_VERSION value in ${file##*/}" \
       "$expected_value" "$captured"
   done
 }
@@ -150,14 +125,8 @@ test_custom_manager_regex_captures_version() {
 # --- Test 3: packageRules mirror the OpenStack pattern — disable major,
 #             automerge minor/patch with minimumReleaseAge=3 days
 #             ---
-test_package_rules_mirror_openstack_pattern() {
-  echo "Test: packageRules disable major bumps and automerge minor/patch"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "packageRules disable major bumps and automerge minor/patch" {
+  require_tool jq
 
   # A packageRule matches this custom manager if it scopes via matchPackageNames
   # or matchDepNames containing the flux-operator, or via matchFileNames on
@@ -181,8 +150,7 @@ test_package_rules_mirror_openstack_pattern() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for flux-operator"
-    FAIL=$((FAIL + 3))
+    fail "no packageRule scoping major updates for flux-operator"
   else
     assert_eq "major flux-operator updates are disabled" \
       "false" \
@@ -196,9 +164,7 @@ test_package_rules_mirror_openstack_pattern() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch updates for flux-operator"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch updates for flux-operator"
   fi
 
   assert_eq "minor/patch flux-operator updates are automerged" \
@@ -214,15 +180,3 @@ test_package_rules_mirror_openstack_pattern() {
     "true" \
     "$(jq -r '(.matchFileNames // []) | index("hack/deploy-mgmt-cluster.sh") != null' <<<"$minor_rule")"
 }
-
-# --- Run ---
-test_renovate_config_valid
-test_custom_manager_regex_captures_version
-test_package_rules_mirror_openstack_pattern
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

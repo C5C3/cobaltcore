@@ -417,7 +417,7 @@ are the record of the last retirement.
    every `tests/e2e/<svc>/basic-deployment-<old-slug>/` variant;
    `operators/<op>/api/v1alpha1/catalogs/<old>.json` in every operator;
    `overrides/<old>/` and every `patches/<svc>/<old>/`; the
-   `tests/unit/renovate/*_test.sh` probes that pin a concrete
+   `tests/unit/renovate/*.bats` probes that pin a concrete
    `releases/<old>/` file (repoint them at a surviving release, or
    `make test-shell` breaks) and the per-release `renovate.json` rules whose
    `matchFileNames` name it; any upgrade-path suite that still starts at the

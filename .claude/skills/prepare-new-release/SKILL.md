@@ -322,7 +322,7 @@ audit for everything this skill sets up; run it as the gate on the PR.
   `release.ParseRelease`, the eight `OpenStackRelease` `Pattern` markers,
   and `controlPlaneReleaseRegexp` must change together (plus CRD regen).
 - **The renovate regression tests probe concrete releases**
-  (`tests/unit/renovate/*_test.sh`, including the per-release
+  (`tests/unit/renovate/*.bats`, including the per-release
   `neutron-tempest-plugin` holds) — when a probed release is retired,
   repoint the probe before deleting the directory or `make test-shell`
   breaks.

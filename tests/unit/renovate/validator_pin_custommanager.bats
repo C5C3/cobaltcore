@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -9,7 +9,7 @@
 #
 # Asserts:
 #   - exactly one customManager targets the npm package `renovate` over
-#     tests/unit/renovate/*_test.sh
+#     tests/unit/renovate/*.bats
 #   - its matchStrings regex captures the pin from the real test file and
 #     that capture equals the literal constant
 #   - exactly one test file carries the constant, so the three-way drift
@@ -27,38 +27,22 @@
 #
 # Schema validation of renovate.json via `renovate-config-validator` is
 # centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh — the file that
+# tests/unit/renovate/fluxoperator_custommanager.bats — the file that
 # carries the pin asserted here.
 #
-# Usage: bash tests/unit/renovate/validator_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/validator_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 RENOVATE_TEST_DIR="$PROJECT_ROOT/tests/unit/renovate"
-PIN_FILE="$RENOVATE_TEST_DIR/fluxoperator_custommanager_test.sh"
+PIN_FILE="$RENOVATE_TEST_DIR/fluxoperator_custommanager.bats"
 
 PKG_NAME="renovate"
-FILE_GLOB="tests/unit/renovate/**.sh"
+FILE_GLOB="tests/unit/renovate/**.bats"
 
-test_manager_exists_and_regex_matches() {
-  echo "Test: the RENOVATE_VALIDATOR_VERSION pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "the RENOVATE_VALIDATOR_VERSION pin has a customManager whose regex matches" {
+  require_tool jq
 
   local count
   count="$(jq --arg pkg "$PKG_NAME" '[.customManagers[]
@@ -70,25 +54,17 @@ test_manager_exists_and_regex_matches() {
     | select(.packageNameTemplate == $pkg)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME}"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManager for ${PKG_NAME}"
   fi
 
-  assert_contains "manager targets tests/unit/renovate/*_test.sh" \
+  assert_contains "manager targets tests/unit/renovate/*.bats" \
     "$(jq -r '.managerFilePatterns[0]' <<<"$entry")" "tests/unit/renovate/"
   assert_eq "manager uses the npm datasource" \
     "npm" "$(jq -r '.datasourceTemplate' <<<"$entry")"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool perl
   if [[ ! -f "$PIN_FILE" ]]; then
-    echo "  FAIL: $PIN_FILE missing"
-    FAIL=$((FAIL + 2))
-    return
+    fail "$PIN_FILE missing"
   fi
 
   local match_string captured expected_pin
@@ -110,9 +86,7 @@ test_manager_exists_and_regex_matches() {
     "$expected_pin" "$captured"
 }
 
-test_pin_is_declared_once() {
-  echo "Test: exactly one test file declares the validator pin and runs the validator"
-
+@test "exactly one test file declares the validator pin and runs the validator" {
   # Renovate bumps every occurrence in one PR, so drift only comes from a
   # hand edit or a partial revert — and then two files run one validator
   # version while a third runs another, with nothing naming the cause.
@@ -125,18 +99,12 @@ test_pin_is_declared_once() {
   # call and renovate.json stops being checked against the schema the
   # hosted bot enforces — the pin above still lines up, so nothing else
   # in the suite goes red.
-  assert_file_contains "the pin file actually invokes renovate-config-validator" \
+  assert_file_matches "the pin file actually invokes renovate-config-validator" \
     "$PIN_FILE" "renovate-config-validator renovate.json"
 }
 
-test_package_rule_keeps_bumps_under_review() {
-  echo "Test: the paired packageRule proposes every update type but never automerges"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+@test "the paired packageRule proposes every update type but never automerges" {
+  require_tool jq
 
   # Exactly one rule: a second one could re-disable majors or flip
   # automerge back on without this test noticing.
@@ -167,9 +135,7 @@ test_package_rule_keeps_bumps_under_review() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$rule" ]; then
-    echo "  FAIL: no packageRule scoping ${PKG_NAME} to ${FILE_GLOB}"
-    FAIL=$((FAIL + 5))
-    return
+    fail "no packageRule scoping ${PKG_NAME} to ${FILE_GLOB}"
   fi
 
   assert_eq "validator bumps are never automerged" \
@@ -188,14 +154,3 @@ test_package_rule_keeps_bumps_under_review() {
     "true" \
     "$(jq -r '((.matchUpdateTypes // []) | index("major")) != null' <<<"$rule")"
 }
-
-test_manager_exists_and_regex_matches
-test_pin_is_declared_once
-test_package_rule_keeps_bumps_under_review
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -18,7 +18,7 @@
 #       its matchPackageNames / matchDepNames names the manager's dependency
 #   R5  every source-refs.yaml entry is covered by a packageRule that disables
 #       major bumps
-#   R6  every customManager is singled out by some tests/unit/renovate/*_test.sh
+#   R6  every customManager is singled out by some tests/unit/renovate/*.bats
 #       (the test names its file, its dependency, or an identifier from its
 #       regex, and not only needles another manager shares)
 #   R7  every <NAME>_VERSION pin that appears in BOTH the Makefile and the
@@ -508,7 +508,7 @@ if [[ ! -d tests/unit/renovate ]]; then
 elif [[ "${have_jq}" -ne 1 ]]; then
   info "skipping R6: jq not available"
 else
-  TESTS=$(find tests/unit/renovate -name '*_test.sh' | sort)
+  TESTS=$(find tests/unit/renovate -name '*.bats' | sort)
   T_BODY=()
   T_NAME=()
   T_N=0

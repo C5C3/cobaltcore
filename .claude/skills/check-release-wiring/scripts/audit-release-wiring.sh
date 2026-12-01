@@ -678,7 +678,7 @@ done
 # ---------------------------------------------------------------------------
 hdr "L5: tests/unit/renovate/ and renovate.json referenced release paths exist"
 shopt -s nullglob
-for t in tests/unit/renovate/*_test.sh renovate.json; do
+for t in tests/unit/renovate/*.bats renovate.json; do
   refs="$(grep -oE 'releases/[0-9]{4}\.[12]' "${t}" | sort -u || true)"
   for ref in ${refs}; do
     v="${ref#releases/}"

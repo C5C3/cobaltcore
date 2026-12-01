@@ -222,7 +222,7 @@ What a laptop can host decides the method:
 - `make test-shell` is red on this laptop on `main` too, in the same three
   suites (`tests/unit/hack/deploy_infra_preflight.bats`,
   `tests/unit/hack/deploy_infra_reconcile_sources.bats`,
-  `tests/unit/renovate/fluxoperator_custommanager_test.sh`); CI passes. Run
+  `tests/unit/renovate/fluxoperator_custommanager.bats`); CI passes. Run
   `tests/unit/<area>/` and compare `Results:` lines against a `main`
   worktree before calling a failure yours.
 

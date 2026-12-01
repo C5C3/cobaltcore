@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,30 +25,14 @@
 # The locks under nix/locks/ are derived by hack/nix-lock.sh and checked by
 # the nix-lock-check job, so a second rule disables every update there too.
 #
-# Usage: bash tests/unit/renovate/nix_flake_manager_test.sh
+# Usage: bin/bats tests/unit/renovate/nix_flake_manager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
-test_nix_manager_enabled_with_lock_maintenance() {
-  echo "Test: the nix manager is enabled with scoped lockFileMaintenance"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the nix manager is enabled with scoped lockFileMaintenance" {
+  require_tool jq
 
   assert_eq "nix.enabled is true" \
     "true" "$(jq -r '.nix.enabled' "$RENOVATE_FILE")"
@@ -58,14 +42,8 @@ test_nix_manager_enabled_with_lock_maintenance() {
     "false" "$(jq -r '.nix.lockFileMaintenance.automerge' "$RENOVATE_FILE")"
 }
 
-test_nix_package_rule_present() {
-  echo "Test: a packageRule groups the nix manager updates for a review-gated re-lock"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "a packageRule groups the nix manager updates for a review-gated re-lock" {
+  require_tool jq
 
   local rule
   rule="$(jq -c '.packageRules[]
@@ -73,12 +51,9 @@ test_nix_package_rule_present() {
     "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$rule" ]; then
-    echo "  FAIL: no packageRule matches the nix manager"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no packageRule matches the nix manager"
   fi
-  echo "  PASS: found a packageRule for matchManagers=[nix]"
-  PASS=$((PASS + 1))
+  check_passed "found a packageRule for matchManagers=[nix]"
 
   assert_eq "nix packageRule leaves automerge off (human-reviewed re-lock)" \
     "false" "$(jq -r '.automerge' <<<"$rule")"
@@ -90,40 +65,25 @@ test_nix_package_rule_present() {
     '["before 6am on monday"]' "$(jq -c '.schedule' <<<"$rule")"
 }
 
-test_lock_maintenance_scoped_to_nix_only() {
-  echo "Test: lockFileMaintenance is scoped to the nix manager, not global"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "lockFileMaintenance is scoped to the nix manager, not global" {
+  require_tool jq
 
   # A top-level lockFileMaintenance would also churn npm's package-lock.json.
   assert_eq "no top-level lockFileMaintenance" \
     "null" "$(jq -r '.lockFileMaintenance // "null"' "$RENOVATE_FILE")"
 }
 
-test_spike_disabled_for_every_manager() {
-  echo "Test: a packageRule disables every update under nix/spike/"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "a packageRule disables every update under nix/spike/" {
+  require_tool jq
 
   local rule
   rule="$(jq -c '.packageRules[] | select(.matchFileNames == ["nix/spike/**"])' \
     "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$rule" ]; then
-    echo "  FAIL: no packageRule matches nix/spike/**"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no packageRule matches nix/spike/**"
   fi
-  echo "  PASS: found a packageRule for matchFileNames=[nix/spike/**]"
-  PASS=$((PASS + 1))
+  check_passed "found a packageRule for matchFileNames=[nix/spike/**]"
 
   assert_eq "the nix/spike/** packageRule sets enabled to false" \
     "false" "$(jq -r '.enabled' <<<"$rule")"
@@ -132,26 +92,17 @@ test_spike_disabled_for_every_manager() {
     "null" "$(jq -r '.matchManagers // "null"' <<<"$rule")"
 }
 
-test_nix_locks_disabled_for_every_manager() {
-  echo "Test: a packageRule disables every update under nix/locks/"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "a packageRule disables every update under nix/locks/" {
+  require_tool jq
 
   local rule
   rule="$(jq -c '.packageRules[] | select(.matchFileNames == ["nix/locks/**"])' \
     "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$rule" ]; then
-    echo "  FAIL: no packageRule matches nix/locks/**"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no packageRule matches nix/locks/**"
   fi
-  echo "  PASS: found a packageRule for matchFileNames=[nix/locks/**]"
-  PASS=$((PASS + 1))
+  check_passed "found a packageRule for matchFileNames=[nix/locks/**]"
 
   assert_eq "the nix/locks/** packageRule sets enabled to false" \
     "false" "$(jq -r '.enabled' <<<"$rule")"
@@ -166,31 +117,19 @@ test_nix_locks_disabled_for_every_manager() {
 # ignorePaths replaces the one config:recommended sets through
 # :ignoreModulesAndTests, so the value has to repeat those paths, or tests/
 # and the vendored trees would be scanned from then on.
-test_nix_locks_ignored_by_extraction() {
-  echo "Test: ignorePaths keeps nix/locks/ out of extraction and keeps the preset's paths"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (9 checks skipped)"
-    SKIP=$((SKIP + 9))
-    return
-  fi
+@test "ignorePaths keeps nix/locks/ out of extraction and keeps the preset's paths" {
+  require_tool jq
 
   local path
   for path in 'nix/locks/**' '**/node_modules/**' '**/bower_components/**' '**/vendor/**' \
     '**/examples/**' '**/__tests__/**' '**/test/**' '**/tests/**' '**/__fixtures__/**'; do
-    assert_eq "ignorePaths lists $path" "true" \
+    soft assert_eq "ignorePaths lists $path" "true" \
       "$(jq --arg p "$path" '(.ignorePaths // []) | index($p) != null' "$RENOVATE_FILE")"
   done
 }
 
-test_flake_lock_carries_both_inputs() {
-  echo "Test: flake.lock carries both nixpkgs inputs as github channel branches and the three pyproject-nix inputs as github inputs"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (10 checks skipped)"
-    SKIP=$((SKIP + 10))
-    return
-  fi
+@test "flake.lock carries both nixpkgs inputs as github channel branches and the three pyproject-nix inputs as github inputs" {
+  require_tool jq
 
   local lock="$PROJECT_ROOT/flake.lock"
   assert_eq "the nixpkgs input follows nixos-unstable" \
@@ -206,24 +145,9 @@ test_flake_lock_carries_both_inputs() {
   # it.
   local input
   for input in pyproject-nix uv2nix pyproject-build-systems; do
-    assert_eq "the $input input is a github input" \
+    soft assert_eq "the $input input is a github input" \
       "github" "$(jq -r --arg n "$input" '.nodes[$n].original.type' "$lock")"
-    assert_eq "the $input input pins no rev" \
+    soft assert_eq "the $input input pins no rev" \
       "null" "$(jq -r --arg n "$input" '.nodes[$n].original.rev // "null"' "$lock")"
   done
 }
-
-test_nix_manager_enabled_with_lock_maintenance
-test_nix_package_rule_present
-test_lock_maintenance_scoped_to_nix_only
-test_spike_disabled_for_every_manager
-test_nix_locks_disabled_for_every_manager
-test_nix_locks_ignored_by_extraction
-test_flake_lock_carries_both_inputs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

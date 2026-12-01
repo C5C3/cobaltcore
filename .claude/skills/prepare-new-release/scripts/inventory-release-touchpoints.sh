@@ -408,7 +408,7 @@ printf '  [INFO] e2e-multicluster placed-services fixtures pin: %s\n' \
   "$(grep -rhoE '(tag|openStackRelease):[[:space:]]*"[0-9]{4}\.[12]"' tests/e2e-multicluster/ 2>/dev/null \
     | grep -oE '[0-9]{4}\.[12]' | sort -u | tr '\n' ' ' || true)"
 printf '  [INFO] renovate regression tests probe: %s\n' \
-  "$(grep -ohE 'releases/[0-9]{4}\.[12]' tests/unit/renovate/*_test.sh 2>/dev/null | sort -u | tr '\n' ' ' || true)"
+  "$(grep -ohE 'releases/[0-9]{4}\.[12]' tests/unit/renovate/*.bats 2>/dev/null | sort -u | tr '\n' ' ' || true)"
 printf '  [INFO] renovate.json per-release packageRules: %s\n' \
   "$(grep -oE 'releases/[0-9]{4}\.[12]/[a-z-]+\.yaml' renovate.json 2>/dev/null | sort -u | tr '\n' ' ' || true)"
 for suite in ${UPGRADE_SUITES}; do

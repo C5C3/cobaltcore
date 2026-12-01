@@ -76,11 +76,11 @@ EOF
   printf 'KIND_VERSION ?= v0.33.0\n' >"$tree/Makefile"
   printf 'env:\n  KIND_VERSION: v0.33.0\n' >"$tree/.github/workflows/ci.yaml"
   printf '{"nodes": {"nixpkgs": {"original": {"type": "github"}}, "root": {}}}\n' >"$tree/flake.lock"
-  printf 'releases/2026.1/source-refs.yaml\n' >"$tree/tests/unit/renovate/source_refs_test.sh"
-  printf 'KIND_VERSION\n' >"$tree/tests/unit/renovate/kind_test.sh"
+  printf 'releases/2026.1/source-refs.yaml\n' >"$tree/tests/unit/renovate/source_refs.bats"
+  printf 'KIND_VERSION\n' >"$tree/tests/unit/renovate/kind.bats"
   # R6 drops what more than half of the tests name, so without this test the
-  # removal of kind_test.sh would leave the other manager uncovered, too.
-  : >"$tree/tests/unit/renovate/unrelated_test.sh"
+  # removal of kind.bats would leave the other manager uncovered, too.
+  : >"$tree/tests/unit/renovate/unrelated.bats"
 }
 
 setup() {
@@ -141,8 +141,8 @@ assert_findings() {
   assert_line "[PASS] $SOURCE_REFS: 1 tracked file(s); paired by packageRules[0] via matchFileNames 'releases/**/source-refs.yaml' (releases/2026.1/source-refs.yaml)"
   assert_line "[PASS] $KIND: 1 tracked file(s); paired by packageRules[1] via matchDepNames 'kubernetes-sigs/kind'"
   assert_line "[PASS] source-refs.yaml has a major-bump-disable packageRule"
-  assert_line "[PASS] $SOURCE_REFS: covered by source_refs_test.sh"
-  assert_line "[PASS] $KIND: covered by kind_test.sh"
+  assert_line "[PASS] $SOURCE_REFS: covered by source_refs.bats"
+  assert_line "[PASS] $KIND: covered by kind.bats"
   assert_line "[PASS] KIND_VERSION in lockstep: Makefile v0.33.0 == ci.yaml v0.33.0"
   assert_line "[PASS] deploy/bases/devstack/base/app.yaml: chart version 1.2.3 owned by the flux manager"
   assert_line "[PASS] deploy/bases/devstack/base/app.yaml: chart version >=1.2.3 <2.0.0 owned by the flux manager"
@@ -216,7 +216,7 @@ EOF
 }
 
 @test "R6 names a custom manager without a test and what a test would name" {
-  rm "$TREE/tests/unit/renovate/kind_test.sh"
+  rm "$TREE/tests/unit/renovate/kind.bats"
   run_audit
   assert_findings "$KIND: no test under tests/unit/renovate/ singles it out (needles: KIND_VERSION,hack/install-tools.sh,kubernetes-sigs/kind)"
 }

@@ -73,7 +73,7 @@ EXPECTED_PAIRS=(
   assert_file_matches "the pin uses the bare assignment form Renovate matches" \
     "$MGMT_SH" "FLUX_OPERATOR_VERSION=\"${mgmt_pin}\""
   # Coverage is asserted in detail (manager pattern plus the paired
-  # packageRules) by tests/unit/renovate/fluxoperator_custommanager_test.sh;
+  # packageRules) by tests/unit/renovate/fluxoperator_custommanager.bats;
   # here it is only the presence of the path in the Renovate config.
   assert_file_matches "renovate.json names the file" \
     "$PROJECT_ROOT/renovate.json" 'hack/deploy-mgmt-cluster'
