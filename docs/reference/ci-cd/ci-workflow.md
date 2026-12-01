@@ -524,7 +524,7 @@ the repository always contains tracked `.go` files.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
-| 3 | `go install mvdan.cc/gofumpt@${{ env.GOFUMPT_VERSION }}` | Installs gofumpt at the pinned version (`v0.12.0`), unless the `actions/cache@v6` step that runs before it restored the binary |
+| 3 | `go install "mvdan.cc/gofumpt@${GOFUMPT_VERSION}"` | Installs gofumpt at the pinned version (`v0.12.0`), unless the `actions/cache@v6` step that runs before it restored the binary |
 | 4 | `git ls-files '*.go' \| xargs -r gofumpt -l` | Lists non-conforming tracked Go files; on failure, prints unified diff and exits 1 |
 
 The check uses `git ls-files '*.go' | xargs -r gofumpt -l` to collect non-conforming files
@@ -907,7 +907,7 @@ every workspace member's `go.mod`/`go.sum` is tidy. This is a gate job — it bl
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
 | 3 | `make verify-go-tidy` | Fails if any module's `go.mod`/`go.sum` differs from what `go mod tidy` would write |
 | 4 | `make nix-lock-check-operators` | Fails, without Nix, if an `operators/<op>/vendor.json` is missing or no longer matches the `go.mod` and `go.sum` files it derives from ([Operator images](./nix-image-build.md#operator-images)) |
-| 5 | `go install controller-gen@${{ env.CONTROLLER_GEN_VERSION }}` | Installs the pinned code generator |
+| 5 | `go install "controller-gen@${CONTROLLER_GEN_VERSION}"` | Installs the pinned code generator |
 | 6 | `make manifests && make generate` | Regenerates CRD, webhook and RBAC (`config/rbac/role.yaml`) manifests and deepcopy functions |
 | 7 | `make verify-crd-sync` | Verifies Helm chart CRD copies match controller-gen output |
 | 8 | `make verify-helm-rbac` | Verifies each chart's `templates/_rbac-rules.tpl` matches the regenerated `config/rbac/role.yaml` |

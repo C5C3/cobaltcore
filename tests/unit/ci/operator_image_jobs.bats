@@ -82,16 +82,16 @@ EOF
 merge_script() {
   job_step merge-operator-images "Create and push manifest list" |
     sed -n '/^        run: |$/,$p' | sed '1d; s/^          //' |
-    sed "s#\${{ matrix.operator }}#keystone#g; s#/tmp/digests#$1#g"
+    sed "s#/tmp/digests#$1#g"
 }
 
 # run_merge <digest dir> [<metadata JSON>] runs the manifest step the way a
 # runner does, with the given metadata-action output or, by default, the one
 # of a push to main, with RUNNER_TEMP and GITHUB_OUTPUT under TMP_DIR and no
-# metadata file left from an earlier call. The docker stub plays
-# DOCKER_STUB_OUTCOME (default ok). Stores the combined output in OUTPUT, the
-# exit status in RC, the docker arguments in ARGS and what the step wrote to
-# GITHUB_OUTPUT in WRITTEN.
+# metadata file left from an earlier call, and the env of the step for
+# keystone. The docker stub plays DOCKER_STUB_OUTCOME (default ok). Stores
+# the combined output in OUTPUT, the exit status in RC, the docker arguments
+# in ARGS and what the step wrote to GITHUB_OUTPUT in WRITTEN.
 run_merge() {
   local log="$TMP_DIR/docker.log" runner_temp="$TMP_DIR/runner-temp"
   : >"$log"
@@ -101,7 +101,7 @@ run_merge() {
   RC=0
   OUTPUT=$(
     PATH="$STUB_DIR/bin:$PATH" DOCKER_LOG="$log" IMAGE=ghcr.io/c5c3/keystone-operator \
-      DOCKER_STUB_OUTCOME="${DOCKER_STUB_OUTCOME:-ok}" INDEX_DIGEST="$INDEX_DIGEST" \
+      MATRIX_OPERATOR=keystone DOCKER_STUB_OUTCOME="${DOCKER_STUB_OUTCOME:-ok}" INDEX_DIGEST="$INDEX_DIGEST" \
       RUNNER_TEMP="$runner_temp" GITHUB_OUTPUT="$TMP_DIR/github_output" \
       GITHUB_SHA="$SHA" DOCKER_METADATA_OUTPUT_JSON="${2:-$(jq -cn --arg sha "$SHA" '{
         tags: ["ghcr.io/c5c3/keystone-operator:sha-\($sha)", "ghcr.io/c5c3/keystone-operator:latest"],

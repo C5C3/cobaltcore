@@ -22,6 +22,7 @@ runs:
   steps:
     - id: run
       shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
       run: |
-        platform="${{ inputs.platform }}"
-        echo "value=${platform//\//-}" >> "$GITHUB_OUTPUT"
+        echo "value=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
