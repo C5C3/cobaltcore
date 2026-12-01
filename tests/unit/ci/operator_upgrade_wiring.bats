@@ -396,8 +396,16 @@ ci_all_operators_from_ci_yaml() {
   done
 
   upgrade="$(workflow_job "$MAIN_YAML" upgrade)"
+  # The suite runs on the self-hosted runners, so upgrade states the three
+  # conditions of resolve itself (tests/unit/ci/self_hosted_fork_guard.bats).
+  assert_contains "upgrade skips a pull-request run" "$upgrade" \
+    "github.event.workflow_run.event == 'push' &&"
+  assert_contains "upgrade skips a run that did not succeed" "$upgrade" \
+    "github.event.workflow_run.conclusion == 'success' &&"
+  assert_contains "upgrade skips a run of another repository" "$upgrade" \
+    "github.event.workflow_run.head_repository.full_name == github.repository &&"
   assert_contains "upgrade gates on a published operator" "$upgrade" \
-    "if: needs.resolve.outputs.has-operators == 'true'"
+    "needs.resolve.outputs.has-operators == 'true'"
   assert_contains "upgrade calls the reusable workflow" "$upgrade" \
     "uses: ./.github/workflows/e2e-operator-upgrade.yaml"
   assert_contains "upgrade passes the matrix" "$upgrade" 'operators: ${{ needs.resolve.outputs.operators }}'

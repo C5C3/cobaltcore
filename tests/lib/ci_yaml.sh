@@ -212,3 +212,16 @@ e2e_chaos_matrix_entry() {
 workflow_kind_pin() {
   sed -n 's/^[[:space:]]*KIND_VERSION:[[:space:]]*"\{0,1\}\(v[0-9.]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1" | head -1
 }
+
+# workflow_triggers <file>
+#
+# Echo the event names under the "on": key of the workflow <file>, one per
+# line. The key may be quoted, the events sit at 2-space indent under it, and
+# the next top-level key ends the block.
+workflow_triggers() {
+  awk '
+    /^"?on"?:/ { in_on = 1; next }
+    in_on && /^[^ #]/ { exit }
+    in_on && /^  [a-z_]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }
+  ' "$1"
+}
