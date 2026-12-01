@@ -40,9 +40,9 @@ database access — in particular the admin password, which the managed flow
 seeds via `keystone-manage bootstrap`. On a brownfield the admin password is
 supplied by the platform owner and rotated out-of-band.
 
-The actual takeover of MariaDB, messaging, and the Keystone deployment itself
-would then happen in later, individually reversible phases on the **same CR**.
-Those phases are still sketches.
+The takeover of MariaDB, messaging, and the Keystone deployment would be
+considered in later phases on the **same CR**. Those phases need their own
+migration and rollback designs and remain sketches.
 
 ## Baseline: what phase 1 built on
 
@@ -108,9 +108,11 @@ are closed by phase 1**:
 
 ## Phase model
 
-Each phase is a spec transition on the same `ControlPlane` CR, forward-only,
-and leaves the system in a supported steady state. A brownfield operator can
-stop at any phase indefinitely.
+The sketch models each phase as a forward-only spec transition on the same
+`ControlPlane` CR. Later transitions are not implemented; some are blocked by
+current admission rules and would need explicit migration gates. The proposed
+steady states are designed to be supportable, but only phase 1 is available
+today.
 
 ![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and steady state are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
@@ -166,8 +168,9 @@ spec:
 
 `spec.infrastructure` became optional and is **forbidden** in External mode, as is
 `services.horizon`. `mode` transitions are rejected in **both** directions, so
-adoption is always a new CR — `External → Managed` is reserved for the phase-3
-takeover, and `Managed → External` has no meaning.
+adoption always uses a new CR. Admission currently rejects `External → Managed`;
+phase 3 proposes replacing that rejection with a gated takeover.
+`Managed → External` has no meaning.
 
 The baseline analysis held up: the two heaviest sub-reconcilers (KORC,
 AdminCredential) needed almost no change, because their logic is
@@ -243,8 +246,10 @@ Two sub-steps, deliberately separated:
 
 ## Phase 3: Keystone service takeover
 
-Flipping `mode: External` back to `Managed` — the gated transition. The known
-hazards, all rooted in "the managed flow assumes a fresh database":
+The sketch proposes flipping `mode: External` back to `Managed` through a
+gated transition. The current webhook rejects that update; implementing this
+phase requires a new admission rule and takeover gate. The known hazards are
+rooted in the managed flow assuming a fresh database:
 
 - **Key material must be imported first.** Fernet keys and credential
   encryption keys from the existing installation must land in OpenBao *before*
