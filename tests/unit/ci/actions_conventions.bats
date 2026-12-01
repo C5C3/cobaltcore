@@ -7,8 +7,8 @@
 # every workflow under .github/workflows/ follows: the SPDX header, an explicit
 # shell on every composite run: step, the sbom input checks of
 # supply-chain-attest, a SHA pin on every external uses: reference, no token
-# persisted by actions/checkout, and no ${{ }} expansion inside a run:
-# script.
+# persisted by actions/checkout, no ${{ }} expansion inside a run: script, and
+# no write scope in the top-level permissions of a workflow.
 #
 # None of these is checked anywhere else. actionlint lints the workflows only,
 # and checks no pins. The runner rejects a composite run: step without shell:
@@ -23,12 +23,17 @@
 # command that needs it. GitHub substitutes a ${{ }} expansion into a run:
 # script before the shell parses it, so a value that holds shell syntax runs as
 # code; a step passes the value through its env: instead, and the script reads
-# the variable. docs/reference/ci-cd/ci-security.md describes these
-# conventions.
+# the variable. A top-level write scope reaches every job of the workflow; the
+# job that writes declares it, and a workflow_call workflow, whose top-level
+# block is what its caller grants, is exempt.
+# docs/reference/ci-cd/ci-security.md describes these conventions.
 #
 # Usage: bin/bats tests/unit/ci/actions_conventions.bats
 
 load '../../lib/bats/common'
+
+# shellcheck source=tests/lib/ci_yaml.sh
+source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 shopt -s nullglob
 # GitHub loads action.yml as well as action.yaml, and runs workflows under
@@ -82,6 +87,33 @@ unpersisted_checkouts() {
     step_report "$f" \
       '(.value.uses // "" | test("^actions/checkout@")) and .value.with["persist-credentials"] != false' \
       'actions/checkout without persist-credentials: false'
+  done
+}
+
+# top_level_writes <file>...
+# Echoes every write scope the top-level permissions: block of a workflow
+# grants, and a write-all block, unless the workflow is triggered by
+# workflow_call alone: such a workflow declares there what its caller grants.
+top_level_writes() {
+  local f triggers
+  for f in "$@"; do
+    triggers="$(workflow_triggers "$f")"
+    [ "$triggers" != workflow_call ] || continue
+    awk -v f="$(rel "$f")" '
+      /^permissions:/ {
+        in_p = 1
+        if ($0 ~ /write-all/) print f ": top-level permissions are write-all"
+        next
+      }
+      in_p && /^[^ #]/ { exit }
+      in_p && /^[[:space:]]*#/ { next }
+      in_p && /:[[:space:]]*write/ {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        sub(/[[:space:]]*#.*/, "", line)
+        print f ": top-level permissions grant " line
+      }
+    ' "$f"
   done
 }
 
@@ -366,4 +398,29 @@ EOF
   assert_eq "the two steps with a template in their script are named, nothing else" \
     "$(rel "$wf"): job build, step 1 (Print the commit): run: script expands \${{ }}
 $(rel "$wf"): job test, step 1: run: script expands \${{ }}" "$output"
+}
+
+@test "no workflow grants a write scope at its top level" {
+  run top_level_writes ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "no top-level write scope" "" "$output"
+  assert_eq "the check exits 0" 0 "$status"
+
+  # The exemption is in use: without it the check would name this file.
+  assert_file_contains_fixed "ci-build-e2e-images.yaml declares packages: write at its top level" \
+    "$PROJECT_ROOT/.github/workflows/ci-build-e2e-images.yaml" "  packages: write"
+}
+
+@test "a top-level write scope or write-all is reported, a workflow_call one is not" {
+  local docs="$BATS_TEST_TMPDIR/deploy-docs.yaml" all="$BATS_TEST_TMPDIR/all.yaml"
+  awk '{ print } /^  contents: read$/ && !done { print "  pages: write # Pages"; done = 1 }' \
+    "$PROJECT_ROOT/.github/workflows/deploy-docs.yaml" >"$docs"
+  if cmp -s "$PROJECT_ROOT/.github/workflows/deploy-docs.yaml" "$docs"; then
+    fail "the fixture did not gain a top-level write scope"
+  fi
+  printf '"on":\n  push:\npermissions: write-all\njobs: {}\n' >"$all"
+
+  run top_level_writes "$docs" "$all" "$PROJECT_ROOT/.github/workflows/ci-build-e2e-images.yaml"
+  assert_eq "the two workflows are named with what they grant" \
+    "$(rel "$docs"): top-level permissions grant pages: write
+$(rel "$all"): top-level permissions are write-all" "$output"
 }
