@@ -1234,11 +1234,11 @@ STUB
     "if: matrix.service == 'nova' || matrix.service == 'cinder'" \
     "$(grep -E '^ *if:' <<<"$kind_load" | sed 's/^ *//')"
   for image in ovn-operator:dev neutron-operator:dev placement-operator:dev \
-    nova-operator:dev "neutron:\${{ matrix.release }}" \
-    "placement:\${{ matrix.release }}" "nova:\${{ matrix.release }}" \
-    "ovn:\${{ env.OVN_VERSION }}"; do
+    nova-operator:dev "neutron:\${MATRIX_RELEASE}" \
+    "placement:\${MATRIX_RELEASE}" "nova:\${MATRIX_RELEASE}" \
+    "ovn:\${OVN_VERSION}"; do
     soft assert_contains "the node gets ${image}" "$kind_load" \
-      "\${{ env.IMAGE_PREFIX }}/${image}"
+      "\"\${IMAGE_PREFIX}/${image}\""
   done
   # In one call. Each `kind load` is a `docker save` piped into the node's
   # containerd, and the three service images share their Nix store layers while
@@ -1257,11 +1257,11 @@ STUB
   assert_eq "the glance load covers the nova leg" \
     "if: matrix.service == 'glance' || matrix.service == 'nova'" \
     "$(grep -E '^ *if:' <<<"$glance_kind_load" | sed 's/^ *//')"
-  for image in glance-operator:dev "glance:\${{ matrix.release }}" \
-    "tempest:\${{ matrix.release }}"; do
+  for image in glance-operator:dev "glance:\${MATRIX_RELEASE}" \
+    "tempest:\${MATRIX_RELEASE}"; do
     soft assert_contains "the node gets ${image} from that step" \
       "$glance_kind_load" \
-      "kind load docker-image \${{ env.IMAGE_PREFIX }}/${image}"
+      "kind load docker-image \"\${IMAGE_PREFIX}/${image}\""
   done
 
   # deploy-infra.sh installs the broker only when it is asked to, and
@@ -1313,16 +1313,16 @@ STUB
   local -a file_list
   steps=(
     "Bootstrap compute catalog;matrix.service == 'nova';01-catalog-setup-job.yaml;job/nova-tempest-catalog-setup;300s"
-    "Deploy OVNCentral for the compute stack;matrix.service == 'nova' || matrix.service == 'cinder';*-messaging-secret.yaml,*-ovncentral-cr.yaml;ovncentral/\${{ matrix.ovn-cr-name }};300s"
-    "Deploy Neutron CR for the compute stack;matrix.service == 'nova' || matrix.service == 'cinder';*-neutron-cr.yaml;neutron/\${{ matrix.neutron-cr-name }};600s"
-    "Deploy Placement CR;matrix.service == 'nova' || matrix.service == 'cinder';*-placement-cr.yaml;placement/\${{ matrix.placement-cr-name }};300s"
-    "Deploy Glance CR for the nova leg;matrix.service == 'nova';06-glance-cr.yaml,07-glancebackend-cr.yaml;glance/\${{ matrix.glance-cr-name }};300s"
+    "Deploy OVNCentral for the compute stack;matrix.service == 'nova' || matrix.service == 'cinder';*-messaging-secret.yaml,*-ovncentral-cr.yaml;\"ovncentral/\${MATRIX_OVN_CR_NAME}\";300s"
+    "Deploy Neutron CR for the compute stack;matrix.service == 'nova' || matrix.service == 'cinder';*-neutron-cr.yaml;\"neutron/\${MATRIX_NEUTRON_CR_NAME}\";600s"
+    "Deploy Placement CR;matrix.service == 'nova' || matrix.service == 'cinder';*-placement-cr.yaml;\"placement/\${MATRIX_PLACEMENT_CR_NAME}\";300s"
+    "Deploy Glance CR for the nova leg;matrix.service == 'nova';06-glance-cr.yaml,07-glancebackend-cr.yaml;\"glance/\${MATRIX_GLANCE_CR_NAME}\";300s"
     "Seed the images the compute tests boot from;matrix.service == 'nova';08-image-seed-job.yaml;job/nova-tempest-image-seed;300s"
-    "Deploy Nova CR;matrix.service == 'nova' || matrix.service == 'cinder';*-metadata-secret.yaml,*-nova-cr.yaml;nova/\${{ matrix.nova-cr-name }};900s"
-    "Deploy the fake compute;matrix.service == 'nova' || matrix.service == 'cinder';*-fake-compute.yaml;kubectl rollout status deploy/\${{ matrix.nova-cr-name }}-fake-compute -n openstack --timeout=300s;"
-    "Deploy the OVN chassis;matrix.service == 'nova';12-ovnchassis-cr.yaml;ovnchassis/ovn-\${{ matrix.nova-cr-name }}-chassis;300s"
-    "Deploy the metadata agent;matrix.service == 'nova';13-neutronmetadataagent-cr.yaml;neutronmetadataagent/neutron-\${{ matrix.nova-cr-name }}-agent;300s"
-    "Seed the flavors;matrix.service == 'nova' || matrix.service == 'cinder';*-flavor-seed-job.yaml;job/\${{ matrix.service }}-tempest-flavor-seed;300s"
+    "Deploy Nova CR;matrix.service == 'nova' || matrix.service == 'cinder';*-metadata-secret.yaml,*-nova-cr.yaml;\"nova/\${MATRIX_NOVA_CR_NAME}\";900s"
+    "Deploy the fake compute;matrix.service == 'nova' || matrix.service == 'cinder';*-fake-compute.yaml;kubectl rollout status \"deploy/\${MATRIX_NOVA_CR_NAME}-fake-compute\" -n openstack --timeout=300s;"
+    "Deploy the OVN chassis;matrix.service == 'nova';12-ovnchassis-cr.yaml;\"ovnchassis/ovn-\${MATRIX_NOVA_CR_NAME}-chassis\";300s"
+    "Deploy the metadata agent;matrix.service == 'nova';13-neutronmetadataagent-cr.yaml;\"neutronmetadataagent/neutron-\${MATRIX_NOVA_CR_NAME}-agent\";300s"
+    "Seed the flavors;matrix.service == 'nova' || matrix.service == 'cinder';*-flavor-seed-job.yaml;\"job/\${MATRIX_SERVICE}-tempest-flavor-seed\";300s"
   )
   local step
   for spec in "${steps[@]}"; do
@@ -1334,7 +1334,7 @@ STUB
     IFS=',' read -ra file_list <<<"$files"
     for file in "${file_list[@]}"; do
       soft assert_contains "'${name}' applies ${file}" "$step" \
-        "kubectl apply -f \${{ matrix.config-dir }}/${file}"
+        "kubectl apply -f \"\${MATRIX_CONFIG_DIR}\"/${file}"
     done
     soft assert_contains "'${name}' waits on ${wait_for}" "$step" "$wait_for"
     if [ -n "$timeout" ]; then
@@ -1359,7 +1359,7 @@ STUB
   for file in "*-messaging-secret.yaml" "*-ovncentral-cr.yaml" \
     "*-placement-cr.yaml"; do
     soft assert_contains "it applies ${file}" "$pre_apply" \
-      "kubectl apply -f \${{ matrix.config-dir }}/${file}"
+      "kubectl apply -f \"\${MATRIX_CONFIG_DIR}\"/${file}"
   done
   assert_not_contains "and waits on nothing" "$pre_apply" "kubectl wait"
 
@@ -1376,7 +1376,7 @@ STUB
   assert_contains "the nova leg's under the node's name" "$compute" \
     "host=\"\$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')\""
   assert_contains "and the helper is handed that host" "$compute" \
-    "tests/e2e/nova/discover-hosts.sh \${{ matrix.nova-cr-name }} openstack \"\$host\""
+    "tests/e2e/nova/discover-hosts.sh \"\${MATRIX_NOVA_CR_NAME}\" openstack \"\$host\""
 
   # The chassis selects on a label the cluster bring-up does not set, so the
   # step writes it first. Without a live chassis row in the Southbound database
@@ -1643,7 +1643,7 @@ STUB
   # otherwise go unchecked.
   local used
   used=$(job_block tempest |
-    grep -oE '\$\{\{ matrix\.config-dir \}\}/\*-[a-z0-9-]+\.yaml' |
+    grep -oE '"\$\{MATRIX_CONFIG_DIR\}"/\*-[a-z0-9-]+\.yaml' |
     sed 's|.*/||' | LC_ALL=C sort -u | tr '\n' ' ')
   assert_eq "the job expands these eight patterns and no others" \
     "$(printf '%s\n' "${globs[@]}" | LC_ALL=C sort -u | tr '\n' ' ')" "$used"

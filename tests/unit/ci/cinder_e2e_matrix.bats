@@ -461,11 +461,11 @@ conf_value() {
   assert_contains "the load runs on the cinder leg alone" "$kind_load" \
     "if: matrix.service == 'cinder'"
   local image
-  for image in cinder-operator:dev "cinder:\${{ matrix.release }}" \
-    glance-operator:dev "glance:\${{ matrix.release }}" \
-    "tempest:\${{ matrix.release }}"; do
+  for image in cinder-operator:dev "cinder:\${MATRIX_RELEASE}" \
+    glance-operator:dev "glance:\${MATRIX_RELEASE}" \
+    "tempest:\${MATRIX_RELEASE}"; do
     soft assert_contains "the node gets $image" "$kind_load" \
-      "kind load docker-image \${{ env.IMAGE_PREFIX }}/$image"
+      "kind load docker-image \"\${IMAGE_PREFIX}/$image\""
   done
 
   # Both operators: the Cinder CRs need the cinder-operator, and the Glance the
@@ -507,7 +507,7 @@ conf_value() {
   assert_contains "its default store is applied" "$glance_cr" \
     "03-glancebackend-cr.yaml"
   assert_contains "the leg waits on the Glance the matrix names" "$glance_cr" \
-    "kubectl wait glance/\${{ matrix.glance-cr-name }}"
+    "kubectl wait \"glance/\${MATRIX_GLANCE_CR_NAME}\""
 
   cinder_cr=$(job_step tempest "Deploy Cinder CR for Tempest")
   assert_contains "the volume backend is applied" "$cinder_cr" \
@@ -516,7 +516,7 @@ conf_value() {
     "05-cinderbackupbackend-cr.yaml"
   assert_contains "the Cinder CR is applied" "$cinder_cr" "06-cinder-cr.yaml"
   assert_contains "the leg waits on the CR the matrix names" "$cinder_cr" \
-    "kubectl wait cinder/\${{ matrix.cinder-cr-name }}"
+    "kubectl wait \"cinder/\${MATRIX_CINDER_CR_NAME}\""
   assert_contains "the db-sync and the four Deployments fit inside the wait" \
     "$cinder_cr" "--timeout=600s"
 
