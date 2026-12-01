@@ -121,12 +121,16 @@ jobs:
   # Three inputs build everything, because everything is built from them: an
   # event that is not a pull request, a change to the workflow's own plumbing,
   # and a change to what every service image is built from (the base filter)
-  # or the release configuration. Push and workflow_dispatch runs therefore
-  # publish exactly what they publish today.
+  # or the release configuration. Push runs, and dispatch runs on main or a
+  # stable/ branch, therefore build and publish every image. A dispatch
+  # on any other ref skips this job, and with it every image job, since each
+  # needs it directly or through generate-matrix: such a run builds and
+  # publishes nothing. The merge jobs state the ref clause themselves.
   #
   # To add a new service: see hack/ci-resolve-image-changes.sh for full
   # instructions.
   changes:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -491,7 +495,7 @@ jobs:
           vulnix-artifact-name: vulnix-tempest-${{ matrix.release }}-${{ steps.platform-pair.outputs.value }}
 
   merge-tempest-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-tempest, generate-matrix, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -601,7 +605,7 @@ jobs:
           vulnix-artifact-name: vulnix-keystone-federation-proxy-${{ steps.platform-pair.outputs.value }}
 
   merge-keystone-federation-proxy-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-keystone-federation-proxy, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -693,7 +697,7 @@ jobs:
           vulnix-artifact-name: vulnix-backup-shifter-${{ steps.platform-pair.outputs.value }}
 
   merge-backup-shifter-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-backup-shifter, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -789,7 +793,7 @@ jobs:
           vulnix-artifact-name: vulnix-libvirt-${{ steps.platform-pair.outputs.value }}
 
   merge-libvirt-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-libvirt, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -818,9 +822,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # latest is main-only: the e2e-nova-libvirt leg of every pull request
-      # that changes no libvirt input runs the image latest names, so a
-      # workflow_dispatch run on a branch must not move it. <sha> is pushed
-      # from every branch.
+      # that changes no libvirt input runs the image latest names, so a run
+      # on a stable/ branch must not move it. <sha> is pushed from main and
+      # stable/**, the only refs this job runs on.
       - name: Build libvirt tags
         id: libvirt-tags
         env:
@@ -915,7 +919,7 @@ jobs:
           vulnix-artifact-name: vulnix-ovn-${{ steps.platform-pair.outputs.value }}
 
   merge-ovn-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-ovn, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -945,7 +949,7 @@ jobs:
 
       # <ovn-version> and latest are main-only so that two branches building
       # the same upstream version cannot silently overwrite them;
-      # <ovn-version>-<sha> is pushed from every branch.
+      # <ovn-version>-<sha> is pushed from main and stable/**.
       - name: Build OVN tags
         id: ovn-tags
         env:
@@ -1061,7 +1065,7 @@ jobs:
           vulnix-artifact-name: vulnix-hvo-${{ steps.platform-pair.outputs.value }}
 
   merge-hvo-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-hvo, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -1094,7 +1098,7 @@ jobs:
       # hack/ghcr-prune-stale-versions.py keeps once a newer pin holds
       # latest. Both and latest are main-only so that two branches building
       # the same pin cannot silently overwrite them;
-      # sha-<hvo-commit>-<sha> is pushed from every branch.
+      # sha-<hvo-commit>-<sha> is pushed from main and stable/**.
       - name: Build hvo tags
         id: hvo-tags
         env:
@@ -1209,7 +1213,7 @@ jobs:
           vulnix-artifact-name: vulnix-kna-${{ steps.platform-pair.outputs.value }}
 
   merge-kna-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-kna, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 23
@@ -1242,7 +1246,7 @@ jobs:
       # hack/ghcr-prune-stale-versions.py keeps once a newer pin holds
       # latest. Both and latest are main-only so that two branches building
       # the same pin cannot silently overwrite them;
-      # sha-<kna-commit>-<sha> is pushed from every branch.
+      # sha-<kna-commit>-<sha> is pushed from main and stable/**.
       - name: Build kna tags
         id: kna-tags
         env:
@@ -1389,7 +1393,7 @@ jobs:
 
   # Assembles per-platform service digests into multi-arch manifests with attestation.
   merge-service-images:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-service-images, generate-matrix, prepare]
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1609,7 +1613,7 @@ jobs:
   # per release. The artifact pattern cannot match nova's own digests, which
   # are named digests-service-nova-<release>-*.
   merge-nova-compute-image:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))
     needs: [build-nova-compute-image, generate-matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 45

@@ -53,7 +53,8 @@ The workflow triggers on three events:
 | --- | --- | --- |
 | `push` | `branches: [main, stable/**]` | Runs on every push to `main` or any `stable/**` branch (recursive glob) |
 | `pull_request` | all branches | Runs when a changed path is one of the workflow's inputs; the [`changes`](#changes) job then decides which images the run builds |
-| `workflow_dispatch` | manual run | Builds every image, like a push |
+| `workflow_dispatch` | manual run on `main` or `stable/**` | Builds every image, like a push |
+| `workflow_dispatch` | manual run on any other ref | `changes` is skipped, so nothing is built or published; `nix-flake-check`, `nix-lock-check` and `prepare` run, and the run ends green |
 
 Push events produce multi-arch images pushed to GHCR. Pull request events produce
 single-arch images loaded locally for testing (see [PR vs Push Behavior](#pr-vs-push-behavior)).
@@ -95,7 +96,12 @@ glance, placement, barbican, neutron, cinder, nova and horizon source.
 Pull requests, including forks, build images locally, scan them and run their
 verification scripts. These builds skip registry login and never push images or
 export publication digests. Registry publishing, manifest merging, signing and
-attestation run only on non-PR events. Forks use the binary cache read-only.
+attestation run only on push and dispatch runs of `main` and `stable/**`: each merge
+job states `github.event_name != 'pull_request'` and the ref clause
+`(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/'))` in
+its own `if:`. Every pull request, forks included, and every ref other than `main` and
+`stable/**` read the binary cache without writing to it
+([Binary cache](./nix-image-build.md#binary-cache)).
 
 ## Permissions
 
@@ -467,10 +473,15 @@ them into the service list and the image flags.
 
 | Property | Value |
 | --- | --- |
+| `if` | `github.event_name != 'workflow_dispatch' \|\| github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/heads/stable/')` |
 | `runs-on` | `ubuntu-latest` |
 | `timeout-minutes` | `8` |
 | Permissions | `contents: read` |
 | Outputs | `services`, `has-services`, `build-tempest`, `build-ovn`, `build-proxy`, `build-shifter`, `build-libvirt`, `build-hvo`, `build-kna` |
+
+Every image job needs `changes`, directly or through `generate-matrix`, and none uses
+`always()`. A dispatch on a ref other than `main` or `stable/**` therefore skips every
+image job with `changes`, and `tests/unit/ci/publish_refs.bats` pins the condition.
 
 The `dorny/paths-filter` step carries `if: github.event_name == 'pull_request'`, since
 the action diffs against the pull request base. On `push` and `workflow_dispatch` it is
@@ -624,10 +635,11 @@ also the step's outputs `tag` and `minted`. An existence check that fails with
 anything but `not found` fails the step before it tags anything: moving an
 existing tag would take the keeper off a digest the lab pins.
 
-A `workflow_dispatch` run on a branch publishes `ghcr.io/c5c3/libvirt:<sha>` and moves
+A run on a `stable/**` branch publishes `ghcr.io/c5c3/libvirt:<sha>` and moves
 neither `latest` nor a keeper tag: the `e2e-nova-libvirt` leg of a pull request that
-changes no libvirt input runs the image `latest` names. The lab pins no such build,
-because the cleanup removes a branch's `<sha>` tag after 24 hours: a pull request that
+changes no libvirt input runs the image `latest` names. A dispatch on any other ref
+builds nothing. The lab pins no `stable/**` build,
+because the cleanup removes a `<sha>` tag that no keeper tag shares after 24 hours: a pull request that
 changes the image leaves the lab pins alone, and Renovate moves them to the keeper tag
 main's build mints after the merge.
 
@@ -817,14 +829,14 @@ writes from them, and the `nix build` of this job.
 
 Downloads per-platform digests from `build-service-images`, assembles multi-arch manifest
 lists, then runs SBOM generation, vulnerability scanning, attestation, and cosign signing.
-Runs only on push events.
+Runs only on push and dispatch runs of `main` and `stable/**`.
 
 | Property | Value |
 | --- | --- |
 | `runs-on` | `ubuntu-latest` |
 | `timeout-minutes` | `45` |
 | `needs` | `[build-service-images, generate-matrix, prepare]` |
-| `if` | `github.event_name != 'pull_request'` |
+| `if` | `github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/heads/stable/'))` |
 | Matrix | `service × release` (from `generate-matrix.matrix`) |
 | Permissions | `contents: read`, `packages: write`, `id-token: write`, `attestations: write`, `artifact-metadata: write`, `security-events: write` |
 
@@ -841,7 +853,7 @@ were computed during the build.
 | 1 | Checkout | `actions/checkout@v7` | Checks out the repository |
 | 2 | Setup Docker registry | `.github/actions/setup-docker-registry` | Buildx + GHCR login + cosign |
 | 3 | Derive tags | `.github/actions/derive-service-tags` | Composite action. Computes image name and all tags; no `image` input |
-| 4 | Build service image tags | Shell | Assembles composite + SHA tags (all branches), version + release tags (main only) |
+| 4 | Build service image tags | Shell | Assembles composite + SHA tags (`main` and `stable/**`), version + release tags (main only) |
 | 5 | Merge and attest service image | `.github/actions/merge-manifest-and-attest` | Downloads all `digests-service-<service>-<release>-*` artifacts (`actions/download-artifact@v8`), assembles per-platform digests into multi-arch manifest with `hack/ci-merge-manifest.sh`, then runs `supply-chain-attest`: SBOM + Grype scan + SARIF upload + attestation + provenance + cosign sign |
 
 :::
@@ -1015,7 +1027,7 @@ digest and uploaded as `digests-nova-compute-<release>-<platform-pair>`.
 `release` matrix from `nova-compute-releases`. It merges
 `digests-nova-compute-<release>-*`, a pattern nova's own
 `digests-service-nova-<release>-*` cannot match, publishes the composite and
-SHA tags from every branch and the version and release tags from `main`, and
+SHA tags from `main` and `stable/**` and the version and release tags from `main`, and
 writes `sbom-nova-compute-<release>.cyclonedx.json` with the Grype category
 `grype-nova-compute-<release>`. Like Tempest's, the category carries the
 release: both releases merge for the same commit, and under one category the
@@ -1159,7 +1171,7 @@ executes, where a pull request ends, and what a push merges, attests and signs.
 The service images build from Nix through `build-nix-image` and run their unit
 tests as Nix builds. The table lists the differences aspect by aspect.
 
-![The image build workflow on its two paths. On every run, nix-flake-check runs nix flake check, the Nix lint and the checks of the flake, nix-lock-check runs hack/nix-lock.sh --check to compare the locks and the image pins with their inputs, and generate-matrix works out the services, releases and platforms. build-service-images waits for all three, test-service-images for nix-lock-check and generate-matrix. On a pull request, build-service-images builds each service image with nix build for linux/amd64 only, scans its store paths with vulnix and uploads the report as an artifact, loads the image into the local Docker daemon, scans it with Grype without a report upload, runs tests/container-images/verify_{service}.sh and checks the option catalog of the services that have one. test-service-images runs the upstream unit tests as the Nix build .#{service}-{release_}-test-run and its check. The run ends there, and no service image is pushed. On a push to main or stable/**, or on a manual run, build-service-images builds for amd64 and arm64, each on its own runner, scans the store paths with vulnix, pushes by digest with skopeo and exports the digest as one artifact per platform. merge-service-images creates and pushes the manifest with the tags of the Tag Schema, generates a CycloneDX SBOM, scans the SBOM with Grype and uploads the report to the Security tab, attests the SBOM and the build provenance, and signs the image with cosign. verify-service-images pulls the image from ghcr.io and runs the verify script and the option catalog check once merge-service-images and test-service-images have passed. ghcr.io holds {service} alone, pushed on a push. No base image exists: a build reads nothing from ghcr.io, and the Cachix cache cobaltcore serves store paths when it is reachable. A manual run, workflow_dispatch, takes the push path; the workflow has no tag trigger.](../../diagrams/ci-image-publish.svg)
+![The image build workflow on its two paths. On every run, nix-flake-check runs nix flake check, the Nix lint and the checks of the flake, and nix-lock-check runs hack/nix-lock.sh --check to compare the locks and the image pins with their inputs. On every run but a manual run on a ref other than main or stable/**, generate-matrix works out the services, releases and platforms. build-service-images waits for all three, test-service-images for nix-lock-check and generate-matrix. On a pull request, build-service-images builds each service image with nix build for linux/amd64 only, scans its store paths with vulnix and uploads the report as an artifact, loads the image into the local Docker daemon, scans it with Grype without a report upload, runs tests/container-images/verify_{service}.sh and checks the option catalog of the services that have one. test-service-images runs the upstream unit tests as the Nix build .#{service}-{release_}-test-run and its check. The run ends there, and no service image is pushed. On a push or a manual run on main or stable/**, build-service-images builds for amd64 and arm64, each on its own runner, scans the store paths with vulnix, pushes by digest with skopeo and exports the digest as one artifact per platform. merge-service-images creates and pushes the manifest with the tags of the Tag Schema, generates a CycloneDX SBOM, scans the SBOM with Grype and uploads the report to the Security tab, attests the SBOM and the build provenance, and signs the image with cosign. verify-service-images pulls the image from ghcr.io and runs the verify script and the option catalog check once merge-service-images and test-service-images have passed. ghcr.io holds {service} alone, pushed on a push. No base image exists: a build reads nothing from ghcr.io, and the Cachix cache cobaltcore serves store paths when it is reachable. A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.](../../diagrams/ci-image-publish.svg)
 
 The workflow behaves differently depending on the trigger event:
 
@@ -1381,14 +1393,19 @@ attestation. No additional permissions are needed.
 
 ### Verifying Signatures
 
-To verify that an image has a valid cosign signature:
+The merge jobs sign on `main` and `stable/**` only, so the certificate identity is
+exact. To verify that an image `main` published has a valid cosign signature:
 
 ```bash
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp "https://github.com/<owner>/<repo>/.github/workflows/build-images.yaml@refs/.*" \
-  ghcr.io/<owner>/<service>@sha256:<digest>
+  --certificate-identity https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/main \
+  ghcr.io/c5c3/<service>@sha256:<digest>
 ```
+
+For an image a stable branch published, the identity ends in
+`@refs/heads/stable/<branch>` instead. A signature made from any other ref fails the
+check.
 
 ### Test Coverage
 
