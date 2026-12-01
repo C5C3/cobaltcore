@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,29 +26,26 @@
 # validator fetches the Renovate package on every invocation and taking
 # that hit once per feature touching renovate.json multiplies the cost
 # linearly. The validation is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh,
+# tests/unit/renovate/fluxoperator_custommanager.bats,
 # which runs against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/currentvalue_parseable_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/currentvalue_parseable_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
 # NOTE renovate-config-validator schema check is run by the
-# sibling tests/unit/renovate/fluxoperator_custommanager_test.sh.
+# sibling tests/unit/renovate/fluxoperator_custommanager.bats.
 # See the header of this file for the rationale behind not duplicating
 # the npx-driven validation here.
+
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+  require_tool jq perl
+}
 
 # value_matches_shape <versioningTemplate> <value>
 #
@@ -109,9 +106,7 @@ value_matches_shape() {
 }
 
 # --- Test 1: the allow-table itself, across every branch it offers ---
-test_shape_table_self_check() {
-  echo "Test: allow-table accepts, rejects and fails closed as its call sites expect"
-
+@test "allow-table accepts, rejects and fails closed as its call sites expect" {
   # versioning|value|expected return code of value_matches_shape.
   # 0 = the versioning parses the value, 1 = it does not, 2 = the
   # versioning is not in the table. The first two rows are the pair that
@@ -142,15 +137,13 @@ test_shape_table_self_check() {
     IFS='|' read -r tmpl val want <<<"$row"
     rc=0
     value_matches_shape "$tmpl" "$val" || rc=$?
-    assert_eq "value_matches_shape('$tmpl', '$val') returns $want" "$want" "$rc"
+    soft assert_eq "value_matches_shape('$tmpl', '$val') returns $want" "$want" "$rc"
   done
 }
 
 # --- Test 2: replay every entry's matchStrings over its own files and
 #             validate each captured currentValue ---
-test_every_current_value_parses() {
-  echo "Test: every captured currentValue parses as the entry's versioningTemplate"
-
+@test "every captured currentValue parses as the entry's versioningTemplate" {
   local replayed=0 digest_only=0
   local entry
 
@@ -170,8 +163,6 @@ test_every_current_value_parses() {
     # run before the versioning lookup.
     if ! jq -e '[.matchStrings[] | select(contains("(?<currentValue>"))] | length > 0' \
       <<<"$entry" >/dev/null; then
-      echo "  SKIP (no currentValue capture group): $label"
-      SKIP=$((SKIP + 1))
       digest_only=$((digest_only + 1))
       continue
     fi
@@ -184,8 +175,7 @@ test_every_current_value_parses() {
     local rc=0
     value_matches_shape "$template" "1.0.0" || rc=$?
     if [ "$rc" -eq 2 ]; then
-      echo "  FAIL: $label: unknown versioningTemplate '$template', add its value shape to value_matches_shape()"
-      FAIL=$((FAIL + 1))
+      soft fail "$label: unknown versioningTemplate '$template', add its value shape to value_matches_shape()"
       continue
     fi
 
@@ -205,8 +195,7 @@ test_every_current_value_parses() {
     done < <(jq -r '.managerFilePatterns[]' <<<"$entry")
 
     if [ -n "$missing_pattern" ]; then
-      echo "  FAIL: $label: managerFilePatterns entry $missing_pattern matches no git-tracked file"
-      FAIL=$((FAIL + 1))
+      soft fail "$label: managerFilePatterns entry $missing_pattern matches no git-tracked file"
       continue
     fi
 
@@ -228,8 +217,7 @@ test_every_current_value_parses() {
       # from the worktree (interrupted rebase, sparse checkout, git rm
       # --cached). Naming that here beats letting perl die mid-loop.
       if [ ! -r "$PROJECT_ROOT/$file" ]; then
-        echo "  FAIL: $label: tracked file $file is not readable in the worktree"
-        FAIL=$((FAIL + 1))
+        soft fail "$label: tracked file $file is not readable in the worktree"
         continue
       fi
 
@@ -250,8 +238,7 @@ test_every_current_value_parses() {
           }
         ')" || perl_rc=$?
         if [ "$perl_rc" -ne 0 ]; then
-          echo "  FAIL: $label: perl could not apply matchString '$match_string' over $file"
-          FAIL=$((FAIL + 1))
+          soft fail "$label: perl could not apply matchString '$match_string' over $file"
           continue
         fi
         while IFS= read -r value; do
@@ -263,8 +250,7 @@ test_every_current_value_parses() {
     done <<<"$matched_files"
 
     if [ "$count" -eq 0 ]; then
-      echo "  FAIL: $label: matchStrings captured no currentValue in $(printf '%s' "$matched_files" | tr '\n' ' ')"
-      FAIL=$((FAIL + 1))
+      soft fail "$label: matchStrings captured no currentValue in $(printf '%s' "$matched_files" | tr '\n' ' ')"
       continue
     fi
 
@@ -274,15 +260,13 @@ test_every_current_value_parses() {
       rc=0
       value_matches_shape "$template" "$value" || rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "  FAIL: $label: captured currentValue '$value' in $source_file does not parse as $template"
-        FAIL=$((FAIL + 1))
+        soft fail "$label: captured currentValue '$value' in $source_file does not parse as $template"
         bad=$((bad + 1))
       fi
     done <<<"$values"
 
     if [ "$bad" -eq 0 ]; then
-      echo "  PASS: $label: $count captured value(s) parse as $template"
-      PASS=$((PASS + 1))
+      check_passed "$label: $count captured value(s) parse as $template"
     fi
 
     replayed=$((replayed + 1))
@@ -303,30 +287,3 @@ test_every_current_value_parses() {
   assert_eq "every other customManagers entry was replayed" \
     "$((entry_count - 4))" "$replayed"
 }
-
-# --- Run ---
-if ! command -v jq >/dev/null 2>&1; then
-  echo "  SKIP: jq not installed (entire test skipped)"
-  SKIP=$((SKIP + 1))
-  echo ""
-  echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-  exit 0
-fi
-
-if ! command -v perl >/dev/null 2>&1; then
-  echo "  SKIP: perl not installed (entire test skipped)"
-  SKIP=$((SKIP + 1))
-  echo ""
-  echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-  exit 0
-fi
-
-test_shape_table_self_check
-test_every_current_value_parses
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

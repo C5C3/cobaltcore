@@ -271,7 +271,7 @@ copy drops them:
 tmp=$(mktemp -d) && cp -R deploy "$tmp/deploy"
 jq 'del(.customManagers) | .enabledManagers = ["flux"]' renovate.json > "$tmp/renovate.json"
 git -C "$tmp" init -q && git -C "$tmp" add -A && git -C "$tmp" -c user.name=x -c user.email=x@x commit -qm x
-ver=$(sed -nE 's/^RENOVATE_VALIDATOR_VERSION="([^"]+)"/\1/p' tests/unit/renovate/fluxoperator_custommanager_test.sh)
+ver=$(sed -nE 's/^RENOVATE_VALIDATOR_VERSION="([^"]+)"/\1/p' tests/unit/renovate/fluxoperator_custommanager.bats)
 (cd "$tmp" && npx --yes --package node@24 --package "renovate@${ver}" -- \
   renovate --platform=local --report-type=file --report-path="$tmp/report.json")
 jq -r '.repositories[].packageFiles.flux[] | .packageFile as $f | .deps[]
@@ -280,7 +280,7 @@ jq -r '.repositories[].packageFiles.flux[] | .packageFile as $f | .deps[]
 ```
 
 `$ver` is the `RENOVATE_VALIDATOR_VERSION` that
-`tests/unit/renovate/fluxoperator_custommanager_test.sh` pins; that release refuses
+`tests/unit/renovate/fluxoperator_custommanager.bats` pins; that release refuses
 Node 25, hence `--package node@24`. Each row names the file, the dependency, its
 current value, `tracked` or the skip reason, and any proposed update. The run has two limits.
 `--platform=local` stops after the lookup and builds no branches, so the rules scoped

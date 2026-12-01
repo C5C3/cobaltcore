@@ -101,7 +101,7 @@ inventory. Exit code `1` means at least one `[FAIL]`. Interpret:
   minimumReleaseAge, no automerge policy. A rule applies when its
   `matchFileNames` matches one of the manager's tracked files
   (minimatch semantics: `**` spans directories only as a whole path
-  segment, so `tests/unit/renovate/**.sh` behaves like `*.sh`; `*`
+  segment, so `tests/unit/renovate/**.bats` behaves like `*.bats`; `*`
   never crosses `/`; `/…/` entries are regexes) or its
   `matchPackageNames` / `matchDepNames` names the manager's dependency
   (`packageNameTemplate` / `depNameTemplate`, or a literal
@@ -112,7 +112,7 @@ inventory. Exit code `1` means at least one `[FAIL]`. Interpret:
 - **R5** — every entry in `releases/*/source-refs.yaml` has a paired
   packageRule that disables major bumps (the OpenStack tags rule).
   A new entry that bypasses the rule silently allows major bumps.
-- **R6** — per customManager, some `tests/unit/renovate/*_test.sh`
+- **R6** — per customManager, some `tests/unit/renovate/*.bats`
   singles it out. The needles are the manager's file pattern (as a
   path, or its longest literal run), its package and dependency names,
   and the variable-like identifiers of its `matchStrings`
@@ -189,26 +189,26 @@ The script does not invoke Renovate. Run the real gates and report the
 exact outcomes:
 
 ```bash
-for t in tests/unit/renovate/*_test.sh; do bash "$t"; done
+bin/bats tests/unit/renovate/*.bats
 # or the whole shell-test suite, which includes them:
 make test-shell
 ```
 
 These confirm `renovate.json` is valid and that every customManager
 still matches the on-disk constants. Trust their outcome over the R1–R6
-smoke checks when they disagree. Read the `Results:` line of each test,
-not `FAIL` hits in the log (test titles contain the word).
+smoke checks when they disagree. Read the `not ok` lines of the output:
+each one names a test that failed.
 
-`fluxoperator_custommanager_test.sh` is the test that runs
+`fluxoperator_custommanager.bats` is the test that runs
 `renovate-config-validator`, through `npx` at the
 `RENOVATE_VALIDATOR_VERSION` it pins (~30 s on a cold cache, network
-needed; skipped without `npx`). Locally it is red with
-`14 passed, 1 failed` on a clean `main` while CI passes: the
-npx-installed Renovate cannot
-load its optional `re2` module (`Cannot find module 're2'`), falls back
-to JavaScript `RegExp`, and rejects every `matchStrings` entry that
-uses the `(?m)` inline flag as `Invalid regExp`. Treat that one failure
-as environmental; any other red test is real.
+needed; skipped without `npx`). Locally its test
+`renovate.json validates via renovate-config-validator` is red on a
+clean `main` while CI passes: the npx-installed Renovate cannot load its
+optional `re2` module (`Cannot find module 're2'`), falls back to
+JavaScript `RegExp`, and rejects every `matchStrings` entry that uses
+the `(?m)` inline flag as `Invalid regExp`. Treat that one failure as
+environmental; any other red test is real.
 
 ### 4. Report
 

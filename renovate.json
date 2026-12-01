@@ -509,7 +509,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/tests/unit/renovate/.*_test\\.sh$/"
+        "/tests/unit/renovate/.*\\.bats$/"
       ],
       "matchStrings": [
         "RENOVATE_VALIDATOR_VERSION=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
@@ -1197,7 +1197,7 @@
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["tests/unit/renovate/**.sh"],
+      "matchFileNames": ["tests/unit/renovate/**.bats"],
       "matchPackageNames": ["renovate"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "automerge": false,
