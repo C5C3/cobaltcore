@@ -168,7 +168,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `tests_bgp_fabric` | `tests/e2e-bgp-fabric/**`, `deploy/overlays/kind/frr-k8s/**` | `e2e-bgp-fabric` |
 | `e2e_infra` | `tests/e2e/infrastructure/**` | `e2e-infra` |
 | `e2e_shared`, `e2e_openbao`, `ci_plumbing`, `makefile` | the deploy stack, the infra scripts, the shared composite actions, the workflow file, the remaining CI helpers | the canary: `e2e-infra` plus the keystone `e2e-operator` leg. `deploy/bases/shared-openbao/**` adds the barbican leg |
-| `actionlint` | `.github/**` | `actionlint` |
+| `actionlint` | `.github/**` | `actionlint` and `zizmor` |
 | `docs`, `helm` | as before | `docs` and `docs-overlay`, `helm-validate` |
 | `target_cluster_chart` | `deploy/bases/target-cluster-access/**`, `hack/ci-helm-push.sh`, `hack/ci-cosign-sign.sh` | `helm-push-target-cluster` |
 | `publish_legacy` | the wide paths a push publishes from | push events only, ignored on pull requests |
@@ -298,7 +298,7 @@ same permissions at its top level; it can lower them, never raise them:
 
 ## Job Dependency DAG
 
-The workflow defines 43 jobs. `changes` and `test-shell` run on every event. The
+The workflow defines 44 jobs. `changes` and `test-shell` run on every event. The
 gate, test and E2E jobs carry a `github.event_name == 'pull_request'` guard.
 `build-e2e-images`, `e2e-chaos` and `e2e-chaos-random` also run on a `schedule` or
 `workflow_dispatch` event, the nightly chaos run, and `report-nightly-chaos` runs on a `schedule` event
@@ -309,7 +309,7 @@ The figure groups the jobs into stages and draws the order of the stages. The
 table lists every job with its stage and its `needs:` list, and links the
 section that describes the job.
 
-![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
+![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
 
 | Job | Stage | `needs` |
 | --- | --- | --- |
@@ -323,6 +323,7 @@ section that describes the job.
 | [`verify-invalid-cr-fixtures`](#verify-invalid-cr-fixtures) | Gates | `changes` |
 | [`chainsaw-lint`](#chainsaw-lint) | Gates | `changes` |
 | [`actionlint`](#actionlint) | Checks | `changes` |
+| [`zizmor`](#zizmor) | Checks | `changes` |
 | [`test`](#test) | Gates | `changes` |
 | [`test-integration`](#test-integration) | Gates | `changes` |
 | [`test-race`](#test-race) | Checks | `changes` |
@@ -434,7 +435,7 @@ The flags come first. Each one is `true` or `false`:
 | `e2e-operator-upgrade` | Gates `e2e-operator-upgrade` |
 | `tempest` | Gates `tempest` |
 | `measure-sizing` | `true` under the `ci:measure-sizing` label. `e2e-controlplane`, `e2e-controlplane-sso` and `tempest` read it for `WITH_VPA` and for their three sizing steps (see [Sizing measurement](#sizing-measurement)) |
-| `actionlint` | Gates `actionlint` |
+| `actionlint` | Gates `actionlint` and `zizmor` |
 
 The change sets and the build flags follow. `build-e2e-images` passes the first
 four to `hack/ci-resolve-e2e-images.sh`:
@@ -660,6 +661,40 @@ Three `run:` scripts carry inline `# shellcheck disable=` directives for
 deliberate word splitting: the release-list loops in `e2e-operator` (SC2086), the
 digest expansion in `merge-operator-images` (SC2012, SC2046), and the version
 appends in `build-images.yaml` (SC2129).
+
+Timeout: 8 minutes.
+
+### zizmor
+
+Audits every workflow and composite action under `.github/` with
+[zizmor](https://docs.zizmor.sh/audits/), beside the correctness checks of
+`actionlint`: template expansions in scripts, persisted checkout credentials,
+write permissions, dangerous triggers and cache poisoning, among others. The audit
+runs offline, so the gate depends on the tree alone, and a finding of any severity
+fails the job.
+
+**Dependencies:** `needs: [changes]`
+**Condition:** `if: github.event_name == 'pull_request' && needs.changes.outputs.actionlint == 'true'`
+**Path filter:** `.github/**`
+**Permissions:** `contents: read`
+
+| Step | Action | Details |
+| --- | --- | --- |
+| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
+| 2 | Install zizmor | Downloads the pinned release with `curl -fsSL`, verifies `ZIZMOR_SHA256` with `sha256sum --check --strict` before it unpacks the archive, installs to `/usr/local/bin`. A failed download or a wrong checksum ends the step with exit code 1 and installs nothing |
+| 3 | `zizmor --offline .github` | Audits every workflow and action; exits 0 only without a finding |
+
+`.github/zizmor.yml` accepts four finding classes, each under a comment with its
+reason: it disables `self-repository` and ignores `cache-poisoning` and
+`superfluous-actions` in `ci.yaml` and `dangerous-triggers` in
+`operator-upgrade.yaml`. zizmor reads no ignore from that file for a composite
+action, so the one finding accepted there, `github-env` in `setup-test-deps`, is
+accepted inline, as `run: | # zizmor: ignore[github-env]` followed by the reason.
+
+The binary is pinned and checksummed like `actionlint`. Renovate bumps
+`ZIZMOR_VERSION`; the checksum then fails until `ZIZMOR_SHA256` is updated with
+it. A new zizmor release can add an audit, so such a bump also waits for the
+workflows to pass the new audit.
 
 Timeout: 8 minutes.
 

@@ -87,6 +87,7 @@
 <text x="559" y="1099.2" font-size="20" font-weight="400" fill="#2B3440">docs</text>
 <text x="799" y="1099.2" font-size="20" font-weight="400" fill="#2B3440">docs-overlay</text>
 <text x="79" y="1127.2" font-size="20" font-weight="400" fill="#2B3440">helm-validate</text>
+<text x="319" y="1127.2" font-size="20" font-weight="400" fill="#2B3440">zizmor</text>
 <text x="79" y="1155.2" font-size="20" font-weight="400" fill="#55606E">needed by no other job</text>
 <rect x="1232" y="997" width="300" height="153" rx="13" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
 <text x="1251" y="1036.36" font-size="26" font-weight="700" fill="#2B3440">Infrastructure suite</text>

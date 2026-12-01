@@ -483,6 +483,78 @@ job_step_body() {
   assert_eq "nothing under .github/ uses Blacksmith" "" "$hits"
 }
 
+# zizmor_rules <zizmor.yml>
+# Echoes one line per rule under rules:, "<rule> commented|uncommented
+# <body>", where commented says a comment line comes before the rule and the
+# body is its value lines joined by spaces.
+zizmor_rules() {
+  awk '
+    function flush() { if (rule != "") print rule " " (c ? "commented" : "uncommented") body }
+    /^rules:/ { in_rules = 1; next }
+    in_rules && /^[^ #]/ { exit }
+    in_rules && /^  #/ { commented = 1; next }
+    in_rules && /^  [a-z-]+:$/ {
+      flush()
+      rule = $1
+      sub(/:$/, "", rule)
+      c = commented
+      commented = 0
+      body = ""
+      next
+    }
+    in_rules && /^    / { line = $0; sub(/^ +/, "", line); body = body " " line; next }
+    END { flush() }
+  ' "$1"
+}
+
+ZIZMOR_RULES="self-repository commented disable: true
+cache-poisoning commented ignore: - ci.yaml
+superfluous-actions commented ignore: - ci.yaml
+dangerous-triggers commented ignore: - operator-upgrade.yaml"
+
+@test "the zizmor job pins and verifies the binary it installs" {
+  local block
+  block=$(job_block zizmor)
+  assert_not_empty "the job exists" "$block"
+  assert_contains "the version is pinned" "$block" "ZIZMOR_VERSION: "
+  local sha
+  sha=$(grep -oE 'ZIZMOR_SHA256: [0-9a-f]+' "$CI_YAML" | awk '{print $2}')
+  assert_eq "the checksum is a full sha256" "64" "${#sha}"
+  assert_contains "a failed download fails the step" "$block" "curl -fsSL -o /tmp/zizmor.tar.gz"
+  assert_contains "and exits 1 with an error" "$block" \
+    '{ echo "::error::the download of zizmor ${ZIZMOR_VERSION} failed"; exit 1; }'
+  assert_contains "the binary is unpacked from the archive root" "$block" \
+    "sudo tar -xzf /tmp/zizmor.tar.gz -C /usr/local/bin zizmor"
+  assert_before "the checksum is verified before the archive is unpacked" \
+    "$(grep -n 'sha256sum --check --strict' <<<"$block" | head -1 | cut -d: -f1)" \
+    "$(grep -n 'tar -xzf' <<<"$block" | head -1 | cut -d: -f1)"
+  assert_contains "the audit runs offline over .github" "$block" "run: zizmor --offline .github"
+  assert_contains "the job has an 8-minute wall" "$block" "timeout-minutes: 8"
+  assert_contains "the job reads the repository only" "$block" "      contents: read"
+  assert_eq "the job runs when actionlint does" \
+    "$(grep -E '^    if:' <<<"$(job_block actionlint)")" "$(grep -E '^    if:' <<<"$block")"
+}
+
+@test "zizmor.yml accepts the four finding classes, each under its reason, and nothing else" {
+  assert_eq "the four rules, each with a comment" \
+    "$ZIZMOR_RULES" "$(zizmor_rules "$PROJECT_ROOT/.github/zizmor.yml")"
+
+  local copy="$BATS_TEST_TMPDIR/zizmor.yml"
+  cp "$PROJECT_ROOT/.github/zizmor.yml" "$copy"
+  printf '  unpinned-uses:\n    disable: true\n' >>"$copy"
+  assert_contains "a fifth rule without a reason shows" "$(zizmor_rules "$copy")" \
+    "unpinned-uses uncommented disable: true"
+}
+
+@test "the one inline zizmor ignore is the github-env one of setup-test-deps, with its reason" {
+  local hits
+  hits=$(grep -rn 'zizmor: ignore\[' "$PROJECT_ROOT/.github" || true)
+  assert_eq "one line under .github/ carries an inline ignore" "1" "$(grep -c . <<<"$hits")"
+  assert_contains "it is in setup-test-deps" "$hits" ".github/actions/setup-test-deps/action.yaml:"
+  assert_contains "it accepts github-env and gives the reason on the same line" "$hits" \
+    "run: | # zizmor: ignore[github-env] the line appended to GITHUB_PATH is the constant \${HOME}/.local/bin"
+}
+
 @test "every needs.changes.outputs.<name> a job reads is exported" {
   # The mechanical guard: an unexported name is not an error in Actions, it is
   # the empty string, and the job it gates simply never runs again.
