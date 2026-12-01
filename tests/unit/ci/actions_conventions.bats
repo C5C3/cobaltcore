@@ -6,8 +6,9 @@
 # Verify the conventions every composite action under .github/actions/ and
 # every workflow under .github/workflows/ follows: the SPDX header, an explicit
 # shell on every composite run: step, the sbom input checks of
-# supply-chain-attest, a SHA pin on every external uses: reference, and no
-# token persisted by actions/checkout.
+# supply-chain-attest, a SHA pin on every external uses: reference, no token
+# persisted by actions/checkout, and no ${{ }} expansion inside a run:
+# script.
 #
 # None of these is checked anywhere else. actionlint lints the workflows only,
 # and checks no pins. The runner rejects a composite run: step without shell:
@@ -19,7 +20,10 @@
 # reference is pinned by its image digest instead. A checkout that keeps its
 # token writes it into the git configuration of the workspace, where every
 # later step and every script the job runs can read it; no workflow runs a git
-# command that needs it. docs/reference/ci-cd/ci-security.md describes these
+# command that needs it. GitHub substitutes a ${{ }} expansion into a run:
+# script before the shell parses it, so a value that holds shell syntax runs as
+# code; a step passes the value through its env: instead, and the script reads
+# the variable. docs/reference/ci-cd/ci-security.md describes these
 # conventions.
 #
 # Usage: bin/bats tests/unit/ci/actions_conventions.bats
@@ -78,6 +82,48 @@ unpersisted_checkouts() {
     step_report "$f" \
       '(.value.uses // "" | test("^actions/checkout@")) and .value.with["persist-credentials"] != false' \
       'actions/checkout without persist-credentials: false'
+  done
+}
+
+# templated_runs <file>...
+# Echoes every run: step whose script holds a ${{ }} expansion.
+templated_runs() {
+  local f
+  for f in "$@"; do
+    step_report "$f" '(.value.run // "") | contains("${{")' 'run: script expands ${{ }}'
+  done
+}
+
+# job_matrix_env <file>...
+# Echoes every MATRIX_* variable a job declares in its own env:, where every
+# step and action of the job sees it, instead of in the env: of the step that
+# reads it.
+job_matrix_env() {
+  local f
+  for f in "$@"; do
+    yq -r '.jobs // {} | to_entries | .[] | .key as $job | .value.env // {} | keys | .[] | select(test("^MATRIX_")) | "job " + $job + " declares " + . + " in its env:"' "$f" |
+      while IFS= read -r line; do
+        printf '%s: %s\n' "$(rel "$f")" "$line"
+      done
+  done
+}
+
+# undeclared_matrix_vars <file>...
+# Echoes every MATRIX_* variable a run: script reads, as $MATRIX_X or
+# ${MATRIX_X}, that the env: of its own step does not declare: the script
+# would read an empty string.
+undeclared_matrix_vars() {
+  local f job idx vars name v tab
+  tab="$(printf '\t')"
+  for f in "$@"; do
+    yq -r "$STEPS_QUERY | select(.value.run) | ((.value.env // {}) | keys) as \$keys | (([.value.run | match(\"[\$][{]?MATRIX_[A-Z0-9_]+\"; \"g\") | .string | sub(\"^[\$][{]?\"; \"\")] | unique) - \$keys) as \$missing | select(\$missing | length > 0) | .job + \"$tab\" + (.key + 1 | tostring) + \"$tab\" + (\$missing | join(\" \")) + \"$tab\" + (.value.name // \"\")" "$f" |
+      while IFS="$tab" read -r job idx vars name; do
+        [ -n "$job" ] || continue
+        for v in $vars; do
+          printf '%s: job %s, step %s%s: reads %s, which the step'"'"'s env: does not declare\n' \
+            "$(rel "$f")" "$job" "$idx" "${name:+ ($name)}" "$v"
+        done
+      done
   done
 }
 
@@ -209,4 +255,115 @@ EOF
     "$(rel "$wf"): job build, step 1: actions/checkout without persist-credentials: false
 $(rel "$wf"): job build, step 2 (Check out with history): actions/checkout without persist-credentials: false
 $(rel "$action"): job runs, step 1: actions/checkout without persist-credentials: false" "$output"
+}
+
+@test "every MATRIX_ variable sits in the env: of the step that reads it" {
+  require_mikefarah_yq
+  run job_matrix_env ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "no job declares a MATRIX_ variable in its env:" "" "$output"
+  assert_eq "the check exits 0" 0 "$status"
+
+  local reads
+  reads="$(cat ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"} |
+    grep -oE '\$\{?MATRIX_[A-Z0-9_]+' | grep -c . || true)"
+  assert_gte "the workflows and actions read a MATRIX_ variable at least 114 times" "$reads" 114
+
+  run undeclared_matrix_vars ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "every step declares the MATRIX_ variables its script reads" "" "$output"
+  assert_eq "the undeclared check exits 0" 0 "$status"
+}
+
+@test "a MATRIX_ variable the reading step does not declare is reported" {
+  require_mikefarah_yq
+  local wf="$BATS_TEST_TMPDIR/workflow.yaml"
+  cat >"$wf" <<'EOF'
+jobs:
+  tempest:
+    env:
+      MATRIX_RELEASE: ${{ matrix.release }}
+    steps:
+      - name: Load images
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+        run: |
+          kubectl apply -f "${MATRIX_CONFIG_DIR}/01-catalog-setup-job.yaml"
+          echo "${MATRIX_RELEASE}"
+      - env:
+          MATRIX_OPERATOR: ${{ matrix.operator }}
+        run: echo "${MATRIX_OPERATOR}"
+      - run: make test OPERATOR="$MATRIX_OPERATOR"
+EOF
+  run undeclared_matrix_vars "$wf"
+  assert_eq "the job-level entry and the other step's entry do not count" \
+    "$(rel "$wf"): job tempest, step 1 (Load images): reads MATRIX_RELEASE, which the step's env: does not declare
+$(rel "$wf"): job tempest, step 3: reads MATRIX_OPERATOR, which the step's env: does not declare" "$output"
+}
+
+@test "a MATRIX_ variable in the env: of a job is reported" {
+  require_mikefarah_yq
+  local wf="$BATS_TEST_TMPDIR/workflow.yaml"
+  cat >"$wf" <<'EOF'
+jobs:
+  tempest:
+    env:
+      E2E_COVERAGE: "true"
+      MATRIX_RELEASE: ${{ matrix.release }}
+    steps:
+      - name: Load images
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+        run: echo "${MATRIX_RELEASE}" "${MATRIX_CONFIG_DIR}"
+  lint:
+    steps:
+      - run: make lint
+EOF
+  run job_matrix_env "$wf"
+  assert_eq "the job entry is named, the step entry is not" \
+    "$(rel "$wf"): job tempest declares MATRIX_RELEASE in its env:" "$output"
+}
+
+@test "no run: script of a workflow or an action expands \${{ }}" {
+  require_mikefarah_yq
+  local runs
+  runs="$(cat ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"} |
+    grep -cE '^[[:space:]]*(- )?run:' || true)"
+  assert_gte "the workflows and actions hold run: steps" "$runs" 1
+
+  run templated_runs ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "no run: script expands a template" "" "$output"
+  assert_eq "the check exits 0" 0 "$status"
+}
+
+@test "a run: script that expands \${{ }} is reported with its file and step" {
+  require_mikefarah_yq
+  local wf="$BATS_TEST_TMPDIR/workflow.yaml" action="$BATS_TEST_TMPDIR/action.yaml"
+  cat >"$wf" <<'EOF'
+jobs:
+  build:
+    steps:
+      - name: Print the commit
+        run: echo ${{ github.sha }}
+      - name: Print it from the env
+        env:
+          SHA: ${{ github.sha }}
+        run: echo "${SHA}"
+  test:
+    steps:
+      - run: |
+          echo start
+          make test OPERATOR="${{ matrix.target }}"
+EOF
+  cat >"$action" <<'EOF'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: echo "${PLATFORM}"
+EOF
+  run templated_runs "$wf" "$action"
+  assert_eq "the two steps with a template in their script are named, nothing else" \
+    "$(rel "$wf"): job build, step 1 (Print the commit): run: script expands \${{ }}
+$(rel "$wf"): job test, step 1: run: script expands \${{ }}" "$output"
 }
