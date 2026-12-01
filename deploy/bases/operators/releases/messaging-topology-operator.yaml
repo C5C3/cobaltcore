@@ -50,7 +50,7 @@
 # from. Resolve a new digest at bump time, e.g.
 #   crane digest ghcr.io/rabbitmq/messaging-topology-operator:<tag>
 # Renovate bumps newTag and digest together in one reviewed PR;
-# tests/unit/renovate/messaging_topology_operator_image_custommanager_test.sh
+# tests/unit/renovate/messaging_topology_operator_image_custommanager.bats
 # guards that pairing. hack/deploy-infra.sh and hack/deploy-mgmt-cluster.sh
 # assert the digest on every RENDERED Deployment in rabbitmq-system after the
 # Kustomization goes Ready, for the reason releases/rabbitmq-cluster-operator.yaml

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,19 +24,9 @@
 #     automerges, and groups with the instance manifest so both pins move in one
 #     PR
 #
-# Usage: bash tests/unit/renovate/c5c3_openbao_version_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/c5c3_openbao_version_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 CONTROLLER_FILE="$PROJECT_ROOT/operators/c5c3/internal/controller/reconcile_barbican_openbao.go"
@@ -45,23 +35,10 @@ PKG_NAME="openbao/openbao"
 CONTROLLER_PATH="operators/c5c3/internal/controller/reconcile_barbican_openbao.go"
 INSTANCE_PATH="deploy/bases/devstack/infrastructure/openbao-instance.yaml"
 
-test_manager_exists_and_regex_matches() {
-  echo "Test: the defaultOpenBaoVersion pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the defaultOpenBaoVersion pin has a customManager whose regex matches" {
+  require_tool jq perl
   if [[ ! -f "$CONTROLLER_FILE" ]]; then
-    echo "  FAIL: $CONTROLLER_FILE missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CONTROLLER_FILE missing"
   fi
 
   local count
@@ -77,9 +54,7 @@ test_manager_exists_and_regex_matches() {
     | select(any(.managerFilePatterns[]; test("reconcile_barbican_openbao")))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME} over ${CONTROLLER_PATH}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME} over ${CONTROLLER_PATH}"
   fi
 
   assert_contains "manager targets the c5c3 barbican OpenBao controller" \
@@ -119,14 +94,8 @@ test_manager_exists_and_regex_matches() {
     "$expected_pin" "$captured"
 }
 
-test_package_rules() {
-  echo "Test: paired packageRules gate the controller pin's major vs minor/patch updates"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "paired packageRules gate the controller pin's major vs minor/patch updates" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c --arg path "$CONTROLLER_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -144,17 +113,14 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for $CONTROLLER_PATH"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for $CONTROLLER_PATH"
   else
     assert_eq "major controller-pin updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor/patch controller-pin updates"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule for minor/patch controller-pin updates"
   fi
 
   assert_eq "minor/patch controller-pin updates are not automerged (operator support window)" \
@@ -167,13 +133,3 @@ test_package_rules() {
   assert_contains "the minor/patch rule also covers the instance manifest" \
     "$(jq -r '.matchFileNames | join(" ")' <<<"$minor_rule")" "$INSTANCE_PATH"
 }
-
-test_manager_exists_and_regex_matches
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -953,8 +953,8 @@ capturing `newTag` and `digest`). Their two packageRules share
 PR, with `automerge: false` and `minimumReleaseAge: "3 days"`. Both managers
 anchor on the literal YAML shape (the paired lines adjacent, both values
 double-quoted), which
-`tests/unit/renovate/rabbitmq_cluster_operator_source_custommanager_test.sh` and
-`tests/unit/renovate/rabbitmq_cluster_operator_image_custommanager_test.sh` guard.
+`tests/unit/renovate/rabbitmq_cluster_operator_source_custommanager.bats` and
+`tests/unit/renovate/rabbitmq_cluster_operator_image_custommanager.bats` guard.
 
 ### RabbitMQ Messaging Topology Operator
 
@@ -1016,8 +1016,8 @@ Operator's, one on the source (`github-tags`) and one on the image (`docker`).
 Their two packageRules share
 `groupName: "rabbitmq messaging-topology-operator"`, with `automerge: false` and
 `minimumReleaseAge: "3 days"`, so the four values move in one reviewed PR.
-`tests/unit/renovate/messaging_topology_operator_source_custommanager_test.sh`
-and `tests/unit/renovate/messaging_topology_operator_image_custommanager_test.sh`
+`tests/unit/renovate/messaging_topology_operator_source_custommanager.bats`
+and `tests/unit/renovate/messaging_topology_operator_image_custommanager.bats`
 guard the YAML shape the managers anchor on.
 
 ### c5c3-operator

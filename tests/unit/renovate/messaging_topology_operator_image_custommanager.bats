@@ -1,17 +1,17 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify the RabbitMQ Cluster Operator image is pinned by digest, and that the
-# pin is Renovate-tracked.
+# Verify the RabbitMQ Messaging Topology Operator image is pinned by digest,
+# and that the pin is Renovate-tracked.
 #
-# The upstream kustomize base this Flux Kustomization builds rewrites its dev
-# placeholder to ghcr.io/rabbitmq/cluster-operator:latest, so the images
-# override in releases/rabbitmq-cluster-operator.yaml is the only thing keeping
-# a mutable tag out of the cluster. The digest resolves the pull; newTag stays
-# as the human-readable record of the tag the digest was resolved from and as
-# the offline drift anchor.
+# The upstream kustomize base this Flux Kustomization builds rewrites its
+# placeholder to ghcr.io/rabbitmq/messaging-topology-operator:latest, so the
+# images override in releases/messaging-topology-operator.yaml is the only thing
+# keeping a mutable tag out of the cluster. The digest resolves the pull;
+# newTag stays as the human-readable record of the tag the digest was resolved
+# from and as the offline drift anchor.
 #
 # The second half is what keeps the pin from becoming a freeze: Renovate's
 # native flux manager is switched off for this file by a packageRule, because
@@ -25,31 +25,21 @@
 # the tag and the digest only disagree relative to the registry. The last test
 # therefore resolves the pinned tag at ghcr.io and compares.
 #
-# Usage: bash tests/unit/renovate/rabbitmq_cluster_operator_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/messaging_topology_operator_image_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
-RELEASE_FILE="$PROJECT_ROOT/deploy/bases/operators/releases/rabbitmq-cluster-operator.yaml"
+RELEASE_FILE="$PROJECT_ROOT/deploy/bases/operators/releases/messaging-topology-operator.yaml"
 
-IMAGE_PACKAGE="ghcr.io/rabbitmq/cluster-operator"
-RELEASE_PATH="deploy/bases/operators/releases/rabbitmq-cluster-operator.yaml"
-SOURCE_PATH="deploy/bases/operators/sources/rabbitmq-cluster-operator.yaml"
+IMAGE_PACKAGE="ghcr.io/rabbitmq/messaging-topology-operator"
+RELEASE_PATH="deploy/bases/operators/releases/messaging-topology-operator.yaml"
+SOURCE_PATH="deploy/bases/operators/sources/messaging-topology-operator.yaml"
 
 # Read the customManager entry once; every test that needs it re-reads through
 # this helper so a missing entry is reported per test instead of aborting.
 image_manager_entry() {
-  jq -c --arg path "releases/rabbitmq-cluster-operator" '.customManagers[]
+  jq -c --arg path "releases/messaging-topology-operator" '.customManagers[]
     | select((.managerFilePatterns // []) | join(",") | contains($path))' \
     "$RENOVATE_FILE" | head -1
 }
@@ -67,21 +57,19 @@ pinned_digest() {
 }
 
 # --- Test 1: the release pins the image by digest ---
-test_release_pins_the_image_by_digest() {
-  echo "Test: the release is a Kustomization pinning the operator image by digest"
-
-  assert_file_contains "release declares kind Kustomization" \
+@test "the release is a Kustomization pinning the operator image by digest" {
+  assert_file_matches "release declares kind Kustomization" \
     "$RELEASE_FILE" "kind: Kustomization"
-  assert_file_contains "release builds the upstream installation base" \
+  assert_file_matches "release builds the upstream installation base" \
     "$RELEASE_FILE" "path: ./config/installation"
-  assert_file_contains "release prunes resources it no longer renders" \
+  assert_file_matches "release prunes resources it no longer renders" \
     "$RELEASE_FILE" "prune: true"
-  assert_file_contains "release waits for the applied resources to become ready" \
+  assert_file_matches "release waits for the applied resources to become ready" \
     "$RELEASE_FILE" "wait: true"
 
   # The inner kustomization already resolves the dev placeholder to this name,
   # so the override keys on the resolved name rather than the placeholder.
-  assert_file_contains "release overrides the resolved operator image name" \
+  assert_file_matches "release overrides the resolved operator image name" \
     "$RELEASE_FILE" "name: $IMAGE_PACKAGE"
 
   local digest_line
@@ -94,27 +82,19 @@ test_release_pins_the_image_by_digest() {
 
   # Upstream ships no chart, so a HelmRelease here would mean someone
   # reintroduced the retired Bitnami packaging.
-  assert_file_not_contains "release is not a HelmRelease" \
+  assert_file_not_matches "release is not a HelmRelease" \
     "$RELEASE_FILE" "kind: HelmRelease"
 }
 
 # --- Test 2: a customManager tracks the pin against the registry ---
-test_custom_manager_tracks_the_image() {
-  echo "Test: a customManager tracks the rabbitmq-cluster-operator image pin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "a customManager tracks the messaging-topology-operator image pin" {
+  require_tool jq
 
   local entry
   entry="$(image_manager_entry)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $RELEASE_PATH"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManagers entry targeting $RELEASE_PATH"
   fi
 
   assert_eq "image customManager.datasourceTemplate is docker" \
@@ -132,26 +112,13 @@ test_custom_manager_tracks_the_image() {
 }
 
 # --- Test 3: the regex captures newTag and digest together ---
-test_regex_captures_tag_and_digest_together() {
-  echo "Test: the customManager regex captures newTag and digest in one match"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the customManager regex captures newTag and digest in one match" {
+  require_tool jq perl
 
   local entry match_string
   entry="$(image_manager_entry)"
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $RELEASE_PATH"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no customManagers entry targeting $RELEASE_PATH"
   fi
 
   # One matchString must carry BOTH groups: Renovate rewrites the whole matched
@@ -186,14 +153,8 @@ test_regex_captures_tag_and_digest_together() {
 }
 
 # --- Test 4: the paired packageRule never automerges the image bump ---
-test_package_rule_never_automerges() {
-  echo "Test: the paired packageRule reviews image bumps instead of automerging"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the paired packageRule reviews image bumps instead of automerging" {
+  require_tool jq
 
   local rules
   rules="$(jq -c --arg pkg "$IMAGE_PACKAGE" --arg path "$RELEASE_PATH" '[.packageRules[]
@@ -203,21 +164,19 @@ test_package_rule_never_automerges() {
       )]' "$RENOVATE_FILE")"
 
   if [ "$(jq 'length' <<<"$rules")" = "0" ]; then
-    echo "  FAIL: no packageRule scoping updates for $IMAGE_PACKAGE"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule scoping updates for $IMAGE_PACKAGE"
   fi
 
   # An operator in the messaging data path never merges itself: every bump of
   # this image is a human decision, so no matching rule may set automerge.
-  assert_eq "no rule automerges the rabbitmq-cluster-operator image" \
+  assert_eq "no rule automerges the messaging-topology-operator image" \
     "0" \
     "$(jq '[.[] | select(.automerge == true)] | length' <<<"$rules")"
   assert_eq "a rule holds new operator images for 3 days" \
     "1" \
     "$(jq '[.[] | select(.minimumReleaseAge == "3 days")] | length' <<<"$rules")"
-  assert_eq "the image rule groupName is rabbitmq cluster-operator" \
-    "rabbitmq cluster-operator" \
+  assert_eq "the image rule groupName is rabbitmq messaging-topology-operator" \
+    "rabbitmq messaging-topology-operator" \
     "$(jq -r '[.[] | select(.groupName != null)][0].groupName' <<<"$rules")"
 }
 
@@ -228,14 +187,8 @@ test_package_rule_never_automerges() {
 # PR per group, so only a shared groupName puts all four in front of the same
 # reviewer. Two groups would deploy an image built from a revision the source
 # does not check out, for as long as one of the two PRs sits unmerged.
-test_both_rabbitmq_rules_share_one_group() {
-  echo "Test: source and image packageRules share one group so one PR moves both"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "source and image packageRules share one group so one PR moves both" {
+  require_tool jq
 
   # custom.regex only: the flux rule that lists both files switches the native
   # manager off and carries no group.
@@ -252,7 +205,7 @@ test_both_rabbitmq_rules_share_one_group() {
     "2" \
     "$(jq '[.[] | select(. != null)] | length' <<<"$groups")"
   assert_eq "the two rabbitmq packageRules share exactly one groupName" \
-    '["rabbitmq cluster-operator"]' \
+    '["rabbitmq messaging-topology-operator"]' \
     "$(jq -c 'unique' <<<"$groups")"
 }
 
@@ -269,14 +222,8 @@ test_both_rabbitmq_rules_share_one_group() {
 #
 # Skips rather than fails when the registry cannot be reached: an offline
 # workstation or a rate-limited runner must not turn the suite red.
-test_tag_and_digest_agree_upstream() {
-  echo "Test: newTag and digest resolve to the same upstream image"
-
-  if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: curl or jq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "newTag and digest resolve to the same upstream image" {
+  require_tool curl jq
 
   local tag digest registry repository
   tag="$(pinned_tag)"
@@ -285,16 +232,15 @@ test_tag_and_digest_agree_upstream() {
   repository="${IMAGE_PACKAGE#*/}"
 
   # GHCR serves public packages to an anonymous pull token, so no credential is
-  # needed here.
+  # needed here. jq fails on an answer that is no JSON, such as the HTML page of
+  # a 5xx, and the token stays empty.
   local token
   token="$(curl -sS --max-time 20 \
     "https://${registry}/token?service=${registry}&scope=repository:${repository}:pull" \
-    2>/dev/null | jq -r '.token // empty')"
+    2>/dev/null | jq -r '.token // empty')" || true
 
   if [ -z "$token" ]; then
-    echo "  SKIP: ${registry} unreachable, cannot resolve ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} unreachable, cannot resolve ${tag}"
   fi
 
   local resolved
@@ -305,25 +251,9 @@ test_tag_and_digest_agree_upstream() {
     | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }' | head -1)"
 
   if [ -z "$resolved" ]; then
-    echo "  SKIP: ${registry} did not resolve tag ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} did not resolve tag ${tag}"
   fi
 
   assert_eq "newTag ${tag} resolves to the pinned digest" \
     "$digest" "$resolved"
 }
-
-test_release_pins_the_image_by_digest
-test_custom_manager_tracks_the_image
-test_regex_captures_tag_and_digest_together
-test_package_rule_never_automerges
-test_both_rabbitmq_rules_share_one_group
-test_tag_and_digest_agree_upstream
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,44 +18,34 @@
 # validator fetches the Renovate package on every invocation and taking
 # that hit once per feature touching renovate.json multiplies the cost
 # linearly. The validation is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh,
+# tests/unit/renovate/fluxoperator_custommanager.bats,
 # which runs against the same renovate.json file — a schema regression
 # in the flux-web customManager entry fails that test too, so coverage
 # is preserved without duplicating the npx download.
 #
-# Usage: bash tests/unit/renovate/flux_web_chart_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/flux_web_chart_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 FLUX_WEB_FILE="$PROJECT_ROOT/deploy/bases/devstack/base/flux-web.yaml"
 
 # NOTE renovate-config-validator schema check is run by the
-# sibling tests/unit/renovate/fluxoperator_custommanager_test.sh
+# sibling tests/unit/renovate/fluxoperator_custommanager.bats
 # — see the header of this file for the rationale behind not duplicating
 # the npx-driven validation here.
+
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
 # --- Test 1: customManager targets deploy/bases/devstack/base/flux-web.yaml and
 #             captures the chart pin currently declared in that file
 #             ---
-test_custom_manager_regex_captures_chart_pin() {
-  echo "Test: customManagers regex matches chart version input in deploy/bases/devstack/base/flux-web.yaml"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "customManagers regex matches chart version input in deploy/bases/devstack/base/flux-web.yaml" {
+  require_tool jq
 
   # Locate the flux-web customManagers entry — identified by the
   # deploy/bases/devstack/base/flux-web.yaml managerFilePatterns so the assertions
@@ -67,9 +57,7 @@ test_custom_manager_regex_captures_chart_pin() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry with managerFilePatterns targeting deploy/bases/devstack/base/flux-web.yaml"
-    FAIL=$((FAIL + 6))
-    return
+    fail "no customManagers entry with managerFilePatterns targeting deploy/bases/devstack/base/flux-web.yaml"
   fi
 
   assert_eq "customManagers.packageNameTemplate is controlplaneio-fluxcd/flux-operator" \
@@ -91,11 +79,7 @@ test_custom_manager_regex_captures_chart_pin() {
   # Extract the chart `version` input from flux-web.yaml verbatim, then
   # confirm the matchStrings regex captures the same value via Perl (which
   # speaks the same PCRE-style named-group syntax Renovate uses).
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool perl
 
   local expected_value
   expected_value="$(grep -E '^[[:space:]]+- version:' "$FLUX_WEB_FILE" \
@@ -125,14 +109,8 @@ test_custom_manager_regex_captures_chart_pin() {
 # --- Test 2: packageRules cover the new file with the same flux-operator
 #             rules — disable major, automerge minor/patch with
 #             minimumReleaseAge=3 days ---
-test_package_rules_cover_flux_web() {
-  echo "Test: packageRules disable major bumps and automerge minor/patch for deploy/bases/devstack/base/flux-web.yaml"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "packageRules disable major bumps and automerge minor/patch for deploy/bases/devstack/base/flux-web.yaml" {
+  require_tool jq
 
   # A packageRule covers the new file if it scopes flux-operator via
   # matchPackageNames AND lists deploy/bases/devstack/base/flux-web.yaml in
@@ -154,8 +132,7 @@ test_package_rules_cover_flux_web() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major flux-operator updates to deploy/bases/devstack/base/flux-web.yaml"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major flux-operator updates to deploy/bases/devstack/base/flux-web.yaml"
   else
     assert_eq "major flux-operator updates are disabled for flux-web.yaml" \
       "false" \
@@ -163,9 +140,7 @@ test_package_rules_cover_flux_web() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch flux-operator updates to deploy/bases/devstack/base/flux-web.yaml"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch flux-operator updates to deploy/bases/devstack/base/flux-web.yaml"
   fi
 
   assert_eq "minor/patch flux-operator updates are automerged for flux-web.yaml" \
@@ -186,14 +161,3 @@ test_package_rules_cover_flux_web() {
     "flux-operator" \
     "$(jq -r '.groupName' <<<"$minor_rule")"
 }
-
-# --- Run ---
-test_custom_manager_regex_captures_chart_pin
-test_package_rules_cover_flux_web
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

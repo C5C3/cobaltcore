@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -14,7 +14,7 @@
 #
 # The same package is pinned a second time in the c5c3 controller, under its
 # own manager and covered by tests/unit/renovate/
-# c5c3_openbao_version_custommanager_test.sh, so every selector here is scoped
+# c5c3_openbao_version_custommanager.bats, so every selector here is scoped
 # to the instance manifest.
 #
 # Asserts:
@@ -30,19 +30,9 @@
 #     automerges — the bump has to stay inside the openbao-operator's supported
 #     version window, which only a human can confirm
 #
-# Usage: bash tests/unit/renovate/openbao_instance_version_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/openbao_instance_version_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 INSTANCE_FILE="$PROJECT_ROOT/deploy/bases/devstack/infrastructure/openbao-instance.yaml"
@@ -50,23 +40,10 @@ INSTANCE_FILE="$PROJECT_ROOT/deploy/bases/devstack/infrastructure/openbao-instan
 PKG_NAME="openbao/openbao"
 INSTANCE_PATH="deploy/bases/devstack/infrastructure/openbao-instance.yaml"
 
-test_manager_exists_and_regex_matches() {
-  echo "Test: the OpenBaoCluster version pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the OpenBaoCluster version pin has a customManager whose regex matches" {
+  require_tool jq perl
   if [[ ! -f "$INSTANCE_FILE" ]]; then
-    echo "  FAIL: $INSTANCE_FILE missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$INSTANCE_FILE missing"
   fi
 
   local count
@@ -82,9 +59,7 @@ test_manager_exists_and_regex_matches() {
     | select(any(.managerFilePatterns[]; test("openbao-instance")))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME}"
   fi
 
   assert_contains "manager targets the OpenBao instance manifest" \
@@ -121,14 +96,8 @@ test_manager_exists_and_regex_matches() {
     "$expected_pin" "$captured"
 }
 
-test_package_rules() {
-  echo "Test: paired packageRules gate OpenBao instance major vs minor/patch updates"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "paired packageRules gate OpenBao instance major vs minor/patch updates" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c --arg path "$INSTANCE_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -146,17 +115,14 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for $INSTANCE_PATH"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for $INSTANCE_PATH"
   else
     assert_eq "major OpenBao instance updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor/patch OpenBao instance updates"
-    FAIL=$((FAIL + 2))
-    return
+    fail "no packageRule for minor/patch OpenBao instance updates"
   fi
 
   assert_eq "minor/patch instance updates are not automerged (operator support window)" \
@@ -164,13 +130,3 @@ test_package_rules() {
   assert_eq "minor/patch instance rule waits minimumReleaseAge=3 days" \
     "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
-
-test_manager_exists_and_regex_matches
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

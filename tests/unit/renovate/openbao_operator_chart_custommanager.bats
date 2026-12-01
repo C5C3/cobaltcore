@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -27,19 +27,9 @@
 # the tag and the digest only disagree relative to the registry. The last test
 # therefore resolves the pinned tag upstream and compares.
 #
-# Usage: bash tests/unit/renovate/openbao_operator_chart_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/openbao_operator_chart_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 SOURCE_FILE="$PROJECT_ROOT/deploy/bases/operators/sources/openbao-operator.yaml"
@@ -57,14 +47,12 @@ chart_manager_entry() {
 }
 
 # --- Test 1: the source pins chart content, not a chart version ---
-test_source_is_digest_pinned_ocirepository() {
-  echo "Test: the chart source is a digest-pinned OCIRepository"
-
-  assert_file_contains "source declares kind OCIRepository" \
+@test "the chart source is a digest-pinned OCIRepository" {
+  assert_file_matches "source declares kind OCIRepository" \
     "$SOURCE_FILE" "kind: OCIRepository"
-  assert_file_contains "source url addresses the chart artifact itself" \
+  assert_file_matches "source url addresses the chart artifact itself" \
     "$SOURCE_FILE" "url: oci://ghcr.io/kubebao/charts/openbao-operator"
-  assert_file_contains "source selects the Helm chart layer unaltered" \
+  assert_file_matches "source selects the Helm chart layer unaltered" \
     "$SOURCE_FILE" "operation: copy"
 
   # ref.digest takes precedence over every other ref field, so this line is the
@@ -73,42 +61,32 @@ test_source_is_digest_pinned_ocirepository() {
   digest_line="$(grep -E '^[[:space:]]*digest:[[:space:]]*"sha256:[a-f0-9]{64}"' "$SOURCE_FILE" | head -1)"
   assert_not_empty "source pins ref.digest to a full sha256 digest" "$digest_line"
 
-  assert_file_not_contains "source is no longer a HelmRepository" \
+  assert_file_not_matches "source is no longer a HelmRepository" \
     "$SOURCE_FILE" "kind: HelmRepository"
 }
 
 # --- Test 2: the release consumes that source, not a resolvable version ---
-test_release_consumes_the_pinned_source() {
-  echo "Test: the HelmRelease consumes the pinned source via chartRef"
-
-  assert_file_contains "release references the OCIRepository by chartRef" \
+@test "the HelmRelease consumes the pinned source via chartRef" {
+  assert_file_matches "release references the OCIRepository by chartRef" \
     "$RELEASE_FILE" "kind: OCIRepository"
 
   # A chart.spec.version would reintroduce Flux-side tag resolution alongside
   # the digest pin, so neither the version key nor a sourceRef may come back.
-  assert_file_not_contains "release declares no chart.spec version constraint" \
+  assert_file_not_matches "release declares no chart.spec version constraint" \
     "$RELEASE_FILE" "version:"
-  assert_file_not_contains "release declares no HelmRepository sourceRef" \
+  assert_file_not_matches "release declares no HelmRepository sourceRef" \
     "$RELEASE_FILE" "sourceRef:"
 }
 
 # --- Test 3: a customManager tracks the pin with the docker datasource ---
-test_custom_manager_tracks_the_chart() {
-  echo "Test: a customManager tracks the openbao-operator chart pin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "a customManager tracks the openbao-operator chart pin" {
+  require_tool jq
 
   local entry
   entry="$(chart_manager_entry)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $SOURCE_PATH"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManagers entry targeting $SOURCE_PATH"
   fi
 
   assert_eq "chart customManager.datasourceTemplate is docker" \
@@ -126,26 +104,13 @@ test_custom_manager_tracks_the_chart() {
 }
 
 # --- Test 4: the regex captures tag and digest together ---
-test_regex_captures_tag_and_digest_together() {
-  echo "Test: the customManager regex captures ref.tag and ref.digest in one match"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the customManager regex captures ref.tag and ref.digest in one match" {
+  require_tool jq perl
 
   local entry match_string
   entry="$(chart_manager_entry)"
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $SOURCE_PATH"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no customManagers entry targeting $SOURCE_PATH"
   fi
 
   # One matchString must carry BOTH groups: Renovate rewrites the whole matched
@@ -181,14 +146,8 @@ test_regex_captures_tag_and_digest_together() {
 }
 
 # --- Test 5: the paired packageRule never automerges the chart ---
-test_package_rule_never_automerges() {
-  echo "Test: the paired packageRule reviews chart bumps instead of automerging"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the paired packageRule reviews chart bumps instead of automerging" {
+  require_tool jq
 
   local rules
   rules="$(jq -c --arg pkg "$CHART_PACKAGE" --arg path "$SOURCE_PATH" '[.packageRules[]
@@ -198,9 +157,7 @@ test_package_rule_never_automerges() {
       )]' "$RENOVATE_FILE")"
 
   if [ "$(jq 'length' <<<"$rules")" = "0" ]; then
-    echo "  FAIL: no packageRule scoping updates for $CHART_PACKAGE"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule scoping updates for $CHART_PACKAGE"
   fi
 
   # An operator in the production data path never merges itself: every bump of
@@ -229,14 +186,8 @@ test_package_rule_never_automerges() {
 #
 # Skips rather than fails when the registry cannot be reached: an offline
 # workstation or a rate-limited runner must not turn the suite red.
-test_tag_and_digest_agree_upstream() {
-  echo "Test: ref.tag and ref.digest resolve to the same upstream artifact"
-
-  if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: curl or jq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "ref.tag and ref.digest resolve to the same upstream artifact" {
+  require_tool curl jq
 
   local tag digest registry repository
   tag="$(grep -E '^[[:space:]]*tag:' "$SOURCE_FILE" | head -1 | sed -E 's/.*tag:[[:space:]]*"([^"]+)".*/\1/')"
@@ -245,16 +196,15 @@ test_tag_and_digest_agree_upstream() {
   repository="${CHART_PACKAGE#*/}"
 
   # GHCR serves public packages to an anonymous pull token, so no credential is
-  # needed here.
+  # needed here. jq fails on an answer that is no JSON, such as the HTML page of
+  # a 5xx, and the token stays empty.
   local token
   token="$(curl -sS --max-time 20 \
     "https://${registry}/token?service=${registry}&scope=repository:${repository}:pull" \
-    2>/dev/null | jq -r '.token // empty')"
+    2>/dev/null | jq -r '.token // empty')" || true
 
   if [ -z "$token" ]; then
-    echo "  SKIP: ${registry} unreachable — cannot resolve ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} unreachable — cannot resolve ${tag}"
   fi
 
   local resolved
@@ -265,25 +215,9 @@ test_tag_and_digest_agree_upstream() {
     | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }' | head -1)"
 
   if [ -z "$resolved" ]; then
-    echo "  SKIP: ${registry} did not resolve tag ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} did not resolve tag ${tag}"
   fi
 
   assert_eq "ref.tag ${tag} resolves to the pinned ref.digest" \
     "$digest" "$resolved"
 }
-
-test_source_is_digest_pinned_ocirepository
-test_release_consumes_the_pinned_source
-test_custom_manager_tracks_the_chart
-test_regex_captures_tag_and_digest_together
-test_package_rule_never_automerges
-test_tag_and_digest_agree_upstream
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

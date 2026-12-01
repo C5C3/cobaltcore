@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,19 +25,10 @@
 # the tag and the commit only disagree relative to the upstream repository. The
 # last test therefore resolves the pinned tag at github.com and compares.
 #
-# Usage: bash tests/unit/renovate/messaging_topology_operator_source_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/messaging_topology_operator_source_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/renovate'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 SOURCE_FILE="$PROJECT_ROOT/deploy/bases/operators/sources/messaging-topology-operator.yaml"
@@ -66,23 +57,11 @@ pinned_commit() {
     | sed -E 's/.*commit:[[:space:]]*"([^"]+)".*/\1/'
 }
 
-# ls_remote_tag <refspec-suffix> prints the matching refs of the upstream
-# repository, bounded by timeout(1) when it is installed.
-ls_remote_tag() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 30 git ls-remote --tags "$OPERATOR_REPO" "refs/tags/$1" 2>/dev/null
-  else
-    git ls-remote --tags "$OPERATOR_REPO" "refs/tags/$1" 2>/dev/null
-  fi
-}
-
 # --- Test 1: the source pins repository content, not a movable tag ---
-test_source_is_commit_pinned_gitrepository() {
-  echo "Test: the operator source is a commit-pinned GitRepository"
-
-  assert_file_contains "source declares kind GitRepository" \
+@test "the operator source is a commit-pinned GitRepository" {
+  assert_file_matches "source declares kind GitRepository" \
     "$SOURCE_FILE" "kind: GitRepository"
-  assert_file_contains "source url addresses the upstream operator repository" \
+  assert_file_matches "source url addresses the upstream operator repository" \
     "$SOURCE_FILE" "url: $OPERATOR_REPO"
 
   # Flux's gogit client evaluates ref.commit before every other ref field, so
@@ -100,27 +79,19 @@ test_source_is_commit_pinned_gitrepository() {
 
   # The installer reads nothing outside config/, so the clone stays scoped and
   # the source artifact small.
-  assert_file_contains "source scopes the clone to the config kustomize base" \
+  assert_file_matches "source scopes the clone to the config kustomize base" \
     "$SOURCE_FILE" '!/config'
 }
 
 # --- Test 2: a customManager tracks the pin against the upstream tags ---
-test_custom_manager_tracks_the_source() {
-  echo "Test: a customManager tracks the messaging-topology-operator source pin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "a customManager tracks the messaging-topology-operator source pin" {
+  require_tool jq
 
   local entry
   entry="$(source_manager_entry)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $SOURCE_PATH"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManagers entry targeting $SOURCE_PATH"
   fi
 
   assert_eq "source customManager.datasourceTemplate is github-tags" \
@@ -138,26 +109,13 @@ test_custom_manager_tracks_the_source() {
 }
 
 # --- Test 3: the regex captures tag and commit together ---
-test_regex_captures_tag_and_commit_together() {
-  echo "Test: the customManager regex captures ref.tag and ref.commit in one match"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the customManager regex captures ref.tag and ref.commit in one match" {
+  require_tool jq perl
 
   local entry match_string
   entry="$(source_manager_entry)"
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting $SOURCE_PATH"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no customManagers entry targeting $SOURCE_PATH"
   fi
 
   # One matchString must carry BOTH groups: Renovate rewrites the whole matched
@@ -192,14 +150,8 @@ test_regex_captures_tag_and_commit_together() {
 }
 
 # --- Test 4: the paired packageRule never automerges the source bump ---
-test_package_rule_never_automerges() {
-  echo "Test: the paired packageRule reviews source bumps instead of automerging"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the paired packageRule reviews source bumps instead of automerging" {
+  require_tool jq
 
   local rules
   rules="$(jq -c --arg pkg "$OPERATOR_PACKAGE" --arg path "$SOURCE_PATH" '[.packageRules[]
@@ -209,9 +161,7 @@ test_package_rule_never_automerges() {
       )]' "$RENOVATE_FILE")"
 
   if [ "$(jq 'length' <<<"$rules")" = "0" ]; then
-    echo "  FAIL: no packageRule scoping updates for $OPERATOR_PACKAGE"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule scoping updates for $OPERATOR_PACKAGE"
   fi
 
   # An operator with cluster-wide RBAC never merges itself: every bump is a
@@ -241,14 +191,8 @@ test_package_rule_never_automerges() {
 #
 # Skips rather than fails when github.com cannot be reached: an offline
 # workstation or a rate-limited runner must not turn the suite red.
-test_tag_and_commit_agree_upstream() {
-  echo "Test: ref.tag and ref.commit resolve to the same upstream revision"
-
-  if ! command -v git >/dev/null 2>&1; then
-    echo "  SKIP: git not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "ref.tag and ref.commit resolve to the same upstream revision" {
+  require_tool git
 
   local tag commit
   tag="$(pinned_tag)"
@@ -257,11 +201,9 @@ test_tag_and_commit_agree_upstream() {
   # git has no --max-time, so the wall-clock bound comes from timeout(1) where
   # it exists (it is not in the macOS base system).
   local refs rc=0
-  refs="$(ls_remote_tag "${tag}^{}")" || rc=$?
+  refs="$(ls_remote_tag "$OPERATOR_REPO" "${tag}^{}")" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "  SKIP: $OPERATOR_REPO unreachable, cannot resolve $tag (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "$OPERATOR_REPO unreachable, cannot resolve $tag"
   fi
 
   # An annotated tag answers under the peeled ^{} form and points the ref at a
@@ -270,20 +212,16 @@ test_tag_and_commit_agree_upstream() {
   # fallback is the path normally taken.
   if [ -z "$refs" ]; then
     rc=0
-    refs="$(ls_remote_tag "$tag")" || rc=$?
+    refs="$(ls_remote_tag "$OPERATOR_REPO" "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
-      echo "  SKIP: $OPERATOR_REPO unreachable, cannot resolve $tag (1 check skipped)"
-      SKIP=$((SKIP + 1))
-      return
+      skip "$OPERATOR_REPO unreachable, cannot resolve $tag"
     fi
   fi
 
   if [ -z "$refs" ]; then
     # The remote answered and has no such tag. That is the pin pointing at a
     # revision nobody can fetch, not a transport problem.
-    echo "  FAIL: $OPERATOR_REPO has no tag $tag"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$OPERATOR_REPO has no tag $tag"
   fi
 
   local resolved
@@ -292,16 +230,3 @@ test_tag_and_commit_agree_upstream() {
   assert_eq "ref.tag ${tag} resolves to the pinned ref.commit" \
     "$commit" "$resolved"
 }
-
-test_source_is_commit_pinned_gitrepository
-test_custom_manager_tracks_the_source
-test_regex_captures_tag_and_commit_together
-test_package_rule_never_automerges
-test_tag_and_commit_agree_upstream
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

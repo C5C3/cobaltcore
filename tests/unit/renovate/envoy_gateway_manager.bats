@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -14,7 +14,7 @@
 #
 # The gateway-helm chart range in the kind base manifest belongs to
 # Renovate's native flux manager and is pinned by
-# tests/unit/renovate/flux_helmrelease_manager_test.sh. The shared groupName
+# tests/unit/renovate/flux_helmrelease_manager.bats. The shared groupName
 # envoy-gateway puts a chart bump and the CRD pin in one PR. The chart comes
 # from Docker Hub and the pin from GitHub releases, so a chart PR can open
 # before the pin joins it, and a chart major opens alone because the pin's
@@ -30,40 +30,24 @@
 # fetches the Renovate package on every invocation and taking that hit
 # once per feature touching renovate.json multiplies the cost linearly.
 # The validation is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh, which runs
+# tests/unit/renovate/fluxoperator_custommanager.bats, which runs
 # against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/envoy_gateway_manager_test.sh
+# Usage: bin/bats tests/unit/renovate/envoy_gateway_manager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
 # NOTE renovate-config-validator schema check is run by the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh over the same
+# tests/unit/renovate/fluxoperator_custommanager.bats over the same
 # renovate.json — see the header of this file.
 
 # --- Test 1: the ENVOY_GATEWAY_VERSION customManager entry captures the CRD
 #             asset pin from hack/deploy-infra.sh
 #             ---
-test_deploy_infra_pin_manager_captures_version() {
-  echo "Test: customManagers regex extracts the ENVOY_GATEWAY_VERSION pin from hack/deploy-infra.sh"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "customManagers regex extracts the ENVOY_GATEWAY_VERSION pin from hack/deploy-infra.sh" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -71,9 +55,7 @@ test_deploy_infra_pin_manager_captures_version() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry capturing ENVOY_GATEWAY_VERSION"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManagers entry capturing ENVOY_GATEWAY_VERSION"
   fi
 
   assert_eq "pin manager datasourceTemplate is github-releases" \
@@ -84,11 +66,7 @@ test_deploy_infra_pin_manager_captures_version() {
     "envoyproxy/gateway" \
     "$(jq -r '.packageNameTemplate' <<<"$entry")"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool perl
 
   local pin_line
   pin_line="$(grep -E '^ENVOY_GATEWAY_VERSION=' "$PROJECT_ROOT/hack/deploy-infra.sh" | head -1)"
@@ -118,14 +96,8 @@ test_deploy_infra_pin_manager_captures_version() {
 # --- Test 2: packageRules for envoy-gateway disable majors and automerge
 #             minor/patch with minimumReleaseAge=3 days, groupName=envoy-gateway
 #             ---
-test_package_rules_disable_majors_and_group() {
-  echo "Test: packageRules disable major envoy-gateway bumps, automerge minor/patch with 3-day cooldown"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "packageRules disable major envoy-gateway bumps, automerge minor/patch with 3-day cooldown" {
+  require_tool jq
 
   # Select the custom.regex packageRules for the envoyproxy/gateway CRD pin.
   # The flux rules for the gateway-helm chart name another package.
@@ -145,8 +117,7 @@ test_package_rules_disable_majors_and_group() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for envoyproxy/gateway"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major updates for envoyproxy/gateway"
   else
     assert_eq "major envoy-gateway updates are disabled" \
       "false" \
@@ -154,9 +125,7 @@ test_package_rules_disable_majors_and_group() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch updates for envoyproxy/gateway"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch updates for envoyproxy/gateway"
   fi
 
   assert_eq "minor/patch envoy-gateway updates are automerged" \
@@ -195,9 +164,7 @@ semver_lt() {
 # --- Test 3: the ENVOY_GATEWAY_VERSION CRD pin lies inside the gateway-helm
 #             chart range, so no chart PR moves the controller past its CRDs
 #             ---
-test_crd_pin_inside_chart_range() {
-  echo "Test: the ENVOY_GATEWAY_VERSION CRD pin lies inside the gateway-helm chart range"
-
+@test "the ENVOY_GATEWAY_VERSION CRD pin lies inside the gateway-helm chart range" {
   local xyz='[0-9]+\.[0-9]+\.[0-9]+' pin range floor ceiling
   pin="$(sed -nE "s/^ENVOY_GATEWAY_VERSION=.*:-v(${xyz})\}.*/\1/p" \
     "$PROJECT_ROOT/hack/deploy-infra.sh")"
@@ -207,28 +174,12 @@ test_crd_pin_inside_chart_range() {
   ceiling="$(sed -E "s/.* <(${xyz})\$/\1/" <<<"$range")"
 
   if [ -z "$pin" ] || [ -z "$range" ]; then
-    echo "  FAIL: cannot read the vX.Y.Z pin from hack/deploy-infra.sh (\"$pin\") or the \">=X <Y\" chart range from deploy/bases/devstack/base/envoy-gateway.yaml (\"$range\")"
-    FAIL=$((FAIL + 1))
-    return
+    fail "cannot read the vX.Y.Z pin from hack/deploy-infra.sh (\"$pin\") or the \">=X <Y\" chart range from deploy/bases/devstack/base/envoy-gateway.yaml (\"$range\")"
   fi
 
   if ! semver_lt "$pin" "$floor" && semver_lt "$pin" "$ceiling"; then
-    echo "  PASS: ENVOY_GATEWAY_VERSION $pin satisfies the chart range \"$range\""
-    PASS=$((PASS + 1))
+    check_passed "ENVOY_GATEWAY_VERSION $pin satisfies the chart range \"$range\""
   else
-    echo "  FAIL: ENVOY_GATEWAY_VERSION $pin lies outside the chart range \"$range\"; move the pin in hack/deploy-infra.sh on the same branch as the chart"
-    FAIL=$((FAIL + 1))
+    fail "ENVOY_GATEWAY_VERSION $pin lies outside the chart range \"$range\"; move the pin in hack/deploy-infra.sh on the same branch as the chart"
   fi
 }
-
-# --- Run ---
-test_deploy_infra_pin_manager_captures_version
-test_package_rules_disable_majors_and_group
-test_crd_pin_inside_chart_range
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

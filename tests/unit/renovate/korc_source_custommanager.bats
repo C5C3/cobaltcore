@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -8,18 +8,16 @@
 # from the docker datasource: quay drops the digest branch-main resolves to in
 # the second the tag moves, so a pin taken from it dies with the next upstream
 # build.
-set -uo pipefail
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-PASS=0
-FAIL=0
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+#
+# Usage: bin/bats tests/unit/renovate/korc_source_custommanager.bats
+
+load '../../lib/bats/common'
+
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
-if ! command -v jq >/dev/null || ! command -v perl >/dev/null; then
-  echo 'SKIP: jq and perl are required'
-  exit 0
-fi
+setup() {
+  require_tool jq perl
+}
 
 check_manager() {
   local package="$1" datasource="$2" ref="$3" file="$4" key="$5"
@@ -38,13 +36,23 @@ check_manager() {
   assert_eq "$package captures the committed digest" "$expected" "$captured"
 }
 
-check_manager https://github.com/k-orc/openstack-resource-controller git-refs main deploy/bases/operators/sources/k-orc.yaml commit
-check_manager quay.io/orc/openstack-resource-controller custom.korc-commit-image branch-main deploy/bases/operators/releases/k-orc.yaml digest
+@test "the K-ORC source manager captures the pinned commit" {
+  check_manager https://github.com/k-orc/openstack-resource-controller git-refs main deploy/bases/operators/sources/k-orc.yaml commit
+}
+
+@test "the K-ORC image manager captures the pinned digest" {
+  check_manager quay.io/orc/openstack-resource-controller custom.korc-commit-image branch-main deploy/bases/operators/releases/k-orc.yaml digest
+}
 
 # The image datasource. Renovate asks a datasource for releases only when the
 # current value is a valid version; "branch-main" is one under exact
 # versioning alone, and without it the lookup ends in "Could not determine new
 # digest" with no request sent.
+#
+# The body of this test is not indented, so that git still follows the file
+# as a rename (below 50 percent similarity otherwise).
+@test "the K-ORC image datasource resolves branch-main to a commit tag digest" {
+local image_entry datasource transform
 image_entry="$(jq -c '.customManagers[] | select(.depNameTemplate == "quay.io/orc/openstack-resource-controller")' "$RENOVATE_FILE")"
 assert_eq "the image manager uses exact versioning" exact "$(jq -r .versioningTemplate <<<"$image_entry")"
 datasource="$(jq -c '.customDatasources["korc-commit-image"] // empty' "$RENOVATE_FILE")"
@@ -67,15 +75,20 @@ assert_contains "the release carries the commit tag's index digest" "$transform"
 assert_contains "no pair yields no release" "$transform" ': []'
 assert_eq "no K-ORC manager uses the docker datasource" 0 \
   "$(jq '[.customManagers[] | select((.depNameTemplate // "") | test("orc/openstack-resource-controller")) | select(.datasourceTemplate == "docker")] | length' "$RENOVATE_FILE")"
+}
 
-for package in https://github.com/k-orc/openstack-resource-controller quay.io/orc/openstack-resource-controller; do
+# check_rule <package>: the k-orc group automerges its digest updates.
+check_rule() {
+  local package="$1" rule
   rule="$(jq -c --arg pkg "$package" '.packageRules[] | select((.matchPackageNames // []) | index($pkg)) | select(.groupName == "k-orc")' "$RENOVATE_FILE")"
   assert_not_empty "$package joins the k-orc group" "$rule"
   assert_eq "$package enables automerge after required CI" true "$(jq -r .automerge <<<"$rule")"
   assert_eq "$package only automerges digest updates" digest "$(jq -r '.matchUpdateTypes | join(",")' <<<"$rule")"
   assert_eq "$package does not wait for a continuously moving branch to age" '0 days' "$(jq -r .minimumReleaseAge <<<"$rule")"
   assert_eq "$package uses the custom pin managers" 'custom.regex' "$(jq -r '.matchManagers | sort | join(",")' <<<"$rule")"
-done
+}
 
-echo "Results: $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+for package in https://github.com/k-orc/openstack-resource-controller quay.io/orc/openstack-resource-controller; do
+  bats_test_function --description "the k-orc group automerges digest updates of $package" \
+    -- check_rule "$package"
+done

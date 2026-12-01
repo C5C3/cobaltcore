@@ -30,7 +30,7 @@
 # A packageRule switches Renovate's native flux manager off for this file,
 # because one customManager rule in renovate.json moves the tag and the commit
 # in one match;
-# tests/unit/renovate/messaging_topology_operator_source_custommanager_test.sh
+# tests/unit/renovate/messaging_topology_operator_source_custommanager.bats
 # guards that pairing.
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
