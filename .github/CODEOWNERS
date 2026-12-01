@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The workflows, the scripts they run and the inputs of every build need the
+# review of a code owner; docs/reference/ci-cd/ci-security.md says why.
+/.github/ @berendt
+/Makefile @berendt
+/hack/ @berendt
+/scripts/ @berendt
+/flake.nix @berendt
+/flake.lock @berendt
+/nix/ @berendt
+/renovate.json @berendt

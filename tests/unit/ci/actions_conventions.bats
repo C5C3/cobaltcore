@@ -25,7 +25,8 @@
 # code; a step passes the value through its env: instead, and the script reads
 # the variable. A top-level write scope reaches every job of the workflow; the
 # job that writes declares it, and a workflow_call workflow, whose top-level
-# block is what its caller grants, is exempt.
+# block is what its caller grants, is exempt. .github/CODEOWNERS assigns the
+# workflows, the scripts they run and the build inputs to the code owner.
 # docs/reference/ci-cd/ci-security.md describes these conventions.
 #
 # Usage: bin/bats tests/unit/ci/actions_conventions.bats
@@ -114,6 +115,25 @@ top_level_writes() {
         print f ": top-level permissions grant " line
       }
     ' "$f"
+  done
+}
+
+# The paths whose changes need the review of the code owner, and the owner.
+CODEOWNED_PATHS="/.github/ /Makefile /hack/ /scripts/ /flake.nix /flake.lock /nix/ /renovate.json"
+CODE_OWNER="@berendt"
+
+# codeowner_problems <CODEOWNERS file>
+# Echoes every path of CODEOWNED_PATHS that no line of the file assigns to
+# CODE_OWNER alone.
+codeowner_problems() {
+  local path line
+  for path in $CODEOWNED_PATHS; do
+    line="$(awk -v p="$path" '$1 == p' "$1" 2>/dev/null)"
+    if [ -z "$line" ]; then
+      printf '%s: no line for %s\n' "$(rel "$1")" "$path"
+    elif [ "$(awk '{ print NF }' <<<"$line")" != 2 ] || [ "$(awk '{ print $2 }' <<<"$line")" != "$CODE_OWNER" ]; then
+      printf '%s: %s is not owned by %s alone: %s\n' "$(rel "$1")" "$path" "$CODE_OWNER" "$line"
+    fi
   done
 }
 
@@ -423,4 +443,24 @@ $(rel "$wf"): job test, step 1: run: script expands \${{ }}" "$output"
   assert_eq "the two workflows are named with what they grant" \
     "$(rel "$docs"): top-level permissions grant pages: write
 $(rel "$all"): top-level permissions are write-all" "$output"
+}
+
+@test "CODEOWNERS assigns the CI and the build inputs to the code owner" {
+  run codeowner_problems "$PROJECT_ROOT/.github/CODEOWNERS"
+  assert_eq "every path has a line with the code owner alone" "" "$output"
+  assert_file_contains_fixed "CODEOWNERS carries the SPDX header" \
+    "$PROJECT_ROOT/.github/CODEOWNERS" "SPDX-License-Identifier: Apache-2.0"
+}
+
+@test "a missing path or a second owner in CODEOWNERS is reported" {
+  local copy="$BATS_TEST_TMPDIR/CODEOWNERS"
+  grep -v '^/hack/ ' "$PROJECT_ROOT/.github/CODEOWNERS" |
+    sed 's|^/nix/ @berendt$|/nix/ @berendt @second-owner|' >"$copy"
+  run codeowner_problems "$copy"
+  assert_eq "the removed path and the shared one are named" \
+    "$(rel "$copy"): no line for /hack/
+$(rel "$copy"): /nix/ is not owned by @berendt alone: /nix/ @berendt @second-owner" "$output"
+
+  run codeowner_problems "$BATS_TEST_TMPDIR/missing"
+  assert_contains "a missing file names every path" "$output" "no line for /renovate.json"
 }
