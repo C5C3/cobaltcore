@@ -785,6 +785,11 @@ request out of `[common, keystone, c5c3, horizon, glance, placement, barbican, o
 and coverage uploaded to Codecov. Requires `setup-envtest` to
 download kubebuilder assets (kube-apiserver, etcd) for the test API server.
 
+**Dependencies:** `needs: [changes]`
+**Condition:** `if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.go == 'true'`.
+The job runs on a self-hosted runner, so a fork's pull request skips it; its
+Codecov status then counts the unit flags alone.
+
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
@@ -1019,7 +1024,7 @@ infrastructure stack (Flux, cert-manager, MariaDB, ESO, OpenBao) to a kind clust
 validates health of all operators, CRs, and ExternalSecrets.
 
 **Dependencies:** `needs: [changes]`
-**Condition:** `if: github.event_name == 'pull_request' && needs.changes.outputs.e2e-infra == 'true'`
+**Condition:** `if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.e2e-infra == 'true'`
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -1063,9 +1068,11 @@ chaos run the resolver sets the flag for the five `e2e-chaos` entries, and the j
 builds their coverage-instrumented `:cover` operator images. The resolver sets that flag when any job downstream of this one is
 scheduled, so the four-way OR the job used to carry lives in one place. Uses `always()` so the job runs when upstream Go jobs are
 skipped (e.g. pure E2E test-definition PRs where `go=false`). Skipped on PRs from
-forks (the workflow's `GITHUB_TOKEN` is read-only on `packages:` for forked
-`pull_request` events, so GHCR push would fail) — see `github.event.pull_request.head.repo.fork`
-guard.
+forks, like every other self-hosted job: each states
+`github.event.pull_request.head.repo.fork != true` in its own `if:`, which
+`tests/unit/ci/self_hosted_fork_guard.bats` enforces. The workflow's `GITHUB_TOKEN`
+is also read-only on `packages:` for forked `pull_request` events, so a GHCR push
+would fail.
 
 **Permissions:** `contents: read`, `packages: write` (required for GHCR push).
 
@@ -1162,7 +1169,7 @@ composite action, deploys the infrastructure stack and operator via Helm, and ru
 Chainsaw E2E test suites.
 
 **Dependencies:** `needs: [changes, build-e2e-images]`
-**Condition:** Runs only when `has-e2e-operators == 'true'` and `build-e2e-images` succeeded.
+**Condition:** Runs on `pull_request` from this repository (not a fork) only when `has-e2e-operators == 'true'` and `build-e2e-images` succeeded.
 **Permissions:** `contents: read`, `packages: read` (required for GHCR pull).
 
 | Step | Action | Details |
@@ -1333,8 +1340,8 @@ upgrade. See [Operator Upgrade E2E Tests](../testing/operator-upgrade-e2e-tests.
 for the suites.
 
 **Dependencies:** `needs: [changes, build-e2e-images]`
-**Condition:** Runs on `pull_request` when `e2e-operator-upgrade == 'true'`,
-`build-e2e-images` succeeded, and no dependency failed or was cancelled. The
+**Condition:** Runs on `pull_request` from this repository (not a fork) when
+`e2e-operator-upgrade == 'true'`, `build-e2e-images` succeeded, and no dependency failed or was cancelled. The
 resolver sets that flag when `e2e-operator-upgrade-operators` names an operator.
 **Permissions:** `contents: read`, `packages: read` (required for GHCR pull).
 
@@ -1403,8 +1410,10 @@ to `:latest`. Each further image their suites load maps to itself once the regis
 confirms it exists. A ref that is not published yet, typically an `ovn:<version>`
 that a push bumped before Build Images pushed it, drops the suites that need it
 with a warning; the run that the Build Images completion triggers covers them. A
-registry that keeps failing fails `resolve`. The `upgrade` job calls the reusable
-workflow with that matrix, that map and `ref` set to the commit. A run that passes
+registry that keeps failing fails `resolve`. The `upgrade` job states the three
+conditions of `resolve` in its own `if:`, since the suite runs on the self-hosted
+runners, and calls the reusable workflow with that matrix, that map and `ref` set
+to the commit. A run that passes
 the `resolve` guards joins the concurrency group `operator-upgrade-main`, which
 cancels the run in flight, so at most one runs. Every other run gets a group of its
 own, because the group is chosen before any job's `if`. Main's CI runs never wait for it, because they share a concurrency group that
@@ -1417,6 +1426,14 @@ select it through changes under `tests/e2e-chaos/`, `ci:chaos` (also
 `run-chaos`) or `ci:full`. Scheduled and dispatched runs exercise every leg
 and disable Chainsaw's fail-fast setting so they report every suite. Every leg
 gates Tempest.
+
+**Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images, e2e-operator]`
+**Condition:** Runs on a `pull_request`, `schedule` or `workflow_dispatch` event,
+and only when the pull request does not come from a fork
+(`github.event.pull_request.head.repo.fork != true`, which a night reads as true),
+`e2e-chaos == 'true'`, `build-e2e-images` succeeded, and no dependency failed or
+was cancelled.
+**Permissions:** `contents: read`, `packages: read`.
 
 The matrix in `ci-e2e-chaos.yaml` assigns each suite directory to a leg. The legs can run
 in parallel on self-hosted runners. Suites within a leg share infrastructure
@@ -1506,7 +1523,9 @@ section of the chaos page describes the draw, the Workflow and the verdict.
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs on a `pull_request`, `schedule` or `workflow_dispatch` event,
-and only when `e2e-chaos-random == 'true'`, `build-e2e-images` succeeded, and no
+and only when the pull request does not come from a fork
+(`github.event.pull_request.head.repo.fork != true`, which a night reads as true),
+`e2e-chaos-random == 'true'`, `build-e2e-images` succeeded, and no
 dependency failed or was cancelled. The resolver sets the flag from the
 `tests_chaos_random` class on a pull request, under `ci:full` and on every
 night; `ci:chaos` and `run-chaos` leave it off. It gates like every `e2e-chaos` entry.
@@ -1840,8 +1859,8 @@ up, and that Prometheus ingested a `controller_runtime_reconcile_total` series
 of that job.
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
-**Condition:** Runs only when `e2e-prometheus == 'true'`, the upstream
-`build-e2e-images` job succeeded, and no dependency failed or was cancelled.
+**Condition:** Runs on `pull_request` from this repository (not a fork) only when
+`e2e-prometheus == 'true'`, the upstream `build-e2e-images` job succeeded, and no dependency failed or was cancelled.
 
 The `setup-e2e-infra` composite action is invoked with `WITH_PROMETHEUS: "true"`
 in its step `env`, which threads through to `hack/deploy-infra.sh` and gates the
@@ -2222,7 +2241,7 @@ lists the commands of a job in order.
 ![The test bed of one tempest job in CI. On the runner host, the step Run Tempest API tests runs hack/ci-run-tempest.sh. The script reads the admin password from the Secret keystone-admin in the namespace openstack of the kind cluster, starts one kubectl port-forward per Service on localhost and, once every port answers, starts the Tempest container with docker run on the host network. The container mounts the directory with the rendered tempest.conf and the test lists at /etc/tempest and the output directory at /output. It calls the APIs over plain http: --add-host points the cluster DNS names of the Services at 127.0.0.1, where the forwards listen. Every job forwards the Keystone Service on port 5000. Depending on the service under test, further forwards reach Glance on 9292, Barbican on 9311, Neutron on 9696, Cinder on 8776, Nova on 8774, the noVNC proxy on 6080 and Placement on 8778. Inside the cluster, seed Jobs run the same Tempest image and call the APIs by their cluster DNS names: a catalog set-up Job, an image seed Job, a flavor seed Job, for Barbican a policy check Job and, for Neutron, an external-network Job.](../../diagrams/test-tempest-bed.svg)
 
 **Dependencies:** `needs: [changes, build-e2e-images, e2e-infra, e2e-operator, e2e-chaos, e2e-prometheus]`
-**Condition:** Runs only when `tempest == 'true'`, `build-e2e-images` succeeded, and no other E2E job failed or was cancelled; tempest is the last E2E job in the chain. Without a label it runs for a change to its own sources, and the matrix is narrowed to the services whose configuration changed.
+**Condition:** Runs on `pull_request` from this repository (not a fork) only when `tempest == 'true'`, `build-e2e-images` succeeded, and no other E2E job failed or was cancelled; tempest is the last E2E job in the chain. Without a label it runs for a change to its own sources, and the matrix is narrowed to the services whose configuration changed.
 **Permissions:** `contents: read`, `packages: read` (required for GHCR pull).
 
 **Matrix strategy:** the workflow holds no list of legs.

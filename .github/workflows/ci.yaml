@@ -406,7 +406,7 @@ jobs:
   # Includes internal/common to meet 80% codecov target (review comment #5).
   test-integration:
     needs: [changes]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.go == 'true'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.go == 'true'
     # envtest is CPU-bound, hence the larger runner. The c5c3 suite takes about
     # 22 minutes; the job wall sits above the Makefile's 30-minute go-test
     # timeout, so a hung suite still panics with a goroutine dump.
@@ -782,17 +782,18 @@ jobs:
   # cluster to prove it converges (ci-e2e-infra.yaml).
   e2e-infra:
     needs: [changes]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.e2e-infra == 'true'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.e2e-infra == 'true'
     uses: ./.github/workflows/ci-e2e-infra.yaml
 
   # Builds the E2E images whose sources the change touched, pushes them under
   # run-scoped tags and resolves every other image to the digest main last
   # published (ci-build-e2e-images.yaml). Every job below that loads an image
   # pulls through its image-map. It runs on a pull request and on the night.
-  # A fork's pull request skips it, and with it every E2E job but e2e-infra
-  # (e2e-bgp-fabric skips a fork by a guard of its own): the push to GHCR
-  # needs a writable token, and a maintainer runs the E2E jobs by pushing the
-  # change to a branch here.
+  # A fork's pull request skips it and every other self-hosted job: each
+  # states the fork clause in its own if:, which
+  # tests/unit/ci/self_hosted_fork_guard.bats enforces. The push to GHCR needs
+  # a writable token, and a maintainer runs the self-hosted jobs by pushing
+  # the change to a branch here.
   build-e2e-images:
     needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures, chainsaw-lint]
     # A night has no pull request, so the fork guard reads true there. An
@@ -825,6 +826,7 @@ jobs:
     if: |
       always() &&
       github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.has-e2e-operators == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
@@ -845,6 +847,7 @@ jobs:
     if: |
       always() &&
       github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.e2e-operator-upgrade == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
@@ -866,6 +869,7 @@ jobs:
     if: |
       always() &&
       (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.e2e-chaos == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
@@ -884,6 +888,7 @@ jobs:
     if: |
       always() &&
       (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.e2e-chaos-random == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
@@ -937,6 +942,7 @@ jobs:
     if: |
       always() &&
       github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.e2e-prometheus == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
@@ -1141,6 +1147,7 @@ jobs:
     if: |
       always() &&
       github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork != true &&
       needs.changes.outputs.tempest == 'true' &&
       needs.build-e2e-images.result == 'success' &&
       !contains(needs.*.result, 'failure') &&

@@ -73,9 +73,15 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: hack/ci-operator-upgrade-main-matrix.sh
 
+  # The suite runs on the self-hosted runners, so the job states the three
+  # conditions of resolve itself instead of relying on the needs chain.
   upgrade:
     needs: [resolve]
-    if: needs.resolve.outputs.has-operators == 'true'
+    if: |
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      needs.resolve.outputs.has-operators == 'true'
     uses: ./.github/workflows/e2e-operator-upgrade.yaml
     with:
       operators: ${{ needs.resolve.outputs.operators }}
