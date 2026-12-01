@@ -318,11 +318,11 @@ CHART="$PROJECT_ROOT/operators/barbican/helm/barbican-operator"
   step=$(job_step tempest "Load Barbican images into kind")
   assert_contains "the kind load runs on the barbican leg" "$step" "$gate"
   assert_contains "the operator image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/barbican-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/barbican-operator:dev\""
   assert_contains "the service image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/barbican:\${{ matrix.release }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/barbican:\${MATRIX_RELEASE}\""
   assert_contains "the tempest image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/tempest:\${{ matrix.release }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/tempest:\${MATRIX_RELEASE}\""
 
   step=$(job_step tempest "Deploy barbican operator")
   assert_contains "the deploy runs on the barbican leg" "$step" "$gate"
@@ -334,9 +334,9 @@ CHART="$PROJECT_ROOT/operators/barbican/helm/barbican-operator"
 
   step=$(job_step tempest "Deploy Barbican CR for Tempest")
   assert_contains "the leg waits on the secret store" "$step" \
-    "kubectl wait barbicansecretstore/\${{ matrix.barbican-cr-name }}-store"
+    "kubectl wait \"barbicansecretstore/\${MATRIX_BARBICAN_CR_NAME}-store\""
   assert_contains "the leg waits on the Barbican" "$step" \
-    "kubectl wait barbican/\${{ matrix.barbican-cr-name }}"
+    "kubectl wait \"barbican/\${MATRIX_BARBICAN_CR_NAME}\""
 
   assert_contains "the run step names the Barbican to port-forward" \
     "$(job_step tempest "Run Tempest API tests")" \

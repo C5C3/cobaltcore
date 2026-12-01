@@ -81,7 +81,7 @@ metadata_name() {
   step=$(job_step tempest "Load the previous release's Keystone image into kind")
   assert_contains "the kind load runs on the keystone-upgrade leg only" "$step" "$GATE"
   assert_contains "it loads keystone:<upgrade-from> into the leg's cluster" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/keystone:\${{ matrix.upgrade-from }} --name \${{ env.KIND_CLUSTER }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/keystone:\${MATRIX_UPGRADE_FROM}\" --name \"\${KIND_CLUSTER}\""
 
   load_at=$(step_line "Load images into kind")
   kind_at=$(step_line "Load the previous release's Keystone image into kind")
@@ -102,7 +102,7 @@ metadata_name() {
   assert_contains "it reads the previous release from the matrix" "$step" \
     "UPGRADE_FROM: \${{ matrix.upgrade-from }}"
   assert_contains "it applies the newest fixture with the tag swapped as a string" "$step" \
-    "yq '.spec.image.tag = strenv(UPGRADE_FROM)' \${{ matrix.config-dir }}/00-keystone-cr.yaml | kubectl apply -f -"
+    "yq '.spec.image.tag = strenv(UPGRADE_FROM)' \"\${MATRIX_CONFIG_DIR}\"/00-keystone-cr.yaml | kubectl apply -f -"
   assert_contains "it waits for installedRelease to be the previous release" "$step" \
     "--for=jsonpath='{.status.installedRelease}'=\"\$UPGRADE_FROM\" --timeout=60s"
   assert_contains "a fresh database fails the step with the installedRelease it found" "$step" \

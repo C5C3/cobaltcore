@@ -137,9 +137,11 @@ jobs:
             ${{ (matrix.service == 'nova' || matrix.service == 'cinder') && format('{0}/nova:{1}', env.IMAGE_PREFIX, matrix.release) || '' }}
             ${{ (matrix.service == 'nova' || matrix.service == 'cinder') && format('{0}/ovn:{1}', env.IMAGE_PREFIX, env.OVN_VERSION) || '' }}
       - name: Load images into kind
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
       # The keystone-upgrade leg brings its Keystone up at the previous release
       # first. kubelet only skips the registry for a tag already on the node, so
       # without this load the node would pull the published
@@ -147,7 +149,9 @@ jobs:
       # image instead of this run's.
       - name: Load the previous release's Keystone image into kind
         if: matrix.service == 'keystone-upgrade'
-        run: kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:${{ matrix.upgrade-from }} --name ${{ env.KIND_CLUSTER }}
+        env:
+          MATRIX_UPGRADE_FROM: ${{ matrix.upgrade-from }}
+        run: kind load docker-image "${IMAGE_PREFIX}/keystone:${MATRIX_UPGRADE_FROM}" --name "${KIND_CLUSTER}"
       # -- Glance ----------------------------------------------------------
       # The glance leg additionally pulls the glance-operator and the matching
       # glance service image; the keystone leg needs neither. The cinder leg
@@ -171,10 +175,12 @@ jobs:
       # pull the published tag from GHCR instead of this PR's build.
       - name: Load Glance images into kind
         if: matrix.service == 'glance' || matrix.service == 'nova'
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/glance-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/glance:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
       # -- Barbican --------------------------------------------------------
       # The barbican leg additionally pulls the barbican-operator and the
       # matching barbican service image; the keystone leg needs neither.
@@ -194,10 +200,12 @@ jobs:
       # build.
       - name: Load Barbican images into kind
         if: matrix.service == 'barbican'
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/barbican-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/barbican:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/barbican-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/barbican:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
       # -- Neutron ---------------------------------------------------------
       # kubelet only skips the registry for a tag already on the node, so the
       # OVN daemon image the OVNCentral rolls out is loaded next to the two
@@ -206,12 +214,14 @@ jobs:
       # the catalog-setup and external-network Jobs run it in-cluster.
       - name: Load neutron images into kind
         if: matrix.service == 'neutron'
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/neutron-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/neutron:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/ovn-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
       # -- Cinder ----------------------------------------------------------
       # Both operators and both service images: the leg runs a Glance next to
       # its Cinder. The tempest image is kind-loaded here for the same reason as
@@ -219,12 +229,14 @@ jobs:
       # image-seed Job run it in-cluster.
       - name: Load cinder images into kind
         if: matrix.service == 'cinder'
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:${{ matrix.release }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/cinder-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/cinder:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/glance-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/glance:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:${MATRIX_RELEASE}" --name "${KIND_CLUSTER}"
       # -- Compute stack ---------------------------------------------------
       # kubelet only skips the registry for a tag already on the node, so both
       # compute-stack legs load the eight refs they share here. Each leg's
@@ -239,17 +251,19 @@ jobs:
       # ("Load images into kind" above).
       - name: Load compute stack images into kind
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_RELEASE: ${{ matrix.release }}
         run: |
           kind load docker-image \
-            ${{ env.IMAGE_PREFIX }}/ovn-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/neutron-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/placement-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/nova-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/neutron:${{ matrix.release }} \
-            ${{ env.IMAGE_PREFIX }}/placement:${{ matrix.release }} \
-            ${{ env.IMAGE_PREFIX }}/nova:${{ matrix.release }} \
-            ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }} \
-            --name ${{ env.KIND_CLUSTER }}
+            "${IMAGE_PREFIX}/ovn-operator:dev" \
+            "${IMAGE_PREFIX}/neutron-operator:dev" \
+            "${IMAGE_PREFIX}/placement-operator:dev" \
+            "${IMAGE_PREFIX}/nova-operator:dev" \
+            "${IMAGE_PREFIX}/neutron:${MATRIX_RELEASE}" \
+            "${IMAGE_PREFIX}/placement:${MATRIX_RELEASE}" \
+            "${IMAGE_PREFIX}/nova:${MATRIX_RELEASE}" \
+            "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" \
+            --name "${KIND_CLUSTER}"
       # Use composite action for shared Flux CLI + test deps + deploy-infra sequence.
       - name: Setup E2E infrastructure
         uses: ./.github/actions/setup-e2e-infra
@@ -366,9 +380,12 @@ jobs:
       # deploys it at the previous release in the step below instead.
       - name: Deploy Keystone CR for Tempest
         if: matrix.service != 'keystone-upgrade'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_CR_NAME: ${{ matrix.cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/00-keystone-cr.yaml
-          kubectl wait keystone/${{ matrix.cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/00-keystone-cr.yaml
+          kubectl wait "keystone/${MATRIX_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # The keystone-upgrade leg applies the newest release's own fixture with
       # spec.image.tag swapped to the previous release, so the CR name, the
@@ -381,8 +398,9 @@ jobs:
         env:
           CR: ${{ matrix.cr-name }}
           UPGRADE_FROM: ${{ matrix.upgrade-from }}
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          yq '.spec.image.tag = strenv(UPGRADE_FROM)' ${{ matrix.config-dir }}/00-keystone-cr.yaml | kubectl apply -f -
+          yq '.spec.image.tag = strenv(UPGRADE_FROM)' "${MATRIX_CONFIG_DIR}"/00-keystone-cr.yaml | kubectl apply -f -
           kubectl wait keystone/"$CR" -n openstack --for=condition=Ready --timeout=300s
           if ! kubectl wait keystone/"$CR" -n openstack --for=jsonpath='{.status.installedRelease}'="$UPGRADE_FROM" --timeout=60s; then
             echo "::error::keystone/$CR reports installedRelease '$(kubectl get keystone/"$CR" -n openstack -o jsonpath='{.status.installedRelease}')', not $UPGRADE_FROM: the leg would run Tempest on a fresh database"
@@ -441,25 +459,32 @@ jobs:
       # depend on that catalog entry to reconcile.
       - name: Bootstrap image catalog
         if: matrix.service == 'glance'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/01-catalog-setup-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/01-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/glance-tempest-catalog-setup -n openstack \
             --timeout=300s
       - name: Deploy Glance CR for Tempest
         if: matrix.service == 'glance'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_GLANCE_CR_NAME: ${{ matrix.glance-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/02-glance-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/03-glancebackend-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/04-glancebackend2-cr.yaml
-          kubectl wait glance/${{ matrix.glance-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/02-glance-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/03-glancebackend-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/04-glancebackend2-cr.yaml
+          kubectl wait "glance/${MATRIX_GLANCE_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # The barbican leg bootstraps the key-manager catalog (Keystone service +
       # endpoints via a setup Job) before its Barbican + BarbicanSecretStore CRs,
       # which depend on that catalog entry to reconcile.
       - name: Bootstrap key-manager catalog
         if: matrix.service == 'barbican'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/01-catalog-setup-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/01-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/barbican-tempest-catalog-setup -n openstack \
             --timeout=300s
       # The store goes Ready first: Barbican renders no config and never starts
@@ -467,12 +492,15 @@ jobs:
       # keeps a store-side failure from surfacing as an opaque Barbican timeout.
       - name: Deploy Barbican CR for Tempest
         if: matrix.service == 'barbican'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_BARBICAN_CR_NAME: ${{ matrix.barbican-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/02-barbican-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/03-barbicansecretstore-cr.yaml
-          kubectl wait barbicansecretstore/${{ matrix.barbican-cr-name }}-store -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/02-barbican-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/03-barbicansecretstore-cr.yaml
+          kubectl wait "barbicansecretstore/${MATRIX_BARBICAN_CR_NAME}-store" -n openstack \
             --for=condition=Ready --timeout=300s
-          kubectl wait barbican/${{ matrix.barbican-cr-name }} -n openstack \
+          kubectl wait "barbican/${MATRIX_BARBICAN_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # Every plugin API test runs as project_admin, which Barbican's legacy and
       # secure-RBAC rules both accept, so this Job is what shows the rendered
@@ -481,8 +509,10 @@ jobs:
       # quotas.
       - name: Verify key-manager policy defaults
         if: matrix.service == 'barbican'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/04-policy-check-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/04-policy-check-job.yaml
           kubectl wait --for=condition=complete job/barbican-tempest-policy-check -n openstack \
             --timeout=300s
       # The neutron leg bootstraps the network catalog (Keystone service +
@@ -490,8 +520,10 @@ jobs:
       # Neutron reconciler authenticates against that catalog entry.
       - name: Bootstrap network catalog
         if: matrix.service == 'neutron'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/01-catalog-setup-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/01-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/neutron-tempest-catalog-setup -n openstack \
             --timeout=300s
       # The OVNCentral goes Ready first: Neutron renders no ml2_conf.ini without
@@ -503,19 +535,25 @@ jobs:
       # tests/unit/ci/neutron_e2e_matrix.bats.
       - name: Deploy OVNCentral for Tempest
         if: matrix.service == 'neutron'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_OVN_CR_NAME: ${{ matrix.ovn-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/02-messaging-secret.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/03-ovncentral-cr.yaml
-          kubectl wait ovncentral/${{ matrix.ovn-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/02-messaging-secret.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/03-ovncentral-cr.yaml
+          kubectl wait "ovncentral/${MATRIX_OVN_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # 600s rather than the 300s the other legs use: the Neutron brings up an
       # api Deployment, an rpc-worker Deployment and a db-sync Job, and the
       # db-sync alone takes minutes against the alembic head.
       - name: Deploy Neutron CR for Tempest
         if: matrix.service == 'neutron'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NEUTRON_CR_NAME: ${{ matrix.neutron-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/04-neutron-cr.yaml
-          kubectl wait neutron/${{ matrix.neutron-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/04-neutron-cr.yaml
+          kubectl wait "neutron/${MATRIX_NEUTRON_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=600s
       # The router, floating-IP and external-network suites need a public
       # network, so a Job creates the flat external network tempest-public and
@@ -526,8 +564,10 @@ jobs:
       # exclude-tests.txt rests on.
       - name: Create the external network for Tempest
         if: matrix.service == 'neutron'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/05-external-network-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/05-external-network-job.yaml
           kubectl wait --for=condition=complete job/neutron-tempest-external-network -n openstack \
             --timeout=300s
           kubectl logs job/neutron-tempest-external-network -n openstack
@@ -537,8 +577,10 @@ jobs:
       # Cinder resolves the image service from it too.
       - name: Bootstrap block-storage catalog
         if: matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/01-catalog-setup-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/01-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/cinder-tempest-catalog-setup -n openstack \
             --timeout=300s
       # The nova leg bootstraps the compute catalog (the compute, placement,
@@ -548,8 +590,10 @@ jobs:
       # authenticate against their own entries.
       - name: Bootstrap compute catalog
         if: matrix.service == 'nova'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/01-catalog-setup-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/01-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/nova-tempest-catalog-setup -n openstack \
             --timeout=300s
       # The compute-stack steps from here on name their fixtures by suffix glob,
@@ -574,19 +618,24 @@ jobs:
       # overlap saves has to be measured, not assumed.
       - name: Apply the independent compute-stack CRs
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-messaging-secret.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/*-ovncentral-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/*-placement-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-messaging-secret.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-ovncentral-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-placement-cr.yaml
       # The Glance goes Ready before the Cinder is applied: the seed image the
       # volume tests boot from is uploaded to it, and a store-side failure here
       # would otherwise surface as an opaque Cinder timeout.
       - name: Deploy Glance CR for the cinder leg
         if: matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_GLANCE_CR_NAME: ${{ matrix.glance-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/02-glance-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/03-glancebackend-cr.yaml
-          kubectl wait glance/${{ matrix.glance-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/02-glance-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/03-glancebackend-cr.yaml
+          kubectl wait "glance/${MATRIX_GLANCE_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # 600s rather than the 300s the glance and barbican legs use: the Cinder
       # brings up an api, a scheduler, a volume and a backup Deployment plus a
@@ -594,18 +643,23 @@ jobs:
       # backup services are projected at all.
       - name: Deploy Cinder CR for Tempest
         if: matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_CINDER_CR_NAME: ${{ matrix.cinder-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/04-cinderbackend-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/05-cinderbackupbackend-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/06-cinder-cr.yaml
-          kubectl wait cinder/${{ matrix.cinder-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/04-cinderbackend-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/05-cinderbackupbackend-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/06-cinder-cr.yaml
+          kubectl wait "cinder/${MATRIX_CINDER_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=600s
       # tempest.conf pins [compute] image_ref to the UUID this Job creates, so
       # the create-volume-from-image cases have an image before the run starts.
       - name: Seed the image the volume tests boot from
         if: matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/07-image-seed-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/07-image-seed-job.yaml
           kubectl wait --for=condition=complete job/cinder-tempest-image-seed -n openstack \
             --timeout=300s
       # The OVNCentral goes Ready first: the Neutron renders no ml2_conf.ini
@@ -613,42 +667,56 @@ jobs:
       # OVN-side failure surfaces here rather than as an opaque Neutron timeout.
       - name: Deploy OVNCentral for the compute stack
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_OVN_CR_NAME: ${{ matrix.ovn-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-messaging-secret.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/*-ovncentral-cr.yaml
-          kubectl wait ovncentral/${{ matrix.ovn-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-messaging-secret.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-ovncentral-cr.yaml
+          kubectl wait "ovncentral/${MATRIX_OVN_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # 600s for the reason the neutron leg's own step gives above.
       - name: Deploy Neutron CR for the compute stack
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NEUTRON_CR_NAME: ${{ matrix.neutron-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-neutron-cr.yaml
-          kubectl wait neutron/${{ matrix.neutron-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-neutron-cr.yaml
+          kubectl wait "neutron/${MATRIX_NEUTRON_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=600s
       # The Placement holds the inventory the compute publishes and the
       # scheduler reads, so it is Ready before the Nova is applied.
       - name: Deploy Placement CR
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_PLACEMENT_CR_NAME: ${{ matrix.placement-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-placement-cr.yaml
-          kubectl wait placement/${{ matrix.placement-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-placement-cr.yaml
+          kubectl wait "placement/${MATRIX_PLACEMENT_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # The nova leg's own image service. It is Ready before the seed Job
       # uploads to it; the cinder leg has its Glance from the step further up.
       - name: Deploy Glance CR for the nova leg
         if: matrix.service == 'nova'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_GLANCE_CR_NAME: ${{ matrix.glance-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/06-glance-cr.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/07-glancebackend-cr.yaml
-          kubectl wait glance/${{ matrix.glance-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/06-glance-cr.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/07-glancebackend-cr.yaml
+          kubectl wait "glance/${MATRIX_GLANCE_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=300s
       # tempest.conf pins [compute] image_ref and image_ref_alt to the two UUIDs
       # this Job creates, so every boot case has its image before the run
       # starts.
       - name: Seed the images the compute tests boot from
         if: matrix.service == 'nova'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/08-image-seed-job.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/08-image-seed-job.yaml
           kubectl wait --for=condition=complete job/nova-tempest-image-seed -n openstack \
             --timeout=300s
       # 900s rather than the 600s the Neutron and the Cinder take: the first CI
@@ -658,10 +726,13 @@ jobs:
       # (tests/e2e/nova/basic-deployment/chainsaw-test.yaml:60-63).
       - name: Deploy Nova CR
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NOVA_CR_NAME: ${{ matrix.nova-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-metadata-secret.yaml
-          kubectl apply -f ${{ matrix.config-dir }}/*-nova-cr.yaml
-          kubectl wait nova/${{ matrix.nova-cr-name }} -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-metadata-secret.yaml
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-nova-cr.yaml
+          kubectl wait "nova/${MATRIX_NOVA_CR_NAME}" -n openstack \
             --for=condition=Ready --timeout=900s
       # nova-scheduler places a server only on a host that has a mapping in the
       # API database, and it writes those mappings from a 300-second periodic,
@@ -674,14 +745,18 @@ jobs:
       # chassis (tests/tempest/nova-2026-1/11-fake-compute.yaml).
       - name: Deploy the fake compute
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NOVA_CR_NAME: ${{ matrix.nova-cr-name }}
+          MATRIX_SERVICE: ${{ matrix.service }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-fake-compute.yaml
-          kubectl rollout status deploy/${{ matrix.nova-cr-name }}-fake-compute -n openstack --timeout=300s
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-fake-compute.yaml
+          kubectl rollout status "deploy/${MATRIX_NOVA_CR_NAME}-fake-compute" -n openstack --timeout=300s
           host=fake-1
-          if [ "${{ matrix.service }}" = "nova" ]; then
+          if [ "${MATRIX_SERVICE}" = "nova" ]; then
             host="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
           fi
-          tests/e2e/nova/discover-hosts.sh ${{ matrix.nova-cr-name }} openstack "$host"
+          tests/e2e/nova/discover-hosts.sh "${MATRIX_NOVA_CR_NAME}" openstack "$host"
       # The chassis programs the local Open vSwitch of every node its selector
       # matches, and it selects on a label the cluster bring-up does not set, so
       # the step writes that label first (the one
@@ -690,27 +765,36 @@ jobs:
       # suite boots ends in ERROR on a binding failure.
       - name: Deploy the OVN chassis
         if: matrix.service == 'nova'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NOVA_CR_NAME: ${{ matrix.nova-cr-name }}
         run: |
           kubectl label node "$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')" openstack.c5c3.io/chassis=true --overwrite
-          kubectl apply -f ${{ matrix.config-dir }}/12-ovnchassis-cr.yaml
-          kubectl wait ovnchassis/ovn-${{ matrix.nova-cr-name }}-chassis -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/12-ovnchassis-cr.yaml
+          kubectl wait "ovnchassis/ovn-${MATRIX_NOVA_CR_NAME}-chassis" -n openstack \
             --for=condition=Ready --timeout=300s
       # The agent answers the 169.254.169.254 requests the servers on that
       # chassis make, which is what the metadata_service tests read back.
       - name: Deploy the metadata agent
         if: matrix.service == 'nova'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_NOVA_CR_NAME: ${{ matrix.nova-cr-name }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/13-neutronmetadataagent-cr.yaml
-          kubectl wait neutronmetadataagent/neutron-${{ matrix.nova-cr-name }}-agent -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/13-neutronmetadataagent-cr.yaml
+          kubectl wait "neutronmetadataagent/neutron-${MATRIX_NOVA_CR_NAME}-agent" -n openstack \
             --for=condition=Ready --timeout=300s
       # tempest.conf pins [compute] flavor_ref and flavor_ref_alt to the two ids
       # this Job creates. It talks to the Nova API, so it comes after the Nova
       # is Ready.
       - name: Seed the flavors
         if: matrix.service == 'nova' || matrix.service == 'cinder'
+        env:
+          MATRIX_CONFIG_DIR: ${{ matrix.config-dir }}
+          MATRIX_SERVICE: ${{ matrix.service }}
         run: |
-          kubectl apply -f ${{ matrix.config-dir }}/*-flavor-seed-job.yaml
-          kubectl wait --for=condition=complete job/${{ matrix.service }}-tempest-flavor-seed -n openstack \
+          kubectl apply -f "${MATRIX_CONFIG_DIR}"/*-flavor-seed-job.yaml
+          kubectl wait --for=condition=complete "job/${MATRIX_SERVICE}-tempest-flavor-seed" -n openstack \
             --timeout=300s
       # Use shared Tempest wrapper script.
       - name: Run Tempest API tests
@@ -817,9 +901,11 @@ jobs:
       # above already emitted them.
       - name: Dump diagnostic info (compute stack)
         if: always() && (matrix.service == 'nova' || matrix.service == 'cinder')
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
         run: |
           ops="nova placement ovn neutron glance"
-          if [ "${{ matrix.service }}" = "cinder" ]; then
+          if [ "${MATRIX_SERVICE}" = "cinder" ]; then
             ops="${ops} cinder"
           fi
           for op in ${ops}; do

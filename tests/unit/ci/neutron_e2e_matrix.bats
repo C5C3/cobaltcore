@@ -364,7 +364,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
     "if: matrix.service == 'neutron'"
   assert_contains "the tempest image reaches the node for both Jobs" \
     "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/tempest:\${{ matrix.release }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/tempest:\${MATRIX_RELEASE}\""
 
   local ovn_deploy neutron_deploy
   ovn_deploy=$(job_step tempest "Deploy ovn operator")
@@ -404,7 +404,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   # a rename in tests/tempest/neutron-*/03-ovncentral-cr.yaml left CI waiting
   # out its 300s on a resource that does not exist.
   assert_contains "the leg waits on the OVNCentral the matrix names" "$ovncentral" \
-    "kubectl wait ovncentral/\${{ matrix.ovn-cr-name }}"
+    "kubectl wait \"ovncentral/\${MATRIX_OVN_CR_NAME}\""
   assert_not_contains "the name is not rebuilt from the config directory" \
     "$ovncentral" 'slug="${slug#neutron-}"'
   # The `..` stand in for the escaped quotes of the JSON the generator emits,
@@ -416,7 +416,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   neutron_cr=$(job_step tempest "Deploy Neutron CR for Tempest")
   assert_contains "the Neutron CR is applied" "$neutron_cr" "04-neutron-cr.yaml"
   assert_contains "the leg waits on the CR the matrix names" "$neutron_cr" \
-    "kubectl wait neutron/\${{ matrix.neutron-cr-name }}"
+    "kubectl wait \"neutron/\${MATRIX_NEUTRON_CR_NAME}\""
   assert_contains "the db-sync fits inside the wait" "$neutron_cr" \
     "--timeout=600s"
 

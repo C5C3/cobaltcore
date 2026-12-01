@@ -277,11 +277,11 @@ CHART="$PROJECT_ROOT/operators/glance/helm/glance-operator"
   assert_contains "the kind load runs on the glance and nova legs" "$step" \
     "if: matrix.service == 'glance' || matrix.service == 'nova'"
   assert_contains "the operator image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/glance-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/glance-operator:dev\""
   assert_contains "the service image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/glance:\${{ matrix.release }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/glance:\${MATRIX_RELEASE}\""
   assert_contains "the tempest image reaches the node" "$step" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/tempest:\${{ matrix.release }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/tempest:\${MATRIX_RELEASE}\""
 
   assert_contains "the operator is deployed on the glance, cinder and nova legs" \
     "$(job_step tempest "Deploy glance operator")" "$pull_gate"
@@ -294,7 +294,7 @@ CHART="$PROJECT_ROOT/operators/glance/helm/glance-operator"
 
   assert_contains "the leg waits on the Glance" \
     "$(job_step tempest "Deploy Glance CR for Tempest")" \
-    "kubectl wait glance/\${{ matrix.glance-cr-name }}"
+    "kubectl wait \"glance/\${MATRIX_GLANCE_CR_NAME}\""
 
   assert_contains "the run step names the Glance to port-forward" \
     "$(job_step tempest "Run Tempest API tests")" \
