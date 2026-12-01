@@ -2139,7 +2139,7 @@ patches wait the 3-day cooldown and are not automerged, because the console
 page is user-facing and no e2e suite loads it before issue #1018. Digest
 updates are disabled too: a tag moved upstream to another commit is not a
 release, and the pin stays on the reviewed commit.
-`tests/unit/renovate/novnc_pin_custommanager_test.sh` replays the regex over
+`tests/unit/renovate/novnc_pin_custommanager.bats` replays the regex over
 `novnc.json`, checks the three rules, and resolves `refs/tags/v1.7.0^{}`
 upstream when it has network access, which is where a moved tag shows up.
 
