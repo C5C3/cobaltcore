@@ -36,7 +36,7 @@ of the operator pod there.
 Satellite objects carry a per-suite name prefix (`basic-nfs1`, `nfsbe-nfs1`,
 `multi-nfs-a`). `CinderBackend.spec.cinderRef` is immutable, so a backend named
 after its driver alone would be one object several suites apply, delete and
-re-point at each other's `Cinder`. The CI leg narrows Chainsaw to
+re-point at each other's `Cinder`. The CI matrix entry narrows Chainsaw to
 `--parallel 2` instead of the shared config's four: a cinder suite is three or
 four Deployments, a db-sync Job and a probe pod, and four of those at once do
 not fit the kind node of the self-hosted runner.
@@ -136,7 +136,7 @@ All tests use the shared configuration at `tests/e2e/chainsaw-config.yaml`:
 | `timeouts.delete` | 30s | Resource deletion timeout |
 | `timeouts.error` | 30s | Error assertion timeout |
 | `timeouts.exec` | 30s | Script execution timeout |
-| `execution.parallel` | 4 | Maximum concurrent test suites (the CI leg narrows this to 2) |
+| `execution.parallel` | 4 | Maximum concurrent test suites (the CI matrix entry narrows this to 2) |
 | `execution.failFast` | true | Stop on first failure |
 | `report.format` | JUNIT-TEST | JUnit XML output for CI |
 | `report.path` | `_output/reports` | Report directory |
@@ -166,7 +166,7 @@ deletions.
 | [namespace-scoped-rbac](#namespace-scoped-rbac) | `cinder-ns-scoped` | A cinder-operator release with `rbac.namespaceScoped=true` and `webhook.enabled=false` in `openstack`: Role and RoleBinding, no ClusterRole, the CR Ready, and the release's own pod unrestarted, started in namespace-scoped mode, free of forbidden watches and counting a `HealthCheck` run of the Cinder and a successful reconcile of its backend |
 | [httproute](#httproute) | `cinder-route` | `spec.gateway` lifecycle: HTTPRoute created, `HTTPRouteNotAccepted` then `HTTPRouteAccepted`, deleted with the spec block |
 | [network-policy](#network-policy) | `cinder-netpol` | Rendered NetworkPolicy: ingress on 8776, auto-derived DNS, database, cache, messaging and export egress, update and delete; probe pods then find TCP 5000 and 9999 dropped from the target, its egress ports and the API port open, and a foreign namespace dropped until the update admits it |
-| [deletion-cleanup](#deletion-cleanup) | `cinder-cleanup` | Finalizer cleanup of every owned child and the MariaDB CRs; both satellites survive the parent; the `CinderBackend` releases its finalizer on `ServiceRemoveSkipped`, the `CinderBackupBackend` holds none |
+| [deletion-cleanup](#deletion-cleanup) | `cinder-cleanup` | Finalizer cleanup of every owned child and the MariaDB CRs; both satellites remain after the parent; the `CinderBackend` releases its finalizer on `ServiceRemoveSkipped`, the `CinderBackupBackend` holds none |
 | [pod-security-restricted](#pod-security-restricted) | `cinder-pss` | Every Pod the reconciler projects admits under `pod-security.kubernetes.io/enforce=restricted`, with zero `FailedCreate` violations |
 | [release-upgrade](#release-upgrade) | `cinder-upgrade` | Cross-release upgrade 2026.1 to 2026.2: phase progression, the three phase Jobs, the three Deployments, the API on the new release, the upgrade-check event read without a pod informer |
 | [maintenance-endpoint-isolation](#maintenance-endpoint-isolation) | `cinder-isolation` | db-purge and service-remove pods never become API Service backends, and the Service is never left without any |
@@ -254,7 +254,7 @@ steps.
 | 3 | Create a volume and read the file it became | `script` (8m) | Once `GET /v3/scheduler-stats/get_pools` lists `nfsbe-nfs1`, a 1 GiB create reaches `available`, and `kubectl exec` into the volume pod stats the file as `42424:42424` mode 660 at its full apparent size |
 | 4 | Extend the volume and read the file back | `script` (8m) | `os-extend` grows the same file to 2 GiB in place |
 | 5 | Clone the volume and read both files | `script` (10m) | The clone lands beside its source, world-readable from `_set_rw_permissions_for_all`, with the source's `.info` snapshot file written alongside |
-| 6 | Delete both volumes and assert the share is clean | `script` (8m) | Both volumes leave the API and neither file is left on the export |
+| 6 | Delete both volumes and assert the share has no files | `script` (8m) | Both volumes leave the API and neither file is left on the export |
 
 **Fixtures:** `00-cinder-cr.yaml`, `01-cinderbackend-cr.yaml`
 
@@ -283,7 +283,7 @@ to RBD only by the lab run of the
 | --- | --- | --- | --- |
 | 1 | Give the suite its vhost, then apply the CRs | `script` (2m) + `apply` | `broker-vhost.sh create cinder-rbd …`, then `00-cinder-cr.yaml` (`cinder-rbd` with `spec.networkPolicy`), `01-key-secret.yaml` (`rbdbe-rbd1-key`) and `02-cinderbackend-cr.yaml` (`rbdbe-rbd1`) |
 | 2 | Assert the gate, the projection, the mounts and the policy | `assert` (5m) | `rbdbe-rbd1` with `CredentialsReady=True/CredentialsAvailable`, `ConfigProjected=True` and `Ready=True/AllReady`; the Cinder with host `cinder-rbd@rbdbe-rbd1`, `BackendsReady`, `VolumeServicesReady` and `NetworkPolicyReady` True; Deployment `cinder-rbd-volume-rbdbe-rbd1` available with a read-only mount at `/etc/ceph`, no `share-` volume and no CSI volume; NetworkPolicy `cinder-rbd` whose egress ends with the rule to `10.244.0.0/16` on TCP 3300, 6789 and 6800 to 7300, with no 2049 rule |
-| 3 | Read the projected files and the driver's attempt | `script` (5m) | Through the Secret the `ceph` volume names: exactly the four data keys, the five `ceph.conf` lines, the keyring section and key, the RBD section with `rados_connect_timeout = 5` and no `rbd_secret_uuid`; both files present in `/etc/ceph` of the pod; the pod log carries `Failed to initialize driver` and `Error connecting to ceph cluster`, and no `conf_read_file`, `AdminSocket` or `unable to open log file` |
+| 3 | Read the projected files and the driver's attempt | `script` (5m) | Through the Secret the `ceph` volume names: the four data keys, the five `ceph.conf` lines, the keyring section and key, the RBD section with `rados_connect_timeout = 5` and no `rbd_secret_uuid`; both files present in `/etc/ceph` of the pod; the pod log carries `Failed to initialize driver` and `Error connecting to ceph cluster`, and no `conf_read_file`, `AdminSocket` or `unable to open log file` |
 | 4 | Replace the key and watch the volume service roll | `script` (5m) | `kubectl patch` sets a new `userKey`; the `ceph` volume names a different Secret, the new keyring carries the new key, the previous Secret is retained, and the pod is younger than before the patch |
 | 5 | Walk the gate of a second backend | `apply` + `assert` (5m) + `script` | `rbdbe-rbd2` without its Secret reports `WaitingForCredentials` with `not found yet`, the Cinder `Waiting for backends: rbdbe-rbd2`, and no volume Deployment exists; an empty `userKey` (`04-key-secret-b-empty.yaml`) reports `carries an empty userKey`; a usable key turns the gate `CredentialsAvailable`, adds a second `volumeServices` entry and an available `cinder-rbd-volume-rbdbe-rbd2` |
 
@@ -369,7 +369,7 @@ volume, and the backup backend is detached again.
 | 3 | Assert the cinder-backup Deployment | `assert` (5m) | The single-writer shape with both exports mounted: its own target under `backup_mount`, and the volume backend's export at the path the volume service holds it at, because a backup reads the source volume itself |
 | 4 | Assert the rendered backup section | `script` | The rendered `[DEFAULT]` section carries the NFS backup driver, the share, the chunk size, the compression algorithm and the host identity backups are recorded against |
 | 5 | Create the source volume and mark its file | `script` (10m) | A volume reaches `available` and a byte marker is written into its file through the volume pod |
-| 6 | Back the volume up and read the chunks off the target | `script` (12m) | The backup reaches `available` and its chunks land on the target export as `42424:42424` mode 660 in a directory named after the backup |
+| 6 | Back the volume up and read the chunks off the target | `script` (12m) | The backup reaches `available` and its chunks are written to the target export as `42424:42424` mode 660 in a directory named after the backup |
 | 7 | Restore into a second volume and read it back | `script` (14m) | The restore into a second, existing volume comes back at its full 1 GiB with the marker at offset zero |
 | 8 | Delete the backup and both volumes | `script` (12m) | The backup and both volumes leave the deployment |
 | 9 | Detach the backup backend | `delete` (2m) + `error` + `assert` | The `CinderBackupBackend` is deleted, Deployment `cinder-backup-backup` is gone, and both backup conditions go True again under `NoBackupBackend` and `BackupNotConfigured` with `Ready=True/AllReady` |
@@ -403,7 +403,7 @@ volume key is replaced. Backups are written to RBD only by the lab run of the
 | 1 | Give the suite its vhost, then apply the CRs | `script` (2m) + `apply` | `broker-vhost.sh create cinder-bkrbd …`, then `00-cinder-cr.yaml` (`cinder-bkrbd` with `spec.networkPolicy`), `01-key-secret-volume.yaml` (`bkrbd-rbd1-key`), `02-cinderbackend-rbd-cr.yaml` (`bkrbd-rbd1`), `03-cinderbackend-nfs-cr.yaml` (`bkrbd-nfs1`) and `04-cinderbackupbackend-cr.yaml` (`bkrbd-rbdbk`), whose key Secret does not exist yet |
 | 2 | Walk the credentials gate of the backup target | `assert` (5m) + `script` + `apply` | `bkrbd-rbdbk` reports `WaitingForCredentials` with `not found yet` and `Ready=False/NotAllReady`; the Cinder `Waiting for backup backends: bkrbd-rbdbk`, `BackupServiceReady=True/BackupNotConfigured` and both `volumeServices` entries; no backup Deployment exists; an empty `userKey` (`05-key-secret-backup-empty.yaml`) reports `carries an empty userKey`; a patch sets the backup key |
 | 3 | Assert the projection, the backup pod's mounts and the policy | `assert` (5m) | `bkrbd-rbdbk` with `CredentialsAvailable`, `ConfigProjected` and `Ready=True/AllReady`; the Cinder with `BackupBackendProjected`, `BackupServiceReady` and `NetworkPolicyReady`; Deployment `cinder-bkrbd-backup` available with no `backup-share` volume, a `ceph` projected volume of two sources mounted read-only at `/etc/ceph`, and the `share-bkrbd-nfs1` export; NetworkPolicy `cinder-bkrbd` with the 2049 rule followed by the Ceph rule to `10.244.0.0/16` and `10.96.0.0/12` on TCP 3300, 6789 and 6800 to 7300 |
-| 4 | Read the projected files and the driver's attempt | `script` (5m) | Through the Secret the `backup` volume names: exactly `backup.conf`, `ceph.conf` and `keyring`; the six options of the Ceph driver section with `host = cinder-bkrbd-backup` and no `backup_file_size`, `backup_compression_algorithm` or `backup_share`; the five `ceph.conf` lines; the keyring section and key; in the pod `ceph.conf`, `ceph.client.cinder-backup.keyring` and `ceph.client.cinder.keyring` carrying the volume key, and no `rbdmap`; the pod log carries `_setup_backup_driver` and `error connecting to the cluster`, and no `conf_read_file` |
+| 4 | Read the projected files and the driver's attempt | `script` (5m) | Through the Secret the `backup` volume names `backup.conf`, `ceph.conf` and `keyring`; the six options of the Ceph driver section with `host = cinder-bkrbd-backup` and no `backup_file_size`, `backup_compression_algorithm` or `backup_share`; the five `ceph.conf` lines; the keyring section and key; in the pod `ceph.conf`, `ceph.client.cinder-backup.keyring` and `ceph.client.cinder.keyring` carrying the volume key, and no `rbdmap`; the pod log carries `_setup_backup_driver` and `error connecting to the cluster`, and no `conf_read_file` |
 | 5 | Replace the backup key, then the volume key | `script` (5m) | A new backup key moves the `backup` volume to a Secret of a new name, keeps the previous one and rolls the pod; a new volume key moves the second `ceph` source to a new Secret, rolls the pod again, and `/etc/ceph/ceph.client.cinder.keyring` in the pod carries it |
 
 **Fixtures:** `00-cinder-cr.yaml`, `01-key-secret-volume.yaml`,
@@ -543,8 +543,7 @@ route deleted when the spec block goes away.
 
 **Scope:** The suite covers the operator's HTTPRoute contract alone. It patches
 the `Accepted` condition itself; no Gateway controller runs, so nothing here
-proves traffic reaches the Cinder API. That is what
-[gateway-quick-start-smoke](#gateway-quick-start-smoke) does.
+proves traffic reaches the Cinder API.
 
 ---
 
@@ -598,7 +597,7 @@ the two satellite kinds do when the parent they name is gone.
 | 4 | Delete the Cinder CR | `delete` (2m) | Deletes `cinder-cleanup` from `openstack` |
 | 5 | Assert the owned children and the MariaDB CRs are gone | `error` (3m) | Thirteen absence assertions: the ten children of step 3 plus the MariaDB `Database`, `User` and `Grant` named `cinder-cleanup` |
 | 6 | Assert the content-hashed objects are gone | `script` (3m) | No `cinder-cleanup` config ConfigMap and no projection Secret remains |
-| 7 | Assert both satellites survive the parent | `assert` (5m) | Both are user-owned, so nothing reaps them: `CredentialsReady=False/WaitingForParent`, a demoted `ConfigProjected` under `WaitingForProjection`, and `Ready=False/NotAllReady` |
+| 7 | Assert both satellites remain after the parent | `assert` (5m) | Both are user-owned, so nothing reaps them: `CredentialsReady=False/WaitingForParent`, a demoted `ConfigProjected` under `WaitingForProjection`, and `Ready=False/NotAllReady` |
 | 8 | Delete both satellites and assert the skipped unregistration | `delete` (2m) + `error` + `script` (3m) | Both satellites leave immediately, and a `ServiceRemoveSkipped` event sits on `cleanup-nfs1` |
 
 **Fixtures:** `00-cinder-cr.yaml`, `01-cinderbackend-cr.yaml`, `02-cinderbackupbackend-cr.yaml`
@@ -708,9 +707,9 @@ checks that claim against the live EndpointSlices.
   replacement is not misreported as a maintenance-pod leak. The CR is never
   patched after step 1, because a spec change would roll the API Deployment and
   put a surge pod into the slices.
-- Two flags turn the window from an expectation into an observation: the run
-  fails unless a live db-purge pod and a live service-remove pod were each seen
-  holding a pod IP. Without them the endpoint counts prove nothing.
+- Two flags make the window observable: the run fails unless a live db-purge pod
+  and a live service-remove pod were each seen holding a pod IP. The endpoint
+  counts are valid only when both pods were observed.
 - The replica bound is read off the live Deployment. A value copied from the
   fixture could silently stop matching the CR.
 
@@ -737,7 +736,7 @@ to the operator-managed HTTPRoute to the Service to the API pod.
 
 **Design notes:**
 
-- curl runs from the Chainsaw host, not from an in-cluster pod. The
+- curl runs from the Chainsaw host. The
   nip.io-to-127.0.0.1 mapping is an external DNS concern, and
   `hack/kind-config.yaml` already bridges host `127.0.0.1:443` to the proxy
   NodePort 31443.
@@ -768,11 +767,9 @@ endpoint when `monitoring.serviceMonitor.enabled` is toggled.
 | 3 | Uninstall the test release (cleanup) | `script` (120s) | `helm uninstall cinder-operator-metrics` |
 | 4 | Assert the ServiceMonitor is removed | `script` | Polls until `kubectl get servicemonitor cinder-operator-metrics` fails |
 
-**Fixtures:** none. The suite drives the Helm chart directly.
-
 **Design notes:**
 
-- The suite installs its own release rather than patching the cluster's
+- This test invokes Helm to install and remove its own release. The cluster's
   operator. The `cinder-system/cinder-operator` HelmRelease is suspended in the
   kind CI overlay, and the operator that actually runs there is installed by
   `hack/ci-deploy-operator.sh`, so patching the suspended HelmRelease has no
@@ -806,7 +803,7 @@ deployed.
 **Design notes:**
 
 - The operator image is a static binary without a shell. The ephemeral
-  container runs the `cinder:2026.1` service image the leg loads for its other
+  container runs the `cinder:2026.1` service image the matrix entry loads for its other
   suites, joins the manager's process namespace (`--target=manager`) and runs
   as the pod's uid under the restricted profile.
 - A finding names the variable and never prints its value. The catch prints
@@ -1071,9 +1068,9 @@ tests/e2e/cinder-operator/
 - [CinderBackend CRD API Reference](../cinder/cinder-backend-crd.md) — volume backends and their rejection corpus
 - [CinderBackupBackend CRD API Reference](../cinder/cinder-backup-backend-crd.md) — backup targets and their rejection corpus
 - [Cinder Reconciler Architecture](../cinder/cinder-reconciler.md) — sub-reconciler contracts and unit tests
-- [Chaos E2E Test Suites](./chaos-e2e-tests.md) — the three Cinder outage suites on the chaos `network` leg
+- [Chaos E2E Test Suites](./chaos-e2e-tests.md) — the three Cinder outage suites on the chaos `network` matrix entry
 - [Tempest Test Infrastructure](./tempest-test-infrastructure.md) — the upstream API tests the cinder legs run
 - [ControlPlane E2E Test Suites](./controlplane-e2e-tests.md) — Cinder as a placed service under a ControlPlane
 - [Infrastructure E2E Deployment](../infrastructure/e2e-deployment.md) — infrastructure stack deployment, `WITH_NFS` and `WITH_MESSAGING`
 - `tests/e2e/chainsaw-config.yaml` — shared Chainsaw configuration
-- `.github/workflows/ci-e2e-operator.yaml` — the `e2e-operator` matrix leg that runs these suites
+- `.github/workflows/ci-e2e-operator.yaml` — the `e2e-operator` matrix entry that runs these suites
