@@ -9,20 +9,22 @@ quadrant: operator
 > passwords today. The admin credential already runs on a Keystone application
 > credential; this page sketches extending that pattern to every service
 > account. It is based on an upstream analysis of keystone, placement,
-> keystonemiddleware, and keystoneauth (as of August 2026).
+> keystonemiddleware, keystoneauth, and glance_store. Verify version-specific
+> behavior against the releases in use before implementation.
 
 ## Motivation
 
-Every service account (glance, placement, barbican) authenticates its
-`[keystone_authtoken]` section with a password. Rotating that password is a
-Secret flip with a built-in outage window: between K-ORC applying the new
+The Glance, Placement, Barbican, Cinder, Nova, and Neutron service accounts
+authenticate their `[keystone_authtoken]` sections with passwords. Rotating
+one of those passwords is a Secret flip with a built-in outage window: between
+K-ORC applying the new
 password in Keystone and the last pod rolling onto the new Secret,
 keystonemiddleware fails token validation with 401. The
 `CredentialRotation` flow keeps the window short, but cannot remove it.
 
-Application credentials remove it. A user can hold several at once, so a new
-credential can be minted, rolled out, and the old one deleted after the
-rollout — no moment where the running config is invalid. They also survive
+Application credentials remove it. A user can hold several at once. Create a
+new credential, roll it out, and delete the old one after the rollout; the
+running config stays valid throughout. Credentials also remain valid after
 password changes, carry an optional `expires_at`, and can be narrowed with
 access rules. Keystone's own user guide makes the same argument: changing a
 service user's password "results in immediate downtime for any application
@@ -35,7 +37,7 @@ using that password."
   `identity:validate_token` policy accepts for token validation).
 - K-ORC provisions the user, project, and role assignment. The operator
   generates a 256-bit password, round-trips it through OpenBao, and an
-  ExternalSecret materializes `password` and a password-based `clouds.yaml`
+  ExternalSecret creates `password` and a password-based `clouds.yaml`
   in the service namespace.
 - The shared `keystoneauth.Section()` helper renders
   `[keystone_authtoken]` with `auth_type = password` for all service
@@ -46,8 +48,8 @@ using that password."
   bump produces a new password Secret, K-ORC re-applies it, pods roll on the
   Secret digest.
 - The **admin credential** already runs on an application credential. K-ORC
-  mints it from a password-based bootstrap `clouds.yaml`
-  (`{cp}-admin-password-cloud`) and re-mints it on rotation. This sketch
+  creates it from a password-based bootstrap `clouds.yaml`
+  (`{cp}-admin-password-cloud`) and recreates it on rotation. This sketch
   repeats that shape per service account.
 - A [`KeystoneUser`](../reference/c5c3/keystoneuser-crd.md) order delivers a
   password `clouds.yaml` without a project into an assigned namespace. A
@@ -63,18 +65,20 @@ using that password."
 ## The upstream constraint
 
 Keystone only allows a user to create application credentials **for
-themselves**. The check is enforced in code (`keystone/api/users.py`), after
-policy evaluation: the token's user must match the target user, and the
-credential's project and roles are taken from the token, not from the request.
-Admins may read and delete another user's credentials, but never create one.
-There is no upstream plan to change this; the one related RFE has been dormant
-since 2020, and the Keystone FAQ rejects detaching credentials from their
-owning user on security grounds.
+themselves**. After policy evaluation, the API rejects a request whose target
+user differs from the authenticated user. It takes the project from the
+scoped token; requested roles, if any, must be a subset of the token's roles.
+See the [Keystone API implementation](https://opendev.org/openstack/keystone/src/branch/master/keystone/api/users.py)
+and the [application-credentials guide](https://docs.openstack.org/keystone/2026.1/user/application_credentials.html).
+Administrative read and delete policy is separate; it does not bypass the
+create-endpoint user check. Keystone's guide also explains that detaching
+credentials from their user could let a disabled user retain access, and
+recommends rotating credentials to another user before disabling the creator.
 
-The consequence for provisioning: the operator must authenticate **as the
-service user** to mint the credential. The password therefore stays, demoted
-to a bootstrap and rotation credential that only the provisioning layer uses.
-The running service never sees it.
+The operator must authenticate **as the service user** to create the
+credential. The password therefore remains a bootstrap and rotation
+credential used only by the provisioning layer; the running service never
+receives it.
 
 The consumer side needs no upstream change. keystonemiddleware loads its auth
 plugin through keystoneauth's generic loading, so the target configuration is
@@ -115,16 +119,17 @@ Per service account, the admin pattern repeats:
 2. **A per-account password `clouds.yaml` Secret**, the service-account
    sibling of `{cp}-admin-password-cloud`.
 3. **A managed K-ORC `ApplicationCredential`** whose `cloudCredentialsRef`
-   points at that Secret, so the mint authenticates as the service user.
+   points at that Secret, so the K-ORC actuator authenticates as the service
+   user when it creates the credential.
    Restricted, with optional `expiresAt` and access rules.
 4. **Delivery of id and secret** through the existing OpenBao round-trip. The
    consumer Secret carries an application-credential `clouds.yaml`; the
    builder for that document already exists for the admin flow.
 5. **Config switch.** `keystoneauth.Section()` gains an
    application-credential branch, and the secret reaches the pod as
-   `OS_KEYSTONE_AUTHTOKEN__APPLICATION_CREDENTIAL_SECRET`. Pods roll on the
-   existing Secret digest.
-6. **Overlapping rotation.** A new `CredentialRotation` target mints a second
+   `OS_KEYSTONE_AUTHTOKEN__APPLICATION_CREDENTIAL_SECRET`; Secret digests
+   continue to trigger pod rollouts.
+6. **Overlapping rotation.** A new `CredentialRotation` target creates a second
    credential, flips the Secret, and deletes the old credential after the
    rollout. Password rotation becomes a separate concern with no service
    impact.
@@ -141,7 +146,7 @@ The change surface in the repository is contained: the `Section()` helper in
 `internal/common/keystoneauth`, the one service-account provisioning path (the
 `KeystoneService` controller, which serves both the registrations the
 ControlPlane projects for its built-in services and standalone CRs written by
-hand), the three `ServiceUserSpec` CRD surfaces with their config-ownership
+hand), the six `ServiceUserSpec` CRD surfaces and their config-ownership
 catalogs, and the rotation target.
 
 ## Risks and open questions
@@ -155,22 +160,27 @@ catalogs, and the rotation target.
   them is the move of their registrations, not the actuator.
 - **User disable is destructive.** An accidental disable of a service user
   deletes its credentials with no recovery path. The operator should have no
-  disable path for service accounts, and the re-mint flow must heal the case
-  regardless.
-- **Glance backend gap, closed by the release floor.** `glance_store` supports
-  application credentials for the Swift and Cinder backends on every supported
-  release (2026.1 and later), so no per-release distinction is needed.
-- **Keystone hardening.** Upstream tightened the application-credential trust
-  model through 2026 (token rescoping blocked, an EC2 escalation fixed,
-  delegation fixes in flight). Running service identities on application
-  credentials raises the stakes on picking those fixes up promptly.
+  disable path for service accounts, and credential recreation must heal the
+  case.
+- **Glance backend gap, closed by the release floor.** `glance_store` added
+  application-credential support for its Swift and Cinder backends in 2026.1;
+  that is the current supported release floor
+  ([release notes](https://docs.openstack.org/releasenotes/glance_store/2026.1.html)).
+- **Keystone hardening.** Keystone's development branch continues to tighten
+  delegated-token handling and access-rule ownership checks in its
+  [API](https://opendev.org/openstack/keystone/src/branch/master/keystone/api/users.py)
+  and
+  [application-credential manager](https://opendev.org/openstack/keystone/src/branch/master/keystone/application_credential/core.py).
+  Confirm that the Keystone release in use includes the relevant changes
+  before implementation.
 - **`service_type` should be set** in `[keystone_authtoken]` in any case:
   without it, keystonemiddleware rejects incoming user tokens that were issued
-  from application credentials with access rules.
+  from application credentials with access rules. See Keystone's
+  [access-rules configuration](https://docs.openstack.org/keystone/2026.1/user/application_credentials.html#access-rules).
 
 ## Suggested next steps
 
-Triage the spike first: mint an application credential through K-ORC
+Triage the spike first: create an application credential through K-ORC
 authenticated as a service user, against a kind cluster. If that holds, the
 rest splits along the change surface above: the shared config helper, the
 provisioning call sites, the rotation target, and the per-service CRD fields.
