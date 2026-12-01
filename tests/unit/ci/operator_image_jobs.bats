@@ -124,7 +124,7 @@ run_merge() {
   job=$(job_block build-and-push)
   for line in \
     "uses: ./.github/actions/setup-nix" \
-    'cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}' \
+    "cachix-auth-token: \${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}" \
     "uses: ./.github/actions/build-nix-image" \
     'attribute: ${{ matrix.operator }}-operator-image' \
     'image-name: ${{ env.IMAGE_PREFIX }}/${{ matrix.operator }}-operator' \

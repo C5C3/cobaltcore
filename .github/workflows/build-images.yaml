@@ -339,8 +339,12 @@ jobs:
   # would also run the unit tests of every lock, which test-service-images
   # runs one leg each. The nix eval instantiates every arm64 output without
   # building it, which --all-systems cannot do on an x86 runner. The Cachix
-  # step reads the cobaltcore cache and pushes to it only when
-  # CACHIX_AUTH_TOKEN is set.
+  # step reads the cobaltcore cache. Every job of this workflow passes
+  # CACHIX_AUTH_TOKEN to setup-nix on push and dispatch runs of main and
+  # stable/** only, and the empty string on every other run, which then
+  # pushes nothing. The day the secret is created, it is created as an
+  # environment secret with deployment branch rules, and the jobs that pass
+  # it need an environment: key (docs/reference/ci-cd/nix-image-build.md).
   nix-flake-check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -351,7 +355,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Check the flake
         run: |
@@ -462,7 +466,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       # A flake attribute cannot contain a dot, so the release names its
       # attribute with an underscore (tempest-2026_1-image).
@@ -578,7 +582,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build keystone-federation-proxy
         id: build-keystone-federation-proxy
@@ -670,7 +674,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build backup-shifter
         id: build-backup-shifter
@@ -766,7 +770,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build libvirt
         id: build-libvirt
@@ -892,7 +896,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build ovn
         id: build-ovn
@@ -1038,7 +1042,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build openstack-hypervisor-operator
         id: build-hvo
@@ -1186,7 +1190,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       - name: Build kvm-node-agent
         id: build-kna
@@ -1338,7 +1342,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       # A flake attribute cannot contain a dot, so the release names its
       # attribute with an underscore (keystone-2026_1-image).
@@ -1460,7 +1464,7 @@ jobs:
       # A failed run never reaches the cache.
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
           push-filter: '-test-run$'
 
       - name: Run tests
@@ -1578,7 +1582,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 
       # A flake attribute cannot contain a dot, so the release names its
       # attribute with an underscore (nova-compute-2026_1-image).
