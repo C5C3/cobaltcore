@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,38 +19,22 @@
 # fetches the Renovate package on every invocation and taking that hit
 # once per feature touching renovate.json multiplies the cost linearly.
 # The validation is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh, which runs
+# tests/unit/renovate/fluxoperator_custommanager.bats, which runs
 # against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/source_refs_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/source_refs_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 SOURCE_REFS_FILE="$PROJECT_ROOT/releases/2026.1/source-refs.yaml"
 
 # NOTE renovate-config-validator schema check is run by the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh over the same
+# tests/unit/renovate/fluxoperator_custommanager.bats over the same
 # renovate.json — see the header of this file.
 
-test_custom_manager_regex_captures_depname_and_version() {
-  echo "Test: customManagers regex extracts (depName, x.y.z) from source-refs.yaml"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "customManagers regex extracts (depName, x.y.z) from source-refs.yaml" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -58,9 +42,7 @@ test_custom_manager_regex_captures_depname_and_version() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting releases/*/source-refs.yaml"
-    FAIL=$((FAIL + 5))
-    return
+    fail "no customManagers entry targeting releases/*/source-refs.yaml"
   fi
 
   assert_eq "customManagers.datasourceTemplate is git-tags" \
@@ -75,15 +57,9 @@ test_custom_manager_regex_captures_depname_and_version() {
     "$(jq -r '.packageNameTemplate' <<<"$entry")" \
     "opendev.org/openstack"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool perl
   if [[ ! -f "$SOURCE_REFS_FILE" ]]; then
-    echo "  SKIP: $SOURCE_REFS_FILE missing (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
+    skip "$SOURCE_REFS_FILE missing"
   fi
 
   local match_string
@@ -109,14 +85,8 @@ test_custom_manager_regex_captures_depname_and_version() {
     "$captured_ver"
 }
 
-test_package_rules_disable_majors_and_group() {
-  echo "Test: packageRules disable major source-refs bumps, automerge minor/patch"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "packageRules disable major source-refs bumps, automerge minor/patch" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -132,8 +102,7 @@ test_package_rules_disable_majors_and_group() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for releases/**/source-refs.yaml"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major updates for releases/**/source-refs.yaml"
   else
     assert_eq "major source-refs updates are disabled" \
       "false" \
@@ -141,9 +110,7 @@ test_package_rules_disable_majors_and_group() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch updates for source-refs.yaml"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch updates for source-refs.yaml"
   fi
 
   assert_eq "minor/patch source-refs updates are automerged" \
@@ -159,13 +126,3 @@ test_package_rules_disable_majors_and_group() {
     "OpenStack upstream tags" \
     "$(jq -r '.groupName' <<<"$minor_rule")"
 }
-
-test_custom_manager_regex_captures_depname_and_version
-test_package_rules_disable_majors_and_group
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

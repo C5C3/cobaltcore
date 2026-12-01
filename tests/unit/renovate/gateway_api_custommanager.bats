@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -15,21 +15,11 @@
 #     a major belongs in the same change as the go.mod bump, not on its own
 #
 # Renovate's own schema validation of renovate.json is covered by the sibling
-# fluxoperator_custommanager_test.sh, so it is not repeated here.
+# fluxoperator_custommanager.bats, so it is not repeated here.
 #
-# Usage: bash tests/unit/renovate/gateway_api_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/gateway_api_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 DEPLOY_INFRA_FILE="$PROJECT_ROOT/hack/deploy-infra.sh"
@@ -37,14 +27,8 @@ DEPLOY_INFRA_FILE="$PROJECT_ROOT/hack/deploy-infra.sh"
 PKG_NAME="kubernetes-sigs/gateway-api"
 
 # --- Test 1: the customManager exists and targets the right file/datasource ---
-test_custom_manager_targets_deploy_infra() {
-  echo "Test: a customManager tracks ${PKG_NAME} over hack/deploy-infra.sh"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "a customManager tracks kubernetes-sigs/gateway-api over hack/deploy-infra.sh" {
+  require_tool jq
 
   local count
   count="$(jq --arg pkg "$PKG_NAME" '[.customManagers[]
@@ -56,9 +40,7 @@ test_custom_manager_targets_deploy_infra() {
     | select(.packageNameTemplate == $pkg)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry with packageNameTemplate=${PKG_NAME}"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no customManagers entry with packageNameTemplate=${PKG_NAME}"
   fi
 
   assert_eq "customManagers.depNameTemplate is ${PKG_NAME}" \
@@ -86,23 +68,10 @@ test_custom_manager_targets_deploy_infra() {
 # (GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-vX.Y.Z}"), so the regex has to
 # escape `$`, `{` and `}` — a plain FLUX_OPERATOR_VERSION-style pattern would
 # silently match nothing and the pin would stop being bumped.
-test_regex_captures_pinned_version() {
-  echo "Test: customManagers regex matches GATEWAY_API_VERSION in hack/deploy-infra.sh"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "customManagers regex matches GATEWAY_API_VERSION in hack/deploy-infra.sh" {
+  require_tool jq perl
   if [[ ! -f "$DEPLOY_INFRA_FILE" ]]; then
-    echo "  FAIL: $DEPLOY_INFRA_FILE missing"
-    FAIL=$((FAIL + 3))
-    return
+    fail "$DEPLOY_INFRA_FILE missing"
   fi
 
   # Derive the expected pin straight from the script so a Renovate bump keeps
@@ -137,14 +106,8 @@ test_regex_captures_pinned_version() {
 }
 
 # --- Test 3: packageRules disable majors for the CRD bundle ---
-test_package_rules_disable_majors() {
-  echo "Test: packageRules disable major Gateway API bumps"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "packageRules disable major Gateway API bumps" {
+  require_tool jq
 
   local major_rule
   major_rule="$(jq -c --arg pkg "$PKG_NAME" '.packageRules[]
@@ -155,24 +118,10 @@ test_package_rules_disable_majors() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no packageRule scoping major updates for ${PKG_NAME}"
   fi
 
   assert_eq "major ${PKG_NAME} updates are disabled" \
     "false" \
     "$(jq -r '.enabled' <<<"$major_rule")"
 }
-
-# --- Run ---
-test_custom_manager_targets_deploy_infra
-test_regex_captures_pinned_version
-test_package_rules_disable_majors
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

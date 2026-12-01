@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -8,62 +8,30 @@
 # the same name). The manager is shared with workflow files via a multi-entry
 # managerFilePatterns array.
 #
-# Usage: bash tests/unit/renovate/makefile_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/makefile_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
-test_makefile_in_a_manager_file_pattern() {
-  echo "Test: at least one customManager.managerFilePatterns covers the root Makefile"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "at least one customManager.managerFilePatterns covers the root Makefile" {
+  require_tool jq
 
   local hit
   hit="$(jq -r '.customManagers[].managerFilePatterns[]?
     | select(test("/Makefile\\$/"))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$hit" ]; then
-    echo "  FAIL: no customManager.managerFilePatterns matches /Makefile\$/"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager.managerFilePatterns matches /Makefile\$/"
   fi
-  echo "  PASS: customManager covers Makefile via $hit"
-  PASS=$((PASS + 1))
+  check_passed "customManager covers Makefile via $hit"
 }
 
-test_gofumpt_regex_matches_makefile_pin() {
-  echo "Test: GOFUMPT_VERSION regex captures the literal in Makefile"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "GOFUMPT_VERSION regex captures the literal in Makefile" {
+  require_tool jq perl
   if [[ ! -f "$MAKEFILE" ]]; then
-    echo "  SKIP: $MAKEFILE missing"
-    SKIP=$((SKIP + 1))
-    return
+    skip "$MAKEFILE missing"
   fi
 
   local entry match_string captured expected
@@ -71,9 +39,7 @@ test_gofumpt_regex_matches_makefile_pin() {
     | select(.packageNameTemplate == "mvdan/gofumpt")' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager has packageNameTemplate=mvdan/gofumpt"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager has packageNameTemplate=mvdan/gofumpt"
   fi
 
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
@@ -90,14 +56,8 @@ test_gofumpt_regex_matches_makefile_pin() {
     "$expected" "$captured"
 }
 
-test_gofumpt_package_rule_disables_majors() {
-  echo "Test: packageRule disables majors for mvdan/gofumpt across Makefile + workflows"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "packageRule disables majors for mvdan/gofumpt across Makefile + workflows" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -113,8 +73,7 @@ test_gofumpt_package_rule_disables_majors() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disables majors for mvdan/gofumpt"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disables majors for mvdan/gofumpt"
   else
     assert_eq "major mvdan/gofumpt updates are disabled" \
       "false" \
@@ -122,23 +81,10 @@ test_gofumpt_package_rule_disables_majors() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor/patch mvdan/gofumpt updates"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no packageRule for minor/patch mvdan/gofumpt updates"
   fi
 
   assert_eq "minor/patch mvdan/gofumpt updates are automerged" \
     "true" \
     "$(jq -r '.automerge' <<<"$minor_rule")"
 }
-
-test_makefile_in_a_manager_file_pattern
-test_gofumpt_regex_matches_makefile_pin
-test_gofumpt_package_rule_disables_majors
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,19 +22,9 @@
 #   - the Go build tooling packageRules cover it: majors disabled, minor
 #     updates grouped and automerged after the three-day soak
 #
-# Usage: bash tests/unit/renovate/envtest_k8s_version_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/envtest_k8s_version_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 MAKEFILE="$PROJECT_ROOT/Makefile"
@@ -56,14 +46,8 @@ js_regex_capture() {
   '
 }
 
-test_manager_shape() {
-  echo "Test: one customManager tracks ENVTEST_K8S_VERSION in the root Makefile"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "one customManager tracks ENVTEST_K8S_VERSION in the root Makefile" {
+  require_tool jq
 
   local managers entry
   managers="$(envtest_manager)"
@@ -79,14 +63,8 @@ test_manager_shape() {
     "/^Makefile$/" "$(jq -r '.managerFilePatterns | join(",")' <<<"$entry")"
 }
 
-test_match_string_captures_the_pin() {
-  echo "Test: the matchString captures the ENVTEST_K8S_VERSION literal in the Makefile"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the matchString captures the ENVTEST_K8S_VERSION literal in the Makefile" {
+  require_tool jq perl
 
   local match_string captured expected
   match_string="$(jq -r '.[0].matchStrings[0] // ""' <<<"$(envtest_manager)")"
@@ -98,14 +76,8 @@ test_match_string_captures_the_pin() {
   assert_eq "the matchString captures the Makefile pin" "$expected" "$captured"
 }
 
-test_extract_version() {
-  echo "Test: extractVersionTemplate maps envtest release tags to <major>.<minor>"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "extractVersionTemplate maps envtest release tags to <major>.<minor>" {
+  require_tool jq perl
 
   local extract versioning
   extract="$(jq -r '.[0].extractVersionTemplate // ""' <<<"$(envtest_manager)")"
@@ -123,14 +95,8 @@ test_extract_version() {
     'regex:^(?<major>\d+)\.(?<minor>\d+)$' "$versioning"
 }
 
-test_package_rules_cover_it() {
-  echo "Test: the Go build tooling packageRules cover the envtest pin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the Go build tooling packageRules cover the envtest pin" {
+  require_tool jq
 
   # A rule covers the pin when it names the Makefile and the manager's
   # packageName (matchPackageNames matches packageName, not depName).
@@ -149,15 +115,3 @@ test_package_rules_cover_it() {
   assert_eq "minor updates wait the three-day soak" "3 days" \
     "$(jq -r '.minimumReleaseAge // "unset"' <<<"${minor_rule:-{\}}")"
 }
-
-test_manager_shape
-test_match_string_captures_the_pin
-test_extract_version
-test_package_rules_cover_it
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

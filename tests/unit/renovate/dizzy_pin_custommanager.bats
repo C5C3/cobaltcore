@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,42 +17,19 @@
 #     release that renames/relocates a staged dashboard must land under human
 #     review, not silently on main
 #
-# Usage: bash tests/unit/renovate/dizzy_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/dizzy_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 DIZZY_FILE="$PROJECT_ROOT/hack/dizzy.sh"
 
 PKG_NAME="B42Labs/dizzy"
 
-test_manager_exists_and_regex_matches() {
-  echo "Test: the DIZZY_VERSION pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the DIZZY_VERSION pin has a customManager whose regex matches" {
+  require_tool jq perl
   if [[ ! -f "$DIZZY_FILE" ]]; then
-    echo "  FAIL: $DIZZY_FILE missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$DIZZY_FILE missing"
   fi
 
   local count
@@ -65,9 +42,7 @@ test_manager_exists_and_regex_matches() {
     | select(.packageNameTemplate == $pkg)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME}"
   fi
 
   assert_contains "manager targets hack/dizzy.sh" \
@@ -94,14 +69,8 @@ test_manager_exists_and_regex_matches() {
     "$expected_pin" "$captured"
 }
 
-test_package_rules() {
-  echo "Test: paired packageRules gate dizzy major vs minor/patch updates"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "paired packageRules gate dizzy major vs minor/patch updates" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -119,17 +88,14 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for hack/dizzy.sh"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for hack/dizzy.sh"
   else
     assert_eq "major dizzy updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor/patch dizzy updates"
-    FAIL=$((FAIL + 2))
-    return
+    fail "no packageRule for minor/patch dizzy updates"
   fi
 
   assert_eq "minor/patch dizzy updates are not automerged (no WITH_DIZZY CI gate)" \
@@ -137,13 +103,3 @@ test_package_rules() {
   assert_eq "minor/patch dizzy rule waits minimumReleaseAge=3 days" \
     "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
-
-test_manager_exists_and_regex_matches
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

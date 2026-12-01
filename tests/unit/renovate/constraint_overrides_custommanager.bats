@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,30 +17,14 @@
 # Those pins reach the runtime service image, so an untracked one silently rots
 # and a CVE against it cannot be answered from the tree.
 #
-# Usage: bash tests/unit/renovate/constraint_overrides_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/constraint_overrides_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
-test_custom_manager_uses_pypi_datasource() {
-  echo "Test: constraints.txt customManager uses datasource=pypi, versioning=pep440"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "constraints.txt customManager uses datasource=pypi, versioning=pep440" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -48,9 +32,7 @@ test_custom_manager_uses_pypi_datasource() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting overrides/*/constraints.txt"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no customManagers entry targeting overrides/*/constraints.txt"
   fi
 
   assert_eq "constraints customManager.datasourceTemplate is pypi" \
@@ -64,9 +46,7 @@ test_custom_manager_uses_pypi_datasource() {
     "$(jq -r '.depNameTemplate // "null"' <<<"$entry")"
 }
 
-test_regex_captures_pins_and_skips_removals() {
-  echo "Test: constraints.txt regex captures every === pin and skips -package lines"
-
+@test "constraints.txt regex captures every === pin and skips -package lines" {
   # EVERY release's overrides file is checked, not just the default release's:
   # overrides/<release>/constraints.txt exists precisely so releases can diverge,
   # so a pin shape the regex misses (a PEP 440 .postN, rcN or four-segment
@@ -77,19 +57,7 @@ test_regex_captures_pins_and_skips_removals() {
     [ -f "$candidate" ] || continue
     files=$((files + 1))
   done
-  # Two per-file checks plus the two file-independent ones below.
-  local checks=$((2 * files + 2))
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed ($checks checks skipped)"
-    SKIP=$((SKIP + checks))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed ($checks checks skipped)"
-    SKIP=$((SKIP + checks))
-    return
-  fi
+  require_tool jq perl
 
   local entry match_string
   entry="$(jq -c '.customManagers[]
@@ -103,6 +71,8 @@ test_regex_captures_pins_and_skips_removals() {
     local rel captured pinned captured_count
     rel="${overrides#"$PROJECT_ROOT"/}"
 
+    # A pattern Perl cannot compile leaves the capture empty, and the check
+    # below reports it.
     captured="$(REGEX="$match_string" FILE="$overrides" perl -e '
       my $re = $ENV{REGEX};
       local $/; open my $fh, "<", $ENV{FILE} or die $!;
@@ -110,18 +80,18 @@ test_regex_captures_pins_and_skips_removals() {
       my @hits;
       while ($content =~ /$re/gm) { push @hits, $+{depName} . "=" . $+{currentValue}; }
       print join("\n", @hits);
-    ')"
+    ')" || true
     all_captured="${all_captured}${captured}
 "
 
-    assert_not_contains "regex ignores the -package removal lines in $rel" \
+    soft assert_not_contains "regex ignores the -package removal lines in $rel" \
       "$captured" "horizon="
 
     # Every pinned line in the file must be captured, so a future pin cannot be
     # added past the manager's reach without this test noticing.
     pinned="$(grep -cE '^[A-Za-z0-9._-]+===' "$overrides" || true)"
     captured_count="$(grep -c . <<<"$captured" || true)"
-    assert_eq "every === pin in $rel is captured" \
+    soft assert_eq "every === pin in $rel is captured" \
       "$pinned" "$captured_count"
   done
 
@@ -130,14 +100,8 @@ test_regex_captures_pins_and_skips_removals() {
     "$all_captured" "lhafile="
 }
 
-test_package_rules_for_constraint_overrides() {
-  echo "Test: packageRules disable major constraint bumps, review minor/patch"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "packageRules disable major constraint bumps, review minor/patch" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -153,8 +117,7 @@ test_package_rules_for_constraint_overrides() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for overrides/**/constraints.txt"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule scoping major updates for overrides/**/constraints.txt"
   else
     assert_eq "major constraint-override updates are disabled" \
       "false" \
@@ -162,9 +125,7 @@ test_package_rules_for_constraint_overrides() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch updates for constraints.txt"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule scoping minor/patch updates for constraints.txt"
   fi
 
   # These pins land in the runtime service image and parse attacker-supplied
@@ -179,14 +140,3 @@ test_package_rules_for_constraint_overrides() {
     "$(jq -r '.groupName' <<<"$minor_rule")" \
     "PyPI"
 }
-
-test_custom_manager_uses_pypi_datasource
-test_regex_captures_pins_and_skips_removals
-test_package_rules_for_constraint_overrides
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

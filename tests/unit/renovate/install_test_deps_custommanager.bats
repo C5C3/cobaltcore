@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,19 +13,9 @@
 #   - its matchStrings regex captures the current literal in the script
 #   - a paired packageRule disables majors
 #
-# Usage: bash tests/unit/renovate/install_test_deps_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/install_test_deps_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 INSTALL_FILE="$PROJECT_ROOT/hack/install-test-deps.sh"
@@ -38,23 +28,10 @@ TOOLS=(
   "KUBECTL_VERSION:kubernetes/kubernetes"
 )
 
-test_each_tool_has_manager_and_regex_matches() {
-  echo "Test: every install-test-deps.sh pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "every install-test-deps.sh pin has a customManager whose regex matches" {
+  require_tool jq perl
   if [[ ! -f "$INSTALL_FILE" ]]; then
-    echo "  SKIP: $INSTALL_FILE missing"
-    SKIP=$((SKIP + 1))
-    return
+    skip "$INSTALL_FILE missing"
   fi
 
   local pair tool_var pkg_name entry match_string captured
@@ -62,43 +39,36 @@ test_each_tool_has_manager_and_regex_matches() {
     tool_var="${pair%%:*}"
     pkg_name="${pair##*:}"
 
+    # A jq or Perl that fails leaves its value empty. The check after it
+    # reports the entry, and the loop goes on.
     entry="$(jq -c --arg pkg "$pkg_name" '.customManagers[]
       | select(.packageNameTemplate == $pkg
                and ((.managerFilePatterns // []) | join(",") | contains("install-test-deps")))' \
-      "$RENOVATE_FILE")"
+      "$RENOVATE_FILE")" || true
 
     if [ -z "$entry" ]; then
-      echo "  FAIL: no customManager for ${tool_var} → ${pkg_name}"
-      FAIL=$((FAIL + 1))
+      soft fail "no customManager for ${tool_var} → ${pkg_name}"
       continue
     fi
 
-    match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
+    match_string="$(jq -r '.matchStrings[0]' <<<"$entry")" || true
     captured="$(REGEX="$match_string" FILE="$INSTALL_FILE" perl -e '
       my $re = $ENV{REGEX};
       local $/; open my $fh, "<", $ENV{FILE} or die $!;
       my $content = <$fh>;
       if ($content =~ /$re/) { print $+{currentValue} // ""; }
-    ')"
+    ')" || true
 
     if [ -n "$captured" ]; then
-      echo "  PASS: ${tool_var} → ${pkg_name} regex captures ${captured}"
-      PASS=$((PASS + 1))
+      check_passed "${tool_var} → ${pkg_name} regex captures ${captured}"
     else
-      echo "  FAIL: ${tool_var} → ${pkg_name} regex did not match install-test-deps.sh"
-      FAIL=$((FAIL + 1))
+      soft fail "${tool_var} → ${pkg_name} regex did not match install-test-deps.sh"
     fi
   done
 }
 
-test_package_rule_disables_majors() {
-  echo "Test: packageRule disables major updates for install-test-deps tools"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "packageRule disables major updates for install-test-deps tools" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -114,8 +84,7 @@ test_package_rule_disables_majors() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for install-test-deps.sh"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for install-test-deps.sh"
   else
     assert_eq "major install-test-deps updates are disabled" \
       "false" \
@@ -123,9 +92,7 @@ test_package_rule_disables_majors() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor/patch install-test-deps updates"
-    FAIL=$((FAIL + 2))
-    return
+    fail "no packageRule for minor/patch install-test-deps updates"
   fi
 
   assert_eq "minor/patch install-test-deps updates are automerged" \
@@ -135,13 +102,3 @@ test_package_rule_disables_majors() {
     "3 days" \
     "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
-
-test_each_tool_has_manager_and_regex_matches
-test_package_rule_disables_majors
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

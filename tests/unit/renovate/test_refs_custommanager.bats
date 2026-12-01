@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -10,31 +10,15 @@
 #   - a paired packageRule set that disables majors and automerges minor/patch
 #     with minimumReleaseAge=3 days
 #
-# Usage: bash tests/unit/renovate/test_refs_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/test_refs_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 TEST_REFS_FILE="$PROJECT_ROOT/releases/2026.1/test-refs.yaml"
 
-test_custom_manager_uses_pypi_datasource() {
-  echo "Test: test-refs.yaml customManager uses datasource=pypi, versioning=pep440"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "test-refs.yaml customManager uses datasource=pypi, versioning=pep440" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -42,9 +26,7 @@ test_custom_manager_uses_pypi_datasource() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManagers entry targeting releases/*/test-refs.yaml"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no customManagers entry targeting releases/*/test-refs.yaml"
   fi
 
   assert_eq "test-refs customManager.datasourceTemplate is pypi" \
@@ -58,23 +40,10 @@ test_custom_manager_uses_pypi_datasource() {
     "$(jq -r '.depNameTemplate // "null"' <<<"$entry")"
 }
 
-test_regex_captures_tempest_and_plugin() {
-  echo "Test: test-refs.yaml regex captures tempest and keystone-tempest-plugin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "test-refs.yaml regex captures tempest and keystone-tempest-plugin" {
+  require_tool jq perl
   if [[ ! -f "$TEST_REFS_FILE" ]]; then
-    echo "  SKIP: $TEST_REFS_FILE missing (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
+    skip "$TEST_REFS_FILE missing"
   fi
 
   local entry match_string
@@ -99,14 +68,8 @@ test_regex_captures_tempest_and_plugin() {
     "$captured" "keystone-tempest-plugin="
 }
 
-test_package_rules_for_test_refs() {
-  echo "Test: packageRules disable major test-refs bumps, automerge minor/patch"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "packageRules disable major test-refs bumps, automerge minor/patch" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c '.packageRules[]
@@ -122,8 +85,7 @@ test_package_rules_for_test_refs() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for releases/**/test-refs.yaml"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major updates for releases/**/test-refs.yaml"
   else
     assert_eq "major test-refs updates are disabled" \
       "false" \
@@ -131,9 +93,7 @@ test_package_rules_for_test_refs() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch updates for test-refs.yaml"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch updates for test-refs.yaml"
   fi
 
   assert_eq "minor/patch test-refs updates are automerged" \
@@ -153,14 +113,8 @@ test_package_rules_for_test_refs() {
 # (the plugin only asks for neutron-lib>=3.23.0), but stestr imports every
 # plugin module during discovery, so every 2026.1 tempest leg exits 100 with
 # zero tests run. Without a hold Renovate proposes 3.3.0 again.
-test_neutron_tempest_plugin_hold_for_2026_1() {
-  echo "Test: neutron-tempest-plugin stays below 3.3.0 for 2026.1"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "neutron-tempest-plugin stays below 3.3.0 for 2026.1" {
+  require_tool jq
 
   local hold_rule pin
   hold_rule="$(jq -c '.packageRules[]
@@ -170,9 +124,7 @@ test_neutron_tempest_plugin_hold_for_2026_1() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$hold_rule" ]; then
-    echo "  FAIL: no packageRule holds neutron-tempest-plugin for releases/2026.1/test-refs.yaml"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule holds neutron-tempest-plugin for releases/2026.1/test-refs.yaml"
   fi
 
   assert_eq "the 2026.1 neutron-tempest-plugin rule allows only versions below 3.3.0" \
@@ -185,22 +137,8 @@ test_neutron_tempest_plugin_hold_for_2026_1() {
   pin="$(awk -F'"' '/^neutron-tempest-plugin:/ {print $2; exit}' \
     "$PROJECT_ROOT/releases/2026.1/test-refs.yaml")"
   if [[ "$pin" =~ ^3\.[0-2]\.[0-9]+$ ]]; then
-    echo "  PASS: releases/2026.1/test-refs.yaml pins neutron-tempest-plugin below 3.3.0 ($pin)"
-    PASS=$((PASS + 1))
+    check_passed "releases/2026.1/test-refs.yaml pins neutron-tempest-plugin below 3.3.0 ($pin)"
   else
-    echo "  FAIL: releases/2026.1/test-refs.yaml pins neutron-tempest-plugin '$pin', outside the range the hold allows"
-    FAIL=$((FAIL + 1))
+    fail "releases/2026.1/test-refs.yaml pins neutron-tempest-plugin '$pin', outside the range the hold allows"
   fi
 }
-
-test_custom_manager_uses_pypi_datasource
-test_regex_captures_tempest_and_plugin
-test_package_rules_for_test_refs
-test_neutron_tempest_plugin_hold_for_2026_1
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

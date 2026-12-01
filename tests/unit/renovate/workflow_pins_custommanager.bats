@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,19 +23,10 @@
 # pin for every workflow's clusters. The kind test below holds every workflow to
 # that and the Renovate kind rules to that one file.
 #
-# Usage: bash tests/unit/renovate/workflow_pins_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/workflow_pins_custommanager.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # shellcheck source=tests/lib/ci_yaml.sh
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
@@ -52,29 +43,17 @@ TOOLS=(
   "ACTIONLINT_VERSION:rhysd/actionlint:.github/workflows/ci.yaml"
 )
 
-test_each_workflow_pin_has_manager() {
-  echo "Test: every workflow env-var pin has a customManager whose regex matches"
+@test "every workflow env-var pin has a customManager whose regex matches" {
+  require_tool jq perl
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-
-  local triplet env_var pkg_name wf_file entry match_string captured
+  local triplet env_var pkg_name wf_file entry match_string captured missing=""
   for triplet in "${TOOLS[@]}"; do
     env_var="${triplet%%:*}"
     pkg_name="$(printf '%s' "$triplet" | cut -d: -f2)"
     wf_file="${triplet##*:}"
 
     if [[ ! -f "$PROJECT_ROOT/$wf_file" ]]; then
-      echo "  SKIP: $wf_file missing (skipping $env_var)"
-      SKIP=$((SKIP + 1))
+      missing="$missing $wf_file"
       continue
     fi
 
@@ -84,32 +63,31 @@ test_each_workflow_pin_has_manager() {
       "$RENOVATE_FILE" | head -1)"
 
     if [ -z "$entry" ]; then
-      echo "  FAIL: no customManager for ${env_var} → ${pkg_name} covering workflows"
-      FAIL=$((FAIL + 1))
+      soft fail "no customManager for ${env_var} → ${pkg_name} covering workflows"
       continue
     fi
 
-    match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
+    # A jq or Perl that fails leaves its value empty. The check below
+    # reports the entry, and the loop goes on.
+    match_string="$(jq -r '.matchStrings[0]' <<<"$entry")" || true
     captured="$(REGEX="$match_string" FILE="$PROJECT_ROOT/$wf_file" perl -e '
       my $re = $ENV{REGEX};
       local $/; open my $fh, "<", $ENV{FILE} or die $!;
       my $content = <$fh>;
       if ($content =~ /$re/) { print $+{currentValue} // ""; }
-    ')"
+    ')" || true
 
     if [ -n "$captured" ]; then
-      echo "  PASS: ${env_var} → ${pkg_name} regex captures ${captured} in ${wf_file}"
-      PASS=$((PASS + 1))
+      check_passed "${env_var} → ${pkg_name} regex captures ${captured} in ${wf_file}"
     else
-      echo "  FAIL: ${env_var} regex did not match in ${wf_file}"
-      FAIL=$((FAIL + 1))
+      soft fail "${env_var} regex did not match in ${wf_file}"
     fi
   done
+
+  [ -z "$missing" ] || skip "missing:$missing"
 }
 
-test_kind_version_has_one_pin() {
-  echo "Test: kind is pinned once, in install-test-deps.sh, which every workflow's clusters use"
-
+@test "kind is pinned once, in install-test-deps.sh, which every workflow's clusters use" {
   # CI creating its clusters with the helm/kind-action default (v0.31.0) while
   # local development installs a newer kind is how a NetworkPolicy egress posture
   # that only holds on one of them reaches main unnoticed. The create-kind-cluster
@@ -124,14 +102,10 @@ test_kind_version_has_one_pin() {
     [ -n "$(workflow_kind_pin "$wf")" ] && pinned="${pinned} ${wf#"$PROJECT_ROOT/"}"
   done
   assert_eq "no workflow pins KIND_VERSION" "" "$pinned"
-  assert_file_contains "the create-kind-cluster action reads the pin" \
+  assert_file_matches "the create-kind-cluster action reads the pin" \
     "$PROJECT_ROOT/.github/actions/create-kind-cluster/action.yaml" "hack/install-test-deps.sh"
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+  require_tool jq
 
   # One group, which a later second pin would join instead of opening a
   # pull request of its own.
@@ -158,14 +132,8 @@ test_kind_version_has_one_pin() {
       | select((.managerFilePatterns // []) | join(",") | contains("workflows")) | .matchStrings[0]' "$RENOVATE_FILE")"
 }
 
-test_workflow_pins_share_a_package_rule() {
-  echo "Test: workflow tool pins share a major-disable + minor-automerge packageRule"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "workflow tool pins share a major-disable + minor-automerge packageRule" {
+  require_tool jq
 
   local pkg
   for pkg in kubernetes-sigs/controller-tools golangci/golangci-lint helm/helm mikefarah/yq rhysd/actionlint; do
@@ -177,11 +145,10 @@ test_workflow_pins_share_a_package_rule() {
         )' "$RENOVATE_FILE" | head -1)"
 
     if [ -z "$major_rule" ]; then
-      echo "  FAIL: no major-disable packageRule covering ${pkg}"
-      FAIL=$((FAIL + 1))
+      soft fail "no major-disable packageRule covering ${pkg}"
       continue
     fi
-    assert_eq "major ${pkg} updates are disabled" \
+    soft assert_eq "major ${pkg} updates are disabled" \
       "false" \
       "$(jq -r '.enabled' <<<"$major_rule")"
   done
@@ -194,9 +161,7 @@ test_workflow_pins_share_a_package_rule() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no minor/patch packageRule covering mikefarah/yq"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no minor/patch packageRule covering mikefarah/yq"
   fi
 
   assert_eq "minor/patch workflow tool updates wait minimumReleaseAge=3 days" \
@@ -204,14 +169,8 @@ test_workflow_pins_share_a_package_rule() {
     "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
 
-test_helm_pin_is_not_automerged() {
-  echo "Test: helm minor/patch bumps wait for a human"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "helm minor/patch bumps wait for a human" {
+  require_tool jq
 
   # Every rule that lets Renovate open a helm pull request; one of them saying
   # automerge: true is enough to merge a helm that cannot push a chart.
@@ -229,15 +188,3 @@ test_helm_pin_is_not_automerged() {
     | .minimumReleaseAge] | unique | join(",")' "$RENOVATE_FILE")"
   assert_eq "helm minor/patch updates wait minimumReleaseAge=3 days" "3 days" "$age"
 }
-
-test_each_workflow_pin_has_manager
-test_kind_version_has_one_pin
-test_workflow_pins_share_a_package_rule
-test_helm_pin_is_not_automerged
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
