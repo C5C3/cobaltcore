@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,22 +24,12 @@
 # (which transitively pulls Renovate via npx) is intentionally NOT run
 # from this per-feature test to keep local / CI loops fast. The validation
 # is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh, which runs
+# tests/unit/renovate/fluxoperator_custommanager.bats, which runs
 # against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/hvo_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/hvo_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 HVO_PIN="$PROJECT_ROOT/images/openstack-hypervisor-operator/source.json"
@@ -48,14 +38,8 @@ RESOLVER="$PROJECT_ROOT/hack/ci-resolve-hvo-commit.sh"
 PKG_NAME="https://github.com/cobaltcore-dev/openstack-hypervisor-operator"
 PIN_PATH="images/openstack-hypervisor-operator/source.json"
 
-test_manager_uses_git_refs() {
-  echo "Test: the hvo pin has a git-refs customManager on main"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the hvo pin has a git-refs customManager on main" {
+  require_tool jq
 
   local count
   count="$(jq --arg path "$PIN_PATH" '[.customManagers[]
@@ -67,9 +51,7 @@ test_manager_uses_git_refs() {
     | select(any((.managerFilePatterns // [])[]; (gsub("\\\\"; "") | contains($path))))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PIN_PATH}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PIN_PATH}"
   fi
 
   assert_eq "manager uses the git-refs datasource" \
@@ -82,23 +64,10 @@ test_manager_uses_git_refs() {
     "$PKG_NAME" "$(jq -r '.packageNameTemplate' <<<"$entry")"
 }
 
-test_regex_matches_the_pin_once() {
-  echo "Test: the manager's regex matches the checked-in pin exactly once"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the manager's regex matches the checked-in pin exactly once" {
+  require_tool jq perl
   if [[ ! -f "$HVO_PIN" ]]; then
-    echo "  FAIL: $HVO_PIN missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$HVO_PIN missing"
   fi
 
   local match_string
@@ -107,9 +76,7 @@ test_regex_matches_the_pin_once() {
     | .matchStrings[0]' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$match_string" ] || [ "$match_string" = "null" ]; then
-    echo "  FAIL: no matchStrings for ${PIN_PATH}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no matchStrings for ${PIN_PATH}"
   fi
 
   # Renovate applies a matchString with its default matchStringsStrategy
@@ -130,22 +97,14 @@ test_regex_matches_the_pin_once() {
   assert_eq "matchStrings regex matches the pin exactly once" "1" "$matches"
 
   if [[ ! -x "$RESOLVER" ]]; then
-    echo "  FAIL: $RESOLVER missing or not executable"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$RESOLVER missing or not executable"
   fi
   assert_eq "captured digest equals the commit hack/ci-resolve-hvo-commit.sh resolves" \
     "$("$RESOLVER")" "$captured"
 }
 
-test_package_rule() {
-  echo "Test: the paired digest packageRule batches pin moves weekly without automerge"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the paired digest packageRule batches pin moves weekly without automerge" {
+  require_tool jq
 
   local rule
   rule="$(jq -c --arg file "$PIN_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -156,9 +115,7 @@ test_package_rule() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$rule" ]; then
-    echo "  FAIL: no digest packageRule for ${PIN_PATH}"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no digest packageRule for ${PIN_PATH}"
   fi
 
   # Compared as a string against the literal "false": an absent key prints
@@ -172,14 +129,3 @@ test_package_rule() {
   assert_eq "digest rule groupName is openstack-hypervisor-operator" \
     "openstack-hypervisor-operator" "$(jq -r '.groupName' <<<"$rule")"
 }
-
-test_manager_uses_git_refs
-test_regex_matches_the_pin_once
-test_package_rule
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

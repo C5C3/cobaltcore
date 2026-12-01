@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -31,19 +31,9 @@
 #     TestDefaultOVNVersionMatchesSourcePin in
 #     operators/ovn/internal/controller/ fails on a PR that moves only one
 #
-# Usage: bash tests/unit/renovate/ovn_operator_default_version_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/ovn_operator_default_version_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 IMAGE_FILE="$PROJECT_ROOT/operators/ovn/internal/controller/image.go"
@@ -52,23 +42,10 @@ PKG_NAME="ovn-org/ovn"
 IMAGE_PATH="operators/ovn/internal/controller/image.go"
 PIN_PATH="images/ovn/source.json"
 
-test_manager_exists_and_regex_matches() {
-  echo "Test: the defaultOVNVersion pin has a customManager whose regex matches"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the defaultOVNVersion pin has a customManager whose regex matches" {
+  require_tool jq perl
   if [[ ! -f "$IMAGE_FILE" ]]; then
-    echo "  FAIL: $IMAGE_FILE missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$IMAGE_FILE missing"
   fi
 
   local count
@@ -84,9 +61,7 @@ test_manager_exists_and_regex_matches() {
     | select(any(.managerFilePatterns[]; test("controller/image")))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME} over ${IMAGE_PATH}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME} over ${IMAGE_PATH}"
   fi
 
   assert_contains "manager targets ${IMAGE_PATH}" \
@@ -139,14 +114,8 @@ test_manager_exists_and_regex_matches() {
     "$captured" "$parsed"
 }
 
-test_package_rules() {
-  echo "Test: paired packageRules move the controller pin with the source.json pin"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "paired packageRules move the controller pin with the source.json pin" {
+  require_tool jq
 
   local held_rule patch_rule
   held_rule="$(jq -c --arg path "$IMAGE_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -164,8 +133,7 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$held_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for $IMAGE_PATH"
-    FAIL=$((FAIL + 3))
+    fail "no packageRule disabling majors for $IMAGE_PATH"
   else
     assert_eq "major controller-pin updates are disabled (27.03 leaves the LTS line)" \
       "false" "$(jq -r '.enabled' <<<"$held_rule")"
@@ -176,9 +144,7 @@ test_package_rules() {
   fi
 
   if [ -z "$patch_rule" ]; then
-    echo "  FAIL: no packageRule for patch controller-pin updates"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no packageRule for patch controller-pin updates"
   fi
 
   # Not automerged on purpose: the same bump fails nix-lock-check until make
@@ -194,13 +160,3 @@ test_package_rules() {
   assert_contains "the patch rule also covers the source.json pin" \
     "$(jq -r '.matchFileNames | join(" ")' <<<"$patch_rule")" "$PIN_PATH"
 }
-
-test_manager_exists_and_regex_matches
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

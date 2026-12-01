@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -45,22 +45,13 @@
 # fetches the Renovate package on every invocation and taking that hit
 # once per feature touching renovate.json multiplies the cost linearly.
 # The validation is centralised in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh, which runs
+# tests/unit/renovate/fluxoperator_custommanager.bats, which runs
 # against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/novnc_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/novnc_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/renovate'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 NOVNC_PIN="$PROJECT_ROOT/images/nova/novnc.json"
@@ -79,34 +70,11 @@ pinned_commit() {
   jq -r '.rev // empty' "$NOVNC_PIN"
 }
 
-# ls_remote_tag <refspec-suffix> prints the matching refs of the upstream
-# repository, bounded by timeout(1) when it is installed.
-ls_remote_tag() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 30 git ls-remote --tags "$NOVNC_REPO" "refs/tags/$1" 2>/dev/null
-  else
-    git ls-remote --tags "$NOVNC_REPO" "refs/tags/$1" 2>/dev/null
-  fi
-}
-
 # --- Test 1: the manager exists and its regex matches novnc.json ---
-test_manager_exists_and_regex_matches() {
-  echo "Test: the noVNC pin has a customManager whose regex matches version and rev"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the noVNC pin has a customManager whose regex matches version and rev" {
+  require_tool jq perl
   if [[ ! -f "$NOVNC_PIN" ]]; then
-    echo "  FAIL: $NOVNC_PIN missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$NOVNC_PIN missing"
   fi
 
   local count
@@ -121,9 +89,7 @@ test_manager_exists_and_regex_matches() {
     | select(any(.managerFilePatterns[]; test("images/nova/novnc")))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME}"
   fi
 
   assert_eq "manager targets ${PIN_PATH}" \
@@ -170,14 +136,8 @@ test_manager_exists_and_regex_matches() {
 }
 
 # --- Test 2: the paired packageRules gate the bump ---
-test_package_rules() {
-  echo "Test: paired packageRules disable majors and digests and review minor and patch bumps"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "paired packageRules disable majors and digests and review minor and patch bumps" {
+  require_tool jq
 
   local major_rule minor_rule digest_rule
   major_rule="$(jq -c --arg file "$PIN_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -202,8 +162,7 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for ${PIN_PATH}"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for ${PIN_PATH}"
   else
     assert_eq "major noVNC updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
@@ -212,17 +171,14 @@ test_package_rules() {
   # A retag of the pinned version is not a release. Left enabled, it would
   # arrive as a digest update outside the rules below.
   if [ -z "$digest_rule" ]; then
-    echo "  FAIL: no packageRule disabling digest updates for ${PIN_PATH}"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling digest updates for ${PIN_PATH}"
   else
     assert_eq "digest-only noVNC updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$digest_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor and patch noVNC updates"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule for minor and patch noVNC updates"
   fi
 
   # Not automerged on purpose: the noVNC pages are what an operator opens
@@ -248,18 +204,10 @@ test_package_rules() {
 #
 # Skips rather than fails when github.com cannot be reached: an offline
 # workstation or a rate-limited runner must not turn the suite red.
-test_tag_and_commit_agree_upstream() {
-  echo "Test: the pinned tag resolves upstream to the pinned commit"
-
-  if ! command -v git >/dev/null 2>&1; then
-    echo "  SKIP: git not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the pinned tag resolves upstream to the pinned commit" {
+  require_tool git jq
   if [[ ! -f "$NOVNC_PIN" ]]; then
-    echo "  FAIL: $NOVNC_PIN missing"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$NOVNC_PIN missing"
   fi
 
   local tag commit
@@ -267,9 +215,7 @@ test_tag_and_commit_agree_upstream() {
   commit="$(pinned_commit)"
 
   if [ -z "$tag" ] || [ -z "$commit" ]; then
-    echo "  FAIL: $PIN_PATH carries no version / rev pair"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$PIN_PATH carries no version / rev pair"
   fi
 
   # git has no --max-time, so the wall-clock bound comes from timeout(1)
@@ -281,29 +227,23 @@ test_tag_and_commit_agree_upstream() {
   # is the path normally taken here; the plain form below is the fallback
   # for a lightweight tag, where the ref already is the commit.
   local refs rc=0
-  refs="$(ls_remote_tag "${tag}^{}")" || rc=$?
+  refs="$(ls_remote_tag "$NOVNC_REPO" "${tag}^{}")" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "  SKIP: $NOVNC_REPO unreachable, cannot resolve $tag (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "$NOVNC_REPO unreachable, cannot resolve $tag"
   fi
 
   if [ -z "$refs" ]; then
     rc=0
-    refs="$(ls_remote_tag "$tag")" || rc=$?
+    refs="$(ls_remote_tag "$NOVNC_REPO" "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
-      echo "  SKIP: $NOVNC_REPO unreachable, cannot resolve $tag (1 check skipped)"
-      SKIP=$((SKIP + 1))
-      return
+      skip "$NOVNC_REPO unreachable, cannot resolve $tag"
     fi
   fi
 
   if [ -z "$refs" ]; then
     # The remote answered and has no such tag. That is the pin naming a
     # revision nobody can fetch, not a transport problem.
-    echo "  FAIL: $NOVNC_REPO has no tag $tag"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$NOVNC_REPO has no tag $tag"
   fi
 
   local resolved
@@ -312,15 +252,3 @@ test_tag_and_commit_agree_upstream() {
   assert_eq "tag ${tag} resolves to the pinned rev" \
     "$commit" "$resolved"
 }
-
-# --- Run ---
-test_manager_exists_and_regex_matches
-test_package_rules
-test_tag_and_commit_agree_upstream
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
