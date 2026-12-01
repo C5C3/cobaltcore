@@ -54,6 +54,8 @@ jobs:
       TARGET_CLUSTER: cobaltcore-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # The bare target takes no config and so no host port; the management
       # cluster below takes hack/kind-config.yaml.
       - name: Create target kind cluster
