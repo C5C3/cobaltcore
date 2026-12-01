@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
   ],
   "ignorePaths": [
     "**/node_modules/**",
@@ -416,6 +417,19 @@
       "depNameTemplate": "rhysd/actionlint",
       "datasourceTemplate": "github-releases",
       "packageNameTemplate": "rhysd/actionlint",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/\\.github/workflows/.*\\.yaml$/"
+      ],
+      "matchStrings": [
+        "ZIZMOR_VERSION:\\s*\"?(?<currentValue>\\d+\\.\\d+\\.\\d+)\"?"
+      ],
+      "depNameTemplate": "zizmorcore/zizmor",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "zizmorcore/zizmor",
       "versioningTemplate": "semver"
     },
     {
@@ -945,7 +959,8 @@
         "golangci/golangci-lint",
         "kubernetes-sigs/controller-tools",
         "mikefarah/yq",
-        "rhysd/actionlint"
+        "rhysd/actionlint",
+        "zizmorcore/zizmor"
       ],
       "matchUpdateTypes": ["major"],
       "enabled": false
@@ -958,7 +973,8 @@
         "golangci/golangci-lint",
         "kubernetes-sigs/controller-tools",
         "mikefarah/yq",
-        "rhysd/actionlint"
+        "rhysd/actionlint",
+        "zizmorcore/zizmor"
       ],
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
