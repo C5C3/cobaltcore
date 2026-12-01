@@ -42,11 +42,13 @@ this cluster is the one labelled Ceph Storage.
 
 ## Open questions
 
-The consumers of this cluster (the Cinder operator, Nova ephemeral storage,
-Glance RBD backends) are not onboarded, and how Ceph credentials would flow
-through the implemented
+The Cinder operator and its RBD backend are implemented; the
+[RBD-backend guide](../guides/cinder/attach-an-rbd-backend.md) describes the
+current integration. This sketch does not explain how Cinder would consume
+this dedicated Ceph cluster, or how Nova ephemeral storage and Glance RBD
+backends would use it. The Ceph credential flow through the implemented
 [OpenBao/ESO round-trip](../reference/infrastructure/openbao-bootstrap.md) is
-unexamined.
+also unexamined.
 
 ## Source
 
