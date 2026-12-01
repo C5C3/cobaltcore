@@ -15,10 +15,10 @@ name: Deploy Documentation
 
   workflow_dispatch:
 
+# build runs npm ci and the documentation build with a read-only token; only
+# deploy, which runs GitHub's Pages actions alone, holds the Pages scopes.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   # Static group ensures only one Pages deployment runs at a time.
@@ -50,9 +50,6 @@ jobs:
       - name: Build documentation
         run: npm run docs:build
 
-      - name: Setup Pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
-
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
@@ -64,7 +61,18 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
+    # A job-level block replaces the top-level one whole.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     steps:
+      # Checks that Pages is set up to deploy from Actions. It reads the Pages
+      # site, so it runs here, beside the job's Pages scope; no step uses its
+      # outputs.
+      - name: Setup Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
