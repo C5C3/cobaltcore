@@ -1831,7 +1831,8 @@ The Tempest matrix generator requires a configuration directory for every suppor
 Tempest service in each release. Create the directories for the new release under
 `tests/tempest/` (for example, `tests/tempest/keystone-<release>/`) with the required
 suite configuration, including `tempest.conf`, `include-tests.txt`, `exclude-tests.txt`,
-and `00-keystone-cr.yaml`. The generator discovers the release and builds the matrix;
+and `00-keystone-cr.yaml`. `hack/ci-generate-tempest-matrix.sh` discovers the release
+and builds the matrix;
 no manual entry in the `tempest` job in `ci.yaml` is needed. See
 [CI Workflow — tempest](ci-workflow.md#tempest).
 

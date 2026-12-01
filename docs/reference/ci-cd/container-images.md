@@ -1575,7 +1575,15 @@ body and their 400 and 404 answers carry JSON, that `barbican-manage db clean`
 defaults to 500 rows per commit and no pause and pauses after each committed
 batch when asked to, that a request whose commit raises leaves a new session
 behind, that the clean-up deletes soft-deleted metadata stamped after their
-secret together with it and counts the committed batches of a failed run,
+secret together with it and counts the committed batches of a failed run, that a
+request that writes below a secret reads its body, locks the secret first and
+answers 404 once the secret is deleted, also for a consumer that is registered
+again and after a lost project insert, that it answers 500 when the lock fails,
+that the clean-up deletes rows that were never soft-deleted
+ahead of their soft-deleted secret in batches of their own, except store
+metadata, which go with the secret, names each `key_id` among them, and names a
+secret that another table blocks, and keeps its rows and the `key_id` of a
+secret in an earlier batch,
 non-root execution, and the absence of build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against

@@ -945,9 +945,10 @@ HELMRELEASE_TIMEOUT=600 make deploy-infra
 
 ## CI Job
 
-The `e2e-infra` job in `.github/workflows/ci.yaml` runs only on pull requests
-(`github.event_name == 'pull_request'`) and only when the `e2e-infra` path filter
-of the `changes` job matches. Its only dependency is `changes`, so it starts
+The `e2e-infra` job of `.github/workflows/ci.yaml` calls
+`.github/workflows/ci-e2e-infra.yaml`, which holds the steps below. It runs
+only on pull requests (`github.event_name == 'pull_request'`) and only when the
+`e2e-infra` path filter of the `changes` job matches. Its only dependency is `changes`, so it starts
 after that job resolves the path filters.
 
 **Job steps:**
