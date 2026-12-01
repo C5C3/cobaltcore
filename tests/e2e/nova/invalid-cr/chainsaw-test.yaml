@@ -325,7 +325,7 @@ spec:
         - check:
             ($error != null): true
             (contains($error, 'consoleProxy.gateway.path')): true
-            (contains($error, 'the console page and its WebSocket are served from the root of the console hostname')): true
+            (contains($error, 'path must be empty or "/"')): true
   # spec.remoteCompute on a plaintext bus must be rejected by the CRD schema's
   # remote-compute CEL rule: a compute on another cluster verifies the broker
   # against the messaging CA bundle.
