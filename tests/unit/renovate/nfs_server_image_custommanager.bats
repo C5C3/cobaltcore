@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,22 +25,12 @@
 #
 # This is the regression test the check-renovate-coverage skill requires for
 # every customManager. It does NOT run renovate-config-validator itself. The
-# sibling fluxoperator_custommanager_test.sh already exercises that
+# sibling fluxoperator_custommanager.bats already exercises that
 # authoritative gate over the whole file.
 #
-# Usage: bash tests/unit/renovate/nfs_server_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/nfs_server_image_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -48,15 +38,15 @@ NFS_PACKAGE="ghcr.io/kubernetes-sigs/nfs-ganesha"
 OVERLAY_PATH="deploy/bases/nfs/nfs-server.yaml"
 SUITE_PATH="tests/e2e/infrastructure/nfs-health/chainsaw-test.yaml"
 
-# --- Test 1: customManager targets both files and captures depName/tag/digest ---
-test_custom_manager_captures_image() {
-  echo "Test: customManagers regex captures the nfs-server depName/tag/digest"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (18 checks skipped)"
-    SKIP=$((SKIP + 18))
-    return
-  fi
+# --- Test 1: customManager targets both files and captures depName/tag/digest ---
+@test "customManagers regex captures the nfs-server depName/tag/digest" {
+  require_tool jq
 
   # The nfs-server manager is the docker-datasource customManager on the kind
   # NFS overlay.
@@ -67,9 +57,7 @@ test_custom_manager_captures_image() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no docker-datasource customManagers entry for $OVERLAY_PATH"
-    FAIL=$((FAIL + 18))
-    return
+    fail "no docker-datasource customManagers entry for $OVERLAY_PATH"
   fi
 
   assert_eq "customManagers.datasourceTemplate is docker" \
@@ -85,11 +73,7 @@ test_custom_manager_captures_image() {
   assert_contains "managerFilePatterns targets the nfs-health suite" \
     "$patterns" "tests/e2e/infrastructure/nfs-health/chainsaw-test"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (14 checks skipped)"
-    SKIP=$((SKIP + 14))
-    return
-  fi
+  require_tool perl
 
   local match_string
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
@@ -98,7 +82,7 @@ test_custom_manager_captures_image() {
   for path in "$OVERLAY_PATH" "$SUITE_PATH"; do
     line="$(grep -E 'image: ghcr\.io/kubernetes-sigs/nfs-ganesha' \
       "$PROJECT_ROOT/$path" | head -1)"
-    assert_not_empty "nfs-server image line present in $path" "$line"
+    soft assert_not_empty "nfs-server image line present in $path" "$line"
 
     # Confirm the matchStrings regex captures depName/currentValue/currentDigest
     # from the actual line (perl speaks the same PCRE named-group syntax
@@ -112,9 +96,9 @@ test_custom_manager_captures_image() {
       }
     ')"
 
-    assert_contains "regex captures the depName in $path" "$captured" "depName=${NFS_PACKAGE}"
-    assert_contains "regex captures the tag as currentValue in $path" "$captured" "currentValue="
-    assert_contains "regex captures the sha256 digest in $path" "$captured" "currentDigest=sha256:"
+    soft assert_contains "regex captures the depName in $path" "$captured" "depName=${NFS_PACKAGE}"
+    soft assert_contains "regex captures the tag as currentValue in $path" "$captured" "currentValue="
+    soft assert_contains "regex captures the sha256 digest in $path" "$captured" "currentDigest=sha256:"
   done
 
   # A pin to a tag the versioning cannot read stops the updates without an
@@ -131,22 +115,16 @@ test_custom_manager_captures_image() {
     got=0
     RE="$versioning" VALUE="$version" perl -e 'exit(($ENV{VALUE} =~ /$ENV{RE}/) ? 0 : 1)' || got=$?
     if [ "$want" = 0 ]; then
-      assert_eq "the versioning regex reads '$version'" "0" "$got"
+      soft assert_eq "the versioning regex reads '$version'" "0" "$got"
     else
-      assert_eq "the versioning regex rejects '$version'" "1" "$got"
+      soft assert_eq "the versioning regex rejects '$version'" "1" "$got"
     fi
   done
 }
 
 # --- Test 2: packageRules disable major, gate minor/patch/digest, no automerge ---
-test_package_rules() {
-  echo "Test: packageRules disable major bumps and never automerge minor/patch/digest"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (10 checks skipped)"
-    SKIP=$((SKIP + 10))
-    return
-  fi
+@test "packageRules disable major bumps and never automerge minor/patch/digest" {
+  require_tool jq
 
   local path major_rule minor_rule
   for path in "$OVERLAY_PATH" "$SUITE_PATH"; do
@@ -160,26 +138,24 @@ test_package_rules() {
                and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
 
     if [ -z "$major_rule" ]; then
-      echo "  FAIL: no packageRule scoping major updates for $path"
-      FAIL=$((FAIL + 1))
+      soft fail "no packageRule scoping major updates for $path"
     else
-      assert_eq "major nfs-server image updates are disabled for $path" \
+      soft assert_eq "major nfs-server image updates are disabled for $path" \
         "false" "$(jq -r '.enabled' <<<"$major_rule")"
     fi
 
     if [ -z "$minor_rule" ]; then
-      echo "  FAIL: no packageRule scoping minor/patch updates for $path"
-      FAIL=$((FAIL + 4))
+      soft fail "no packageRule scoping minor/patch updates for $path"
       continue
     fi
 
-    assert_eq "minor/patch nfs-server image updates are NOT automerged for $path" \
+    soft assert_eq "minor/patch nfs-server image updates are NOT automerged for $path" \
       "false" "$(jq -r '.automerge' <<<"$minor_rule")"
-    assert_eq "the rule also covers digest refreshes for $path" \
+    soft assert_eq "the rule also covers digest refreshes for $path" \
       "true" "$(jq -r '(.matchUpdateTypes // []) | index("digest") != null' <<<"$minor_rule")"
-    assert_eq "minor/patch nfs-server image rule waits minimumReleaseAge=3 days for $path" \
+    soft assert_eq "minor/patch nfs-server image rule waits minimumReleaseAge=3 days for $path" \
       "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
-    assert_eq "minor/patch nfs-server image rule groups both files for $path" \
+    soft assert_eq "minor/patch nfs-server image rule groups both files for $path" \
       "nfs-server e2e fixture" "$(jq -r '.groupName' <<<"$minor_rule")"
   done
 }
@@ -187,14 +163,8 @@ test_package_rules() {
 # --- Test 3: every nfs-server pin is Renovate-covered and consistent ---
 # A third copy of the pin that is not added to the customManager + packageRules
 # silently stops receiving digest refreshes, so enumerate every pin here.
-test_all_nfs_server_pins_covered() {
-  echo "Test: every nfs-server image pin is covered by the customManager and packageRules"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "every nfs-server image pin is covered by the customManager and packageRules" {
+  require_tool jq
 
   local pinned
   pinned="$(cd "$PROJECT_ROOT" && grep -rl 'image: ghcr\.io/kubernetes-sigs/nfs-ganesha' \
@@ -215,12 +185,12 @@ test_all_nfs_server_pins_covered() {
 
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    assert_contains "customManager covers $f" "$patterns" "$f"
+    soft assert_contains "customManager covers $f" "$patterns" "$f"
     local rules
     rules="$(jq -r --arg p "$NFS_PACKAGE" --arg f "$f" '[.packageRules[]
       | select(((.matchPackageNames // []) | index($p)) != null
                and ((.matchFileNames // []) | index($f)) != null)] | length' "$RENOVATE_FILE")"
-    assert_eq "packageRules cover $f (major + minor/patch)" "2" "$rules"
+    soft assert_eq "packageRules cover $f (major + minor/patch)" "2" "$rules"
   done <<<"$pinned"
 
   # The suite reuses the overlay's reference, so a bump that lands in only one
@@ -230,15 +200,3 @@ test_all_nfs_server_pins_covered() {
     deploy/overlays/kind tests/e2e | sed 's/^[[:space:]]*//' | sort -u | wc -l | tr -d '[:space:]')"
   assert_eq "all nfs-server pins reference the same tag and digest" "1" "$distinct"
 }
-
-# --- Run ---
-test_custom_manager_captures_image
-test_package_rules
-test_all_nfs_server_pins_covered
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

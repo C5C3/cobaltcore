@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,22 +23,12 @@
 # every customManager; that skill's audit does not scan deploy/overlays/metal-stack/, so this
 # test is what keeps the manager honest. It does NOT run
 # renovate-config-validator itself: the sibling
-# fluxoperator_custommanager_test.sh already exercises that authoritative gate
+# fluxoperator_custommanager.bats already exercises that authoritative gate
 # over the whole file.
 #
-# Usage: bash tests/unit/renovate/metal_stack_probe_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/metal_stack_probe_image_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 MANIFEST_FILE="$PROJECT_ROOT/deploy/overlays/metal-stack/probe/node-probe.yaml"
@@ -48,15 +38,15 @@ MANIFEST_PATH="deploy/overlays/metal-stack/probe/node-probe.yaml"
 RESERVATION_PATH="deploy/overlays/metal-stack/migration-ports/reservation-daemonset.yaml"
 RESERVATION_FILE="$PROJECT_ROOT/$RESERVATION_PATH"
 
-# --- Test 1: customManager targets the manifest and captures depName/tag/digest ---
-test_custom_manager_captures_image() {
-  echo "Test: customManagers regex captures the node probe image depName/tag/digest"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+# --- Test 1: customManager targets the manifest and captures depName/tag/digest ---
+@test "customManagers regex captures the node probe image depName/tag/digest" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -65,9 +55,7 @@ test_custom_manager_captures_image() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no docker-datasource customManagers entry for $MANIFEST_PATH"
-    FAIL=$((FAIL + 7))
-    return
+    fail "no docker-datasource customManagers entry for $MANIFEST_PATH"
   fi
 
   assert_eq "customManagers.datasourceTemplate is docker" \
@@ -80,11 +68,7 @@ test_custom_manager_captures_image() {
   assert_contains "managerFilePatterns targets the probe manifest" \
     "$patterns" "deploy/overlays/metal-stack/probe/node-probe"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+  require_tool perl
 
   # Anchored on the key at the start of a line, so the manifest's header
   # comment, which names the image too, can never stand in for the real line.
@@ -118,14 +102,8 @@ test_custom_manager_captures_image() {
 }
 
 # --- Test 2: packageRules disable major, automerge minor/patch/digest ---
-test_package_rules() {
-  echo "Test: packageRules disable major bumps and automerge minor/patch/digest"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "packageRules disable major bumps and automerge minor/patch/digest" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c --arg p "$PROBE_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
@@ -138,17 +116,14 @@ test_package_rules() {
              and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for the node probe image"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule scoping major updates for the node probe image"
   else
     assert_eq "major node probe image updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch/digest updates for the node probe image"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping minor/patch/digest updates for the node probe image"
   fi
 
   assert_eq "the rule covers minor, patch and digest updates" \
@@ -162,14 +137,8 @@ test_package_rules() {
 }
 
 # --- Test 3: the manager and both rules cover the migration port reservation ---
-test_reservation_is_covered() {
-  echo "Test: the manager and its packageRules cover the migration port reservation's image pins"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "the manager and its packageRules cover the migration port reservation's image pins" {
+  require_tool jq perl
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -199,19 +168,7 @@ test_reservation_is_covered() {
       | select(((.matchPackageNames // []) | index($p)) != null
                and ((.matchFileNames // []) | index($f)) != null
                and ((.matchUpdateTypes // []) | index($t)) != null)' "$RENOVATE_FILE" | head -1)"
-    assert_contains "the $types rule of the probe image names the reservation manifest" \
+    soft assert_contains "the $types rule of the probe image names the reservation manifest" \
       "$(jq -r '(.matchFileNames // []) | join(",")' <<<"${rule:-{\}}")" "$RESERVATION_PATH"
   done
 }
-
-# --- Run ---
-test_custom_manager_captures_image
-test_package_rules
-test_reservation_is_covered
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

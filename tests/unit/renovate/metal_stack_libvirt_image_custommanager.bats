@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -29,22 +29,12 @@
 # every customManager; that skill's audit does not scan deploy/overlays/metal-stack/, so this
 # test is what keeps the manager honest. It does NOT run
 # renovate-config-validator itself: the sibling
-# fluxoperator_custommanager_test.sh already exercises that authoritative gate
+# fluxoperator_custommanager.bats already exercises that authoritative gate
 # over the whole file.
 #
-# Usage: bash tests/unit/renovate/metal_stack_libvirt_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/metal_stack_libvirt_image_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -73,22 +63,20 @@ libvirt_rule() {
     | select($1)" "$RENOVATE_FILE" | head -1
 }
 
-# --- Test 1: the manager captures the whole pin of all eight lines ---
-test_custom_manager_captures_every_pin() {
-  echo "Test: customManagers regex captures depName, tag and digest of all eight libvirt image lines"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+# --- Test 1: the manager captures the whole pin of all eight lines ---
+@test "customManagers regex captures depName, tag and digest of all eight libvirt image lines" {
+  require_tool jq perl
 
   local entry
   entry="$(libvirt_manager)"
   if [ -z "$entry" ]; then
-    echo "  FAIL: no docker-datasource customManagers entry for the libvirt DaemonSet"
-    FAIL=$((FAIL + 7))
-    return
+    fail "no docker-datasource customManagers entry for the libvirt DaemonSet"
   fi
 
   assert_eq "customManagers.datasourceTemplate is docker" \
@@ -115,13 +103,11 @@ test_custom_manager_captures_every_pin() {
       }
     ')"
     if [ -n "$lines" ] && [ "$(grep -c . <<<"$lines")" -eq "$count" ] && [ "$captured" = "$lines" ]; then
-      echo "  PASS: the regex captures the whole pin of the $count image line(s) of $path"
-      PASS=$((PASS + 1))
+      check_passed "the regex captures the whole pin of the $count image line(s) of $path"
     else
-      echo "  FAIL: $path: expected $count image line(s) captured whole"
       echo "    lines:    $lines"
       echo "    captured: $captured"
-      FAIL=$((FAIL + 1))
+      soft fail "$path: expected $count image line(s) captured whole"
     fi
   done <<<"$MANIFESTS"
 
@@ -134,21 +120,13 @@ test_custom_manager_captures_every_pin() {
 }
 
 # --- Test 2: allowedVersions admits the keeper shape alone ---
-test_allowed_versions() {
-  echo "Test: allowedVersions accepts the keeper tag shape and rejects what deb would also offer"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "allowedVersions accepts the keeper tag shape and rejects what deb would also offer" {
+  require_tool jq perl
 
   local rule allowed pinned_tag
   rule="$(libvirt_rule 'has("allowedVersions")')"
   if [ -z "$rule" ]; then
-    echo "  FAIL: no packageRule sets allowedVersions for $LIBVIRT_PACKAGE"
-    FAIL=$((FAIL + 8))
-    return
+    fail "no packageRule sets allowedVersions for $LIBVIRT_PACKAGE"
   fi
   assert_eq "the allowedVersions rule applies to every update type" "false" \
     "$(jq -r 'has("matchUpdateTypes")' <<<"$rule")"
@@ -170,9 +148,9 @@ test_allowed_versions() {
     got=0
     RE="$allowed" VALUE="$version" perl -e 'exit(($ENV{VALUE} =~ /$ENV{RE}/) ? 0 : 1)' || got=$?
     if [ "$want" = 0 ]; then
-      assert_eq "allowedVersions accepts '$version'" "0" "$got"
+      soft assert_eq "allowedVersions accepts '$version'" "0" "$got"
     else
-      assert_eq "allowedVersions rejects '$version'" "1" "$got"
+      soft assert_eq "allowedVersions rejects '$version'" "1" "$got"
     fi
   done
   assert_not_empty "the DaemonSet carries a pinned tag to test" "$pinned_tag"
@@ -184,23 +162,15 @@ test_allowed_versions() {
   got=0
   RE="$allowed" VALUE="$pinned_tag" perl -e 'exit(($ENV{VALUE} =~ /$ENV{RE}/) ? 0 : 1)' || got=$?
   if [ "$got" = 0 ] || [[ "$pinned_tag" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+ubuntu[0-9]+(\.[0-9]+)*-r[0-9]+$ ]]; then
-    echo "  PASS: the pinned tag '$pinned_tag' is a Nix keeper allowedVersions accepts, or the Docker-built keeper"
-    PASS=$((PASS + 1))
+    check_passed "the pinned tag '$pinned_tag' is a Nix keeper allowedVersions accepts, or the Docker-built keeper"
   else
-    echo "  FAIL: the pinned tag '$pinned_tag' is neither a Nix keeper allowedVersions accepts nor the Docker-built keeper"
-    FAIL=$((FAIL + 1))
+    fail "the pinned tag '$pinned_tag' is neither a Nix keeper allowedVersions accepts nor the Docker-built keeper"
   fi
 }
 
 # --- Test 3: every update type grouped and reviewed ---
-test_update_rules() {
-  echo "Test: one packageRule groups major/minor/patch/digest without automerge and none disables an update"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "one packageRule groups major/minor/patch/digest without automerge and none disables an update" {
+  require_tool jq
 
   # A disabled major would strand the pins on the Docker-built keeper and on
   # every libvirt major after it, which only a hand-copied digest could move.
@@ -210,9 +180,7 @@ test_update_rules() {
   local group_rule
   group_rule="$(libvirt_rule 'has("matchUpdateTypes")')"
   if [ -z "$group_rule" ]; then
-    echo "  FAIL: no packageRule scoping the update types of $LIBVIRT_PACKAGE"
-    FAIL=$((FAIL + 4))
-    return
+    fail "no packageRule scoping the update types of $LIBVIRT_PACKAGE"
   fi
   assert_eq "the rule covers major, minor, patch and digest updates" \
     '["major","minor","patch","digest"]' "$(jq -c '.matchUpdateTypes' <<<"$group_rule")"
@@ -225,14 +193,8 @@ test_update_rules() {
 }
 
 # --- Test 4: every file in the manager and in every rule ---
-test_every_file_is_covered() {
-  echo "Test: the manager and both packageRules name the four manifests and no other file"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (15 checks skipped)"
-    SKIP=$((SKIP + 15))
-    return
-  fi
+@test "the manager and both packageRules name the four manifests and no other file" {
+  require_tool jq
 
   local entry patterns rule_allowed rule_group
   entry="$(libvirt_manager)"
@@ -252,14 +214,14 @@ test_every_file_is_covered() {
         matched=1
       fi
     done <<<"$patterns"
-    assert_eq "managerFilePatterns matches $path" "1" "$matched"
+    soft assert_eq "managerFilePatterns matches $path" "1" "$matched"
 
     for name in allowed group; do
       case "$name" in
         allowed) rule="$rule_allowed" ;;
         group) rule="$rule_group" ;;
       esac
-      assert_eq "the $name rule names $path" "true" \
+      soft assert_eq "the $name rule names $path" "true" \
         "$(jq -r --arg f "$path" '((.matchFileNames // []) | index($f)) != null' <<<"${rule:-{\}}")"
     done
   done <<<"$MANIFESTS"
@@ -274,20 +236,7 @@ test_every_file_is_covered() {
       allowed) rule="$rule_allowed" ;;
       group) rule="$rule_group" ;;
     esac
-    assert_eq "the $name rule names $manifests files" "$manifests" \
+    soft assert_eq "the $name rule names $manifests files" "$manifests" \
       "$(jq -r '(.matchFileNames // []) | length' <<<"${rule:-{\}}")"
   done
 }
-
-# --- Run ---
-test_custom_manager_captures_every_pin
-test_allowed_versions
-test_update_rules
-test_every_file_is_covered
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
