@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -36,23 +36,14 @@
 #
 # Schema validation of renovate.json via `renovate-config-validator` is
 # NOT run from this per-feature test, for the reason
-# tests/unit/renovate/novnc_pin_custommanager_test.sh gives: it is
-# centralised in tests/unit/renovate/fluxoperator_custommanager_test.sh,
+# tests/unit/renovate/novnc_pin_custommanager.bats gives: it is
+# centralised in tests/unit/renovate/fluxoperator_custommanager.bats,
 # which runs against the same renovate.json file.
 #
-# Usage: bash tests/unit/renovate/bats_pin_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/bats_pin_custommanager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/renovate'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 MAKEFILE="$PROJECT_ROOT/Makefile"
@@ -83,30 +74,10 @@ pinned_commit() {
   sed -n "s/^${PREFIX}_COMMIT ?= //p" "$MAKEFILE"
 }
 
-# ls_remote_tag <refspec-suffix> prints the matching refs of the upstream
-# repository, bounded by timeout(1) when it is installed.
-ls_remote_tag() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 30 git ls-remote --tags "$BATS_UPSTREAM" "refs/tags/$1" 2>/dev/null
-  else
-    git ls-remote --tags "$BATS_UPSTREAM" "refs/tags/$1" 2>/dev/null
-  fi
-}
-
 # --- Test 1: the manager exists and its regex matches the Makefile ---
 test_manager_exists_and_regex_matches() {
-  echo "Test: the ${PKG_NAME} pin has a customManager whose regex matches ${PREFIX}_VERSION and ${PREFIX}_COMMIT"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  select_pin "$1"
+  require_tool jq perl
 
   local count
   count="$(jq --arg pkg "$PKG_NAME" '[.customManagers[]
@@ -120,9 +91,7 @@ test_manager_exists_and_regex_matches() {
     | select(any(.managerFilePatterns[]; test("Makefile")))' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no customManager for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no customManager for ${PKG_NAME}"
   fi
 
   assert_eq "manager targets the root ${PIN_PATH} only" \
@@ -172,13 +141,8 @@ test_manager_exists_and_regex_matches() {
 
 # --- Test 2: the paired packageRules gate the bump ---
 test_package_rules() {
-  echo "Test: paired packageRules disable majors and digests and review minor and patch bumps of ${PKG_NAME}"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+  select_pin "$1"
+  require_tool jq
 
   local major_rule minor_rule digest_rule
   major_rule="$(jq -c --arg file "$PIN_PATH" --arg pkg "$PKG_NAME" '.packageRules[]
@@ -203,8 +167,7 @@ test_package_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule disabling majors for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling majors for ${PKG_NAME}"
   else
     # tostring, not //: jq's alternative operator treats false as absent.
     assert_eq "major ${PKG_NAME} updates are disabled" \
@@ -212,16 +175,14 @@ test_package_rules() {
   fi
 
   if [ -z "$digest_rule" ]; then
-    echo "  FAIL: no packageRule disabling digest updates for ${PKG_NAME}"
-    FAIL=$((FAIL + 1))
+    fail "no packageRule disabling digest updates for ${PKG_NAME}"
   else
     assert_eq "digest-only ${PKG_NAME} updates are disabled" \
       "false" "$(jq -r '.enabled | tostring' <<<"$digest_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule for minor and patch ${PKG_NAME} updates"
-    FAIL=$((FAIL + 4))
+    fail "no packageRule for minor and patch ${PKG_NAME} updates"
   else
     assert_eq "minor and patch ${PKG_NAME} updates are not automerged" \
       "false" "$(jq -r '.automerge | tostring' <<<"$minor_rule")"
@@ -253,22 +214,15 @@ test_package_rules() {
 # Skips rather than fails when github.com cannot be reached: an offline
 # workstation or a rate-limited runner must not turn the suite red.
 test_tag_and_commit_agree_upstream() {
-  echo "Test: the pinned tag of ${PKG_NAME} resolves upstream to the pinned commit"
-
-  if ! command -v git >/dev/null 2>&1; then
-    echo "  SKIP: git not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  select_pin "$1"
+  require_tool git
 
   local tag commit
   tag="$(pinned_version)"
   commit="$(pinned_commit)"
 
   if [ -z "$tag" ] || [ -z "$commit" ]; then
-    echo "  FAIL: $PIN_PATH carries no ${PREFIX}_VERSION / ${PREFIX}_COMMIT pair"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$PIN_PATH carries no ${PREFIX}_VERSION / ${PREFIX}_COMMIT pair"
   fi
 
   # bats-core, bats-support and bats-assert tag their releases with
@@ -277,29 +231,23 @@ test_tag_and_commit_agree_upstream() {
   # lightweight tag such as v0.4.0 of bats-file, where the ref already is
   # the commit.
   local refs rc=0
-  refs="$(ls_remote_tag "${tag}^{}")" || rc=$?
+  refs="$(ls_remote_tag "$BATS_UPSTREAM" "${tag}^{}")" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "  SKIP: $BATS_UPSTREAM unreachable, cannot resolve $tag (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "$BATS_UPSTREAM unreachable, cannot resolve $tag"
   fi
 
   if [ -z "$refs" ]; then
     rc=0
-    refs="$(ls_remote_tag "$tag")" || rc=$?
+    refs="$(ls_remote_tag "$BATS_UPSTREAM" "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
-      echo "  SKIP: $BATS_UPSTREAM unreachable, cannot resolve $tag (1 check skipped)"
-      SKIP=$((SKIP + 1))
-      return
+      skip "$BATS_UPSTREAM unreachable, cannot resolve $tag"
     fi
   fi
 
   if [ -z "$refs" ]; then
     # The remote answered and has no such tag. That is the pin naming a
     # revision nobody can fetch, not a transport problem.
-    echo "  FAIL: $BATS_UPSTREAM has no tag $tag"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$BATS_UPSTREAM has no tag $tag"
   fi
 
   local resolved
@@ -309,17 +257,16 @@ test_tag_and_commit_agree_upstream() {
     "$commit" "$resolved"
 }
 
-# --- Run ---
+# --- Each function runs as one test per pin ---
 for pin in $PINS; do
   select_pin "$pin"
-  test_manager_exists_and_regex_matches
-  test_package_rules
-  test_tag_and_commit_agree_upstream
+  bats_test_function \
+    --description "the ${PKG_NAME} pin has a customManager whose regex matches ${PREFIX}_VERSION and ${PREFIX}_COMMIT" \
+    -- test_manager_exists_and_regex_matches "$pin"
+  bats_test_function \
+    --description "paired packageRules disable majors and digests and review minor and patch bumps of ${PKG_NAME}" \
+    -- test_package_rules "$pin"
+  bats_test_function \
+    --description "the pinned tag of ${PKG_NAME} resolves upstream to the pinned commit" \
+    -- test_tag_and_commit_agree_upstream "$pin"
 done
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

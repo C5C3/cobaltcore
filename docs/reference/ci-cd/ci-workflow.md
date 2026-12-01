@@ -252,7 +252,7 @@ installs, for every E2E job, for the reusable
 egress against the post-DNAT destination; the one pin keeps CI on the enforcing build
 and in lockstep with local development. Renovate bumps it in
 `hack/install-test-deps.sh` alone, and
-`tests/unit/renovate/workflow_pins_custommanager_test.sh` and
+`tests/unit/renovate/workflow_pins_custommanager.bats` and
 `tests/unit/ci/create_kind_cluster_wiring.bats` fail when a workflow pins kind
 again.
 `CONTROLLER_GEN_VERSION` is used by `verify-codegen` to pin controller-gen to a specific
