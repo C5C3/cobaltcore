@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify renovate.json has customManagers for the six GitHub Actions env-var
+# Verify renovate.json has customManagers for the seven GitHub Actions env-var
 # tool pins:
 #   - CONTROLLER_GEN_VERSION → kubernetes-sigs/controller-tools
 #   - GOFUMPT_VERSION        → mvdan/gofumpt
@@ -11,6 +11,7 @@
 #   - HELM_VERSION           → helm/helm
 #   - YQ_VERSION             → mikefarah/yq
 #   - ACTIONLINT_VERSION     → rhysd/actionlint
+#   - ZIZMOR_VERSION         → zizmorcore/zizmor
 #
 # For each: regex must capture the literal in the workflow file that pins it,
 # and the paired packageRule must disable majors and automerge minor/patch.
@@ -22,6 +23,9 @@
 # hack/install-test-deps.sh, and the create-kind-cluster action installs that
 # pin for every workflow's clusters. The kind test below holds every workflow to
 # that and the Renovate kind rules to that one file.
+#
+# The config extends helpers:pinGitHubActionDigests, so an action that a
+# workflow adds by tag gets a digest pin from Renovate as well.
 #
 # Usage: bin/bats tests/unit/renovate/workflow_pins_custommanager.bats
 
@@ -41,6 +45,7 @@ TOOLS=(
   "HELM_VERSION:helm/helm:.github/workflows/e2e-operator-upgrade.yaml"
   "YQ_VERSION:mikefarah/yq:.github/workflows/verify-container-images.yaml"
   "ACTIONLINT_VERSION:rhysd/actionlint:.github/workflows/ci.yaml"
+  "ZIZMOR_VERSION:zizmorcore/zizmor:.github/workflows/ci.yaml"
 )
 
 @test "every workflow env-var pin has a customManager whose regex matches" {
@@ -136,7 +141,7 @@ TOOLS=(
   require_tool jq
 
   local pkg
-  for pkg in kubernetes-sigs/controller-tools golangci/golangci-lint helm/helm mikefarah/yq rhysd/actionlint; do
+  for pkg in kubernetes-sigs/controller-tools golangci/golangci-lint helm/helm mikefarah/yq rhysd/actionlint zizmorcore/zizmor; do
     local major_rule
     major_rule="$(jq -c --arg pkg "$pkg" '.packageRules[]
       | select(
@@ -187,4 +192,11 @@ TOOLS=(
     | select(((.matchUpdateTypes // []) | index("minor")) != null)
     | .minimumReleaseAge] | unique | join(",")' "$RENOVATE_FILE")"
   assert_eq "helm minor/patch updates wait minimumReleaseAge=3 days" "3 days" "$age"
+}
+
+@test "the config pins the digest of every GitHub Action" {
+  require_tool jq
+  assert_eq "renovate.json extends config:recommended and helpers:pinGitHubActionDigests" \
+    "config:recommended helpers:pinGitHubActionDigests" \
+    "$(jq -r '.extends | join(" ")' "$RENOVATE_FILE")"
 }
