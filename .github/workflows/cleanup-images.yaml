@@ -74,6 +74,8 @@ jobs:
       e2e-packages: ${{ steps.matrix.outputs.cleanup-e2e-packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Generate cleanup package matrix
         id: matrix
@@ -95,6 +97,8 @@ jobs:
         package: ${{ fromJson(needs.prepare.outputs.e2e-packages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prune stale e2e-* tags for ${{ matrix.package }}
         env:
@@ -123,6 +127,8 @@ jobs:
         package: ${{ fromJson(needs.prepare.outputs.packages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prune commit-SHA tags for ${{ matrix.package }}
         env:
@@ -154,6 +160,8 @@ jobs:
         package: ${{ fromJson(needs.prepare.outputs.packages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Sweep versions without a keeper tag for ${{ matrix.package }}
         env:

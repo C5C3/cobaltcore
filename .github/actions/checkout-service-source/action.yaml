@@ -51,6 +51,7 @@ runs:
         ref: ${{ steps.source-ref.outputs.source-ref }}
         path: src/${{ inputs.service }}
         fetch-depth: 1
+        persist-credentials: false
 
     - name: Apply patches
       shell: bash

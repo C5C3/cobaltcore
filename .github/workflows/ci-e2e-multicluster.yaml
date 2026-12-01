@@ -60,6 +60,8 @@ jobs:
       MGMT_CLUSTER: cobaltcore-mgmt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # The target cluster takes the workload config (host ports, containerd
       # tuning); the management cluster is created by
       # hack/deploy-mgmt-cluster.sh with no config at all, so the two never

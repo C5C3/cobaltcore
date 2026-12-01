@@ -62,6 +62,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # The multi-node config is passed through the action's `config:` input
       # rather than KIND_CONFIG: setup-e2e-infra runs with SKIP_KIND_CREATE,
       # so the cluster already exists by the time hack/deploy-infra.sh reads

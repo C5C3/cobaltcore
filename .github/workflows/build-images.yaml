@@ -147,6 +147,8 @@ jobs:
       build-kna: ${{ steps.result.outputs.build-kna }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # The action diffs against the pull request base. On push and
       # workflow_dispatch it is skipped, its outputs resolve to the empty
@@ -356,6 +358,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-nix
         with:
@@ -390,6 +394,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
@@ -428,6 +434,8 @@ jobs:
       nova-compute-build-matrix: ${{ steps.matrix.outputs.nova-compute-build-matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: mikefarah/yq@504fc38780cc46be8444ea1b72fb55919fc0bfb0 # v4.54.1
 
@@ -453,6 +461,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.tempest-matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -511,6 +521,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.tempest-release-matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: mikefarah/yq@504fc38780cc46be8444ea1b72fb55919fc0bfb0 # v4.54.1
 
       - name: Setup Docker registry
@@ -569,6 +581,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -618,6 +632,8 @@ jobs:
       security-events: write #: GitHub Security tab SARIF upload
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -661,6 +677,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -710,6 +728,8 @@ jobs:
       security-events: write #: GitHub Security tab SARIF upload
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -757,6 +777,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -814,6 +836,7 @@ jobs:
         with:
           fetch-depth: ${{ github.ref_name != 'main' && 1 || 0 }}
           filter: blob:none
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -883,6 +906,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -934,6 +959,8 @@ jobs:
       ovn-image: ghcr.io/${{ needs.prepare.outputs.image-owner }}/ovn@${{ steps.merge-ovn.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -990,6 +1017,8 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1029,6 +1058,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -1080,6 +1111,8 @@ jobs:
       hvo-image: ghcr.io/${{ needs.prepare.outputs.image-owner }}/openstack-hypervisor-operator@${{ steps.merge-hvo.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -1139,6 +1172,8 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1177,6 +1212,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Prepare platform pair
         id: platform-pair
@@ -1228,6 +1265,8 @@ jobs:
       kna-image: ghcr.io/${{ needs.prepare.outputs.image-owner }}/kvm-node-agent@${{ steps.merge-kna.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
@@ -1287,6 +1326,8 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1321,6 +1362,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.build-matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Derive tags
         id: tags
@@ -1409,6 +1452,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1464,6 +1509,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # A failed run never reaches the cache.
       - uses: ./.github/actions/setup-nix
@@ -1503,6 +1550,8 @@ jobs:
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1560,6 +1609,8 @@ jobs:
       NOVA_COMPUTE_RELEASE: ${{ matrix.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Derive tags
         id: tags
@@ -1630,6 +1681,8 @@ jobs:
         release: ${{ fromJson(needs.generate-matrix.outputs.nova-compute-releases) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:
@@ -1688,6 +1741,8 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Setup Docker registry
         uses: ./.github/actions/setup-docker-registry
         with:

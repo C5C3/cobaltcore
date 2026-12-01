@@ -55,6 +55,8 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # The oldest release keystone ships a service image for; the baseline
       # records it, and compare refuses a measurement of another release.
       - name: Resolve the release
@@ -165,6 +167,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # A night that failed before the comparison wrote no summary; the
       # report then points at the run log.
       - name: Download the results
