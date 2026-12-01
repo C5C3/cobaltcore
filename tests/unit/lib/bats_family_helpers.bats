@@ -15,7 +15,9 @@
 #   - dump_diagnostics.bash: run_dump runs DUMP_SH with the restricted PATH,
 #     an empty OPERATOR and the variables it is given, and fails before any
 #     fake is declared;
-#   - operator_chart.bash: make_chart writes the CRD file of its chart.
+#   - operator_chart.bash: make_chart writes the CRD file of its chart;
+#   - renovate.bash: ls_remote_tag prints the refs of a tag, nothing for an
+#     unknown one, and fails without output for a missing repository.
 #
 # Usage: bin/bats tests/unit/lib/bats_family_helpers.bats
 
@@ -26,6 +28,12 @@ load '../../lib/bats/pin_resolvers'
 load '../../lib/bats/json'
 load '../../lib/bats/dump_diagnostics'
 load '../../lib/bats/operator_chart'
+load '../../lib/bats/renovate'
+
+# A git hook exports these, in a linked worktree with an absolute GIT_DIR.
+# They would point the git calls of the ls_remote_tag tests at the outer
+# repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 
 @test "line_of prints the first of two matching lines" {
   DEPLOY_INFRA_SH="$BATS_TEST_TMPDIR/deploy-infra.sh"
@@ -150,4 +158,55 @@ to stderr"
   make_chart "$BATS_TEST_TMPDIR/chart"
   assert_equal "$(cat "$BATS_TEST_TMPDIR/chart/crds/dummy.yaml")" \
     "$(printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition')"
+}
+
+# make_tagged_repo
+# Creates the repository $REPO with one commit, the lightweight tag v1.0.0 and
+# the annotated tag v2.0.0, and sets COMMIT. The git configuration of the
+# user and of the system stays out, also for ls_remote_tag.
+make_tagged_repo() {
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  REPO="$BATS_TEST_TMPDIR/repo"
+  git init -q --template= "$REPO"
+  git -C "$REPO" -c user.name=test -c user.email=test@example.invalid \
+    commit -q --allow-empty -m one
+  git -C "$REPO" tag v1.0.0
+  git -C "$REPO" -c user.name=test -c user.email=test@example.invalid \
+    tag -a -m two v2.0.0
+  COMMIT="$(git -C "$REPO" rev-parse HEAD)"
+}
+
+@test "ls_remote_tag prints the commit and the ref of a lightweight tag" {
+  require_tool git
+  make_tagged_repo
+
+  run ls_remote_tag "$REPO" v1.0.0
+  assert_success
+  assert_output "$(printf '%s\trefs/tags/v1.0.0' "$COMMIT")"
+}
+
+@test "ls_remote_tag prints the peeled commit of an annotated tag" {
+  require_tool git
+  make_tagged_repo
+
+  run ls_remote_tag "$REPO" 'v2.0.0^{}'
+  assert_success
+  assert_output "$(printf '%s\trefs/tags/v2.0.0^{}' "$COMMIT")"
+}
+
+@test "ls_remote_tag prints nothing and returns 0 for an unknown tag" {
+  require_tool git
+  make_tagged_repo
+
+  run ls_remote_tag "$REPO" v3.0.0
+  assert_success
+  assert_output ''
+}
+
+@test "ls_remote_tag prints nothing and fails for a missing repository" {
+  require_tool git
+  run --separate-stderr ls_remote_tag "$BATS_TEST_TMPDIR/missing" v1.0.0
+  assert_failure
+  assert_output ''
+  assert_equal "$stderr" ''
 }

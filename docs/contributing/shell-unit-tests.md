@@ -298,12 +298,13 @@ load '../../lib/bats/dump_diagnostics'
 | `json.bash` | `json_field <file> <expression>` prints a value of a JSON file through `python3` | nothing |
 | `dump_diagnostics.bash` | `run_dump [<VAR=value>...]` runs `hack/ci-dump-diagnostics.sh` with the declared fakes and a restricted `PATH` | `DUMP_SH`, `STUB_DIR` |
 | `operator_chart.bash` | `make_chart <dir>` creates a chart that holds one CRD file | nothing |
+| `renovate.bash` | `ls_remote_tag <repository> <tag>` prints the refs that `git ls-remote` finds for a tag | nothing |
 
 A helper joins one of these files, or a new one, when three or more test files need it
 with the same body. A helper that two files share, or one whose body differs, stays in
 its test file. A helper that no single family owns goes into `common.bash` or
 `stubs.bash`. Each file names its callers in its header, and
-`tests/unit/lib/bats_family_helpers.bats` tests all five.
+`tests/unit/lib/bats_family_helpers.bats` tests all six.
 
 ## Fixtures
 
