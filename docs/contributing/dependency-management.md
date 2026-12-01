@@ -140,6 +140,11 @@ It needs Nix with flakes and runs `hack/nix-lock.sh --all` in the `lock-tools` d
 shell, whose uv wrote the committed locks
 ([Python environments and locks](../reference/ci-cd/nix-image-build.md#python-environments-and-locks)).
 
+Beside `nix/locks/**`, `ignorePaths` repeats the paths of the `config:recommended`
+preset. It leaves out the preset's `**/tests/**`, because custom managers read pins
+under `tests/`. `tests/unit/renovate/ignore_paths.bats` fails when an entry hides a
+file that a custom manager reads.
+
 ### Flux HelmRelease chart versions
 
 Renovate's native `flux` manager reads the Flux manifests through the four
