@@ -666,20 +666,29 @@ and the images it builds.
 The build jobs read and write the Cachix cache `cobaltcore`. The
 `.github/actions/setup-nix` composite action installs Nix and runs
 `cachix/cachix-action`, which adds the cache as a substituter, in every job
-that builds from the flake, so every build reads it. A push build and a pull request from a branch of
-this repository push the paths they build when the repository secret
-`CACHIX_AUTH_TOKEN` holds a push token. While the secret is empty the action
-pushes nothing (`skipPush: ${{ inputs.cachix-auth-token == '' }}`, the input
-the jobs fill from the secret). The step
+that builds from the flake, so every build reads it. A push or dispatch run on
+`main` or a `stable/**` branch pushes the paths it builds when the secret
+`CACHIX_AUTH_TOKEN` holds a push token. Every job fills the input with the
+same expression:
+
+```yaml
+cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
+```
+
+A pull request, a branch of this repository included, and every other ref get
+the empty string, and so does every run while the secret is unset. The action
+then pushes nothing (`skipPush: ${{ inputs.cachix-auth-token == '' }}`). The step
 runs with `continue-on-error: true`, so a cache that does not exist or does
 not answer fails no build either. In both cases the builds substitute from
 `cache.nixos.org` and build what it lacks.
 
 Cachix signs every path with the cache's own key, and a build trusts that key
 through the substituter `cachix-action` configures. A holder of the token can
-therefore add paths that every later build substitutes. The token is a
-repository secret, which GitHub does not hand to a workflow run of a pull
-request from a fork; there it is empty, and the action pushes nothing.
+therefore add paths that every later build substitutes. The repository has no
+`CACHIX_AUTH_TOKEN` secret yet. The day it is created, it is created as an
+environment secret whose deployment branch rules allow `main` and `stable/**`,
+and every job that passes it gets an `environment:` key naming that
+environment.
 
 ## Build and load locally
 

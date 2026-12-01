@@ -2429,7 +2429,7 @@ builds the image from the flake, independent of `build-e2e-images`.
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `platform-pair` composite action | Converts `linux/amd64` → `linux-amd64` for artifact names |
 | 3 | `registry-login` composite action | Authenticates to GHCR (`github.actor` / `GITHUB_TOKEN`); skopeo in step 5 reads the credentials `docker login` wrote |
-| 4 | `setup-nix` composite action | Installs Nix and reads the `cobaltcore` Cachix cache, pushing to it with `CACHIX_AUTH_TOKEN` |
+| 4 | `setup-nix` composite action | Installs Nix and reads the `cobaltcore` Cachix cache, pushing to it with `CACHIX_AUTH_TOKEN` on a push to `main` and never on a `v*` tag push |
 | 5 | `build-nix-image` composite action | Builds the flake attribute `<operator>-operator-image`, scans its store paths with vulnix (report artifact `vulnix-operator-<operator>-<platform-pair>`), pushes the stream by digest with skopeo as an OCI manifest (`manifest-format: oci`), so the index of `merge-operator-images` can carry an annotation, and exports the digest as the artifact `digests-operator-<operator>-<platform-pair>`, retention: 1 day |
 
 **Matrix strategy:**

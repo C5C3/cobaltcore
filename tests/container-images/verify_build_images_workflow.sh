@@ -242,14 +242,16 @@ test_libvirt_jobs() {
 
 # assert_cachix_step <job> — the job installs Nix and reads the cobaltcore
 # cache through the setup-nix action (test_setup_nix_action), once, and hands
-# it CACHIX_AUTH_TOKEN to push with.
+# it CACHIX_AUTH_TOKEN to push with on a push or dispatch run of main or a
+# stable/ branch, and the empty string everywhere else.
 assert_cachix_step() {
   local job_name="$1"
   local setup=".jobs[\"$job_name\"].steps[] | select(.uses == \"./.github/actions/setup-nix\")"
   assert_eq "$job_name: Nix is set up through the setup-nix action, once" "1" \
     "$(yq_raw "[$setup] | length" "$WORKFLOW" || true)"
-  assert_eq "$job_name: setup-nix gets CACHIX_AUTH_TOKEN" \
-    '${{ secrets.CACHIX_AUTH_TOKEN }}' "$(yq_raw "$setup | .with[\"cachix-auth-token\"]" "$WORKFLOW" || true)"
+  local token="\${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}"
+  assert_eq "$job_name: setup-nix gets CACHIX_AUTH_TOKEN on main and stable/ only" \
+    "$token" "$(yq_raw "$setup | .with[\"cachix-auth-token\"]" "$WORKFLOW" || true)"
 }
 
 # --- setup-nix: Nix and the Cachix cache of every flake job ---

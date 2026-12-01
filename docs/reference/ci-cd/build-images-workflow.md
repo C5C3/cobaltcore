@@ -294,12 +294,14 @@ describes the cache.
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
-| `cachix-auth-token` | no | `''` | The `CACHIX_AUTH_TOKEN` secret; empty pushes nothing (`skipPush`) |
+| `cachix-auth-token` | no | `''` | The `CACHIX_AUTH_TOKEN` secret on `main` and `stable/**`; empty pushes nothing (`skipPush`) |
 | `push-filter` | no | `''` | Regular expression of the store paths never pushed (`pushFilter`) |
 
 **Usage:** `nix-flake-check`, every job that calls `build-nix-image` and
 `test-service-images` call this composite action with
-<code v-pre>cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}</code>; `test-service-images` also
+<code v-pre>cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}</code>,
+which passes the secret on a push or dispatch run of `main` or a `stable/**` branch
+and the empty string on every other run; `test-service-images` also
 passes `push-filter: '-test-run$'`. `nix-lock-check` installs Nix itself, because it
 hands the GitHub token to `install-nix-action` and reads no cache.
 
@@ -510,7 +512,8 @@ command builds the three checks that need no service lock: `nix-lint` (nixfmt,
 statix, deadnix), `fhs-layout` and `service-tests`. `nix flake check` leaves the
 other systems unevaluated, and `--all-systems` would try to build the arm64 checks on
 the x86 runner, so `nix eval` instantiates every arm64 output without building it. The
-`setup-nix` action pushes only when the job hands it the secret `CACHIX_AUTH_TOKEN`
+`setup-nix` action pushes only when the job hands it the secret `CACHIX_AUTH_TOKEN`,
+on a push or dispatch run of `main` or a `stable/**` branch
 (`skipPush: ${{ inputs.cachix-auth-token == '' }}`), and a cache it cannot reach fails
 no build (`continue-on-error: true`), as described under
 [Binary cache](./nix-image-build.md#binary-cache).
