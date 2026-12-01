@@ -690,6 +690,8 @@ reason: it disables `self-repository` and ignores `cache-poisoning` and
 `operator-upgrade.yaml`. zizmor reads no ignore from that file for a composite
 action, so the one finding accepted there, `github-env` in `setup-test-deps`, is
 accepted inline, as `run: | # zizmor: ignore[github-env]` followed by the reason.
+The table under [Workflow linting](ci-security.md#workflow-linting) gives each
+accepted finding with its reason and the change that reopens it.
 
 The binary is pinned and checksummed like `actionlint`. Renovate bumps
 `ZIZMOR_VERSION`; the checksum then fails until `ZIZMOR_SHA256` is updated with
@@ -822,8 +824,9 @@ download kubebuilder assets (kube-apiserver, etcd) for the test API server.
 
 **Dependencies:** `needs: [changes]`
 **Condition:** `if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.go == 'true'`.
-The job runs on a self-hosted runner, so a fork's pull request skips it; its
-Codecov status then counts the unit flags alone.
+The job runs on a self-hosted runner, so a fork's pull request skips it (see
+[CI Security Model](ci-security.md#fork-pull-requests)); its Codecov status then
+counts the unit flags alone.
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -3309,10 +3312,24 @@ comment:
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+  with:
+    persist-credentials: false
 ```
 
 This prevents supply chain attacks via mutable tag retargeting and provides audit
 traceability. The version comment preserves human readability.
+
+Two more conventions hold for every workflow and composite action:
+
+- Every `actions/checkout` step sets `persist-credentials: false`, so the token of
+  the job is not written into the git configuration of the workspace.
+- No `run:` script holds a `${{ }}` expansion. A step passes a value through its
+  `env:`, and the script reads the variable, quoted: `"${KIND_CLUSTER}"` for an
+  `env.*` value, a `MATRIX_<KEY>` entry of the step's `env:` for a matrix value.
+
+`tests/unit/ci/actions_conventions.bats` enforces the pin and both conventions.
+[CI Security Model](ci-security.md) describes the trust model they belong to and the
+repository settings that require SHA pinning.
 
 ## SPDX Header
 

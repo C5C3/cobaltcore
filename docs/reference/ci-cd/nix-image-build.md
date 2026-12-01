@@ -688,7 +688,8 @@ therefore add paths that every later build substitutes. The repository has no
 `CACHIX_AUTH_TOKEN` secret yet. The day it is created, it is created as an
 environment secret whose deployment branch rules allow `main` and `stable/**`,
 and every job that passes it gets an `environment:` key naming that
-environment.
+environment. [CI Security Model](./ci-security.md#tokens-credentials-and-permissions)
+describes the token beside the other credentials.
 
 ## Build and load locally
 
