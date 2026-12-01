@@ -846,7 +846,8 @@ image and runs every operator's e2e job. Separate rules disable every update und
 `hack/nix-lock.sh` writes. `operators/<op>/vendor.json` is derived the same
 way, and no manager reads it. `ignorePaths` also keeps `nix/locks/**` out of
 extraction, and repeats the paths of the `config:recommended` preset, which a
-repository value replaces.
+repository value replaces. The exception is `**/tests/**`, because custom managers
+read pins under `tests/`.
 
 A Renovate pull request that moves a pin the locks are derived from (under
 `releases/`, `overrides/`, `patches/` or `nix/base-requirements.txt`,

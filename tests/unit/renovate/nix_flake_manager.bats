@@ -115,14 +115,15 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 # `renovate --dry-run=extract` would still list the pep621 dependencies of
 # every lock. ignorePaths keeps the files out of extraction. A repository
 # ignorePaths replaces the one config:recommended sets through
-# :ignoreModulesAndTests, so the value has to repeat those paths, or tests/
-# and the vendored trees would be scanned from then on.
-@test "ignorePaths keeps nix/locks/ out of extraction and keeps the preset's paths" {
+# :ignoreModulesAndTests, so the value has to repeat those paths, or the
+# vendored trees would be scanned from then on. **/tests/** is left out,
+# because customManagers read pins under tests/ (see ignore_paths.bats).
+@test "ignorePaths keeps nix/locks/ out of extraction and keeps the preset's paths but **/tests/**" {
   require_tool jq
 
   local path
   for path in 'nix/locks/**' '**/node_modules/**' '**/bower_components/**' '**/vendor/**' \
-    '**/examples/**' '**/__tests__/**' '**/test/**' '**/tests/**' '**/__fixtures__/**'; do
+    '**/examples/**' '**/__tests__/**' '**/test/**' '**/__fixtures__/**'; do
     soft assert_eq "ignorePaths lists $path" "true" \
       "$(jq --arg p "$path" '(.ignorePaths // []) | index($p) != null' "$RENOVATE_FILE")"
   done
