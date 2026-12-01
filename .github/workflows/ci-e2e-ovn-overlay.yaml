@@ -88,8 +88,8 @@ jobs:
       # of a cluster's nodes.
       - name: Load images into kind
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn-operator:dev --name "${{ env.KIND_CLUSTER }}"
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }} --name "${{ env.KIND_CLUSTER }}"
+          kind load docker-image "${IMAGE_PREFIX}/ovn-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" --name "${KIND_CLUSTER}"
       # The chassis DaemonSets open a Geneve tunnel from each kind node, which
       # needs the openvswitch and geneve modules loaded on the host.
       - name: Setup E2E infrastructure

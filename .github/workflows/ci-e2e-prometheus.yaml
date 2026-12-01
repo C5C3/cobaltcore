@@ -68,9 +68,9 @@ jobs:
             ${{ env.IMAGE_PREFIX }}/horizon-operator:dev
       - name: Load images into kind
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/horizon-operator:dev --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/horizon-operator:dev" --name "${KIND_CLUSTER}"
       # Use composite action for shared Flux CLI + test deps + deploy-infra sequence.
       # Opt in to kube-prometheus-stack — required for the prometheus suite.
       - name: Setup E2E infrastructure

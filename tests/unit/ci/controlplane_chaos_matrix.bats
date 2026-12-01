@@ -87,7 +87,7 @@ entry_key() {
   assert_eq "it runs on the controlplane leg alone" "if: matrix.suite == 'controlplane'" \
     "$(step_if "Load controlplane images into kind")"
   assert_contains "it loads the c5c3-operator image" "$load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/c5c3-operator:dev --name \${{ env.KIND_CLUSTER }}"
+    "kind load docker-image \"\${IMAGE_PREFIX}/c5c3-operator:dev\" --name \"\${KIND_CLUSTER}\""
 }
 
 @test "setup-e2e-infra prepares the ControlPlane path on the controlplane leg" {

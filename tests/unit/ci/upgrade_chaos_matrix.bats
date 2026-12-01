@@ -66,7 +66,7 @@ step_if() {
     soft assert_contains "Load E2E images pulls ${ref} on the upgrade leg alone" "$pull" \
       "\${{ matrix.suite == 'upgrade' && format('{0}/${ref}', env.IMAGE_PREFIX) || '' }}"
     soft assert_contains "and ${ref} reaches the kind node" "$load" \
-      "kind load docker-image \${{ env.IMAGE_PREFIX }}/${ref} --name \${{ env.KIND_CLUSTER }}"
+      "kind load docker-image \"\${IMAGE_PREFIX}/${ref}\" --name \"\${KIND_CLUSTER}\""
   done
   # The network leg runs no upgrade, so its cinder load stays on 2026.1.
   assert_not_contains "the network leg's cinder load names no 2026.2 image" \

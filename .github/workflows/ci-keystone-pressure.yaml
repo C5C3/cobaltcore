@@ -103,7 +103,7 @@ jobs:
       # The harness loads the two Keystone images and the dizzy image itself,
       # under tags of their own, so only the operator is loaded here.
       - name: Load images into kind
-        run: kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-operator:dev --name "${{ env.KIND_CLUSTER }}"
+        run: kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
       - name: Setup E2E infrastructure
         uses: ./.github/actions/setup-e2e-infra
       - name: Deploy keystone-operator

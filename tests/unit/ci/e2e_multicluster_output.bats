@@ -159,9 +159,9 @@ run_resolve() {
   assert_contains "the infrastructure step loads the OVN kernel modules" \
     "$job" 'WITH_OVN_KERNEL_MODULES: "true"'
   assert_contains "the OVN image reaches the management cluster" \
-    "$job" 'ovn:${{ env.OVN_VERSION }} --name "$MGMT_CLUSTER"'
+    "$job" 'ovn:${OVN_VERSION}" --name "$MGMT_CLUSTER"'
   assert_contains "the Neutron image reaches the management cluster" \
-    "$job" 'neutron:2026.1 --name "$MGMT_CLUSTER"'
+    "$job" 'neutron:2026.1" --name "$MGMT_CLUSTER"'
 }
 
 @test "the registration step mints the chart's token instead of taking the admin kubeconfig" {

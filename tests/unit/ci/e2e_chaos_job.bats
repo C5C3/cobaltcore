@@ -128,16 +128,49 @@ job_line() {
   assert_contains "the report directory is created" "$step" "mkdir -p _output/reports"
   assert_contains "chainsaw runs with the chaos config" "$step" \
     "chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml \\"
-  assert_contains "over the entry's test directories" "$step" \
-    "\${{ matrix.test_dirs }}"
+  assert_contains "the entry's test directories reach the step env" "$step" \
+    "MATRIX_TEST_DIRS: \${{ matrix.test_dirs }}"
+  assert_contains "and are read into an array, one directory per word" "$step" \
+    "read -ra test_dirs <<<\"\${MATRIX_TEST_DIRS}\""
 
   # The config's failFast: true holds on a pull request; a night runs every
   # suite of the leg, so one red suite hides no other from the report.
-  assert_eq "a run that is no pull request turns failFast off, between the config and the directories" \
+  assert_contains "a run that is no pull request sets the flag" "$step" \
+    "FAIL_FAST_FLAG: \${{ github.event_name != 'pull_request' && '--fail-fast=false' || '' }}"
+  assert_eq "the flag goes between the config and the directories" \
     "          chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml \\
-            \${{ github.event_name != 'pull_request' && '--fail-fast=false' || '' }} \\
-            \${{ matrix.test_dirs }}" \
+            \${FAIL_FAST_FLAG:+\"\${FAIL_FAST_FLAG}\"} \\
+            \"\${test_dirs[@]}\"" \
     "$(grep -A2 'chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml' <<<"$step")"
+}
+
+@test "the run step passes each directory as one argument and an empty flag as none" {
+  local script bin="$BATS_TEST_TMPDIR/bin"
+  script="$(job_step e2e-chaos "Run chaos E2E tests" |
+    sed -n '/^        run: |$/,$p' | sed '1d; s/^          //')"
+  assert_not_empty "the step has a run script" "$script"
+  mkdir -p "$bin"
+  printf '#!/bin/sh\nprintf "<%%s>\\n" "$@"\n' >"$bin/chainsaw"
+  chmod +x "$bin/chainsaw"
+  cd "$BATS_TEST_TMPDIR"
+
+  run env PATH="$bin:$PATH" FAIL_FAST_FLAG="" MATRIX_TEST_DIRS="tests/a tests/b" \
+    bash -eo pipefail -c "$script"
+  assert_eq "a pull request passes the directories and no empty argument" \
+    "<test>
+<--config>
+<tests/e2e-chaos/chainsaw-config.yaml>
+<tests/a>
+<tests/b>" "$output"
+
+  run env PATH="$bin:$PATH" FAIL_FAST_FLAG="--fail-fast=false" MATRIX_TEST_DIRS="tests/a" \
+    bash -eo pipefail -c "$script"
+  assert_eq "a night passes the flag before the directories" \
+    "<test>
+<--config>
+<tests/e2e-chaos/chainsaw-config.yaml>
+<--fail-fast=false>
+<tests/a>" "$output"
 }
 
 @test "the diagnostics and the JUnit report survive a failed run" {
