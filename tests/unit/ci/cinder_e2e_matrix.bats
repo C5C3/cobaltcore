@@ -266,9 +266,9 @@ conf_value() {
   assert_contains "the load runs on the network leg alone" "$kind_load" \
     "if: matrix.suite == 'network'"
   assert_contains "the operator image is loaded" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/cinder-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/cinder-operator:dev\""
   assert_contains "the service image is loaded" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/cinder:2026.1"
+    "kind load docker-image \"\${IMAGE_PREFIX}/cinder:2026.1\""
 
   # All three suites attach an NFS backend, cinder-nfs-outage scales that
   # export away and back, and two of them take a vhost on the shared broker,
@@ -920,9 +920,9 @@ conf_value() {
   local kind_load
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/cinder-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/cinder-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/cinder:2026.1"
+    "kind load docker-image \"\${IMAGE_PREFIX}/cinder:2026.1\""
 
   # The suite mounts its volume and backup shares from the kind NFS export and
   # takes a vhost on the shared broker. deploy-infra.sh installs neither by

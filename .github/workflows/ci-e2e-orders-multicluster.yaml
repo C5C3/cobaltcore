@@ -81,11 +81,11 @@ jobs:
       # tempest to the target alone.
       - name: Load images into kind
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/c5c3-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:2026.1 --name "$TARGET_CLUSTER"
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:2026.1 --name "$TARGET_CLUSTER"
+          kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/c5c3-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "$TARGET_CLUSTER"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:2026.1" --name "$TARGET_CLUSTER"
       # The ControlPlane switches of e2e-controlplane. The suite's plane brings
       # its own bus, and the RabbitMQ operators are part of the base stack, so
       # no WITH_MESSAGING.
@@ -171,16 +171,16 @@ jobs:
             --cluster="$TARGET_CLUSTER" --user=target-cluster-access
           kubectl config use-context "$TARGET_CLUSTER"
           unset KUBECONFIG
-          kubectl --context "kind-${{ env.KIND_CLUSTER }}" create namespace c5c3-clusters
+          kubectl --context "kind-${KIND_CLUSTER}" create namespace c5c3-clusters
           # The namespaces key scopes every operator's cache on the target to
           # the placed namespace. The assigned ones go into their own key,
           # which the c5c3-operator alone reads them through, for the order
           # kinds and Secrets.
-          kubectl --context "kind-${{ env.KIND_CLUSTER }}" -n c5c3-clusters create secret generic "$TARGET_CLUSTER" \
+          kubectl --context "kind-${KIND_CLUSTER}" -n c5c3-clusters create secret generic "$TARGET_CLUSTER" \
             --from-file=kubeconfig="$workdir/registration.kubeconfig" \
             --from-literal=namespaces=openstack \
             --from-literal=assignedNamespaces=orders-tenant,orders-outsider
-          kubectl --context "kind-${{ env.KIND_CLUSTER }}" -n c5c3-clusters label secret "$TARGET_CLUSTER" \
+          kubectl --context "kind-${KIND_CLUSTER}" -n c5c3-clusters label secret "$TARGET_CLUSTER" \
             sigs.k8s.io/multicluster-runtime-kubeconfig=true
       # Engagement waits for no informer the controllers start on the target,
       # so this proves the engagement and nothing about the informers' scope.
@@ -214,7 +214,7 @@ jobs:
       - name: Run the orders two-cluster E2E suite
         run: |
           mkdir -p _output/reports
-          kubectl config use-context "kind-${{ env.KIND_CLUSTER }}"
+          kubectl config use-context "kind-${KIND_CLUSTER}"
           make e2e-orders-multicluster
         env:
           E2E_REQUIRE_CONTROLPLANE_STACK: "true"
@@ -236,7 +236,7 @@ jobs:
       - name: Dump diagnostic info (management cluster)
         if: always()
         run: |
-          kubectl config use-context "kind-${{ env.KIND_CLUSTER }}"
+          kubectl config use-context "kind-${KIND_CLUSTER}"
           hack/ci-dump-diagnostics.sh
         env:
           OPERATOR: c5c3

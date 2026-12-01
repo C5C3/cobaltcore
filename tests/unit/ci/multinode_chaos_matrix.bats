@@ -148,7 +148,7 @@ step_at() {
     soft assert_contains "Load E2E images pulls ${ref} on both legs" "$pull" \
       "\${{ (matrix.suite == 'nova' || matrix.suite == 'multinode') && format('{0}/${ref}', env.IMAGE_PREFIX) || '' }}"
     soft assert_contains "and ${ref} reaches the kind nodes" "$load" \
-      "kind load docker-image \${{ env.IMAGE_PREFIX }}/${ref} --name \${{ env.KIND_CLUSTER }}"
+      "kind load docker-image \"\${IMAGE_PREFIX}/${ref}\" --name \"\${KIND_CLUSTER}\""
   done
   for name in "Load nova leg images into kind" "Deploy placement operator (nova leg)" \
     "Deploy neutron operator (nova leg)" "Deploy nova operator"; do

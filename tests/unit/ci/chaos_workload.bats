@@ -2187,7 +2187,7 @@ check_adopter() {
   assert_contains "and pulls the Tempest image" "$stack" "\${{ env.IMAGE_PREFIX }}/tempest:2026.1"
   assert_contains "the keystone-stack kind load runs on every leg but ovn" "$kind_load" "if: matrix.suite != 'ovn'"
   assert_contains "and hands the Tempest image to the node" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/tempest:2026.1 --name"
+    "kind load docker-image \"\${IMAGE_PREFIX}/tempest:2026.1\" --name"
   assert_not_contains "the nova-only pull no longer names it" \
     "$(job_step e2e-chaos "Load E2E images")" "tempest:2026.1"
   assert_not_contains "nor does the nova-only kind load" \

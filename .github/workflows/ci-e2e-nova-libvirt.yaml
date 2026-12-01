@@ -116,24 +116,24 @@ jobs:
       - name: Load images into kind
         run: |
           kind load docker-image \
-            ${{ env.IMAGE_PREFIX }}/keystone-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/placement-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/glance-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/ovn-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/neutron-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/cinder-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/nova-operator:dev \
-            ${{ env.IMAGE_PREFIX }}/keystone:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/placement:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/glance:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/neutron:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/cinder:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/nova:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/nova-compute:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }} \
-            ${{ env.IMAGE_PREFIX }}/tempest:2026.1 \
-            ${{ env.IMAGE_PREFIX }}/libvirt:latest \
-            --name "${{ env.KIND_CLUSTER }}"
+            "${IMAGE_PREFIX}/keystone-operator:dev" \
+            "${IMAGE_PREFIX}/placement-operator:dev" \
+            "${IMAGE_PREFIX}/glance-operator:dev" \
+            "${IMAGE_PREFIX}/ovn-operator:dev" \
+            "${IMAGE_PREFIX}/neutron-operator:dev" \
+            "${IMAGE_PREFIX}/cinder-operator:dev" \
+            "${IMAGE_PREFIX}/nova-operator:dev" \
+            "${IMAGE_PREFIX}/keystone:2026.1" \
+            "${IMAGE_PREFIX}/placement:2026.1" \
+            "${IMAGE_PREFIX}/glance:2026.1" \
+            "${IMAGE_PREFIX}/neutron:2026.1" \
+            "${IMAGE_PREFIX}/cinder:2026.1" \
+            "${IMAGE_PREFIX}/nova:2026.1" \
+            "${IMAGE_PREFIX}/nova-compute:2026.1" \
+            "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" \
+            "${IMAGE_PREFIX}/tempest:2026.1" \
+            "${IMAGE_PREFIX}/libvirt:latest" \
+            --name "${KIND_CLUSTER}"
       # The pool's chassis gate needs an OVNChassis on the node, which needs
       # the openvswitch module on the host, and every Nova process dials the
       # message bus. The guest suite's Cinder serves its volume from the kind

@@ -1012,7 +1012,7 @@ STUB
     # for this leg: the placement pair is gated on pod and network, the
     # neutron pair on network.
     soft assert_contains "and ${ref} reaches the kind node" "$kind_load" \
-      "kind load docker-image \${{ env.IMAGE_PREFIX }}/${ref}"
+      "kind load docker-image \"\${IMAGE_PREFIX}/${ref}\""
   done
 
   # nova-mariadb-outage and nova-placement-outage take a vhost on the shared
@@ -2112,9 +2112,9 @@ tempest\.api\.compute\.servers\.test_novnc\.NoVNCConsoleTestJSON\.test_novnc\['
   local kind_load
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/nova-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/nova-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/nova:2026.1"
+    "kind load docker-image \"\${IMAGE_PREFIX}/nova:2026.1\""
 
   # The suite applies an OVNChassis whose ovn-controller binds the compute's
   # port over a Geneve tunnel, and that tunnel needs the openvswitch and geneve

@@ -289,7 +289,7 @@ run_resolve() {
       soft assert_eq "the job pulls ${svc}:${release}" "1" \
         "$(awk -v ref="$ref" '{ sub(/^[[:space:]]+/, "") } $0 == ref { n++ } END { print n + 0 }' <<<"$pulls")"
       soft assert_contains "the job loads ${svc}:${release} into kind" \
-        "$loads" "kind load docker-image ${ref} --name"
+        "$loads" "kind load docker-image \"\${IMAGE_PREFIX}/${svc}:${release}\" --name"
     done
   done
 }

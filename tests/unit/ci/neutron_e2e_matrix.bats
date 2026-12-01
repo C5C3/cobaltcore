@@ -302,9 +302,9 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   assert_contains "the load runs on the network leg alone" "$kind_load" \
     "if: matrix.suite == 'network'"
   assert_contains "the operator image is loaded" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/neutron-operator:dev"
+    "kind load docker-image \"\${IMAGE_PREFIX}/neutron-operator:dev\""
   assert_contains "the service image is loaded" "$kind_load" \
-    "kind load docker-image \${{ env.IMAGE_PREFIX }}/neutron:2026.1"
+    "kind load docker-image \"\${IMAGE_PREFIX}/neutron:2026.1\""
 
   local deploy
   deploy=$(job_step e2e-chaos "Deploy neutron operator")

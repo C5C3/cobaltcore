@@ -214,9 +214,9 @@ run_resolve() {
   # Without the kind load the node pulls main's published image and the job
   # tests that instead of the PR's build.
   assert_contains "the job loads that image into kind" "$kind_load" \
-    "\${{ env.IMAGE_PREFIX }}/nova-compute:2026.1"
+    "\"\${IMAGE_PREFIX}/nova-compute:2026.1\""
   assert_contains "the job loads the Nova service image into kind" "$kind_load" \
-    "\${{ env.IMAGE_PREFIX }}/nova:2026.1"
+    "\"\${IMAGE_PREFIX}/nova:2026.1\""
   # The suite starts libvirtd from libvirt:latest with IfNotPresent, so the
   # image the map names has to be on the node before the suite runs. With
   # Always, or no policy (the default for :latest), the node would pull
@@ -229,7 +229,7 @@ run_resolve() {
   assert_contains "the job pulls the libvirt image the map resolves" \
     "$(job_step e2e-nova-libvirt "Load E2E images")" "\${{ env.IMAGE_PREFIX }}/libvirt:latest"
   assert_contains "the job loads the libvirt image into kind" "$kind_load" \
-    "\${{ env.IMAGE_PREFIX }}/libvirt:latest"
+    "\"\${IMAGE_PREFIX}/libvirt:latest\""
 
   # cleanup-e2e-tags prunes the run-scoped image tags this job pulls, so it
   # has to wait for the job.
@@ -244,7 +244,7 @@ run_resolve() {
   kind_load=$(job_step e2e-nova-libvirt "Load images into kind")
   for image in cinder:2026.1 cinder-operator:dev; do
     soft assert_contains "the job pulls $image" "$load" "\${{ env.IMAGE_PREFIX }}/$image"
-    soft assert_contains "the job loads $image into kind" "$kind_load" "\${{ env.IMAGE_PREFIX }}/$image"
+    soft assert_contains "the job loads $image into kind" "$kind_load" "\"\${IMAGE_PREFIX}/$image\""
   done
   assert_contains "the job deploys the kind NFS server" "$job" 'WITH_NFS: "true"'
   assert_contains "the job deploys Chaos Mesh" "$job" 'WITH_CHAOS_MESH: "true"'

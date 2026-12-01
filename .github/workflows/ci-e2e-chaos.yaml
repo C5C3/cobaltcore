@@ -323,16 +323,16 @@ jobs:
       - name: Load images into kind
         if: matrix.suite != 'ovn'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/keystone-federation-proxy:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/horizon-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/horizon:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/glance:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/barbican-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/barbican:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/tempest:2026.1 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone-federation-proxy:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/horizon-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/horizon:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/glance-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/glance:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/barbican-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/barbican:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:2026.1" --name "${KIND_CLUSTER}"
       # The pod leg's two placement suites and the network leg's
       # placement-mariadb-outage need both images on the node. The ovn leg runs
       # no Placement, and the nova leg loads the pair in its own step below.
@@ -342,26 +342,26 @@ jobs:
       - name: Load placement images into kind
         if: matrix.suite == 'pod' || matrix.suite == 'network'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/placement-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/placement:2026.1 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/placement-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/placement:2026.1" --name "${KIND_CLUSTER}"
       # kubelet only skips the registry for a tag already on the node, so both
       # legs that run an OVNCentral load the daemon image the operator rolls
       # out alongside the operator image itself.
       - name: Load OVN images into kind
         if: matrix.suite != 'pod'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }} --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/ovn-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" --name "${KIND_CLUSTER}"
       - name: Load neutron images into kind
         if: matrix.suite == 'network'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron:2026.1 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/neutron-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/neutron:2026.1" --name "${KIND_CLUSTER}"
       - name: Load cinder images into kind
         if: matrix.suite == 'network'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder:2026.1 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/cinder-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/cinder:2026.1" --name "${KIND_CLUSTER}"
       # The nova leg's own seven, which the multinode leg loads too. None of
       # the per-leg steps above reaches them: the placement pair is gated on
       # the pod and network legs and the neutron pair on the network one. The
@@ -369,29 +369,29 @@ jobs:
       - name: Load nova leg images into kind
         if: matrix.suite == 'nova' || matrix.suite == 'multinode'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/placement-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/placement:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/neutron:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/nova-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/nova:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/nova-compute:2026.1 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/placement-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/placement:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/neutron-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/neutron:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/nova-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/nova:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/nova-compute:2026.1" --name "${KIND_CLUSTER}"
       # The controlplane leg's c5c3-operator. The keystone stack step above
       # covers its Keystone children and the Tempest image of the workload
       # and the admin Jobs.
       - name: Load controlplane images into kind
         if: matrix.suite == 'controlplane'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/c5c3-operator:dev --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/c5c3-operator:dev" --name "${KIND_CLUSTER}"
       # The upgrade leg's Cinder pair and the 2026.2 image its patch moves to.
       # The cinder step above is gated on the network leg, which never runs a
       # 2026.2 image.
       - name: Load upgrade leg images into kind
         if: matrix.suite == 'upgrade'
         run: |
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder-operator:dev --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder:2026.1 --name ${{ env.KIND_CLUSTER }}
-          kind load docker-image ${{ env.IMAGE_PREFIX }}/cinder:2026.2 --name ${{ env.KIND_CLUSTER }}
+          kind load docker-image "${IMAGE_PREFIX}/cinder-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/cinder:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/cinder:2026.2" --name "${KIND_CLUSTER}"
       # Use composite action for shared Flux CLI + test deps + deploy-infra sequence.
       # Opt in to Chaos Mesh - required for the chaos suites; covers every matrix entry.
       # The chassis DaemonSets of the ovn leg's ovn-southbound-outage, of
@@ -615,12 +615,18 @@ jobs:
       # suite skips the rest of its leg. A night runs every suite of the leg
       # with --fail-fast=false, which chainsaw 0.2.15 lets override the
       # config, so one red suite hides no other from the night's report.
+      # test_dirs is a space-separated list of suite directories, read into
+      # an array so that each directory stays one argument.
       - name: Run chaos E2E tests
+        env:
+          FAIL_FAST_FLAG: ${{ github.event_name != 'pull_request' && '--fail-fast=false' || '' }}
+          MATRIX_TEST_DIRS: ${{ matrix.test_dirs }}
         run: |
           mkdir -p _output/reports
+          read -ra test_dirs <<<"${MATRIX_TEST_DIRS}"
           chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml \
-            ${{ github.event_name != 'pull_request' && '--fail-fast=false' || '' }} \
-            ${{ matrix.test_dirs }}
+            ${FAIL_FAST_FLAG:+"${FAIL_FAST_FLAG}"} \
+            "${test_dirs[@]}"
       # A wall that kills chainsaw skips every suite cleanup, and a worker left
       # paused or dead would hide the diagnostics and the coverage counters of
       # its node. Each worker's Docker state is printed and every one that is
