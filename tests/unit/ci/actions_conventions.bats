@@ -25,7 +25,10 @@
 # code; a step passes the value through its env: instead, and the script reads
 # the variable. A top-level write scope reaches every job of the workflow; the
 # job that writes declares it, and a workflow_call workflow, whose top-level
-# block is what its caller grants, is exempt. .github/CODEOWNERS assigns the
+# block is what its caller grants, is exempt. Every external action in use is
+# named in the allow list of docs/reference/ci-cd/ci-security.md, which the
+# repository's Actions permissions are set to, so a new one fails here before
+# it fails at the set-up of a job. .github/CODEOWNERS assigns the
 # workflows, the scripts they run and the build inputs to the code owner.
 # docs/reference/ci-cd/ci-security.md describes these conventions.
 #
@@ -134,6 +137,32 @@ codeowner_problems() {
     elif [ "$(awk '{ print NF }' <<<"$line")" != 2 ] || [ "$(awk '{ print $2 }' <<<"$line")" != "$CODE_OWNER" ]; then
       printf '%s: %s is not owned by %s alone: %s\n' "$(rel "$1")" "$path" "$CODE_OWNER" "$line"
     fi
+  done
+}
+
+# The page that carries selected-actions.json, the allow list the
+# repository's Actions permissions are set to.
+SECURITY_PAGE="$PROJECT_ROOT/docs/reference/ci-cd/ci-security.md"
+
+# external_actions <file>...
+# Echoes every external action the files use, without its ref, once each:
+# no local ./ action, no docker:// image, and none that GitHub owns
+# (actions/*, github/*), which github_owned_allowed covers.
+external_actions() {
+  grep -hE '^[[:space:]]*(- )?uses:[[:space:]]' "$@" |
+    sed -E 's/^[[:space:]]*(- )?uses:[[:space:]]*//; s/@.*//' |
+    grep -vE '^(\./|docker://|actions/|github/)' | LC_ALL=C sort -u
+}
+
+# unlisted_actions <page> <file>...
+# Echoes every external action the files use that the page does not name as
+# "<action>@*", the form of patterns_allowed.
+unlisted_actions() {
+  local page="$1" action
+  shift
+  for action in $(external_actions "$@"); do
+    grep -qF "\"${action}@*\"" "$page" ||
+      printf '%s: %s is in use but not in patterns_allowed\n' "$(rel "$page")" "$action"
   done
 }
 
@@ -463,4 +492,28 @@ $(rel "$copy"): /nix/ is not owned by @berendt alone: /nix/ @berendt @second-own
 
   run codeowner_problems "$BATS_TEST_TMPDIR/missing"
   assert_contains "a missing file names every path" "$output" "no line for /renovate.json"
+}
+
+@test "the allow list of the security page names every external action in use" {
+  local actions
+  actions="$(external_actions ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"})"
+  assert_gte "the workflows and actions use at least 15 external actions" \
+    "$(grep -c . <<<"$actions")" 15
+  assert_contains "a sub-path action keeps its path" "$actions" "fluxcd/flux2/action"
+
+  run unlisted_actions "$SECURITY_PAGE" ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} \
+    ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "every external action is on the page" "" "$output"
+}
+
+@test "an external action missing from the allow list is reported" {
+  local page="$BATS_TEST_TMPDIR/ci-security.md"
+  grep -vF '"helm/kind-action@*"' "$SECURITY_PAGE" >"$page"
+  if cmp -s "$SECURITY_PAGE" "$page"; then
+    fail "the page copy still names helm/kind-action"
+  fi
+  run unlisted_actions "$page" ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} \
+    ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "the action is named" \
+    "$(rel "$page"): helm/kind-action is in use but not in patterns_allowed" "$output"
 }
