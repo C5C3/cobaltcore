@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,22 +18,12 @@
 # This is the regression test the check-renovate-coverage skill requires for
 # every customManager; that skill's audit does not scan deploy/overlays/metal-stack/. It does
 # NOT run renovate-config-validator itself: the sibling
-# fluxoperator_custommanager_test.sh already exercises that gate over the
+# fluxoperator_custommanager.bats already exercises that gate over the
 # whole file.
 #
-# Usage: bash tests/unit/renovate/ceph_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/ceph_image_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -49,22 +39,20 @@ ceph_manager() {
     "$RENOVATE_FILE"
 }
 
-# --- Test 1: the customManager and what its regex captures ---
-test_custom_manager_captures_image() {
-  echo "Test: the customManager regex captures the Ceph image's depName, tag and digest in both files"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (12 checks skipped)"
-    SKIP=$((SKIP + 12))
-    return
-  fi
+# --- Test 1: the customManager and what its regex captures ---
+@test "the customManager regex captures the Ceph image's depName, tag and digest in both files" {
+  require_tool jq
 
   local entry
   entry="$(ceph_manager)"
   if [ -z "$entry" ]; then
-    echo "  FAIL: no docker-datasource customManagers entry for $CLUSTER_PATH"
-    FAIL=$((FAIL + 12))
-    return
+    fail "no docker-datasource customManagers entry for $CLUSTER_PATH"
   fi
 
   assert_eq "customManagers.datasourceTemplate is docker" \
@@ -75,11 +63,7 @@ test_custom_manager_captures_image() {
     '["/deploy/overlays/metal-stack/ceph/cluster/cluster\\.yaml$/","/deploy/overlays/metal-stack/ceph/cluster/toolbox\\.yaml$/"]' \
     "$(jq -c '.managerFilePatterns' <<<"$entry")"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (9 checks skipped)"
-    SKIP=$((SKIP + 9))
-    return
-  fi
+  require_tool perl
 
   local match_string path lines line captured pins=""
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
@@ -87,7 +71,7 @@ test_custom_manager_captures_image() {
     # Anchored on the key at the start of a line, so a header comment that
     # names the image can never stand in for the real line.
     lines="$( { grep -E '^[[:space:]]*image: quay\.io/ceph/ceph' "$PROJECT_ROOT/$path" || true; } | sed -E 's/^[[:space:]]*//')"
-    assert_eq "$path has exactly one quay.io/ceph/ceph image: line" "1" "$(grep -c . <<<"$lines")"
+    soft assert_eq "$path has exactly one quay.io/ceph/ceph image: line" "1" "$(grep -c . <<<"$lines")"
     line="$(head -n 1 <<<"$lines")"
 
     # perl speaks the PCRE named-group syntax Renovate uses for the regex
@@ -100,13 +84,13 @@ test_custom_manager_captures_image() {
         print "currentDigest=$+{currentDigest}\n";
       }
     ')"
-    assert_eq "the regex captures the depName in $path" "$CEPH_PACKAGE" \
+    soft assert_eq "the regex captures the depName in $path" "$CEPH_PACKAGE" \
       "$(sed -n 's/^depName=//p' <<<"$captured")"
-    assert_eq "the regex captures the whole tag in $path" \
+    soft assert_eq "the regex captures the whole tag in $path" \
       "$(sed -E 's/.*ceph:([^@]+)@.*/\1/' <<<"$line")" "$(sed -n 's/^currentValue=//p' <<<"$captured")"
     # Renovate rewrites the captured span, so the three parts must rebuild the
     # whole pin, or a bump would corrupt it.
-    assert_eq "the three captures rebuild the line of $path" "$line" \
+    soft assert_eq "the three captures rebuild the line of $path" "$line" \
       "image: $(sed -n 's/^depName=//p' <<<"$captured"):$(sed -n 's/^currentValue=//p' <<<"$captured")@$(sed -n 's/^currentDigest=//p' <<<"$captured")"
     pins="${pins}${line}"$'\n'
   done
@@ -115,14 +99,8 @@ test_custom_manager_captures_image() {
 }
 
 # --- Test 2: packageRules disable major, hold the rest without automerge ---
-test_package_rules() {
-  echo "Test: packageRules disable Ceph majors and hold minor/patch/digest for 3 days without automerge"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "packageRules disable Ceph majors and hold minor/patch/digest for 3 days without automerge" {
+  require_tool jq
 
   local major_rule minor_rule
   major_rule="$(jq -c --arg p "$CEPH_PACKAGE" --arg f "$CLUSTER_PATH" '.packageRules[]
@@ -135,8 +113,7 @@ test_package_rules() {
              and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for the Ceph image"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major updates for the Ceph image"
   else
     assert_eq "major Ceph image updates are disabled" "false" "$(jq -r '.enabled' <<<"$major_rule")"
     assert_eq "the major rule names both files" "$CLUSTER_PATH,$TOOLBOX_PATH" \
@@ -144,9 +121,7 @@ test_package_rules() {
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no packageRule scoping minor/patch/digest updates for the Ceph image"
-    FAIL=$((FAIL + 6))
-    return
+    fail "no packageRule scoping minor/patch/digest updates for the Ceph image"
   fi
   assert_eq "the rule covers minor, patch and digest updates" \
     '["minor","patch","digest"]' "$(jq -c '.matchUpdateTypes' <<<"$minor_rule")"
@@ -161,14 +136,3 @@ test_package_rules() {
   assert_eq "the rule is scoped to the regex manager" '["custom.regex"]' \
     "$(jq -c '.matchManagers' <<<"$minor_rule")"
 }
-
-# --- Run ---
-test_custom_manager_captures_image
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

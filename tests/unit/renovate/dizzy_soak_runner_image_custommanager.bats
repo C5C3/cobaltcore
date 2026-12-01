@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,36 +19,26 @@
 # This is the regression test the check-renovate-coverage skill requires for
 # every customManager; that skill's audit does not scan deploy/overlays/metal-stack/. It does
 # NOT run renovate-config-validator itself: the sibling
-# fluxoperator_custommanager_test.sh exercises that gate over the whole file.
+# fluxoperator_custommanager.bats exercises that gate over the whole file.
 #
-# Usage: bash tests/unit/renovate/dizzy_soak_runner_image_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/dizzy_soak_runner_image_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 MANIFEST_PATH="deploy/overlays/metal-stack/dizzy-soak/job.yaml"
 MANIFEST_FILE="$PROJECT_ROOT/$MANIFEST_PATH"
 RUNNER_PACKAGE="docker.io/alpine/k8s"
 
-# --- Test 1: customManager targets job.yaml and captures depName/tag/digest ---
-test_custom_manager_captures_image() {
-  echo "Test: customManagers regex captures the soak runner image depName/tag/digest"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+# --- Test 1: customManager targets job.yaml and captures depName/tag/digest ---
+@test "customManagers regex captures the soak runner image depName/tag/digest" {
+  require_tool jq
 
   local entry
   entry="$(jq -c '.customManagers[]
@@ -57,9 +47,7 @@ test_custom_manager_captures_image() {
     "$RENOVATE_FILE")"
 
   if [ -z "$entry" ]; then
-    echo "  FAIL: no docker-datasource customManagers entry for $MANIFEST_PATH"
-    FAIL=$((FAIL + 8))
-    return
+    fail "no docker-datasource customManagers entry for $MANIFEST_PATH"
   fi
 
   assert_eq "customManagers.datasourceTemplate is docker" \
@@ -69,11 +57,7 @@ test_custom_manager_captures_image() {
   assert_eq "managerFilePatterns targets job.yaml alone" \
     '["/deploy/overlays/metal-stack/dizzy-soak/job\\.yaml$/"]' "$(jq -c '.managerFilePatterns' <<<"$entry")"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+  require_tool perl
 
   # Anchored on the key at the start of a line, so a header comment that names
   # the image can never stand in for the real line.
@@ -114,14 +98,8 @@ test_custom_manager_captures_image() {
 }
 
 # --- Test 2: packageRules disable major and minor, automerge patch and digest ---
-test_package_rules() {
-  echo "Test: packageRules disable major and minor bumps and automerge patch and digest updates"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+@test "packageRules disable major and minor bumps and automerge patch and digest updates" {
+  require_tool jq
 
   local disabled_rule patch_rule
   disabled_rule="$(jq -c --arg p "$RUNNER_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
@@ -134,8 +112,7 @@ test_package_rules() {
              and ((.matchUpdateTypes // []) | index("patch")) != null)' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$disabled_rule" ]; then
-    echo "  FAIL: no packageRule scoping major updates for the soak runner image"
-    FAIL=$((FAIL + 2))
+    fail "no packageRule scoping major updates for the soak runner image"
   else
     assert_eq "the rule covers major and minor updates" '["major","minor"]' \
       "$(jq -c '.matchUpdateTypes' <<<"$disabled_rule")"
@@ -144,9 +121,7 @@ test_package_rules() {
   fi
 
   if [ -z "$patch_rule" ]; then
-    echo "  FAIL: no packageRule scoping patch and digest updates for the soak runner image"
-    FAIL=$((FAIL + 5))
-    return
+    fail "no packageRule scoping patch and digest updates for the soak runner image"
   fi
 
   assert_eq "the rule covers patch and digest updates" '["patch","digest"]' \
@@ -160,14 +135,3 @@ test_package_rules() {
   assert_eq "they are grouped" \
     "dizzy soak runner image" "$(jq -r '.groupName' <<<"$patch_rule")"
 }
-
-# --- Run ---
-test_custom_manager_captures_image
-test_package_rules
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

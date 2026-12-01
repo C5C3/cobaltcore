@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,22 +26,12 @@
 #
 # This is the regression test the check-renovate-coverage skill requires for
 # every customManager. It does NOT run renovate-config-validator itself; the
-# sibling fluxoperator_custommanager_test.sh exercises that gate over the
+# sibling fluxoperator_custommanager.bats exercises that gate over the
 # whole file.
 #
-# Usage: bash tests/unit/renovate/bgp_fabric_lab_custommanager_test.sh
+# Usage: bin/bats tests/unit/renovate/bgp_fabric_lab_custommanager.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -62,32 +52,31 @@ manager_for() {
     "$RENOVATE_FILE"
 }
 
-# --- Test 1: each customManager captures depName/tag/digest from its pin ---
-test_custom_managers_capture_the_pins() {
-  echo "Test: each customManager captures depName, tag and digest from its pinned line"
+# bats sets errexit but not pipefail. Without it, a jq or grep that fails in
+# front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (14 checks skipped)"
-    SKIP=$((SKIP + 14))
-    return
-  fi
+# --- Test 1: each customManager captures depName/tag/digest from its pin ---
+@test "each customManager captures depName, tag and digest from its pinned line" {
+  require_tool jq perl
 
   local pkg path pattern entry line captured
   while IFS='|' read -r pkg path pattern; do
     entry="$(manager_for "$path")"
     if [ -z "$entry" ]; then
-      echo "  FAIL: no customManagers entry for $path"
-      FAIL=$((FAIL + 7))
+      soft fail "no customManagers entry for $path"
       continue
     fi
-    assert_eq "the manager for $path has one entry" "1" "$(wc -l <<<"$entry" | tr -d '[:space:]')"
-    assert_eq "the manager for $path uses the docker datasource" \
+    soft assert_eq "the manager for $path has one entry" "1" "$(wc -l <<<"$entry" | tr -d '[:space:]')"
+    soft assert_eq "the manager for $path uses the docker datasource" \
       "docker" "$(jq -r '.datasourceTemplate' <<<"$entry")"
-    assert_eq "the manager for $path uses docker versioning" \
+    soft assert_eq "the manager for $path uses docker versioning" \
       "docker" "$(jq -r '.versioningTemplate' <<<"$entry")"
 
     line="$(grep -E "$pattern" "$PROJECT_ROOT/$path" || true)"
-    assert_not_empty "the pinned line is present in $path" "$line"
+    soft assert_not_empty "the pinned line is present in $path" "$line"
 
     # perl speaks the PCRE named-group syntax Renovate's regex manager uses.
     captured="$(REGEX="$(jq -r '.matchStrings[0]' <<<"$entry")" LINE="$line" perl -e '
@@ -98,22 +87,16 @@ test_custom_managers_capture_the_pins() {
         print "currentDigest=$+{currentDigest}\n";
       }
     ')"
-    assert_contains "the regex captures depName $pkg in $path" "$captured" "depName=$pkg"
-    assert_contains "the regex captures a dotted tag as currentValue in $path" \
+    soft assert_contains "the regex captures depName $pkg in $path" "$captured" "depName=$pkg"
+    soft assert_contains "the regex captures a dotted tag as currentValue in $path" \
       "$(grep '^currentValue=' <<<"$captured" || true)" "."
-    assert_contains "the regex captures the sha256 digest in $path" "$captured" "currentDigest=sha256:"
+    soft assert_contains "the regex captures the sha256 digest in $path" "$captured" "currentDigest=sha256:"
   done <<<"$PINS"
 }
 
 # --- Test 2: packageRules disable major, gate minor/patch/digest, no automerge ---
-test_package_rules() {
-  echo "Test: packageRules disable major bumps and never automerge minor/patch/digest"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (12 checks skipped)"
-    SKIP=$((SKIP + 12))
-    return
-  fi
+@test "packageRules disable major bumps and never automerge minor/patch/digest" {
+  require_tool jq
 
   local pkg path pattern major_rule minor_rule
   while IFS='|' read -r pkg path pattern; do
@@ -127,54 +110,44 @@ test_package_rules() {
                and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE")"
 
     if [ -z "$major_rule" ]; then
-      echo "  FAIL: no packageRule scoping major updates of $pkg in $path"
-      FAIL=$((FAIL + 1))
+      soft fail "no packageRule scoping major updates of $pkg in $path"
     else
-      assert_eq "major updates of $pkg are disabled" \
+      soft assert_eq "major updates of $pkg are disabled" \
         "false" "$(jq -r '.enabled' <<<"$major_rule")"
     fi
 
     if [ -z "$minor_rule" ]; then
-      echo "  FAIL: no packageRule scoping minor/patch updates of $pkg in $path"
-      FAIL=$((FAIL + 5))
+      soft fail "no packageRule scoping minor/patch updates of $pkg in $path"
       continue
     fi
-    assert_eq "minor/patch updates of $pkg are NOT automerged" \
+    soft assert_eq "minor/patch updates of $pkg are NOT automerged" \
       "false" "$(jq -r '.automerge' <<<"$minor_rule")"
-    assert_eq "the $pkg rule also covers digest refreshes" \
+    soft assert_eq "the $pkg rule also covers digest refreshes" \
       "true" "$(jq -r '(.matchUpdateTypes // []) | index("digest") != null' <<<"$minor_rule")"
-    assert_eq "the $pkg rule waits minimumReleaseAge=3 days" \
+    soft assert_eq "the $pkg rule waits minimumReleaseAge=3 days" \
       "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
-    assert_eq "the $pkg rule is in the bgp-fabric lab group" \
+    soft assert_eq "the $pkg rule is in the bgp-fabric lab group" \
       "bgp-fabric lab" "$(jq -r '.groupName' <<<"$minor_rule")"
-    assert_eq "the $pkg rule matches the custom.regex manager" \
+    soft assert_eq "the $pkg rule matches the custom.regex manager" \
       '["custom.regex"]' "$(jq -c '.matchManagers' <<<"$minor_rule")"
   done <<<"$PINS"
 }
 
 # --- Test 3: each image is pinned once, so the one manager match is the pin ---
-test_each_image_is_pinned_once() {
-  echo "Test: each lab image is pinned on exactly one line under tests/lab/"
-
+@test "each lab image is pinned on exactly one line under tests/lab/" {
   # clab-bgp-fabric/ is the working directory containerlab writes during a
   # run (gitignored, root-owned); it is not part of the lab.
   local lab="$PROJECT_ROOT/tests/lab/bgp-fabric" pkg path pattern count
   while IFS='|' read -r pkg path pattern; do
     count="$(find "$lab" -path "$lab/clab-bgp-fabric" -prune -o -type f -print |
       while IFS= read -r f; do grep -hF "$pkg:" "$f" || true; done | wc -l | tr -d '[:space:]')"
-    assert_eq "$pkg appears on one line under tests/lab/" "1" "$count"
+    soft assert_eq "$pkg appears on one line under tests/lab/" "1" "$count"
   done <<<"$PINS"
 }
 
 # --- Test 4: the FRR manager and both lab rules also cover the suite's peers ---
-test_suite_pod_files() {
-  echo "Test: the FRR manager and both lab rules cover the two Pod files of the e2e-bgp-fabric suite"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (12 checks skipped)"
-    SKIP=$((SKIP + 12))
-    return
-  fi
+@test "the FRR manager and both lab rules cover the two Pod files of the e2e-bgp-fabric suite" {
+  require_tool jq perl
 
   local suite="tests/e2e-bgp-fabric/frr-k8s-fabric-peering"
   local node_file="$suite/01-fabric-node.yaml" peers_file="$suite/02-fabric-peers.yaml"
@@ -200,9 +173,9 @@ test_suite_pod_files() {
       my $re = $ENV{REGEX}; my $l = $ENV{LINE};
       print "$+{depName}|$+{currentValue}|$+{currentDigest}" if $l =~ /$re/;
     ')"
-    assert_contains "the regex captures depName, tag and digest from image line $count of the suite" \
+    soft assert_contains "the regex captures depName, tag and digest from image line $count of the suite" \
       "$captured" "$FRR_PACKAGE|"
-    assert_contains "the captured digest of image line $count is a sha256 digest" \
+    soft assert_contains "the captured digest of image line $count is a sha256 digest" \
       "$captured" "|sha256:"
   done < <(cd "$PROJECT_ROOT" && grep -h 'image: ' "$node_file" "$peers_file")
   assert_eq "the suite pins the FRR image on three lines" "3" "$count"
@@ -210,7 +183,7 @@ test_suite_pod_files() {
   local f type
   for f in "$node_file" "$peers_file"; do
     for type in major minor; do
-      assert_eq "the $type lab rule lists $f" "1" \
+      soft assert_eq "the $type lab rule lists $f" "1" \
         "$(jq --arg p "$FRR_PACKAGE" --arg f "$f" --arg t "$type" '[.packageRules[]
           | select(((.matchPackageNames // []) | index($p)) != null
                    and ((.matchFileNames // []) | index($f)) != null
@@ -220,14 +193,8 @@ test_suite_pod_files() {
 }
 
 # --- Test 5: the FRR manager and both lab rules cover the overlay suite's peers ---
-test_overlay_suite_peers_file() {
-  echo "Test: the FRR manager and both lab rules cover the peers file of the fabric-advertised-route suite"
-
-  if ! command -v jq >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: jq or perl not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "the FRR manager and both lab rules cover the peers file of the fabric-advertised-route suite" {
+  require_tool jq perl
 
   local peers_file="tests/e2e-ovn-overlay/fabric-advertised-route/03-fabric-peers.yaml"
   local entry matched
@@ -250,31 +217,17 @@ test_overlay_suite_peers_file() {
       my $re = $ENV{REGEX}; my $l = $ENV{LINE};
       print "$+{depName}|$+{currentValue}|$+{currentDigest}" if $l =~ /$re/;
     ')"
-    assert_contains "the regex captures depName, tag and digest from image line $count of the peers file" \
+    soft assert_contains "the regex captures depName, tag and digest from image line $count of the peers file" \
       "$captured" "$FRR_PACKAGE|"
   done < <(cd "$PROJECT_ROOT" && grep -h 'image: ' "$peers_file")
   assert_eq "the peers file pins the FRR image on two lines" "2" "$count"
 
   local type
   for type in major minor; do
-    assert_eq "the $type lab rule lists $peers_file" "1" \
+    soft assert_eq "the $type lab rule lists $peers_file" "1" \
       "$(jq --arg p "$FRR_PACKAGE" --arg f "$peers_file" --arg t "$type" '[.packageRules[]
         | select(((.matchPackageNames // []) | index($p)) != null
                  and ((.matchFileNames // []) | index($f)) != null
                  and ((.matchUpdateTypes // []) | index($t)) != null)] | length' "$RENOVATE_FILE")"
   done
 }
-
-# --- Run ---
-test_custom_managers_capture_the_pins
-test_package_rules
-test_each_image_is_pinned_once
-test_suite_pod_files
-test_overlay_suite_peers_file
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
