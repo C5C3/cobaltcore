@@ -57,7 +57,7 @@
 <text x="300" y="1257.2" font-size="20" font-weight="400" fill="#55606E" text-anchor="middle">.#{service}-{release_}-test-run and its check</text>
 <text x="59" y="1516.2" font-size="20" font-weight="400" fill="#55606E">The run ends here. No service image is pushed.</text>
 <rect x="600" y="329" width="888" height="1226" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="619" y="368.36" font-size="26" font-weight="700" fill="#2B3440">Push to main or stable/**, or a manual run</text>
+<text x="619" y="368.36" font-size="26" font-weight="700" fill="#2B3440">Push or manual run on main or stable/**</text>
 <rect x="620" y="392" width="438" height="531" rx="13" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
 <text x="639" y="431.36" font-size="26" font-weight="700" fill="#2B3440">build-service-images</text>
 <rect x="640" y="455" width="398" height="112" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -128,5 +128,5 @@
 <polygon points="1550,861 1535,868.2 1535,853.8" fill="#3A4452"/>
 <text x="40" y="1611.2" font-size="20" font-weight="400" fill="#55606E">A bold job key is a job of .github/workflows/build-images.yaml, a box inside its frame a step of that job. {service}: one image of the service matrix.</text>
 <text x="40" y="1645.2" font-size="20" font-weight="400" fill="#55606E">No base image exists. A build reads nothing from ghcr.io; the Cachix cache cobaltcore serves store paths when it is reachable and fails no build when it is not.</text>
-<text x="40" y="1679.2" font-size="20" font-weight="400" fill="#55606E">A manual run, workflow_dispatch, takes the push path. The workflow has no tag trigger.</text>
+<text x="40" y="1679.2" font-size="20" font-weight="400" fill="#55606E">A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.</text>
 </svg>
