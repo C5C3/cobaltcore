@@ -94,7 +94,7 @@ reads provenance from the digest.
    bash tests/unit/deploy/korc_pin_lockstep_test.sh
    bash tests/unit/deploy/korc_flux_source_test.sh
    bash tests/unit/deploy/kind_base_korc_suspend_test.sh
-   bash tests/unit/renovate/korc_source_custommanager_test.sh
+   bin/bats tests/unit/renovate/korc_source_custommanager.bats
    make test-operator OPERATOR=c5c3
    ```
 

@@ -225,7 +225,7 @@ source and image pins:
 
 Every pin has one owner. A customManager moves a tag together with its digest or commit
 in one match, which the flux manager does not do for these pairs, so a file that gets a
-customManager joins this list. `tests/unit/renovate/flux_helmrelease_manager_test.sh`
+customManager joins this list. `tests/unit/renovate/flux_helmrelease_manager.bats`
 fails for a file both managers read, and R8 of the `check-renovate-coverage` audit
 reports it as claimed twice.
 
@@ -235,7 +235,7 @@ majors stay disabled like every custom-regex major. The chart comes from Docker 
 the pin from GitHub releases, so the group holds both only once both releases are
 visible and past the cooldown. The pin can automerge alone while it stays inside the
 chart range. A chart PR whose new range leaves the pin behind (a floor bump that
-arrives first, or a major) fails `tests/unit/renovate/envoy_gateway_manager_test.sh`
+arrives first, or a major) fails `tests/unit/renovate/envoy_gateway_manager.bats`
 until the pin is inside the range.
 
 A PR that raises a ceiling lets Flux install every release up to the new one. Before
@@ -285,7 +285,7 @@ Node 25, hence `--package node@24`. Each row names the file, the dependency, its
 current value, `tracked` or the skip reason, and any proposed update. The run has two limits.
 `--platform=local` stops after the lookup and builds no branches, so the rules scoped
 by `matchUpdateTypes` (the `csi-driver-nfs` major, the two automerge rules) do not show
-in the report; `flux_helmrelease_manager_test.sh` covers them. And `bump` proposes
+in the report; `flux_helmrelease_manager.bats` covers them. And `bump` proposes
 nothing while a floor equals the newest release: lower the floor in the copy, for
 example to `>=1.9.0 <2.0.0` in `deploy/bases/devstack/base/envoy-gateway.yaml`, to see
 `>=1.9.2 <2.0.0` proposed for the `renovate/envoy-gateway` branch.

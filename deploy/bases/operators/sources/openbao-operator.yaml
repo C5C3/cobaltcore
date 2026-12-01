@@ -23,7 +23,7 @@
 # Renovate's native flux manager reads deploy/bases/operators/, but a packageRule
 # switches it off for this file, because the openbao-operator customManager in
 # renovate.json moves the tag and the digest in one match and so bumps both in
-# one reviewed PR; tests/unit/renovate/openbao_operator_chart_custommanager_test.sh
+# one reviewed PR; tests/unit/renovate/openbao_operator_chart_custommanager.bats
 # guards that pairing.
 ---
 apiVersion: source.toolkit.fluxcd.io/v1

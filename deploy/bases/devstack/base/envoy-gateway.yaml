@@ -67,7 +67,7 @@
 # same upstream release through the same envoy-gateway group, so one
 # PR moves the control plane and its CRDs on a minor/patch; a major PR
 # needs ENVOY_GATEWAY_VERSION moved by hand on the same branch.
-# tests/unit/renovate/envoy_gateway_manager_test.sh fails while the pin
+# tests/unit/renovate/envoy_gateway_manager.bats fails while the pin
 # lies outside this range.
 #
 # DECISION: CRD ownership

@@ -51,7 +51,7 @@
 # split releases/k-orc.yaml documents. Resolve a new digest at bump time, e.g.
 #   crane digest ghcr.io/rabbitmq/cluster-operator:<tag>
 # Renovate bumps newTag and digest together in one reviewed PR;
-# tests/unit/renovate/rabbitmq_cluster_operator_image_custommanager_test.sh
+# tests/unit/renovate/rabbitmq_cluster_operator_image_custommanager.bats
 # guards that pairing.
 #
 # A name-keyed override is one upstream rename away from applying to nothing:

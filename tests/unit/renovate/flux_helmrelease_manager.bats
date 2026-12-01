@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -31,23 +31,13 @@
 # version, so a Renovate bump keeps this test green.
 #
 # Schema validation of renovate.json runs once, in the sibling
-# tests/unit/renovate/fluxoperator_custommanager_test.sh; this test does not
+# tests/unit/renovate/fluxoperator_custommanager.bats; this test does not
 # repeat it. Renovate itself is not run: a dry run needs the network and the
 # upstream registries (see docs/contributing/dependency-management.md).
 #
-# Usage: bash tests/unit/renovate/flux_helmrelease_manager_test.sh
+# Usage: bin/bats tests/unit/renovate/flux_helmrelease_manager.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 
@@ -127,31 +117,19 @@ package_of() {
   esac
 }
 
-test_flux_file_patterns() {
-  echo "Test: the flux manager reads deploy/bases/operators/, deploy/overlays/kind/ and the lab Ceph's chart, nothing else under deploy/overlays/metal-stack/ or deploy/examples/"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the flux manager reads deploy/bases/operators/, deploy/overlays/kind/ and the lab Ceph's chart, nothing else under deploy/overlays/metal-stack/ or deploy/examples/" {
+  require_tool jq
 
   local patterns
   patterns="$(jq -c '.flux.managerFilePatterns // empty' "$RENOVATE_FILE")"
   if [ -z "$patterns" ]; then
-    echo "  FAIL: flux.managerFilePatterns is missing from renovate.json (the flux manager then reads only gotk-components.yaml)"
-    FAIL=$((FAIL + 1))
-    return
+    fail "flux.managerFilePatterns is missing from renovate.json (the flux manager then reads only gotk-components.yaml)"
   fi
   assert_eq "flux.managerFilePatterns names the shared and kind Flux trees and the two Flux files of the lab Ceph" \
     '["/^deploy/bases/.+\\.yaml$/","/^deploy/overlays/kind/.+\\.yaml$/","/^deploy/overlays/metal-stack/ceph/(release|source)\\.yaml$/"]' \
     "$patterns"
 
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+  require_tool perl
 
   local pattern_lines flux_files matched f missed=0
   pattern_lines="$(jq -r '.flux.managerFilePatterns[]' "$RENOVATE_FILE")"
@@ -159,20 +137,17 @@ test_flux_file_patterns() {
     && grep -rlE '^kind: Helm(Release|Repository)[[:space:]]*$' deploy/bases deploy/overlays/kind 2>/dev/null \
     | sort)"
   if [ -z "$flux_files" ]; then
-    echo "  FAIL: no HelmRelease or HelmRepository manifest found under deploy/bases/operators/ or deploy/overlays/kind/"
-    FAIL=$((FAIL + 1))
+    fail "no HelmRelease or HelmRepository manifest found under deploy/bases/operators/ or deploy/overlays/kind/"
   else
     matched="$(paths_matching "$pattern_lines" "$flux_files")"
     while IFS= read -r f; do
       if ! grep -qxF -- "$f" <<<"$matched"; then
-        echo "  FAIL: $f holds a HelmRelease or HelmRepository but matches no flux.managerFilePatterns entry"
-        FAIL=$((FAIL + 1))
+        soft fail "$f holds a HelmRelease or HelmRepository but matches no flux.managerFilePatterns entry"
         missed=$((missed + 1))
       fi
     done <<<"$flux_files"
     if [ "$missed" -eq 0 ]; then
-      echo "  PASS: all $(grep -c . <<<"$flux_files") HelmRelease and HelmRepository files match a flux pattern"
-      PASS=$((PASS + 1))
+      check_passed "all $(grep -c . <<<"$flux_files") HelmRelease and HelmRepository files match a flux pattern"
     fi
   fi
 
@@ -183,33 +158,23 @@ test_flux_file_patterns() {
   outside="$(cd "$PROJECT_ROOT" && find deploy/overlays/metal-stack deploy/examples -type f 2>/dev/null | sort)"
   strays="$(paths_matching "$pattern_lines" "$outside" | grep -vxF -- "$ceph" || true)"
   if [ -z "$strays" ]; then
-    echo "  PASS: no other file under deploy/overlays/metal-stack/ or deploy/examples/ matches a flux pattern"
-    PASS=$((PASS + 1))
+    check_passed "no other file under deploy/overlays/metal-stack/ or deploy/examples/ matches a flux pattern"
   else
     while IFS= read -r f; do
-      echo "  FAIL: $f is outside the shared and kind Flux trees but matches a flux pattern"
-      FAIL=$((FAIL + 1))
+      soft fail "$f is outside the shared and kind Flux trees but matches a flux pattern"
     done <<<"$strays"
   fi
   assert_eq "the release.yaml and source.yaml of deploy/overlays/metal-stack/ceph match a flux pattern" \
     "$ceph" "$(paths_matching "$pattern_lines" "$ceph")"
 }
 
-test_base_rule_is_first() {
-  echo "Test: the first flux packageRule is the base rule every later flux rule overrides"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "the first flux packageRule is the base rule every later flux rule overrides" {
+  require_tool jq
 
   local first
   first="$(jq -c "${FLUX_RULES}"' [flux_rules][0] // empty' "$RENOVATE_FILE")"
   if [ -z "$first" ]; then
-    echo "  FAIL: no packageRule matches the flux manager"
-    FAIL=$((FAIL + 5))
-    return
+    fail "no packageRule matches the flux manager"
   fi
 
   assert_eq "the first flux rule matches on matchManagers alone" \
@@ -225,22 +190,15 @@ test_base_rule_is_first() {
     "timestamp-optional" "$(jq -r '.minimumReleaseAgeBehaviour' <<<"$first")"
 }
 
-test_oci_ranges_use_helm_versioning() {
-  echo "Test: chart ranges on an OCI source use helm versioning and a spelling it reads"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "chart ranges on an OCI source use helm versioning and a spelling it reads" {
+  require_tool jq
 
   local rule
   rule="$(jq -c "${FLUX_RULES}"' [flux_rules
     | select(.matchDatasources == ["docker"] and .matchCurrentValue == "/^>=/")][0] // empty' \
     "$RENOVATE_FILE")"
   if [ -z "$rule" ]; then
-    echo "  FAIL: no flux packageRule with matchDatasources [docker] and matchCurrentValue /^>=/ (OCI chart ranges are skipped as invalid-value)"
-    FAIL=$((FAIL + 1))
+    fail "no flux packageRule with matchDatasources [docker] and matchCurrentValue /^>=/ (OCI chart ranges are skipped as invalid-value)"
   else
     assert_eq "the docker-datasource range rule sets versioning helm" \
       "helm" "$(jq -r '.versioning' <<<"$rule")"
@@ -253,34 +211,24 @@ test_oci_ranges_use_helm_versioning() {
       [ -z "$value" ] && continue
       checked=$((checked + 1))
       if [ "$value" = "<missing>" ]; then
-        echo "  FAIL: $f holds a HelmRelease with neither a chart version nor a chartRef"
-        FAIL=$((FAIL + 1))
+        soft fail "$f holds a HelmRelease with neither a chart version nor a chartRef"
         bad=$((bad + 1))
       elif [[ ! "$value" =~ $exact_re && "$value" != ">="* ]]; then
-        echo "  FAIL: $f spells its chart version \"$value\"; write x.y.z or >=X <Y, or Renovate skips it as invalid-value on an OCI source"
-        FAIL=$((FAIL + 1))
+        soft fail "$f spells its chart version \"$value\"; write x.y.z or >=X <Y, or Renovate skips it as invalid-value on an OCI source"
         bad=$((bad + 1))
       fi
     done <<<"$(chart_versions "$f")"
   done <<<"$(helmrelease_files)"
 
   if [ "$checked" -eq 0 ]; then
-    echo "  FAIL: no HelmRelease chart version found under deploy/bases/operators/ or deploy/overlays/kind/"
-    FAIL=$((FAIL + 1))
+    fail "no HelmRelease chart version found under deploy/bases/operators/ or deploy/overlays/kind/"
   elif [ "$bad" -eq 0 ]; then
-    echo "  PASS: all $checked HelmRelease chart versions are x.y.z or start with >="
-    PASS=$((PASS + 1))
+    check_passed "all $checked HelmRelease chart versions are x.y.z or start with >="
   fi
 }
 
-test_c5c3_charts_are_excluded() {
-  echo "Test: the charts this repository publishes are switched off for the flux manager"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the charts this repository publishes are switched off for the flux manager" {
+  require_tool jq
 
   local url expected rule
   url="$(awk '/^  url: / { print $2; exit }' "$PROJECT_ROOT/deploy/bases/operators/sources/c5c3-charts.yaml")"
@@ -291,9 +239,7 @@ test_c5c3_charts_are_excluded() {
     | select(((.matchPackageNames // []) | index($pkg)) != null)][0] // empty' \
     "$RENOVATE_FILE")"
   if [ -z "$rule" ]; then
-    echo "  FAIL: no flux packageRule names $expected (the c5c3-charts url without oci://, plus /**)"
-    FAIL=$((FAIL + 2))
-    return
+    fail "no flux packageRule names $expected (the c5c3-charts url without oci://, plus /**)"
   fi
   assert_eq "the rule for $expected disables it" \
     "false" "$(jq -r '.enabled' <<<"$rule")"
@@ -301,19 +247,8 @@ test_c5c3_charts_are_excluded() {
     "false" "$(jq -r 'has("matchUpdateTypes")' <<<"$rule")"
 }
 
-test_one_owner_per_file() {
-  echo "Test: the flux manager is switched off for exactly the files a customManager reads"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
-  if ! command -v perl >/dev/null 2>&1; then
-    echo "  SKIP: perl not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the flux manager is switched off for exactly the files a customManager reads" {
+  require_tool jq perl
 
   local flux_pats cm_pats disabled files both f missing=0 extra=0
   flux_pats="$(jq -r '.flux.managerFilePatterns[]?' "$RENOVATE_FILE")"
@@ -325,19 +260,16 @@ test_one_owner_per_file() {
   both="$(paths_matching "$cm_pats" "$(paths_matching "$flux_pats" "$files")")"
 
   if [ -z "$both" ]; then
-    echo "  FAIL: no file under deploy/ is read by both the flux manager and a customManager (a pattern list is empty or wrong)"
-    FAIL=$((FAIL + 1))
+    fail "no file under deploy/ is read by both the flux manager and a customManager (a pattern list is empty or wrong)"
   else
     while IFS= read -r f; do
       if ! grep -qxF -- "$f" <<<"$disabled"; then
-        echo "  FAIL: $f is read by a customManager and by the flux manager; list it in the matchFileNames of the flux rule with enabled: false"
-        FAIL=$((FAIL + 1))
+        soft fail "$f is read by a customManager and by the flux manager; list it in the matchFileNames of the flux rule with enabled: false"
         missing=$((missing + 1))
       fi
     done <<<"$both"
     if [ "$missing" -eq 0 ]; then
-      echo "  PASS: all $(grep -c . <<<"$both") files a customManager reads are switched off for the flux manager"
-      PASS=$((PASS + 1))
+      check_passed "all $(grep -c . <<<"$both") files a customManager reads are switched off for the flux manager"
     fi
   fi
 
@@ -346,22 +278,18 @@ test_one_owner_per_file() {
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     if ! grep -qxF -- "$f" <<<"$both"; then
-      echo "  FAIL: $f is switched off for the flux manager but no customManager reads it, so no manager tracks its pins; drop it from the matchFileNames of the flux rule with enabled: false"
-      FAIL=$((FAIL + 1))
+      soft fail "$f is switched off for the flux manager but no customManager reads it, so no manager tracks its pins; drop it from the matchFileNames of the flux rule with enabled: false"
       extra=$((extra + 1))
     fi
   done <<<"$disabled"
   if [ "$extra" -eq 0 ]; then
-    echo "  PASS: every file switched off for the flux manager is read by a customManager"
-    PASS=$((PASS + 1))
+    check_passed "every file switched off for the flux manager is read by a customManager"
   fi
 
   if grep -qxF -- "deploy/bases/operators/releases/k-orc.yaml" <<<"$disabled"; then
-    echo "  PASS: the K-ORC image uses its customManager instead of the flux manager"
-    PASS=$((PASS + 1))
+    check_passed "the K-ORC image uses its customManager instead of the flux manager"
   else
-    echo "  FAIL: deploy/bases/operators/releases/k-orc.yaml has overlapping flux and customManager ownership"
-    FAIL=$((FAIL + 1))
+    fail "deploy/bases/operators/releases/k-orc.yaml has overlapping flux and customManager ownership"
   fi
 
   assert_eq "no customManager reads the chart files the flux manager owns" \
@@ -370,14 +298,8 @@ test_one_owner_per_file() {
       | select(test("envoy-gateway|headlamp|nfs/release"))] | length' "$RENOVATE_FILE")"
 }
 
-test_floor_tracked_charts() {
-  echo "Test: gateway-helm and headlamp bump their floor and automerge minor/patch"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (15 checks skipped)"
-    SKIP=$((SKIP + 15))
-    return
-  fi
+@test "gateway-helm and headlamp bump their floor and automerge minor/patch" {
+  require_tool jq
 
   local gw_file="deploy/bases/devstack/base/envoy-gateway.yaml"
   local hl_file="deploy/bases/devstack/base/headlamp.yaml"
@@ -405,17 +327,16 @@ test_floor_tracked_charts() {
           and ((.matchUpdateTypes // []) | index("minor")) != null)][0] // empty' \
       "$RENOVATE_FILE")"
     if [ -z "$rule" ]; then
-      echo "  FAIL: no flux packageRule for minor/patch updates of $pkg"
-      FAIL=$((FAIL + 4))
+      soft fail "no flux packageRule for minor/patch updates of $pkg"
       continue
     fi
-    assert_eq "$pkg minor/patch rule is scoped to $file" \
+    soft assert_eq "$pkg minor/patch rule is scoped to $file" \
       "[\"$file\"]" "$(jq -c '.matchFileNames' <<<"$rule")"
-    assert_eq "$pkg minor/patch updates are automerged" \
+    soft assert_eq "$pkg minor/patch updates are automerged" \
       "true" "$(jq -r '.automerge' <<<"$rule")"
-    assert_eq "$pkg minor/patch rule waits minimumReleaseAge=3 days" \
+    soft assert_eq "$pkg minor/patch rule waits minimumReleaseAge=3 days" \
       "3 days" "$(jq -r '.minimumReleaseAge' <<<"$rule")"
-    assert_eq "$pkg minor/patch rule groupName is $group" \
+    soft assert_eq "$pkg minor/patch rule groupName is $group" \
       "$group" "$(jq -r '.groupName' <<<"$rule")"
     [ "$file" = "$gw_file" ] && gw_group="$(jq -r '.groupName' <<<"$rule")"
   done <<EOF
@@ -442,14 +363,8 @@ EOF
       | length' "$RENOVATE_FILE")"
 }
 
-test_csi_driver_nfs_rules() {
-  echo "Test: the csi-driver-nfs pin keeps majors disabled and minor/patch unmerged"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the csi-driver-nfs pin keeps majors disabled and minor/patch unmerged" {
+  require_tool jq
 
   local path="deploy/bases/nfs/release.yaml" pkg
   pkg="$(chart_of "$path")"
@@ -473,17 +388,14 @@ test_csi_driver_nfs_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no flux packageRule disabling majors for $path"
-    FAIL=$((FAIL + 1))
+    fail "no flux packageRule disabling majors for $path"
   else
     assert_eq "major csi-driver-nfs chart updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no flux packageRule for minor/patch csi-driver-nfs chart updates"
-    FAIL=$((FAIL + 2))
-    return
+    fail "no flux packageRule for minor/patch csi-driver-nfs chart updates"
   fi
 
   assert_eq "minor/patch chart updates are not automerged (privileged workload)" \
@@ -492,14 +404,8 @@ test_csi_driver_nfs_rules() {
     "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
 
-test_rook_ceph_rules() {
-  echo "Test: the rook-ceph pin of the lab Ceph keeps majors disabled and minor/patch unmerged"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "the rook-ceph pin of the lab Ceph keeps majors disabled and minor/patch unmerged" {
+  require_tool jq
 
   local path="deploy/overlays/metal-stack/ceph/release.yaml" pkg version
   pkg="$(chart_of "$path")"
@@ -525,17 +431,14 @@ test_rook_ceph_rules() {
       )' "$RENOVATE_FILE" | head -1)"
 
   if [ -z "$major_rule" ]; then
-    echo "  FAIL: no flux packageRule disabling majors for $path"
-    FAIL=$((FAIL + 1))
+    fail "no flux packageRule disabling majors for $path"
   else
     assert_eq "major rook-ceph chart updates are disabled" \
       "false" "$(jq -r '.enabled' <<<"$major_rule")"
   fi
 
   if [ -z "$minor_rule" ]; then
-    echo "  FAIL: no flux packageRule for minor/patch rook-ceph chart updates"
-    FAIL=$((FAIL + 3))
-    return
+    fail "no flux packageRule for minor/patch rook-ceph chart updates"
   fi
   assert_eq "minor/patch chart updates are not automerged (a Rook minor moves the supported Ceph versions)" \
     "false" "$(jq -r '.automerge' <<<"$minor_rule")"
@@ -557,14 +460,8 @@ rule_for() {
       )][0] // {}' "$RENOVATE_FILE"
 }
 
-test_frr_k8s_rules() {
-  echo "Test: the frr-k8s chart and its two images keep their exact pins unmerged in one group"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (16 checks skipped)"
-    SKIP=$((SKIP + 16))
-    return
-  fi
+@test "the frr-k8s chart and its two images keep their exact pins unmerged in one group" {
+  require_tool jq
 
   local path="deploy/overlays/kind/frr-k8s/release.yaml" chart controller frr version
   chart="$(chart_of "$path")"
@@ -583,10 +480,10 @@ test_frr_k8s_rules() {
   # patch and digest updates wait three days and are reviewed by hand.
   for pkg in "$chart" "$controller"; do
     rule="$(rule_for "$path" "$pkg" major)"
-    assert_eq "major $pkg updates are disabled" "false" "$(jq -r '.enabled | tostring' <<<"$rule")"
+    soft assert_eq "major $pkg updates are disabled" "false" "$(jq -r '.enabled | tostring' <<<"$rule")"
     for type in minor patch digest; do
       rule="$(rule_for "$path" "$pkg" "$type")"
-      assert_eq "$type $pkg updates are unmerged after 3 days in the group frr-k8s" \
+      soft assert_eq "$type $pkg updates are unmerged after 3 days in the group frr-k8s" \
         "false|3 days|frr-k8s" \
         "$(jq -r '"\(.automerge)|\(.minimumReleaseAge)|\(.groupName)"' <<<"$rule")"
     done
@@ -596,60 +493,35 @@ test_frr_k8s_rules() {
   # digest move through Renovate.
   for type in major minor; do
     rule="$(rule_for "$path" "$frr" "$type")"
-    assert_eq "$type $frr updates are disabled" "false" "$(jq -r '.enabled | tostring' <<<"$rule")"
+    soft assert_eq "$type $frr updates are disabled" "false" "$(jq -r '.enabled | tostring' <<<"$rule")"
   done
   for type in patch digest; do
     rule="$(rule_for "$path" "$frr" "$type")"
-    assert_eq "$type $frr updates are unmerged after 3 days in the group frr-k8s" \
+    soft assert_eq "$type $frr updates are unmerged after 3 days in the group frr-k8s" \
       "false|3 days|frr-k8s" \
       "$(jq -r '"\(.automerge)|\(.minimumReleaseAge)|\(.groupName)"' <<<"$rule")"
   done
 }
 
-test_crd_coupled_charts_grouped() {
-  echo "Test: a chart and the CRD chart it runs against move in one PR"
-
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "a chart and the CRD chart it runs against move in one PR" {
+  require_tool jq
 
   local op_file crds_file group op crds rules
   while IFS='|' read -r op_file crds_file group; do
     op="$(package_of "$op_file")"
     crds="$(package_of "$crds_file")"
-    assert_not_empty "$op_file carries a chart name" "$op"
-    assert_not_empty "$crds_file carries a chart name" "$crds"
+    soft assert_not_empty "$op_file carries a chart name" "$op"
+    soft assert_not_empty "$crds_file carries a chart name" "$crds"
 
     rules="$(jq -c --arg a "$op" --arg b "$crds" "${FLUX_RULES}"' [flux_rules
       | select((.matchPackageNames // []) | index($a) != null and index($b) != null)]' \
       "$RENOVATE_FILE")"
-    assert_eq "one flux rule names both $op and $crds" \
+    soft assert_eq "one flux rule names both $op and $crds" \
       "1" "$(jq 'length' <<<"$rules")"
-    assert_eq "that rule groups them as $group" \
+    soft assert_eq "that rule groups them as $group" \
       "$group" "$(jq -r '.[0].groupName // empty' <<<"$rules")"
   done <<EOF
 deploy/bases/operators/releases/mariadb-operator.yaml|deploy/bases/operators/releases/mariadb-operator-crds.yaml|mariadb-operator chart
 deploy/bases/prometheus/release.yaml|deploy/bases/operators/releases/prometheus-operator-crds.yaml|prometheus-operator charts
 EOF
 }
-
-# --- Run ---
-test_flux_file_patterns
-test_base_rule_is_first
-test_oci_ranges_use_helm_versioning
-test_c5c3_charts_are_excluded
-test_one_owner_per_file
-test_floor_tracked_charts
-test_csi_driver_nfs_rules
-test_rook_ceph_rules
-test_frr_k8s_rules
-test_crd_coupled_charts_grouped
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
