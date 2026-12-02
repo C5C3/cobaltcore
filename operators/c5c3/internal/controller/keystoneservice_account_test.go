@@ -872,6 +872,70 @@ func TestKSAccount_TakeoverFlipsToTheNextGenerationOnceRecorded(t *testing.T) {
 	g.Expect(ksSourceSecretExists(t, c, ks)).To(BeFalse(), "generation 2 is published only once K-ORC applied it")
 }
 
+// TestKSAccount_RotationTimeSurvivesALostStatusWrite covers the pass that moves
+// the User to the next password generation and then loses its status write to a
+// 409 Conflict. UpdateStatus drops the computed status, and the next pass sees
+// neither the takeover marker nor the nudge that started the move, so the
+// rotation time has to come from what the move itself wrote.
+func TestKSAccount_RotationTimeSurvivesALostStatusWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(*c5c3v1alpha1.KeystoneService, *c5c3v1alpha1.ControlPlane) []client.Object
+	}{
+		{
+			name: "takeover flip",
+			seed: func(ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane) []client.Object {
+				return ksTakeoverAccount(ks, cp, nil)
+			},
+		},
+		{
+			name: "rotation nudge",
+			seed: func(ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane) []client.Object {
+				seeded := ksConvergedAccount(ks, cp)
+				for _, obj := range seeded {
+					if user, ok := obj.(*orcv1alpha1.User); ok {
+						user.Annotations[serviceAccountPasswordGenerationAnnotation] = ""
+					}
+				}
+				return seeded
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+
+			cp := ksControlPlane()
+			ks := ksWithAccount()
+			r, c, _ := ksAccountReconciler(t, ks, cp, tc.seed(ks, cp)...)
+			credRef, managedCredRef := keystoneServiceCredentialRefs(cp)
+
+			// The pass that moves the password computes its status on a copy that is
+			// never persisted, which is what UpdateStatus does on a conflict.
+			lost := ks.DeepCopy()
+			_, err := r.ensureAccount(ctx, lost, cp, credRef, managedCredRef)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(lost.Status.Account.LastPasswordRotation).NotTo(BeNil())
+			user, ok := ksGetUser(t, c, keystoneServiceUserRef(ks), ks.Namespace)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(string(*user.Spec.Resource.PasswordRef)).To(Equal(keystoneServicePasswordSecretName(ks, 2)))
+
+			// The next pass starts from the CR as stored, without the lost status.
+			next := &c5c3v1alpha1.KeystoneService{}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(ks), next)).To(Succeed())
+			g.Expect(next.Status.Account).To(BeNil())
+			_, err = r.ensureAccount(ctx, next, cp, credRef, managedCredRef)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			g.Expect(next.Status.Account.PasswordGeneration).To(Equal(int64(2)))
+			g.Expect(next.Status.Account.LastPasswordRotation).NotTo(BeNil(),
+				"the move to generation 2 is a rotation even when the pass that made it lost its status write")
+			g.Expect(next.Status.Account.LastPasswordRotation.Equal(lost.Status.Account.LastPasswordRotation)).To(BeTrue(),
+				"the next pass reports the time of the move, not the time it read it")
+		})
+	}
+}
+
 func TestKSAccount_TakeoverCompletesOnceTheSecondGenerationIsApplied(t *testing.T) {
 	g := NewGomegaWithT(t)
 

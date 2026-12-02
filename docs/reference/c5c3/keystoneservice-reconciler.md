@@ -292,6 +292,14 @@ re-applies a password only when the reference *name* changes, so a rotation is
 a Secret-name flip and never an in-place edit. The password value is generated
 once per generation and preserved across passes.
 
+The update that moves the User to a new generation also stamps the time of the
+move on it, as `cobaltcore.c5c3.io/password-rotated-at` (RFC 3339, UTC), and
+every pass reads `status.account.lastPasswordRotation` from that annotation.
+The moving pass can lose its status write to a conflict, and the next pass no
+longer sees the nudge or the takeover annotation that started the move, so the
+time is kept on the User. A User last rotated before the annotation existed
+keeps the value the status already holds.
+
 A User created while `account.adopt` is true goes through a **password
 takeover**. K-ORC records the first password reference of a user it matched in
 Keystone without writing the password, and it does not report whether it
@@ -303,7 +311,8 @@ current generation until K-ORC has recorded it as applied: a reference changed
 before that record would be recorded unwritten as well. Once K-ORC has recorded
 generation 1, the engine moves the User to generation 2 and removes the
 annotation in the same update; K-ORC then writes the password. The move is a
-rotation, so it sets the generation annotation and `lastPasswordRotation`. A
+rotation, so it stamps the generation and the rotation time on the User, and
+`lastPasswordRotation` reports that time. A
 rotation nudge that a `CredentialRotation` left during the takeover is served
 by the same move, so the account still ends at generation 2.
 
