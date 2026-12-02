@@ -176,6 +176,13 @@ func (r *GlanceReconciler) pruneConfigHistory(ctx context.Context, children clie
 	return config.PruneImmutableSecrets(ctx, children, r.Scheme, glance, config.PruneOptions{
 		BaseName: glance.Name + "-backends", Namespace: glance.Namespace, CurrentName: art.backendsSecretName,
 		Retain: defaultConfigMapRetainCount,
+		InUse: func(ctx context.Context) (sets.Set[string], error) {
+			reader, err := r.backendMountReader(ctx, children, glance)
+			if err != nil {
+				return nil, err
+			}
+			return mountedBackendSecrets(ctx, reader, glance)
+		},
 	})
 }
 

@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1548,4 +1549,31 @@ func TestPruneConfigHistoryKeepsJobMountOnRevert(t *testing.T) {
 	g.Expect(r.Delete(ctx, job)).To(Succeed())
 	g.Expect(r.pruneConfigHistory(ctx, r.Client, glance, art)).To(Succeed())
 	g.Expect(r.Get(ctx, client.ObjectKey{Name: base + "-1", Namespace: glance.Namespace}, &corev1.ConfigMap{})).To(MatchError(ContainSubstring("not found")))
+}
+
+func TestPruneConfigHistoryRetainsBackendSecretUntilPodExits(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := t.Context()
+	glance := testGlance()
+	base := glance.Name + "-backends"
+	art := testArtifacts()
+	art.backendsSecretName = base + "-current"
+	draining := buildGlanceDeployment(glance, configArtifacts{backendsSecretName: base + "-0"}, "", "").Spec.Template
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-api", Namespace: glance.Namespace, Labels: draining.Labels}, Spec: draining.Spec}
+	objects := []client.Object{pod}
+	for i := range defaultConfigMapRetainCount + 1 {
+		objects = append(objects, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: fmt.Sprintf("%s-%d", base, i), Namespace: glance.Namespace,
+			Labels:            map[string]string{config.ConfigBaseLabelKey: base},
+			OwnerReferences:   []metav1.OwnerReference{*metav1.NewControllerRef(glance, glancev1alpha1.GroupVersion.WithKind("Glance"))},
+			CreationTimestamp: metav1.NewTime(time.Unix(int64(i+1), 0)),
+		}})
+	}
+	r := newGlanceTestReconciler(objects...)
+	old := client.ObjectKey{Namespace: glance.Namespace, Name: base + "-0"}
+	g.Expect(r.pruneConfigHistory(ctx, r.Client, glance, art)).To(Succeed())
+	g.Expect(r.Get(ctx, old, &corev1.Secret{})).To(Succeed())
+	g.Expect(r.Delete(ctx, pod)).To(Succeed())
+	g.Expect(r.pruneConfigHistory(ctx, r.Client, glance, art)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, old, &corev1.Secret{}))).To(BeTrue())
 }

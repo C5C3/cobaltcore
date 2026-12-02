@@ -16,12 +16,13 @@ FOOT_LABEL = "A step label is the sub_reconciler value of the operator's metrics
 FOOT_PATTERN = "The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline."
 
 
-def api_group(api_cond, extra=()):
+def api_group(api_cond, extra=(), parallel_network_policy=True):
     members = [("HTTPRoute", "sets HTTPRouteReady"),
                ("HealthCheck", f"sets {api_cond}"),
                ("HPA", "sets HPAReady"),
-               ("VPA", "sets VPAReady"),
-               ("NetworkPolicy", "sets NetworkPolicyReady")]
+               ("VPA", "sets VPAReady")]
+    if parallel_network_policy:
+        members.append(("NetworkPolicy", "sets NetworkPolicyReady"))
     members.extend(extra)
     return group("Parallel group", members)
 
@@ -35,8 +36,9 @@ FIGURES = {
             seq("Backends", "sets BackendsReady", "hands on the backend projection", "never ends the pass"),
             seq("Config", "reports through SecretsReady", "reads the projection", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "opens S3 ports before rollout"),
             seq("Deployment", "sets DeploymentReady", "reads the two digests", "sets status.endpoint"),
-            api_group("GlanceAPIReady", [("DBPurge", "sets DBPurgeReady")]),
+            api_group("GlanceAPIReady", [("DBPurge", "sets DBPurgeReady")], parallel_network_policy=False),
         ],
     ),
     "service-barbican-pipeline": dict(

@@ -345,6 +345,7 @@ var GlanceRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_config.go:176 (pruneConfigHistory) to delete secrets.
 // Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_dbconnection_secret.go:49 (reconcileDBConnectionSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_dbpurge.go:154 (reconcileDBPurge) to delete cronjobs.
@@ -374,7 +375,7 @@ var GlanceRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:721 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:719 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Glance API externally.
@@ -467,6 +468,10 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabase(ctx, children, glance, art.configMapName)
 		}},
+		// Open the ports of the next backend revision before starting its pods.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, glance, projection)
+		}},
 		// reconcileDeployment ensures the API Deployment/Service/PDB and stamps the
 		// status endpoint. It re-applies the last-good config on an invalid
 		// projection when a Deployment exists, else waits for a ready default
@@ -475,7 +480,7 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 			return r.reconcileDeployment(ctx, children, glance, art, dsnDigest, authTokenDigest)
 		}},
 		// Once the Deployment/Service/Config outputs are in place, HTTPRoute,
-		// HealthCheck, HPA, NetworkPolicy, and DBPurge have no inter-dependency and
+		// HealthCheck, HPA, VPA, and DBPurge have no inter-dependency and
 		// run concurrently. Each member sets exactly one condition type; the group
 		// self-instruments its members, so this step carries no sub_reconciler
 		// name.
@@ -505,13 +510,6 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 					ConditionType: "VPAReady",
 					Fn: func(ctx context.Context, g *glancev1alpha1.Glance) (ctrl.Result, error) {
 						return r.reconcileVPA(ctx, children, g)
-					},
-				},
-				{
-					Name:          "NetworkPolicy",
-					ConditionType: conditionTypeNetworkPolicyReady,
-					Fn: func(ctx context.Context, g *glancev1alpha1.Glance) (ctrl.Result, error) {
-						return r.reconcileNetworkPolicy(ctx, children, g, projection)
 					},
 				},
 				// The purge CronJob mounts the rendered config, so it belongs after
@@ -745,12 +743,7 @@ func (r *GlanceReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		return err
 	}
 
-	// A referenced policy ConfigMap is owned by the user and does not match Owns.
-	b, err = commonmulticluster.AddInputWatch(b, local.GetScheme(), targets, &corev1.ConfigMap{},
-		policyConfigMapToGlanceMapper(local.GetClient()))
-	if err != nil {
-		return err
-	}
+	b = watchGlancePolicyConfigMaps(b, local.GetClient(), targets)
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so
 	// the operator reflects upstream database outages in DatabaseReady without

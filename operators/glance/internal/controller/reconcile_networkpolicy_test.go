@@ -15,8 +15,11 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/managedfields"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/networkpolicy"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -72,7 +75,8 @@ func TestBuildGlanceNetworkPolicy_IngressAndEgressRules(t *testing.T) {
 
 	// Two attached backends' hosts drive the S3 egress; testGlance's cache and
 	// database provide the cache/DB egress.
-	np := buildGlanceNetworkPolicy(glance, "glance-system", []string{"https://s3.example.com"})
+	s3, _ := networkpolicy.HostPortsEgressRule([]string{"https://s3.example.com"})
+	np := buildGlanceNetworkPolicy(glance, "glance-system", s3)
 
 	g.Expect(np.Spec.PodSelector.MatchLabels).To(Equal(selectorLabels(glance)))
 	// Ingress restricted to the API port from the user source + operator peer.
@@ -99,7 +103,7 @@ func TestBuildGlanceNetworkPolicy_PodSelectorCoversPurgePods(t *testing.T) {
 	glance := testGlance()
 	glance.Spec.NetworkPolicy = glanceNetworkPolicySpec()
 
-	selector := labels.SelectorFromSet(buildGlanceNetworkPolicy(glance, "", nil).Spec.PodSelector.MatchLabels)
+	selector := labels.SelectorFromSet(buildGlanceNetworkPolicy(glance, "", networkingv1.NetworkPolicyEgressRule{}).Spec.PodSelector.MatchLabels)
 
 	cases := []struct {
 		name      string
@@ -126,7 +130,7 @@ func TestBuildGlanceNetworkPolicy_OmitsCacheAndS3WhenAbsent(t *testing.T) {
 	// No cache configured (bypassed XOR) and no attached backend hosts.
 	glance.Spec.Cache = commonv1.CacheSpec{}
 
-	np := buildGlanceNetworkPolicy(glance, "", nil)
+	np := buildGlanceNetworkPolicy(glance, "", networkingv1.NetworkPolicyEgressRule{})
 
 	// Only DNS and database egress remain.
 	g.Expect(np.Spec.Egress).To(HaveLen(2))
@@ -144,9 +148,102 @@ func TestBuildGlanceNetworkPolicy_AdditionalEgressAppended(t *testing.T) {
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &np9999}},
 	}}
 
-	np := buildGlanceNetworkPolicy(glance, "", []string{"https://s3.example.com"})
+	s3, _ := networkpolicy.HostPortsEgressRule([]string{"https://s3.example.com"})
+	np := buildGlanceNetworkPolicy(glance, "", s3)
 
 	// Auto rules (DNS, DB, cache, S3) then the user-supplied additional rule last.
 	last := np.Spec.Egress[len(np.Spec.Egress)-1]
 	g.Expect(last.Ports[0].Port.IntValue()).To(Equal(9999))
+}
+
+// A stale secondary keeps the mounted port. Once its status becomes current,
+// both revisions must work during the rollout, including after a restart.
+func TestNetworkPolicyS3PortsAcrossBackendRollout(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := t.Context()
+	glance := testGlance()
+	glance.Spec.NetworkPolicy = glanceNetworkPolicySpec()
+	secondary := credentialReadyBackend("secondary", glance.Name, false)
+	secondary.Spec.S3.Host = "https://store.example.test:9000"
+	r := newGlanceTestReconciler()
+	r.Client = glanceFakeClientBuilder(glance, secondary, credentialReadyBackend("store", glance.Name, true),
+		testS3CredentialsSecret("store"), testS3CredentialsSecret("secondary")).
+		WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
+	project := func() backendsProjection {
+		_, proj, err := r.reconcileBackends(ctx, r.Client, glance)
+		g.Expect(err).NotTo(HaveOccurred())
+		return proj
+	}
+	configure := func(proj backendsProjection) configArtifacts {
+		_, art, err := r.reconcileConfig(ctx, r.Client, glance, proj)
+		g.Expect(err).NotTo(HaveOccurred())
+		return art
+	}
+	policyPorts := func(proj backendsProjection) []int {
+		_, err := r.reconcileNetworkPolicy(ctx, r.Client, glance, proj)
+		g.Expect(err).NotTo(HaveOccurred())
+		var policy networkingv1.NetworkPolicy
+		g.Expect(r.Get(ctx, client.ObjectKeyFromObject(glance), &policy)).To(Succeed())
+		var ports []int
+		for _, rule := range policy.Spec.Egress {
+			for _, port := range rule.Ports {
+				ports = append(ports, port.Port.IntValue())
+			}
+		}
+		return ports
+	}
+	first := project()
+	original := configure(first)
+	deploy := readyGlanceDeployment(glance, original)
+	g.Expect(r.Create(ctx, deploy)).To(Succeed())
+	extra := intstr.FromInt32(9999)
+	glance.Spec.NetworkPolicy.AdditionalEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: &extra}}}}
+	g.Expect(policyPorts(first)).To(ContainElements(9000, 9999))
+	// Upgrade from a policy created before the operator recorded its S3 rule.
+	var legacy networkingv1.NetworkPolicy
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(glance), &legacy)).To(Succeed())
+	delete(legacy.Annotations, s3EgressRuleIndexAnnotation)
+	g.Expect(r.Update(ctx, &legacy)).To(Succeed())
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(secondary), secondary)).To(Succeed())
+	secondary.Spec.S3.Host = "https://store.example.test:9443"
+	secondary.Generation++
+	g.Expect(r.Update(ctx, secondary)).To(Succeed())
+	pending := project()
+	g.Expect(pending.valid).To(BeFalse())
+	g.Expect(configure(pending)).To(Equal(original))
+	g.Expect(policyPorts(pending)).To(ContainElements(9000, 9443))
+
+	secondary.Status.Conditions[0].ObservedGeneration = secondary.Generation
+	g.Expect(r.Status().Update(ctx, secondary)).To(Succeed())
+	next := project()
+	g.Expect(next.valid).To(BeTrue())
+	glance.Spec.NetworkPolicy.AdditionalEgress = nil
+	staged := policyPorts(next)
+	g.Expect(staged).To(ContainElements(9000, 9443))
+	g.Expect(staged).NotTo(ContainElement(9999), "only the S3 rule is carried forward")
+
+	oldPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-api", Namespace: glance.Namespace, Labels: deploy.Spec.Template.Labels},
+		Spec:       deploy.Spec.Template.Spec,
+	}
+	deploy.Spec.Template = buildGlanceDeployment(glance, configure(next), "", "").Spec.Template
+	deploy.Generation++
+	g.Expect(r.Update(ctx, deploy)).To(Succeed())
+	// A fresh reconciler has only Kubernetes objects to recover the old port.
+	r = &GlanceReconciler{Client: r.Client, Scheme: r.Scheme, Recorder: r.Recorder}
+	g.Expect(policyPorts(next)).To(ContainElements(9000, 9443), "the rollout may briefly have no old pod visible")
+	g.Expect(r.Create(ctx, oldPod)).To(Succeed())
+	lost := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: original.backendsSecretName, Namespace: glance.Namespace}}
+	g.Expect(r.Delete(ctx, lost)).To(Succeed())
+
+	// Some clusters omit terminating replicas from Deployment status. A pod
+	// may still be draining even after the Deployment reports convergence.
+	deploy.Status.ObservedGeneration = deploy.Generation
+	g.Expect(r.Status().Update(ctx, deploy)).To(Succeed())
+	g.Expect(policyPorts(next)).To(ContainElements(9000, 9443))
+	g.Expect(r.Delete(ctx, oldPod)).To(Succeed())
+	ports := policyPorts(next)
+	g.Expect(ports).To(ContainElement(9443))
+	g.Expect(ports).NotTo(ContainElement(9000))
 }
