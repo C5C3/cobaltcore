@@ -421,7 +421,7 @@ always the CR's own namespace, so it reports no Secret namespace.
 | `userID` | `string` | The OpenStack user id. Empty until the User is Available. |
 | `projectID` | `string` | The OpenStack project id. Empty until the Project is Available. |
 | `passwordGeneration` | `int64` | Generation of the password currently applied to the user. Increments on every rotation. An account created under `account.adopt: true` reads 1 while the password takeover waits and becomes Ready at 2 (see [Collision and adoption](#collision-and-adoption)). |
-| `lastPasswordRotation` | `*metav1.Time` | Timestamp of the last successful rotation. The password takeover under `account.adopt` sets it as well. Preserved across steady-state passes. |
+| `lastPasswordRotation` | `*metav1.Time` | Timestamp of the last successful rotation. The password takeover under `account.adopt` sets it as well. Read on every pass from the managed User's `cobaltcore.c5c3.io/password-rotated-at` annotation, which the update that moves the password writes, so a pass that loses its status write does not lose it. Preserved across steady-state passes. |
 
 ### Conditions
 

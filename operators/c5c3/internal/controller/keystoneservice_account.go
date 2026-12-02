@@ -146,7 +146,7 @@ func (r *KeystoneServiceReconciler) ensureAccount(
 	}
 
 	// (d) Managed user with its generation-scoped password.
-	user, gen, created, rotatedAt, err := r.ensureKeystoneServiceUser(ctx, ks, cp, managedCredRef, domainRef)
+	user, gen, created, _, err := r.ensureKeystoneServiceUser(ctx, ks, cp, managedCredRef, domainRef)
 	if err != nil {
 		fail(reasonServiceAccountError, fmt.Sprintf("ensuring the managed user: %v", err))
 		return ctrl.Result{}, err
@@ -155,7 +155,11 @@ func (r *KeystoneServiceReconciler) ensureAccount(
 	if user.Status.ID != nil {
 		status.UserID = *user.Status.ID
 	}
-	if rotatedAt != nil {
+	// The rotation time is read off the User on every pass, not taken from the
+	// pass that rotated: that pass's status write can be lost to a conflict, and
+	// the next pass no longer sees what started the rotation. A User rotated
+	// before the annotation existed keeps the carried-forward value.
+	if rotatedAt := passwordRotatedAt(user); rotatedAt != nil {
 		status.LastPasswordRotation = rotatedAt
 	}
 	if created && account.Rotation != nil && account.Rotation.Mode == c5c3v1alpha1.ServiceAccountRotationModeScheduled {

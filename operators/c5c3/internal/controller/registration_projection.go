@@ -85,6 +85,27 @@ func passwordTakeoverPending(user *orcv1alpha1.User) bool {
 	return user != nil && user.Annotations[serviceAccountPasswordTakeoverAnnotation] == serviceAccountPasswordTakeoverPending
 }
 
+// serviceAccountPasswordRotatedAtAnnotation records, in RFC 3339 UTC, when the
+// managed User was moved to its current password generation. The update that
+// moves the passwordRef writes it, so the time survives a pass whose status
+// write is lost to a conflict: the status the pass computed is dropped, and the
+// next pass sees neither the nudge nor the takeover marker that started the move.
+const serviceAccountPasswordRotatedAtAnnotation = "cobaltcore.c5c3.io/password-rotated-at" //nolint:gosec // G101 false positive: annotation key, not a credential.
+
+// passwordRotatedAt returns the time serviceAccountPasswordRotatedAtAnnotation
+// records on user, or nil when user is nil or the annotation is missing or does
+// not parse.
+func passwordRotatedAt(user *orcv1alpha1.User) *metav1.Time {
+	if user == nil {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339, user.Annotations[serviceAccountPasswordRotatedAtAnnotation])
+	if err != nil {
+		return nil
+	}
+	return &metav1.Time{Time: at}
+}
+
 // serviceAccountPasswordKey is the Secret data key the generated password is
 // stored under. K-ORC's passwordRef reads exactly this key; it is also the key
 // the materialized consumer Secret carries.
@@ -676,7 +697,8 @@ type managedAccountUserInput struct {
 // created this pass (which drives the KeystoneService's one-shot
 // ScheduledRotationDeferred and AccountPasswordTakeover events), and the
 // rotation timestamp — non-nil only when a nudge or a takeover was consumed this
-// pass.
+// pass. The update that consumes it stamps the same time on the User as
+// serviceAccountPasswordRotatedAtAnnotation.
 //
 // This projection stays read-modify-write (not Server-Side Apply): the mutate
 // closure reads the LIVE User's CreationTimestamp and existing
@@ -738,6 +760,13 @@ func ensureManagedAccountUser(
 	}
 	passwordRefName := in.passwordSecretNameFor(desiredGen)
 
+	// One clock reading serves the annotation and the returned rotatedAt, in
+	// whole seconds because the annotation and the status both serialize so.
+	var rotatedAt *metav1.Time
+	if rotating {
+		rotatedAt = &metav1.Time{Time: time.Now().UTC().Truncate(time.Second)}
+	}
+
 	user := &orcv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: in.name, Namespace: in.namespace}}
 	op, err := controllerutil.CreateOrUpdate(ctx, c, user, func() error {
 		user.Spec.ManagementPolicy = orcv1alpha1.ManagementPolicyManaged
@@ -763,6 +792,9 @@ func ensureManagedAccountUser(
 		if _, present := user.Annotations[serviceAccountPasswordGenerationAnnotation]; user.CreationTimestamp.IsZero() || rotating || !present {
 			user.Annotations[serviceAccountPasswordGenerationAnnotation] = strconv.FormatInt(desiredGen, 10)
 		}
+		if rotatedAt != nil {
+			user.Annotations[serviceAccountPasswordRotatedAtAnnotation] = rotatedAt.Format(time.RFC3339)
+		}
 		// The create of a User under adoption consent stamps the takeover marker,
 		// and the update that applies the next generation removes it.
 		if takeoverFlip {
@@ -780,13 +812,8 @@ func ensureManagedAccountUser(
 			"user", in.name, "namespace", in.namespace, "generation", desiredGen)
 	}
 
-	// Record the rotation timestamp and prune superseded password Secrets once
-	// K-ORC confirms the current generation is applied.
-	var rotatedAt *metav1.Time
-	if rotating {
-		now := metav1.Now()
-		rotatedAt = &now
-	}
+	// Prune superseded password Secrets once K-ORC confirms the current
+	// generation is applied.
 	if user.Status.Resource != nil && user.Status.Resource.AppliedPasswordRef == passwordRefName {
 		// List the account's password Secrets that ACTUALLY exist and delete only
 		// the superseded generations, rather than blind-Deleting v1..v(desiredGen-1)
