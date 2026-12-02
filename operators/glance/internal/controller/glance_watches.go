@@ -9,9 +9,12 @@
 package controller
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 
+	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -87,6 +90,13 @@ func glanceDatabaseClusterRef(o client.Object) string {
 		return ""
 	}
 	return g.Spec.Database.ClusterRef.Name
+}
+
+// Policy inputs live beside the workload. Match the source cluster on both
+// legs, including the empty cluster name for a locally placed Glance.
+func watchGlancePolicyConfigMaps(b *mcbuilder.Builder, local client.Reader, targets multicluster.TargetClusterFunc) *mcbuilder.Builder {
+	return b.Watches(&corev1.ConfigMap{}, multicluster.RemoteRequests(policyConfigMapToGlanceMapper(local), targets),
+		multicluster.EngageLocalCluster, mcbuilder.WithEngageWithProviderClusters(true))
 }
 
 // policyConfigMapToGlanceMapper returns a MapFunc that maps ConfigMap events to

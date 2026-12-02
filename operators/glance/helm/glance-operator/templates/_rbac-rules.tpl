@@ -25,6 +25,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
 - apiGroups:
   - ''
   resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ''
+  resources:
   - secrets
   verbs:
   - create
