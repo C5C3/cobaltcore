@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,19 +17,9 @@
 #   - kustomize build of deploy/bases/operators and deploy/overlays/kind/base
 #     renders nothing named frr-k8s (production / default posture), and no
 #     metal-stack overlay names frr-k8s: a node with a host FRR never runs it.
-# Usage: bash tests/unit/deploy/frr_k8s_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/frr_k8s_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 OVERLAY_DIR="$PROJECT_ROOT/deploy/overlays/kind/frr-k8s"
 KUSTOMIZATION="$OVERLAY_DIR/kustomization.yaml"
@@ -39,30 +29,23 @@ METAL_STACK_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack"
 
 TAG_RE='^v?[0-9][0-9.]*@sha256:[0-9a-f]{64}$'
 
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/frr-k8s/ holds four files with SPDX headers"
-
+@test "deploy/overlays/kind/frr-k8s/ holds four files with SPDX headers" {
   local f
   for f in kustomization.yaml namespace.yaml source.yaml release.yaml; do
     if [[ ! -f "$OVERLAY_DIR/$f" ]]; then
-      echo "  FAIL: $OVERLAY_DIR/$f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$OVERLAY_DIR/$f does not exist"
       continue
     fi
-    assert_file_contains "$f has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$f has SPDX FileCopyrightText header" \
       "$OVERLAY_DIR/$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$f has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$f has SPDX-License-Identifier: Apache-2.0" \
       "$OVERLAY_DIR/$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
-test_kustomization_is_self_contained() {
-  echo "Test: the kustomization lists the three local files in order"
-
+@test "the kustomization lists the three local files in order" {
   if [[ ! -f "$KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KUSTOMIZATION does not exist"
   fi
 
   local entries
@@ -75,22 +58,14 @@ test_kustomization_is_self_contained() {
   assert_eq "kustomization.yaml has no '../' resource entries" "0" "${parent_refs// /}"
 }
 
-test_kustomize_build_renders_bundle() {
-  echo "Test: kustomize build deploy/overlays/kind/frr-k8s renders the pinned bundle"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (16 checks skipped)"
-    SKIP=$((SKIP + 16))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/frr-k8s renders the pinned bundle" {
+  require_tool kustomize yq
 
   # The production invocation: NO --load-restrictor flag.
   local rendered
   if ! rendered="$(kustomize build "$OVERLAY_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $OVERLAY_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 16))
-    return
+    fail "kustomize build $OVERLAY_DIR failed"
   fi
 
   q() { printf '%s\n' "$rendered" | yq -r "$1" 2>/dev/null; }
@@ -126,11 +101,9 @@ test_kustomize_build_renders_bundle() {
   local tag
   for tag in "$(q "$rel | .spec.values.frrk8s.image.tag")" "$(q "$rel | .spec.values.frrk8s.frr.image.tag")"; do
     if grep -qE "$TAG_RE" <<<"$tag"; then
-      echo "  PASS: image tag '$tag' is <version>@sha256:<64 hex>"
-      PASS=$((PASS + 1))
+      check_passed "image tag '$tag' is <version>@sha256:<64 hex>"
     else
-      echo "  FAIL: image tag '$tag' is not <version>@sha256:<64 hex>"
-      FAIL=$((FAIL + 1))
+      soft fail "image tag '$tag' is not <version>@sha256:<64 hex>"
     fi
   done
 
@@ -145,62 +118,35 @@ test_kustomize_build_renders_bundle() {
 
 # The exact-pin regex must reject what a range or a bare tag looks like, or the
 # check above proves nothing.
-test_tag_regex_rejects_unpinned_tags() {
-  echo "Test: the tag check rejects a bare tag, a digest without a version and a short digest"
-
+@test "the tag check rejects a bare tag, a digest without a version and a short digest" {
   local bad
   for bad in "v0.0.27" "sha256:de862b74a3a314eb76c8fb4cabc9d2c55cca51002cd022704c32df717f9366b7" \
     "10.6.2@sha256:89e5e1ec" ""; do
     if grep -qE "$TAG_RE" <<<"$bad"; then
-      echo "  FAIL: the tag check accepts '$bad'"
-      FAIL=$((FAIL + 1))
+      soft fail "the tag check accepts '$bad'"
     else
-      echo "  PASS: the tag check rejects '$bad'"
-      PASS=$((PASS + 1))
+      check_passed "the tag check rejects '$bad'"
     fi
   done
 }
 
-test_default_overlays_render_no_frr_k8s() {
-  echo "Test: deploy/bases/operators and deploy/overlays/kind/base render nothing named frr-k8s"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "deploy/bases/operators and deploy/overlays/kind/base render nothing named frr-k8s" {
+  require_tool kustomize
 
   local dir rendered count
   for dir in "$OPERATORS_DIR" "$KIND_BASE_DIR"; do
     if ! rendered="$(kustomize build "$dir" 2>&1)"; then
-      echo "  FAIL: kustomize build $dir failed:"
       echo "$rendered" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "kustomize build $dir failed"
       continue
     fi
     count="$(grep -cE '^[[:space:]]*(name|namespace):[[:space:]]+frr-k8s(-system)?[[:space:]]*$' <<<"$rendered" || true)"
-    assert_eq "${dir#"$PROJECT_ROOT"/} renders no object named frr-k8s" "0" "$count"
+    soft assert_eq "${dir#"$PROJECT_ROOT"/} renders no object named frr-k8s" "0" "$count"
   done
 }
 
-test_metal_stack_never_names_frr_k8s() {
-  echo "Test: no metal-stack overlay installs frr-k8s"
-
+@test "no metal-stack overlay installs frr-k8s" {
   local hits
   hits="$(grep -rl 'frr-k8s' "$METAL_STACK_DIR" 2>/dev/null || true)"
   assert_eq "no file under deploy/overlays/metal-stack/ names frr-k8s" "" "$hits"
 }
-
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_kustomize_build_renders_bundle
-test_tag_regex_rejects_unpinned_tags
-test_default_overlays_render_no_frr_k8s
-test_metal_stack_never_names_frr_k8s
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

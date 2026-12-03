@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,19 +17,9 @@
 #     `--kubelet-insecure-tls`.
 #   - kustomize build of deploy/bases/operators and deploy/overlays/kind/base renders ZERO
 #     metrics-server resources (production / default posture).
-# Usage: bash tests/unit/deploy/metrics_server_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/metrics_server_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
@@ -52,37 +42,30 @@ count_metrics_server_resources() {
 }
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/metrics-server/{kustomization,source,release}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/metrics-server/{kustomization,source,release}.yaml exist with SPDX headers" {
   local f
   for f in "$KIND_MS_KUSTOMIZATION" "$KIND_MS_SOURCE" "$KIND_MS_RELEASE"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: kustomization references local source/release, no parent dirs,
 #             and creates no Namespace ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization references local source/release and is self-contained"
-
+@test "kustomization references local source/release and is self-contained" {
   if [[ ! -f "$KIND_MS_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_MS_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_MS_KUSTOMIZATION does not exist"
   fi
 
-  assert_file_contains "kustomization.yaml references the local source.yaml" \
+  assert_file_matches "kustomization.yaml references the local source.yaml" \
     "$KIND_MS_KUSTOMIZATION" "source.yaml$"
-  assert_file_contains "kustomization.yaml references the local release.yaml" \
+  assert_file_matches "kustomization.yaml references the local release.yaml" \
     "$KIND_MS_KUSTOMIZATION" "release.yaml$"
 
   # Pin the no-parent-dir contract: a `../../` reference would re-introduce
@@ -102,28 +85,16 @@ test_kustomization_is_self_contained() {
 
 # --- Test 3: kustomize build renders the metrics-server bundle with kind
 #             tuning under the default LoadRestrictionsRootOnly check ---
-test_kustomize_build_renders_bundle() {
-  echo "Test: kustomize build deploy/overlays/kind/metrics-server renders HelmRepository + HelmRelease with kind tuning"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/metrics-server renders HelmRepository + HelmRelease with kind tuning" {
+  require_tool kustomize
+  require_tool yq
 
   # Mirror the production invocation: NO --load-restrictor flag. kubectl's
   # embedded kustomize (used by hack/deploy-infra.sh) does not expose one.
   local rendered
   if ! rendered="$(kustomize build "$KIND_MS_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_MS_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 5))
-    return
+    fail "kustomize build $KIND_MS_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   # HelmRepository in flux-system at the upstream chart index.
@@ -158,30 +129,20 @@ test_kustomize_build_renders_bundle() {
   # The version range must be pinned within major 3 so in-range updates need
   # no Renovate pin (mirrors the chaos-mesh / kube-prometheus-stack posture).
   if grep -qE '>=3\.[0-9]+\.[0-9]+ <4\.0\.0' <<<"$version"; then
-    echo "  PASS: chart version range '$version' stays within major 3"
-    PASS=$((PASS + 1))
+    check_passed "chart version range '$version' stays within major 3"
   else
-    echo "  FAIL: chart version range '$version' is not a '>=3.x.y <4.0.0' single-major range"
-    FAIL=$((FAIL + 1))
+    fail "chart version range '$version' is not a '>=3.x.y <4.0.0' single-major range"
   fi
 }
 
 # --- Test 4: production flux-system renders zero metrics-server resources ---
-test_flux_system_renders_no_metrics_server() {
-  echo "Test: kustomize build deploy/bases/operators renders no metrics-server resources"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/bases/operators renders no metrics-server resources" {
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(kustomize build "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $FLUX_SYSTEM_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
   local repo_count release_count
@@ -192,21 +153,13 @@ test_flux_system_renders_no_metrics_server() {
 }
 
 # --- Test 5: kind/base renders zero metrics-server resources ---
-test_kind_base_renders_no_metrics_server() {
-  echo "Test: kustomize build deploy/overlays/kind/base renders no metrics-server resources"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/base renders no metrics-server resources" {
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_BASE_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_BASE_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 1))
-    return
+    fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
   local resource_count
@@ -214,17 +167,3 @@ test_kind_base_renders_no_metrics_server() {
     | grep -cE '^[[:space:]]*name:[[:space:]]+metrics-server[[:space:]]*$' || true)"
   assert_eq "kind/base output contains no resource named metrics-server" "0" "${resource_count// /}"
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_kustomize_build_renders_bundle
-test_flux_system_renders_no_metrics_server
-test_kind_base_renders_no_metrics_server
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

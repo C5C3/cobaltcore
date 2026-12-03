@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,19 +16,9 @@
 #   - kustomize build of deploy/bases/operators, deploy/overlays/kind/base and
 #     deploy/overlays/kind/infrastructure renders ZERO RabbitmqCluster documents
 #     (default posture: no broker unless the overlay is asked for).
-# Usage: bash tests/unit/deploy/messaging_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/messaging_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
@@ -63,18 +53,12 @@ render_dir() {
 assert_renders_no_broker() {
   local label="$1" dir="$2"
 
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(render_dir "$dir")"; then
-    echo "  FAIL: kustomize build $dir failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 1))
-    return
+    fail "kustomize build $dir failed"
   fi
 
   local broker_count
@@ -83,34 +67,27 @@ assert_renders_no_broker() {
 }
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/messaging/{kustomization,shared-rabbitmq}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/messaging/{kustomization,shared-rabbitmq}.yaml exist with SPDX headers" {
   local f
   for f in "$KIND_MESSAGING_KUSTOMIZATION" "$KIND_MESSAGING_BROKER"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization is self-contained ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization references the one local file and is self-contained"
-
+@test "kustomization references the one local file and is self-contained" {
   if [[ ! -f "$KIND_MESSAGING_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_MESSAGING_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_MESSAGING_KUSTOMIZATION does not exist"
   fi
 
-  assert_file_contains "kustomization.yaml references the local shared-rabbitmq.yaml" \
+  assert_file_matches "kustomization.yaml references the local shared-rabbitmq.yaml" \
     "$KIND_MESSAGING_KUSTOMIZATION" "shared-rabbitmq.yaml$"
 
   # Pin the no-parent-dir contract: any `../` reference re-introduces the
@@ -129,26 +106,14 @@ test_kustomization_is_self_contained() {
 }
 
 # --- Test 3: kustomize build renders the single expected document ---
-test_kustomize_build_renders_one_document() {
-  echo "Test: kustomize build deploy/overlays/kind/messaging renders one document"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/messaging renders one document" {
+  require_tool kustomize
+  require_tool yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_MESSAGING_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_MESSAGING_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 1))
-    return
+    fail "kustomize build $KIND_MESSAGING_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   local actual
@@ -160,21 +125,13 @@ test_kustomize_build_renders_one_document() {
 }
 
 # --- Test 4: the broker carries the kind sizing ---
-test_broker_sizing() {
-  echo "Test: the shared-rabbitmq broker is sized for the 4-vCPU kind node"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "the shared-rabbitmq broker is sized for the 4-vCPU kind node" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_MESSAGING_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_MESSAGING_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 6))
-    return
+    fail "kustomize build $KIND_MESSAGING_DIR failed"
   fi
 
   local cr='select(.kind == "RabbitmqCluster" and .metadata.name == "shared-rabbitmq")'
@@ -200,33 +157,14 @@ test_broker_sizing() {
 }
 
 # --- Tests 5-7: default posture renders no broker ---
-test_flux_system_renders_no_broker() {
-  echo "Test: kustomize build deploy/bases/operators renders no RabbitmqCluster"
+@test "kustomize build deploy/bases/operators renders no RabbitmqCluster" {
   assert_renders_no_broker "the production overlay" "$FLUX_SYSTEM_DIR"
 }
 
-test_kind_base_renders_no_broker() {
-  echo "Test: kustomize build deploy/overlays/kind/base renders no RabbitmqCluster"
+@test "kustomize build deploy/overlays/kind/base renders no RabbitmqCluster" {
   assert_renders_no_broker "kind/base" "$KIND_BASE_DIR"
 }
 
-test_kind_infrastructure_renders_no_broker() {
-  echo "Test: kustomize build deploy/overlays/kind/infrastructure renders no RabbitmqCluster"
+@test "kustomize build deploy/overlays/kind/infrastructure renders no RabbitmqCluster" {
   assert_renders_no_broker "kind/infrastructure" "$KIND_INFRA_DIR"
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_kustomize_build_renders_one_document
-test_broker_sizing
-test_flux_system_renders_no_broker
-test_kind_base_renders_no_broker
-test_kind_infrastructure_renders_no_broker
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

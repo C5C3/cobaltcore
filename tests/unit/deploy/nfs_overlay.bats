@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -29,25 +29,18 @@
 #     second run, removes the empty volumes/ and backups/ a later kernel
 #     server start leaves at the root, stops on any other name present on
 #     both levels and on a failed mv, and hands exports/volumes and
-#     exports/backups to 42424:42424 mode 0770.
+#     exports/backups to 42424:42424 mode 0770. The script runs with two sets
+#     of fakes, a chown that logs and the same chown beside an mv that fails,
+#     each in a directory of its own under $BATS_TEST_TMPDIR: the fakes of
+#     tests/lib/bats/stubs.bash keep one fake per command in one directory.
 #   - The Service exposes 2049/TCP alone (the server speaks NFSv4 only, so
 #     neither rpcbind's 111 nor a mountd port is reachable or needed).
 #   - kustomize build of deploy/bases/operators, deploy/overlays/kind/base and
 #     deploy/overlays/kind/infrastructure renders ZERO NFS resources (default posture:
 #     nothing is applied unless the overlay is asked for).
-# Usage: bash tests/unit/deploy/nfs_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/nfs_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
@@ -94,18 +87,12 @@ render_dir() {
 assert_renders_no_nfs() {
   local label="$1" dir="$2"
 
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(render_dir "$dir")"; then
-    echo "  FAIL: kustomize build $dir failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 1))
-    return
+    fail "kustomize build $dir failed"
   fi
 
   local resource_count
@@ -116,38 +103,31 @@ assert_renders_no_nfs() {
 }
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/nfs/{kustomization,source,release,nfs-server}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/nfs/{kustomization,source,release,nfs-server}.yaml exist with SPDX headers" {
   local f
   for f in "$KIND_NFS_KUSTOMIZATION" "$KIND_NFS_SOURCE" "$KIND_NFS_RELEASE" "$KIND_NFS_SERVER"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization is self-contained ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization references the three local files and is self-contained"
-
+@test "kustomization references the three local files and is self-contained" {
   if [[ ! -f "$KIND_NFS_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_NFS_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_NFS_KUSTOMIZATION does not exist"
   fi
 
-  assert_file_contains "kustomization.yaml references the local source.yaml" \
+  assert_file_matches "kustomization.yaml references the local source.yaml" \
     "$KIND_NFS_KUSTOMIZATION" "source.yaml$"
-  assert_file_contains "kustomization.yaml references the local release.yaml" \
+  assert_file_matches "kustomization.yaml references the local release.yaml" \
     "$KIND_NFS_KUSTOMIZATION" "release.yaml$"
-  assert_file_contains "kustomization.yaml references the local nfs-server.yaml" \
+  assert_file_matches "kustomization.yaml references the local nfs-server.yaml" \
     "$KIND_NFS_KUSTOMIZATION" "nfs-server.yaml$"
 
   # Pin the no-parent-dir contract: any `../` reference re-introduces the
@@ -166,26 +146,14 @@ test_kustomization_is_self_contained() {
 }
 
 # --- Test 3: kustomize build renders the five expected documents ---
-test_kustomize_build_renders_five_documents() {
-  echo "Test: kustomize build deploy/overlays/kind/nfs renders the five expected documents"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/nfs renders the five expected documents" {
+  require_tool kustomize
+  require_tool yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_NFS_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_NFS_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $KIND_NFS_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   local expected actual
@@ -207,21 +175,13 @@ test_kustomize_build_renders_five_documents() {
 }
 
 # --- Test 4: HelmRepository / HelmRelease contract ---
-test_helm_release_contract() {
-  echo "Test: the csi-driver-nfs source and release carry the expected contract"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "the csi-driver-nfs source and release carry the expected contract" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_NFS_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_NFS_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 8))
-    return
+    fail "kustomize build $KIND_NFS_DIR failed"
   fi
 
   local repo='select(.kind == "HelmRepository" and .metadata.name == "csi-driver-nfs")'
@@ -245,11 +205,9 @@ test_helm_release_contract() {
   local version
   version="$(render_value "$rendered" "$release | .spec.chart.spec.version")"
   if grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
-    echo "  PASS: chart version '$version' is an exact pin"
-    PASS=$((PASS + 1))
+    check_passed "chart version '$version' is an exact pin"
   else
-    echo "  FAIL: chart version '$version' is not an exact x.y.z pin"
-    FAIL=$((FAIL + 1))
+    fail "chart version '$version' is not an exact x.y.z pin"
   fi
 
   assert_eq "the release disables the csi-snapshotter sidecar" \
@@ -276,21 +234,13 @@ test_helm_release_contract() {
 }
 
 # --- Test 5: NFS server Deployment and PVC contract ---
-test_nfs_server_deployment_contract() {
-  echo "Test: the nfs-server Deployment and its claim carry the expected contract"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (34 checks skipped)"
-    SKIP=$((SKIP + 34))
-    return
-  fi
+@test "the nfs-server Deployment and its claim carry the expected contract" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_NFS_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_NFS_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 34))
-    return
+    fail "kustomize build $KIND_NFS_DIR failed"
   fi
 
   local deploy='select(.kind == "Deployment" and .metadata.name == "nfs-server")'
@@ -324,11 +274,9 @@ test_nfs_server_deployment_contract() {
     'COMPONENTS { FSAL = INFO; }' \
     'exec ganesha.nfsd -F -L /dev/stdout -f /tmp/ganesha.conf -p /tmp/ganesha.pid'; do
     if grep -qxF -- "$line" <<<"$script"; then
-      echo "  PASS: the server script holds the line '$line'"
-      PASS=$((PASS + 1))
+      check_passed "the server script holds the line '$line'"
     else
-      echo "  FAIL: the server script lacks the line '$line'"
-      FAIL=$((FAIL + 1))
+      soft fail "the server script lacks the line '$line'"
     fi
   done
   # The core block and the export block both restrict Ganesha to NFSv4.
@@ -371,11 +319,9 @@ test_nfs_server_deployment_contract() {
   assert_not_empty "the server container declares an image" "$server_image"
   assert_eq "the init container reuses the server image" "$server_image" "$init_image"
   if grep -qE "$SERVER_IMAGE_PATTERN" <<<"$server_image"; then
-    echo "  PASS: the server image is a digest-pinned nfs-ganesha tag"
-    PASS=$((PASS + 1))
+    check_passed "the server image is a digest-pinned nfs-ganesha tag"
   else
-    echo "  FAIL: the server image '$server_image' is not a digest-pinned nfs-ganesha tag"
-    FAIL=$((FAIL + 1))
+    fail "the server image '$server_image' is not a digest-pinned nfs-ganesha tag"
   fi
 
   assert_eq "the pod mounts the nfs-server-exports claim" \
@@ -400,34 +346,24 @@ run_prepare_exports() {
 }
 
 # --- Test 6: prepare-exports lays the claim out and moves a flat one ---
-test_prepare_exports_script() {
-  echo "Test: prepare-exports lays the claim out, moves a kernel server's claim into exports/, and stops on a conflict"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (27 checks skipped)"
-    SKIP=$((SKIP + 27))
-    return
-  fi
+@test "prepare-exports lays the claim out, moves a kernel server's claim into exports/, and stops on a conflict" {
+  require_tool kustomize yq
 
   local rendered script
   if ! rendered="$(render_dir "$KIND_NFS_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_NFS_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 27))
-    return
+    fail "kustomize build $KIND_NFS_DIR failed"
   fi
   script="$(render_text "$rendered" \
     'select(.kind == "Deployment" and .metadata.name == "nfs-server") | .spec.template.spec.initContainers[] | select(.name == "prepare-exports") | .args[0]')"
   # The script runs on this machine with /claim replaced, so one that names
   # no /claim would act on paths outside the temporary directory.
   if [[ -z "$script" || "$script" != *"/claim"* ]]; then
-    echo "  FAIL: the prepare-exports script is empty or names no /claim; not running it (27 checks)"
-    FAIL=$((FAIL + 27))
-    return
+    fail "the prepare-exports script is empty or names no /claim; not running it"
   fi
 
-  local tmp claim out rc
-  tmp="$(mktemp -d)"
+  local tmp claim
+  tmp="$BATS_TEST_TMPDIR"
   mkdir -p "$tmp/bin" "$tmp/badmv"
   # Not root: the stub chown logs instead of changing the owner.
   printf '#!/bin/sh\necho "$*" >>"$CHOWN_LOG"\n' >"$tmp/bin/chown"
@@ -438,9 +374,8 @@ test_prepare_exports_script() {
   # An empty claim, as on a fresh cluster.
   claim="$tmp/empty"
   mkdir -p "$claim"
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/bin")" || rc=$?
-  assert_eq "an empty claim: exit 0" "0" "$rc"
+  run run_prepare_exports "$script" "$claim" "$tmp/bin"
+  assert_eq "an empty claim: exit 0" "0" "$status"
   assert_eq "an empty claim: exports/volumes, exports/backups and ganesha exist" "yes" \
     "$( [[ -d "$claim/exports/volumes" && -d "$claim/exports/backups" && -d "$claim/ganesha" ]] && echo yes)"
   assert_eq "an empty claim: both exports are handed to 42424:42424" \
@@ -448,20 +383,19 @@ test_prepare_exports_script() {
   assert_eq "an empty claim: both exports are mode 0770" "770 770" \
     "$(stat -c '%a' "$claim/exports/volumes" "$claim/exports/backups" | paste -sd ' ' -)"
   assert_eq "an empty claim: ganesha is mode 0700" "700" "$(stat -c '%a' "$claim/ganesha")"
-  assert_not_contains "an empty claim: nothing is moved" "$out" "moved"
-  assert_contains "an empty claim: the closing line is printed" "$out" \
+  assert_not_contains "an empty claim: nothing is moved" "$output" "moved"
+  assert_contains "an empty claim: the closing line is printed" "$output" \
     "prepare-exports: exports/volumes and exports/backups are 42424:42424 0770"
 
   # A claim the kernel server wrote: the shares at its root.
   claim="$tmp/flat"
   mkdir -p "$claim/volumes" "$claim/backups" "$claim/volumes-b" "$claim/lost+found"
   touch "$claim/volumes/volume-old" "$claim/.marker"
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/bin")" || rc=$?
-  assert_eq "a flat claim: exit 0" "0" "$rc"
+  run run_prepare_exports "$script" "$claim" "$tmp/bin"
+  assert_eq "a flat claim: exit 0" "0" "$status"
   assert_eq "a flat claim: four entries are moved into exports/" \
     "$(printf 'prepare-exports: moved %s into exports/\n' .marker backups volumes volumes-b | sort)" \
-    "$(grep 'moved' <<<"$out" | sort)"
+    "$(grep 'moved' <<<"$output" | sort)"
   assert_eq "a flat claim: the volume file is in exports/volumes" "yes" \
     "$( [[ -f "$claim/exports/volumes/volume-old" ]] && echo yes)"
   assert_eq "a flat claim: lost+found stays at the top" "yes" \
@@ -470,10 +404,9 @@ test_prepare_exports_script() {
     "exports ganesha lost+found" "$(ls -A "$claim" | sort | paste -sd ' ' -)"
 
   # The same claim again: a second start moves nothing.
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/bin")" || rc=$?
-  assert_eq "a second run: exit 0" "0" "$rc"
-  assert_not_contains "a second run: nothing is moved" "$out" "moved"
+  run run_prepare_exports "$script" "$claim" "$tmp/bin"
+  assert_eq "a second run: exit 0" "0" "$status"
+  assert_not_contains "a second run: nothing is moved" "$output" "moved"
   assert_eq "a second run: the volume file stays" "yes" \
     "$( [[ -f "$claim/exports/volumes/volume-old" ]] && echo yes)"
 
@@ -482,12 +415,11 @@ test_prepare_exports_script() {
   claim="$tmp/downgraded"
   mkdir -p "$claim/volumes" "$claim/backups" "$claim/exports/volumes" "$claim/exports/backups" "$claim/ganesha"
   touch "$claim/exports/volumes/volume-old"
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/bin")" || rc=$?
-  assert_eq "a kernel server's empty leftovers: exit 0" "0" "$rc"
+  run run_prepare_exports "$script" "$claim" "$tmp/bin"
+  assert_eq "a kernel server's empty leftovers: exit 0" "0" "$status"
   assert_eq "a kernel server's empty leftovers: both are removed" \
     "$(printf 'prepare-exports: removed the empty %s left by a kernel-server start\n' "$claim/backups" "$claim/volumes")" \
-    "$(grep 'removed' <<<"$out" | sort)"
+    "$(grep 'removed' <<<"$output" | sort)"
   assert_eq "a kernel server's empty leftovers: the root holds exports and ganesha alone" \
     "exports ganesha" "$(ls -A "$claim" | sort | paste -sd ' ' -)"
   assert_eq "a kernel server's empty leftovers: the volume file stays in exports/volumes" "yes" \
@@ -498,10 +430,9 @@ test_prepare_exports_script() {
   claim="$tmp/collision"
   mkdir -p "$claim/volumes" "$claim/exports/volumes" "$claim/zzz"
   touch "$claim/volumes/volume-new"
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/bin")" || rc=$?
-  assert_eq "a collision: exit 1" "1" "$rc"
-  assert_contains "a collision: the line names both paths" "$out" \
+  run run_prepare_exports "$script" "$claim" "$tmp/bin"
+  assert_eq "a collision: exit 1" "1" "$status"
+  assert_contains "a collision: the line names both paths" "$output" \
     "prepare-exports: $claim/volumes and $claim/exports/volumes both exist; move one of them away"
   assert_eq "a collision: zzz stays at the top" "yes" \
     "$( [[ -d "$claim/zzz" && ! -e "$claim/exports/zzz" ]] && echo yes)"
@@ -510,33 +441,22 @@ test_prepare_exports_script() {
   # A failing mv: set -e ends the script at that line.
   claim="$tmp/badmv-claim"
   mkdir -p "$claim/volumes"
-  rc=0
-  out="$(run_prepare_exports "$script" "$claim" "$tmp/badmv")" || rc=$?
-  assert_nonzero_exit "a failed mv: the script exits non-zero" "$rc"
-  assert_not_contains "a failed mv: no moved line for the entry" "$out" "moved volumes"
-  assert_not_contains "a failed mv: no closing line" "$out" "42424:42424 0770"
+  run run_prepare_exports "$script" "$claim" "$tmp/badmv"
+  assert_nonzero_exit "a failed mv: the script exits non-zero" "$status"
+  assert_not_contains "a failed mv: no moved line for the entry" "$output" "moved volumes"
+  assert_not_contains "a failed mv: no closing line" "$output" "42424:42424 0770"
   assert_eq "a failed mv: the entry stays at the top" "yes" \
     "$( [[ -d "$claim/volumes" && ! -e "$claim/exports/volumes" ]] && echo yes)"
-
-  rm -rf "$tmp"
 }
 
 # --- Test 7: the Service exposes 2049/TCP alone ---
-test_service_exposes_only_2049() {
-  echo "Test: the nfs-server Service exposes 2049/TCP alone"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "the nfs-server Service exposes 2049/TCP alone" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_NFS_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_NFS_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 6))
-    return
+    fail "kustomize build $KIND_NFS_DIR failed"
   fi
 
   local svc='select(.kind == "Service" and .metadata.name == "nfs-server")'
@@ -559,36 +479,14 @@ test_service_exposes_only_2049() {
 }
 
 # --- Tests 8-10: default posture renders nothing NFS ---
-test_flux_system_renders_no_nfs() {
-  echo "Test: kustomize build deploy/bases/operators renders no NFS resources"
+@test "kustomize build deploy/bases/operators renders no NFS resources" {
   assert_renders_no_nfs "the production overlay" "$FLUX_SYSTEM_DIR"
 }
 
-test_kind_base_renders_no_nfs() {
-  echo "Test: kustomize build deploy/overlays/kind/base renders no NFS resources"
+@test "kustomize build deploy/overlays/kind/base renders no NFS resources" {
   assert_renders_no_nfs "kind/base" "$KIND_BASE_DIR"
 }
 
-test_kind_infrastructure_renders_no_nfs() {
-  echo "Test: kustomize build deploy/overlays/kind/infrastructure renders no NFS resources"
+@test "kustomize build deploy/overlays/kind/infrastructure renders no NFS resources" {
   assert_renders_no_nfs "kind/infrastructure" "$KIND_INFRA_DIR"
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_kustomize_build_renders_five_documents
-test_helm_release_contract
-test_nfs_server_deployment_contract
-test_prepare_exports_script
-test_service_exposes_only_2049
-test_flux_system_renders_no_nfs
-test_kind_base_renders_no_nfs
-test_kind_infrastructure_renders_no_nfs
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

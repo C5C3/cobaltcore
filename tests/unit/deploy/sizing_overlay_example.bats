@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -41,19 +41,9 @@
 # SIZING_OVERLAY_DIR points the test at another copy of the overlay, for
 # example a deliberately broken one to see the failure path.
 #
-# Usage: bash tests/unit/deploy/sizing_overlay_example_test.sh
+# Usage: bin/bats tests/unit/deploy/sizing_overlay_example.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 OVERLAY_DIR="${SIZING_OVERLAY_DIR:-$PROJECT_ROOT/deploy/examples/sizing-overlay}"
 INFRA_OVERLAY_DIR="$OVERLAY_DIR/infrastructure"
@@ -66,17 +56,12 @@ PRIORITY_CLASS="cobaltcore-platform"
 NODE_SELECTOR='{"node.c5c3.io/role":"platform"}'
 TOLERATIONS='[{"effect":"NoSchedule","key":"node.c5c3.io/role","operator":"Equal","value":"platform"}]'
 
-results() {
-  echo ""
-  echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-}
-
-# build <var> <dir>: store kustomize build <dir> in <var>. On failure count a
-# FAIL, print kustomize's stderr and return 1.
+# build <name> <dir>: writes kustomize build <dir> to
+# $BATS_FILE_TMPDIR/<name>.yaml and its stderr to <name>.err, and an empty
+# <name>.ok when the build succeeded.
 build() {
-  local out err_file
-  err_file="$(mktemp)"
-  if out="$(
+  local out="$BATS_FILE_TMPDIR/$1"
+  if (
     kustomize build "$2" || exit
     if [[ "$2" == "$BASE_DIR" ]]; then
       for stage in flux shared-openbao controlplane-operator; do
@@ -84,18 +69,41 @@ build() {
         kustomize build "$PROJECT_ROOT/deploy/bases/$stage" || exit
       done
     fi
-  2>"$err_file")"; then
-    printf -v "$1" '%s' "$out"
-    echo "  PASS: kustomize build $2"
-    PASS=$((PASS + 1))
-    rm -f "$err_file"
-    return 0
+  ) >"$out.yaml" 2>"$out.err"; then
+    : >"$out.ok"
   fi
-  echo "  FAIL: kustomize build $2 failed:"
-  sed 's/^/    /' "$err_file"
-  FAIL=$((FAIL + 1))
-  rm -f "$err_file"
-  return 1
+}
+
+# The four builds run once for the file. Their output goes to files, not to
+# exported variables: an exported value of more than 128 KiB makes every
+# later exec fail.
+setup_file() {
+  require_tool kustomize yq
+  build OVERLAY "$OVERLAY_DIR"
+  build INFRA_OVERLAY "$INFRA_OVERLAY_DIR"
+  build BASE "$BASE_DIR"
+  build INFRA_BASE "$INFRA_BASE_DIR"
+}
+
+# built <name>: true when the build of <name> succeeded.
+built() {
+  [ -e "$BATS_FILE_TMPDIR/$1.ok" ]
+}
+
+setup() {
+  local name
+  for name in OVERLAY INFRA_OVERLAY BASE INFRA_BASE; do
+    if built "$name"; then
+      printf -v "$name" '%s' "$(cat "$BATS_FILE_TMPDIR/$name.yaml")"
+    else
+      printf -v "$name" '%s' ''
+    fi
+  done
+  OVERLAY_OK=false INFRA_OVERLAY_OK=false BASE_OK=false
+  if built BASE; then BASE_OK=true; fi
+  # The overlay checks compare against the bases.
+  if built OVERLAY && [ "$BASE_OK" = true ]; then OVERLAY_OK=true; fi
+  if built INFRA_OVERLAY && built INFRA_BASE; then INFRA_OVERLAY_OK=true; fi
 }
 
 # obj <yaml> <kind> <name> <namespace>: the rendered object with that kind,
@@ -127,14 +135,24 @@ op_value() {
     '.[] | select(.path == strenv(P)) | .value | sort_keys(..)'
 }
 
-# --- Test 1: only the base phase adds the PriorityClass ---
-test_object_counts() {
-  echo "Test: the base phase adds exactly the PriorityClass, the infrastructure phase nothing"
+@test "kustomize builds the overlay, its infrastructure phase and both bases" {
+  local pair name dir
+  for pair in "OVERLAY $OVERLAY_DIR" "INFRA_OVERLAY $INFRA_OVERLAY_DIR" "BASE $BASE_DIR" \
+    "INFRA_BASE $INFRA_BASE_DIR"; do
+    read -r name dir <<<"$pair"
+    if built "$name"; then
+      check_passed "kustomize build $dir"
+    else
+      sed 's/^/    /' "$BATS_FILE_TMPDIR/$name.err"
+      soft fail "kustomize build $dir failed"
+    fi
+  done
+}
 
+# --- Test 1: only the base phase adds the PriorityClass ---
+@test "the base phase adds exactly the PriorityClass, the infrastructure phase nothing" {
   if [ "$OVERLAY_OK" != true ] || [ "$INFRA_OVERLAY_OK" != true ]; then
-    echo "  SKIP: an overlay did not build (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
+    skip "an overlay did not build"
   fi
 
   assert_eq "the overlay renders one object more than deploy/bases/operators" \
@@ -153,13 +171,9 @@ test_object_counts() {
 }
 
 # --- Test 2: the PriorityClass ---
-test_priority_class() {
-  echo "Test: PriorityClass/$PRIORITY_CLASS"
-
+@test "PriorityClass/cobaltcore-platform" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
+    skip "the overlay did not build"
   fi
 
   local pc
@@ -169,13 +183,9 @@ test_priority_class() {
 }
 
 # --- Test 3: a CobaltCore OpenStack operator HelmRelease ---
-test_keystone_release() {
-  echo "Test: HelmRelease keystone-system/keystone-operator spec.values"
-
+@test "HelmRelease keystone-system/keystone-operator spec.values" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (16 checks skipped)"
-    SKIP=$((SKIP + 16))
-    return
+    skip "the overlay did not build"
   fi
 
   local hr base_hr
@@ -214,13 +224,9 @@ test_keystone_release() {
 }
 
 # --- Test 4: a third-party HelmRelease ---
-test_cert_manager_release() {
-  echo "Test: HelmRelease cert-manager/cert-manager spec.values"
-
+@test "HelmRelease cert-manager/cert-manager spec.values" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
+    skip "the overlay did not build"
   fi
 
   local hr
@@ -235,13 +241,9 @@ test_cert_manager_release() {
 }
 
 # --- Test 5: the two Git-sourced Flux Kustomizations ---
-test_flux_kustomization_patches() {
-  echo "Test: Flux Kustomizations k-orc and rabbitmq-cluster-operator spec.patches"
-
+@test "Flux Kustomizations k-orc and rabbitmq-cluster-operator spec.patches" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (22 checks skipped)"
-    SKIP=$((SKIP + 22))
-    return
+    skip "the overlay did not build"
   fi
 
   local name ks base_ks patch base_patch member
@@ -250,22 +252,22 @@ test_flux_kustomization_patches() {
     base_ks="$(obj "$BASE" Kustomization "$name" flux-system)"
     patch="$(val "$ks" '.spec.patches[0].patch')"
 
-    assert_eq "$name: exactly one patch entry" "1" "$(val "$ks" '.spec.patches | length')"
-    assert_eq "$name: the entry targets every Deployment" \
+    soft assert_eq "$name: exactly one patch entry" "1" "$(val "$ks" '.spec.patches | length')"
+    soft assert_eq "$name: the entry targets every Deployment" \
       '{"kind":"Deployment"}' "$(cjson "$ks" '.spec.patches[0].target')"
-    assert_eq "$name: every operation is an add" \
+    soft assert_eq "$name: every operation is an add" \
       "0" "$(printf '%s\n' "$patch" | yq '[.[] | select(.op != "add")] | length')"
-    assert_eq "$name: nodeSelector" \
+    soft assert_eq "$name: nodeSelector" \
       "$NODE_SELECTOR" "$(op_value "$patch" /spec/template/spec/nodeSelector)"
-    assert_eq "$name: tolerations" \
+    soft assert_eq "$name: tolerations" \
       "$TOLERATIONS" "$(op_value "$patch" /spec/template/spec/tolerations)"
-    assert_eq "$name: priorityClassName" \
+    soft assert_eq "$name: priorityClassName" \
       "\"$PRIORITY_CLASS\"" "$(op_value "$patch" /spec/template/spec/priorityClassName)"
     case "$name" in
       k-orc)
-        assert_eq "$name: the JSON6902 patch has four operations" \
+        soft assert_eq "$name: the JSON6902 patch has four operations" \
           "4" "$(printf '%s\n' "$patch" | yq '. | length')"
-        assert_eq "$name: manager container resources" \
+        soft assert_eq "$name: manager container resources" \
           '{"limits":{"memory":"128Mi"},"requests":{"cpu":"10m","memory":"64Mi"}}' \
           "$(op_value "$patch" /spec/template/spec/containers/0/resources)"
         ;;
@@ -274,33 +276,29 @@ test_flux_kustomization_patches() {
         # repeats the base release's two request operations beside the three
         # placement ones. The installer's limits stay: an add on resources
         # would replace that block whole.
-        assert_eq "$name: the JSON6902 patch has five operations" \
+        soft assert_eq "$name: the JSON6902 patch has five operations" \
           "5" "$(printf '%s\n' "$patch" | yq '. | length')"
-        assert_eq "$name: the patch keeps the upstream resources block" \
+        soft assert_eq "$name: the patch keeps the upstream resources block" \
           "" "$(op_value "$patch" /spec/template/spec/containers/0/resources)"
         base_patch="$(val "$base_ks" '.spec.patches[0].patch')"
         for member in cpu memory; do
-          assert_eq "$name: requests.$member equals the base release's operation" \
+          soft assert_eq "$name: requests.$member equals the base release's operation" \
             "$(op_value "$base_patch" "/spec/template/spec/containers/0/resources/requests/$member")" \
             "$(op_value "$patch" "/spec/template/spec/containers/0/resources/requests/$member")"
         done
         ;;
     esac
-    assert_starts_with "$name: the base pins the image by digest" \
+    soft assert_starts_with "$name: the base pins the image by digest" \
       "$(val "$base_ks" '.spec.images[0].digest')" "sha256:"
-    assert_eq "$name: spec.images equals the base" \
+    soft assert_eq "$name: spec.images equals the base" \
       "$(cjson "$base_ks" '.spec.images')" "$(cjson "$ks" '.spec.images')"
   done
 }
 
 # --- Test 6: the FluxInstance ---
-test_fluxinstance_patch() {
-  echo "Test: FluxInstance flux-system/flux spec.kustomize.patches"
-
+@test "FluxInstance flux-system/flux spec.kustomize.patches" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (9 checks skipped)"
-    SKIP=$((SKIP + 9))
-    return
+    skip "the overlay did not build"
   fi
 
   local flux_instance base_fi patch
@@ -329,13 +327,9 @@ test_fluxinstance_patch() {
 }
 
 # --- Test 7: the infrastructure CRs ---
-test_infrastructure_patches() {
-  echo "Test: MariaDB openstack/openstack-db, MaxScale openstack/openstack-db-maxscale and Memcached openstack/openstack-memcached"
-
+@test "MariaDB openstack/openstack-db, MaxScale openstack/openstack-db-maxscale and Memcached openstack/openstack-memcached" {
   if [ "$INFRA_OVERLAY_OK" != true ]; then
-    echo "  SKIP: the infrastructure overlay did not build (21 checks skipped)"
-    SKIP=$((SKIP + 21))
-    return
+    skip "the infrastructure overlay did not build"
   fi
 
   local db base_db mxs base_mxs mc
@@ -373,13 +367,9 @@ test_infrastructure_patches() {
 }
 
 # --- Test 8: the production base carries none of the example's placement patches ---
-test_production_base_unchanged() {
-  echo "Test: kustomize build deploy/bases/operators carries none of the example's placement patches"
-
+@test "kustomize build deploy/bases/operators carries none of the example's placement patches" {
   if [ "$BASE_OK" != true ]; then
-    echo "  SKIP: deploy/bases/operators did not build (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    return
+    skip "deploy/bases/operators did not build"
   fi
 
   local base_rmq
@@ -400,55 +390,35 @@ test_production_base_unchanged() {
 }
 
 # --- Test 9: the keystone-operator chart takes the example's values ---
-test_keystone_chart_renders_values() {
-  echo "Test: the keystone-operator chart renders the example's spec.values"
-
+@test "the keystone-operator chart renders the example's spec.values" {
   if [ "$OVERLAY_OK" != true ]; then
-    echo "  SKIP: the overlay did not build (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
+    skip "the overlay did not build"
   fi
-  if ! command -v helm >/dev/null 2>&1; then
-    echo "  SKIP: helm not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+  require_tool helm
 
   local chart hr values_file err_file rendered deploy
   chart="$PROJECT_ROOT/operators/keystone/helm/keystone-operator"
-  err_file="$(mktemp)"
+  err_file="$BATS_TEST_TMPDIR/helm.err"
   # The helm-validate job vendors the operator-library subchart with make
   # helm-deps before it renders. charts/ is gitignored and survives branch
   # switches, and helm template matches a subchart by name only, so always
   # rebuild: a populated charts/ may hold an operator-library version
   # Chart.lock has moved past (see hack/ci-deploy-operator.sh).
   if ! helm dependency build --skip-refresh "$chart" >/dev/null 2>"$err_file"; then
-    echo "  FAIL: helm dependency build $chart failed:"
     sed 's/^/    /' "$err_file"
-    FAIL=$((FAIL + 1))
-    echo "  SKIP: nothing rendered (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    rm -f "$err_file"
-    return
+    fail "helm dependency build $chart failed"
   fi
 
   hr="$(obj "$OVERLAY" HelmRelease keystone-operator keystone-system)"
-  values_file="$(mktemp)"
+  values_file="$BATS_TEST_TMPDIR/values.yaml"
   val "$hr" '.spec.values' >"$values_file"
   # The chart's values schema rejects a key or value it does not admit, so a
   # failed render is the example gone stale against the chart it targets.
   if ! rendered="$(helm template test "$chart" -f "$values_file" 2>"$err_file")"; then
-    echo "  FAIL: helm template rejects the example's values:"
     sed 's/^/    /' "$err_file"
-    FAIL=$((FAIL + 1))
-    echo "  SKIP: nothing rendered (5 checks skipped)"
-    SKIP=$((SKIP + 5))
-    rm -f "$values_file" "$err_file"
-    return
+    fail "helm template rejects the example's values"
   fi
-  echo "  PASS: helm template renders the chart with the example's values"
-  PASS=$((PASS + 1))
-  rm -f "$values_file" "$err_file"
+  check_passed "helm template renders the chart with the example's values"
 
   deploy="$(printf '%s\n' "$rendered" | yq 'select(.kind == "Deployment")')"
   assert_eq "the Deployment's replicas" \
@@ -461,36 +431,3 @@ test_keystone_chart_renders_values() {
   assert_eq "the pod's priorityClassName" "$PRIORITY_CLASS" "$(val "$deploy" '.spec.template.spec.priorityClassName')"
 }
 
-# --- Run ---
-if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-  echo "SKIP: kustomize or yq not installed (all checks skipped)"
-  SKIP=$((SKIP + 1))
-  results
-  exit 0
-fi
-
-echo "Test: kustomize builds the overlay, its infrastructure phase and both bases"
-OVERLAY="" INFRA_OVERLAY="" BASE="" INFRA_BASE=""
-OVERLAY_OK=false INFRA_OVERLAY_OK=false BASE_OK=false
-build OVERLAY "$OVERLAY_DIR" && OVERLAY_OK=true
-build INFRA_OVERLAY "$INFRA_OVERLAY_DIR" && INFRA_OVERLAY_OK=true
-build BASE "$BASE_DIR" && BASE_OK=true
-build INFRA_BASE "$INFRA_BASE_DIR" || INFRA_OVERLAY_OK=false
-# The overlay checks compare against the bases.
-[ "$BASE_OK" = true ] || OVERLAY_OK=false
-
-test_object_counts
-test_priority_class
-test_keystone_release
-test_cert_manager_release
-test_flux_kustomization_patches
-test_fluxinstance_patch
-test_infrastructure_patches
-test_production_base_unchanged
-test_keystone_chart_renders_values
-
-results
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

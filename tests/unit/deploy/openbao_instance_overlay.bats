@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -35,19 +35,9 @@
 #     the default LimitRange and quota, its quota admits 100 pods, and its
 #     overrides set no limit.
 #
-# Usage: bash tests/unit/deploy/openbao_instance_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/openbao_instance_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KIND_INFRA_DIR="$PROJECT_ROOT/deploy/overlays/kind/infrastructure"
 PROD_INFRA_DIR="$PROJECT_ROOT/deploy/bases/infrastructure"
@@ -61,21 +51,13 @@ barbican_approle_role kubernetes_auth kubernetes_auth_config provisioner_policy 
 provisioner_k8s_role"
 
 # --- Test 1: the kind overlay renders the paused CR and its ExternalSecret ---
-test_kind_overlay_renders_paused_instance() {
-  echo "Test: kustomize build deploy/overlays/kind/infrastructure renders the paused OpenBaoCluster + its ExternalSecret"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/infrastructure renders the paused OpenBaoCluster + its ExternalSecret" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_INFRA_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_INFRA_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 4))
-    return
+    fail "kustomize build $KIND_INFRA_DIR failed"
   fi
 
   local cr_count paused es_count refresh_policy creation_policy
@@ -111,21 +93,13 @@ test_kind_overlay_renders_paused_instance() {
 }
 
 # --- Test 2: the production overlay renders neither ---
-test_production_overlay_renders_no_instance() {
-  echo "Test: kustomize build deploy/bases/infrastructure renders no proving instance"
-
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/bases/infrastructure renders no proving instance" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(kustomize build "$PROD_INFRA_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $PROD_INFRA_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $PROD_INFRA_DIR failed"
   fi
 
   local cr_count es_count
@@ -141,19 +115,11 @@ test_production_overlay_renders_no_instance() {
 }
 
 # --- Test 3: the one-shot self-init request list is pinned ---
-test_self_init_request_list_is_pinned() {
-  echo "Test: spec.selfInit.requests carries exactly the pinned request names"
-
+@test "spec.selfInit.requests carries exactly the pinned request names" {
   if [[ ! -f "$INSTANCE_FILE" ]]; then
-    echo "  FAIL: $INSTANCE_FILE does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$INSTANCE_FILE does not exist"
   fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool yq
 
   local actual expected
   actual="$(yq -r 'select(.kind == "OpenBaoCluster") | .spec.selfInit.requests[].name' \
@@ -165,14 +131,8 @@ test_self_init_request_list_is_pinned() {
 }
 
 # --- Test 4: the operator release runs multi-tenant, and openstack is onboarded ---
-test_operator_release_runs_multi_tenant() {
-  echo "Test: the openbao-operator HelmRelease runs multi-tenant and the kind overlay onboards openstack"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the openbao-operator HelmRelease runs multi-tenant and the kind overlay onboards openstack" {
+  require_tool yq
 
   local mode psl_mode values
   mode="$(yq -r '.spec.values.tenancy.mode' "$OPERATOR_RELEASE_FILE" 2>/dev/null | head -n1)"
@@ -194,18 +154,12 @@ test_operator_release_runs_multi_tenant() {
   assert_not_contains "no WATCH_NAMESPACE pins the controller to a single namespace" \
     "$values" "WATCH_NAMESPACE"
 
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+  require_tool kustomize
 
   local rendered tenant
   if ! rendered="$(kustomize build "$KIND_INFRA_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_INFRA_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 7))
-    return
+    fail "kustomize build $KIND_INFRA_DIR failed"
   fi
   tenant="$(printf '%s\n' "$rendered" | yq \
     'select(.kind == "OpenBaoTenant" and .metadata.name == "openstack")' 2>/dev/null)"
@@ -241,30 +195,13 @@ test_operator_release_runs_multi_tenant() {
 }
 
 # --- Test 5: the deploy resolves the API-server egress and patches it with the un-pause ---
-test_deploy_patches_api_server_egress() {
-  echo "Test: hack/deploy-infra.sh resolves the API-server endpoints and patches them with the un-pause"
-
+@test "hack/deploy-infra.sh resolves the API-server endpoints and patches them with the un-pause" {
   if [[ ! -f "$DEPLOY_SCRIPT" ]]; then
-    echo "  FAIL: $DEPLOY_SCRIPT does not exist"
-    FAIL=$((FAIL + 3))
-    return
-  fi
-
-  # The overlay must NOT set the field: a kind node address does not survive a
-  # cluster re-creation, so a hardcoded value would be wrong on the second cluster.
-  if command -v yq >/dev/null 2>&1; then
-    local overlay_ips
-    overlay_ips="$(yq -r \
-      'select(.kind == "OpenBaoCluster") | .spec.network.apiServerEndpointIPs // "null"' \
-      "$INSTANCE_FILE" 2>/dev/null | head -n1)"
-    assert_eq "the overlay hardcodes no API-server endpoint IPs" "null" "$overlay_ips"
-  else
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
+    fail "$DEPLOY_SCRIPT does not exist"
   fi
 
   # Resolved from the object kube-apiserver maintains for itself.
-  assert_file_contains "the deploy resolves the API-server endpoints from EndpointSlice default/kubernetes" \
+  assert_file_matches "the deploy resolves the API-server endpoints from EndpointSlice default/kubernetes" \
     "$DEPLOY_SCRIPT" "kubectl get endpointslice kubernetes -n default"
 
   # One patch, not two. Un-pausing first would let the operator render its
@@ -279,18 +216,14 @@ test_deploy_patches_api_server_egress() {
     "$unpause_patch" "apiServerEndpointIPs"
   assert_contains "the un-pause patch still clears spec.paused" \
     "$unpause_patch" '"paused":false'
+
+  # The overlay must NOT set the field: a kind node address does not survive a
+  # cluster re-creation, so a hardcoded value would be wrong on the second cluster.
+  # Last, because the skip without yq ends the test.
+  require_tool yq
+  local overlay_ips
+  overlay_ips="$(yq -r \
+    'select(.kind == "OpenBaoCluster") | .spec.network.apiServerEndpointIPs // "null"' \
+    "$INSTANCE_FILE" 2>/dev/null | head -n1)"
+  assert_eq "the overlay hardcodes no API-server endpoint IPs" "null" "$overlay_ips"
 }
-
-# --- Run ---
-test_kind_overlay_renders_paused_instance
-test_production_overlay_renders_no_instance
-test_self_init_request_list_is_pinned
-test_operator_release_runs_multi_tenant
-test_deploy_patches_api_server_egress
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

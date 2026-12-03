@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,19 +17,9 @@
 #     two per-pod floor flags.
 #   - kustomize build of deploy/bases/operators and deploy/overlays/kind/base renders ZERO
 #     vertical-pod-autoscaler resources (production / default posture).
-# Usage: bash tests/unit/deploy/vpa_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/vpa_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
@@ -39,37 +29,30 @@ KIND_VPA_SOURCE="$KIND_VPA_DIR/source.yaml"
 KIND_VPA_RELEASE="$KIND_VPA_DIR/release.yaml"
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/vpa/{kustomization,source,release}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/vpa/{kustomization,source,release}.yaml exist with SPDX headers" {
   local f
   for f in "$KIND_VPA_KUSTOMIZATION" "$KIND_VPA_SOURCE" "$KIND_VPA_RELEASE"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: kustomization references local source/release, no parent dirs,
 #             and creates no Namespace ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization references local source/release and is self-contained"
-
+@test "kustomization references local source/release and is self-contained" {
   if [[ ! -f "$KIND_VPA_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_VPA_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_VPA_KUSTOMIZATION does not exist"
   fi
 
-  assert_file_contains "kustomization.yaml references the local source.yaml" \
+  assert_file_matches "kustomization.yaml references the local source.yaml" \
     "$KIND_VPA_KUSTOMIZATION" "source.yaml$"
-  assert_file_contains "kustomization.yaml references the local release.yaml" \
+  assert_file_matches "kustomization.yaml references the local release.yaml" \
     "$KIND_VPA_KUSTOMIZATION" "release.yaml$"
 
   # A `../` reference would re-introduce the kubectl#948 load-restrictor
@@ -87,28 +70,16 @@ test_kustomization_is_self_contained() {
 
 # --- Test 3: kustomize build renders exactly the HelmRepository and the
 #             HelmRelease under the default LoadRestrictionsRootOnly check ---
-test_kustomize_build_renders_bundle() {
-  echo "Test: kustomize build deploy/overlays/kind/vpa renders HelmRepository + HelmRelease, recommender only"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (11 checks skipped)"
-    SKIP=$((SKIP + 11))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (11 checks skipped)"
-    SKIP=$((SKIP + 11))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/vpa renders HelmRepository + HelmRelease, recommender only" {
+  require_tool kustomize
+  require_tool yq
 
   # Mirror the production invocation: NO --load-restrictor flag. kubectl's
   # embedded kustomize (used by hack/deploy-infra.sh) does not expose one.
   local rendered
   if ! rendered="$(kustomize build "$KIND_VPA_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_VPA_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 11))
-    return
+    fail "kustomize build $KIND_VPA_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   local kinds
@@ -161,22 +132,15 @@ test_kustomize_build_renders_bundle() {
 
 # --- Test 4/5: production flux-system and kind/base render no
 #               vertical-pod-autoscaler resource ---
-test_default_overlays_render_no_vpa() {
+@test "kustomize build deploy/bases/operators and deploy/overlays/kind/base render no vertical-pod-autoscaler resource" {
+  require_tool kustomize
+
   local dir
   for dir in "$FLUX_SYSTEM_DIR" "$KIND_BASE_DIR"; do
-    echo "Test: kustomize build ${dir#"$PROJECT_ROOT"/} renders no vertical-pod-autoscaler resource"
-
-    if ! command -v kustomize >/dev/null 2>&1; then
-      echo "  SKIP: kustomize not installed (2 checks skipped)"
-      SKIP=$((SKIP + 2))
-      continue
-    fi
-
     local rendered
     if ! rendered="$(kustomize build "$dir" 2>&1)"; then
-      echo "  FAIL: kustomize build $dir failed:"
       echo "$rendered" | head -20
-      FAIL=$((FAIL + 2))
+      soft fail "kustomize build $dir failed"
       continue
     fi
 
@@ -185,20 +149,7 @@ test_default_overlays_render_no_vpa() {
       | grep -cE '^[[:space:]]*name:[[:space:]]+vertical-pod-autoscaler[[:space:]]*$' || true)"
     sourced="$(printf '%s\n' "$rendered" \
       | grep -cF 'https://kubernetes.github.io/autoscaler' || true)"
-    assert_eq "${dir#"$PROJECT_ROOT"/} renders no resource named vertical-pod-autoscaler" "0" "${named// /}"
-    assert_eq "${dir#"$PROJECT_ROOT"/} references no autoscaler chart index" "0" "${sourced// /}"
+    soft assert_eq "${dir#"$PROJECT_ROOT"/} renders no resource named vertical-pod-autoscaler" "0" "${named// /}"
+    soft assert_eq "${dir#"$PROJECT_ROOT"/} references no autoscaler chart index" "0" "${sourced// /}"
   done
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_kustomize_build_renders_bundle
-test_default_overlays_render_no_vpa
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

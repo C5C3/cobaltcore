@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,23 +24,13 @@
 #      deploy/bases/operators and deploy/overlays/kind/base render no
 #      controlplane-fake-compute object (kustomize).
 #
-# Checks 4-6 and the kustomize half of check 7 are counted as SKIP when yq or
-# kustomize is not on PATH.
+# Checks 4-6 and the kustomize half of check 7 skip when yq or kustomize is
+# not on PATH.
 #
-# Usage: bash tests/unit/deploy/fake_compute_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/fake_compute_overlay.bats
 #   FAKE_COMPUTE_FIXTURE=<path> overrides the e2e fixture under comparison.
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 DEPLOY_INFRA_SCRIPT="$PROJECT_ROOT/hack/deploy-infra.sh"
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
@@ -56,10 +46,6 @@ CONTRACT_SECRET="controlplane-nova-compute-config"
 # references no Secret at all.
 MIN_CONTRACT_SECRET_REFS=6
 
-have() {
-  command -v "$1" >/dev/null 2>&1
-}
-
 # Parse a YAML stream into one compact JSON line per non-empty document. The
 # comment-only header in front of the first "---" parses as a null document,
 # which the select drops.
@@ -73,31 +59,24 @@ count_fake_compute_objects() {
 }
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/fake-compute/{kustomization,fake-compute}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/fake-compute/{kustomization,fake-compute}.yaml exist with SPDX headers" {
   local f
   for f in "$OVERLAY_KUSTOMIZATION" "$OVERLAY_MANIFEST"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization lists fake-compute.yaml alone, no parent dirs ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization lists fake-compute.yaml alone and names no parent directory"
-
+@test "kustomization lists fake-compute.yaml alone and names no parent directory" {
   if [[ ! -f "$OVERLAY_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $OVERLAY_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$OVERLAY_KUSTOMIZATION does not exist"
   fi
 
   # The items of the top-level resources key only: the range ends at the next
@@ -121,48 +100,32 @@ test_kustomization_is_self_contained() {
 }
 
 # --- Test 3: the e2e fixture the overlay mirrors exists ---
-test_fixture_exists() {
-  echo "Test: the e2e fixture the overlay mirrors exists"
-
+@test "the e2e fixture the overlay mirrors exists" {
   if [[ -f "$FAKE_COMPUTE_FIXTURE" ]]; then
-    echo "  PASS: $FAKE_COMPUTE_FIXTURE exists"
-    PASS=$((PASS + 1))
+    check_passed "$FAKE_COMPUTE_FIXTURE exists"
   else
-    echo "  FAIL: $FAKE_COMPUTE_FIXTURE does not exist; the overlay mirrors it"
-    FAIL=$((FAIL + 1))
+    fail "$FAKE_COMPUTE_FIXTURE does not exist; the overlay mirrors it"
   fi
 }
 
 # --- Test 4: the renamed fixture equals the overlay document by document ---
-test_overlay_mirrors_fixture() {
-  echo "Test: the fixture renamed to controlplane equals the overlay, document by document"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "the fixture renamed to controlplane equals the overlay, document by document" {
+  require_tool yq
   if [[ ! -f "$FAKE_COMPUTE_FIXTURE" || ! -f "$OVERLAY_MANIFEST" ]]; then
-    echo "  SKIP: fixture or overlay missing, reported above (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
+    skip "fixture or overlay missing, reported above"
   fi
 
   local want got
   if ! want="$(sed 's/controlplane-keystone/controlplane/g' "$FAKE_COMPUTE_FIXTURE" | json_documents - 2>&1)"; then
-    echo "  FAIL: yq could not parse the renamed fixture: $want"
-    FAIL=$((FAIL + 2))
-    return
+    fail "yq could not parse the renamed fixture: $want"
   fi
   if ! got="$(json_documents "$OVERLAY_MANIFEST" 2>&1)"; then
-    echo "  FAIL: yq could not parse $OVERLAY_MANIFEST: $got"
-    FAIL=$((FAIL + 2))
-    return
+    fail "yq could not parse $OVERLAY_MANIFEST: $got"
   fi
 
   local want_count got_count
-  want_count="$(printf '%s\n' "$want" | grep -c .)"
-  got_count="$(printf '%s\n' "$got" | grep -c .)"
+  want_count="$(printf '%s\n' "$want" | grep -c . || true)"
+  got_count="$(printf '%s\n' "$got" | grep -c . || true)"
   assert_eq "the overlay carries as many documents as the fixture" "$want_count" "$got_count"
 
   local i want_doc got_doc differing=""
@@ -174,27 +137,17 @@ test_overlay_mirrors_fixture() {
     fi
   done
   if [[ -z "$differing" ]]; then
-    echo "  PASS: every overlay document equals its renamed fixture document"
-    PASS=$((PASS + 1))
+    check_passed "every overlay document equals its renamed fixture document"
   else
-    echo "  FAIL: overlay documents differ from the renamed fixture at position(s):${differing}"
-    FAIL=$((FAIL + 1))
+    fail "overlay documents differ from the renamed fixture at position(s):${differing}"
   fi
 }
 
 # --- Test 5: every Secret reference names the quick start's contract ---
-test_secret_references() {
-  echo "Test: every Secret reference names $CONTRACT_SECRET"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "every Secret reference names controlplane-nova-compute-config" {
+  require_tool yq
   if [[ ! -f "$OVERLAY_MANIFEST" ]]; then
-    echo "  SKIP: overlay missing, reported above (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
+    skip "overlay missing, reported above"
   fi
 
   local names total foreign
@@ -202,12 +155,10 @@ test_secret_references() {
   total="$(printf '%s\n' "$names" | grep -c . || true)"
   foreign="$(printf '%s\n' "$names" | grep -v -x -F -- "$CONTRACT_SECRET" | grep -c . || true)"
   if [[ "$total" -ge "$MIN_CONTRACT_SECRET_REFS" && "$foreign" -eq 0 ]]; then
-    echo "  PASS: all $total secretKeyRef names are $CONTRACT_SECRET"
-    PASS=$((PASS + 1))
+    check_passed "all $total secretKeyRef names are $CONTRACT_SECRET"
   else
-    echo "  FAIL: want at least $MIN_CONTRACT_SECRET_REFS secretKeyRef names, all $CONTRACT_SECRET; got $total, $foreign foreign:"
     printf '%s\n' "$names" | sed 's/^/    /'
-    FAIL=$((FAIL + 1))
+    fail "want at least $MIN_CONTRACT_SECRET_REFS secretKeyRef names, all $CONTRACT_SECRET; got $total, $foreign foreign"
   fi
 
   local volume_secret
@@ -216,27 +167,15 @@ test_secret_references() {
 }
 
 # --- Test 6: kustomize build renders the two objects in openstack ---
-test_kustomize_build_renders_overlay() {
-  echo "Test: kustomize build deploy/overlays/kind/fake-compute renders the ConfigMap and the Deployment in openstack"
-
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-  if ! have yq; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/fake-compute renders the ConfigMap and the Deployment in openstack" {
+  require_tool kustomize
+  require_tool yq
 
   # No --load-restrictor: kubectl apply -k cannot pass one either.
   local rendered
   if ! rendered="$(kustomize build "$OVERLAY_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $OVERLAY_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 1))
-    return
+    fail "kustomize build $OVERLAY_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   local objects
@@ -249,53 +188,29 @@ test_kustomize_build_renders_overlay() {
 }
 
 # --- Test 7: the default overlays render no fake compute ---
-test_default_overlays_render_no_fake_compute() {
-  echo "Test: hack/deploy-infra.sh, deploy/bases/operators and deploy/overlays/kind/base apply no fake compute"
-
+@test "hack/deploy-infra.sh, deploy/bases/operators and deploy/overlays/kind/base apply no fake compute" {
   # deploy-infra.sh applies its kind overlays with kubectl apply -k directly,
   # not through the two kustomizations below. Comments may name the overlay;
   # only a non-comment line can apply it.
   if [[ ! -f "$DEPLOY_INFRA_SCRIPT" ]]; then
-    echo "  FAIL: $DEPLOY_INFRA_SCRIPT does not exist"
-    FAIL=$((FAIL + 1))
+    fail "$DEPLOY_INFRA_SCRIPT does not exist"
   else
     local script_refs
     script_refs="$( { grep -vE '^[[:space:]]*#' "$DEPLOY_INFRA_SCRIPT" | grep -F 'fake-compute' || true; } | wc -l)"
     assert_eq "hack/deploy-infra.sh never names fake-compute outside a comment" "0" "${script_refs// /}"
   fi
 
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool kustomize
 
   local dir rendered count
   for dir in "$FLUX_SYSTEM_DIR" "$KIND_BASE_DIR"; do
     if ! rendered="$(kustomize build "$dir" 2>&1)"; then
-      echo "  FAIL: kustomize build $dir failed:"
       echo "$rendered" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "kustomize build $dir failed"
       continue
     fi
     count="$(printf '%s\n' "$rendered" | count_fake_compute_objects)"
-    assert_eq "${dir#"$PROJECT_ROOT"/} renders zero controlplane-fake-compute objects" \
+    soft assert_eq "${dir#"$PROJECT_ROOT"/} renders zero controlplane-fake-compute objects" \
       "0" "${count// /}"
   done
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_fixture_exists
-test_overlay_mirrors_fixture
-test_secret_references
-test_kustomize_build_renders_overlay
-test_default_overlays_render_no_fake_compute
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

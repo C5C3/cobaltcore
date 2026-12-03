@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -14,19 +14,9 @@
 #     Gateway/openstack-gw at Programmed=False (AddressNotAssigned), and
 #     hack/deploy-infra.sh times out on it after 600 s.
 #   - The Service stays type: NodePort, which is what the policy qualifies.
-# Usage: bash tests/unit/deploy/envoy_nodeport_traffic_policy_test.sh
+# Usage: bin/bats tests/unit/deploy/envoy_nodeport_traffic_policy.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 ENVOY_NODEPORT="$PROJECT_ROOT/deploy/overlays/kind/infrastructure/envoy-nodeport.yaml"
 
@@ -46,38 +36,19 @@ envoy_service_field() {
 }
 
 # --- Test 1: the proxy Service is pinned to externalTrafficPolicy: Cluster ---
-test_envoy_service_traffic_policy_is_cluster() {
-  echo "Test: envoy-nodeport.yaml sets envoyService.externalTrafficPolicy: Cluster"
-
+@test "envoy-nodeport.yaml sets envoyService.externalTrafficPolicy: Cluster" {
   if [[ ! -f "$ENVOY_NODEPORT" ]]; then
-    echo "  FAIL: $ENVOY_NODEPORT does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$ENVOY_NODEPORT does not exist"
   fi
 
   assert_eq "envoyService.externalTrafficPolicy" "Cluster" "$(envoy_service_field externalTrafficPolicy)"
 }
 
 # --- Test 2: the Service the policy qualifies is still a NodePort ---
-test_envoy_service_type_is_nodeport() {
-  echo "Test: envoy-nodeport.yaml keeps envoyService.type: NodePort"
-
+@test "envoy-nodeport.yaml keeps envoyService.type: NodePort" {
   if [[ ! -f "$ENVOY_NODEPORT" ]]; then
-    echo "  FAIL: $ENVOY_NODEPORT does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$ENVOY_NODEPORT does not exist"
   fi
 
   assert_eq "envoyService.type" "NodePort" "$(envoy_service_field type)"
 }
-
-# --- Run ---
-test_envoy_service_traffic_policy_is_cluster
-test_envoy_service_type_is_nodeport
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

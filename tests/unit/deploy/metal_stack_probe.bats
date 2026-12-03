@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -76,23 +76,13 @@
 #      script that fails the command or redirection check of 6, or calls
 #      modprobe or rmmod by path, is not run.
 #
-# Checks 3 to 5 are counted as SKIP when kustomize or yq is not on PATH, and
-# checks 6 and 7 when yq is not; a failing kustomize build counts 3 to 5 as
-# FAIL and prints the build's error.
+# Checks 3 to 5 skip when kustomize or yq is not on PATH, and checks 6 and 7
+# when yq is not; a failing kustomize build fails 3 to 5 and prints the
+# build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_probe_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_probe.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 PROBE_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/probe"
 PROBE_KUSTOMIZATION="$PROBE_DIR/kustomization.yaml"
@@ -125,63 +115,44 @@ EXPECTED_LOAD_HEADERS="$(printf '%s\n' \
 
 RENDERED=""
 
-have() {
-  command -v "$1" >/dev/null 2>&1
-}
-
 # The first value a yq expression yields over the YAML on stdin: the rendered
 # probe, or a manifest read by file such as nfs-module-load.yaml.
 rendered_value() {
   yq -N -r "select(. != null) | $1" - | head -n 1
 }
 
-# Render the probe directory into RENDERED. When the render cannot be read,
-# counts the caller's checks as SKIP (kustomize or yq missing) or FAIL (the
-# build failed) and returns 1.
+# Render the probe directory into RENDERED. Skips the test when kustomize or
+# yq is missing; fails it and returns 1 when the build fails.
 render_probe() {
-  local checks="$1"
-
-  if ! have kustomize || ! have yq; then
-    echo "  SKIP: kustomize or yq not installed ($checks checks skipped)"
-    SKIP=$((SKIP + checks))
-    return 1
-  fi
+  require_tool kustomize yq
 
   # No --load-restrictor: kubectl apply -k cannot pass one either.
   if ! RENDERED="$(kustomize build "$PROBE_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $PROBE_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$RENDERED" | head -20
-    FAIL=$((FAIL + checks))
+    fail "kustomize build $PROBE_DIR failed (default LoadRestrictionsRootOnly)"
     return 1
   fi
 }
 
 # --- Test 1: probe files exist with SPDX headers ---
-test_probe_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/metal-stack/probe/{kustomization,node-probe,nfs-module-load}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/metal-stack/probe/{kustomization,node-probe,nfs-module-load}.yaml exist with SPDX headers" {
   local f
   for f in "$PROBE_KUSTOMIZATION" "$PROBE_MANIFEST" "$LOAD_MANIFEST"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization lists node-probe.yaml alone, no parent dirs ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization lists node-probe.yaml alone and names no parent directory"
-
+@test "kustomization lists node-probe.yaml alone and names no parent directory" {
   if [[ ! -f "$PROBE_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $PROBE_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$PROBE_KUSTOMIZATION does not exist"
   fi
 
   # The items of the top-level resources key only: the range ends at the next
@@ -204,13 +175,11 @@ test_kustomization_is_self_contained() {
 }
 
 # --- Test 3: the rendered Job and its read-only posture ---
-test_render_is_one_privileged_readonly_job() {
-  echo "Test: kustomize build renders one privileged Job with the host root mounted read-only"
-
-  render_probe 26 || return
+@test "kustomize build renders one privileged Job with the host root mounted read-only" {
+  render_probe || return
 
   local count
-  count="$(printf '%s\n' "$RENDERED" | yq -N -r 'select(. != null) | .kind' - | grep -c .)"
+  count="$(printf '%s\n' "$RENDERED" | yq -N -r 'select(. != null) | .kind' - | grep -c . || true)"
   assert_eq "the directory renders exactly one document" "1" "$count"
 
   # The per-node form pipes node-probe.yaml through yq into kubectl, past
@@ -255,11 +224,9 @@ test_render_is_one_privileged_readonly_job() {
   local image
   image="$(printf '%s\n' "$RENDERED" | rendered_value "$container | .image")"
   if grep -qE "$IMAGE_PATTERN" <<<"$image"; then
-    echo "  PASS: the image is a digest-pinned docker.io/library/debian tag"
-    PASS=$((PASS + 1))
+    check_passed "the image is a digest-pinned docker.io/library/debian tag"
   else
-    echo "  FAIL: the image '$image' is not a digest-pinned docker.io/library/debian tag"
-    FAIL=$((FAIL + 1))
+    fail "the image '$image' is not a digest-pinned docker.io/library/debian tag"
   fi
 
   assert_eq "the container is privileged" "true" \
@@ -311,10 +278,8 @@ without_stderr_discard() {
 }
 
 # --- Test 4: the script ends with exit 0 and writes nothing ---
-test_script_ends_with_exit_0_and_writes_nothing() {
-  echo "Test: the probe script ends with exit 0 and writes nothing"
-
-  render_probe 9 || return
+@test "the probe script ends with exit 0 and writes nothing" {
+  render_probe || return
 
   local container='select(.kind == "Job") | .spec.template.spec.containers[0]'
   local script
@@ -356,11 +321,8 @@ run_probe_on() {
 }
 
 # --- Test 5: the script completes on any node and reports what it finds ---
-test_script_reports_the_host_root_and_completes() {
-  echo "Test: the probe script exits 0 on an empty host root and reports a populated one"
-
-  local checks=37
-  render_probe "$checks" || return
+@test "the probe script exits 0 on an empty host root and reports a populated one" {
+  render_probe || return
 
   local script
   script="$(rendered_script)"
@@ -369,9 +331,7 @@ test_script_reports_the_host_root_and_completes() {
   # every other path the script touches is this machine's own, outside the
   # pod's read-only mounts.
   if [[ -n "$(forbidden_commands "$script")" || "$(without_stderr_discard "$script")" == *">"* ]]; then
-    echo "  FAIL: the script fails the forbidden-command or redirection check; not running it on this host ($checks checks)"
-    FAIL=$((FAIL + checks))
-    return
+    fail "the script fails the forbidden-command or redirection check; not running it on this host"
   fi
 
   # Two stand-ins for the host root the pod mounts at /host: an empty one, and
@@ -382,7 +342,7 @@ test_script_reports_the_host_root_and_completes() {
   # /proc/filesystems: empty ones, and ones with the NFS server, its helpers,
   # four Chaos Mesh modules and two other modules loaded and nfs4 registered.
   local tmp kver
-  tmp="$(mktemp -d)"
+  tmp="$BATS_TEST_TMPDIR"
   kver="$(uname -r)"
   mkdir -p "$tmp/empty" "$tmp/node/lib/modules/$kver/kernel/arch/x86/kvm" \
     "$tmp/node/lib/modules/$kver/kernel/fs/nfsd" \
@@ -419,8 +379,9 @@ test_script_reports_the_host_root_and_completes() {
     'sch_tbf 20480 0 - Live 0x0' >"$tmp/node-proc/modules"
   printf 'nodev\tsysfs\n\text4\nnodev\tnfs\nnodev\tnfs4\n' >"$tmp/node-proc/filesystems"
 
-  local empty node rc=0
-  empty="$(run_probe_on "$script" "$tmp/empty" "$tmp/empty-proc")" || rc=$?
+  local empty node rc
+  run run_probe_on "$script" "$tmp/empty" "$tmp/empty-proc"
+  empty="$output" rc="$status"
   node="$(run_probe_on "$script" "$tmp/node" "$tmp/node-proc")"
 
   assert_eq "the script exits 0 on a host root that lacks everything" "0" "$rc"
@@ -432,13 +393,13 @@ test_script_reports_the_host_root_and_completes() {
   assert_contains "a host without NICs prints absent" "$empty" $'== nics\nabsent'
   local m
   for m in nfsd nfs nfsv4 lockd sunrpc; do
-    assert_contains "a missing $m module file prints NOT FOUND" "$empty" "$m: NOT FOUND"
+    soft assert_contains "a missing $m module file prints NOT FOUND" "$empty" "$m: NOT FOUND"
   done
   assert_eq "a kernel without NFS filesystems prints not registered for nfs4 and nfsd" \
     "$(printf '%s\n' 'nfs4: not registered' 'nfsd: not registered')" \
     "$(section "$empty" '== filesystems')"
   for m in ip_set ip_set_hash_ip ip_set_hash_net xt_set sch_netem sch_tbf; do
-    assert_contains "a missing $m module file prints NOT FOUND" "$empty" "$m: NOT FOUND"
+    soft assert_contains "a missing $m module file prints NOT FOUND" "$empty" "$m: NOT FOUND"
   done
   assert_eq "a host root without /var/lib/rook prints it absent" "/var/lib/rook: absent" \
     "$(section "$empty" '== rook')"
@@ -506,23 +467,14 @@ test_script_reports_the_host_root_and_completes() {
     "$(printf '%s\n' 'run/containerd/containerd.sock: absent' \
       'run/k3s/containerd/containerd.sock: absent' 'config.toml [grpc] address: not set')" \
     "$(section "$toml" '== containerd socket')"
-
-  rm -rf "$tmp"
 }
 
-# Check that the load test can be read. When it cannot, counts the caller's
-# checks as SKIP (yq missing) or FAIL (the file is missing) and returns 1.
+# Check that the load test can be read. Skips the test when yq is missing;
+# fails it and returns 1 when the file is missing.
 load_test_ready() {
-  local checks="$1"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed ($checks checks skipped)"
-    SKIP=$((SKIP + checks))
-    return 1
-  fi
+  require_tool yq
   if [[ ! -f "$LOAD_MANIFEST" ]]; then
-    echo "  FAIL: $LOAD_MANIFEST does not exist ($checks checks)"
-    FAIL=$((FAIL + checks))
+    fail "$LOAD_MANIFEST does not exist"
     return 1
   fi
 }
@@ -549,10 +501,8 @@ without_stderr_redirects() {
 }
 
 # --- Test 6: the load test is a separate, bounded Job ---
-test_load_test_job_is_separate_and_bounded() {
-  echo "Test: nfs-module-load.yaml is one bounded Job on host-prepare's image with /lib/modules read-only"
-
-  load_test_ready 30 || return
+@test "nfs-module-load.yaml is one bounded Job on host-prepare's image with /lib/modules read-only" {
+  load_test_ready || return
 
   local pod='.spec.template.spec'
   local container="$pod | .containers[0]"
@@ -591,11 +541,9 @@ test_load_test_job_is_separate_and_bounded() {
   ref_image="$(rendered_value '.spec.template.spec.initContainers[] | select(.name == "host-prepare") | .image' \
     <"$LIBVIRT_DAEMONSET")"
   if [[ -n "$ref_image" && "$image" == "$ref_image" ]]; then
-    echo "  PASS: the image equals the image of host-prepare in libvirt-daemonset.yaml"
-    PASS=$((PASS + 1))
+    check_passed "the image equals the image of host-prepare in libvirt-daemonset.yaml"
   else
-    echo "  FAIL: the image '$image' does not equal the image '$ref_image' of host-prepare in $LIBVIRT_DAEMONSET"
-    FAIL=$((FAIL + 1))
+    fail "the image '$image' does not equal the image '$ref_image' of host-prepare in $LIBVIRT_DAEMONSET"
   fi
   assert_eq "the container pulls the pinned image IfNotPresent" "IfNotPresent" \
     "$(rendered_value "$container | .imagePullPolicy" <"$LOAD_MANIFEST")"
@@ -730,10 +678,8 @@ run_load_on() {
 }
 
 # --- Test 7: the load script reports each result and removes only its own modules ---
-test_load_test_script_reports_and_completes() {
-  echo "Test: the load script reports loads and failures and removes only its own modules, with stub modprobe and rmmod"
-
-  load_test_ready 20 || return
+@test "the load script reports loads and failures and removes only its own modules, with stub modprobe and rmmod" {
+  load_test_ready || return
 
   local script
   script="$(load_script)"
@@ -743,22 +689,21 @@ test_load_test_script_reports_and_completes() {
   # by path, or kmod, would reach this machine's kernel past the stubs.
   if [[ -n "$(load_forbidden_commands "$script")" || "$(without_stderr_redirects "$script")" == *">"* ]] \
     || grep -qE '/(modprobe|rmmod)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])kmod([^[:alnum:]_]|$)' <<<"$script"; then
-    echo "  FAIL: the script fails the forbidden-command or redirection check, or calls modprobe or rmmod by path; not running it on this host (20 checks)"
-    FAIL=$((FAIL + 20))
-    return
+    fail "the script fails the forbidden-command or redirection check, or calls modprobe or rmmod by path; not running it on this host"
   fi
 
   local tmp
-  tmp="$(mktemp -d)"
+  tmp="$BATS_TEST_TMPDIR"
   mkdir -p "$tmp/bin"
   write_load_stubs "$tmp/bin"
 
   # Five runs on fresh stand-ins: modprobe loads, another pod also loads
   # nfsv4 while the run loads nfsd, another pod loads nfs on a node with no
   # NFS module loaded, rmmod refuses nfs_acl, and modprobe fails.
-  local loads raced client stuck fails rc_loads=0 rc_fails=0
+  local loads raced client stuck fails rc_loads rc_fails
   load_stand_in "$tmp/loads"
-  loads="$(run_load_on "$script" "$tmp/loads" "$tmp/bin")" || rc_loads=$?
+  run run_load_on "$script" "$tmp/loads" "$tmp/bin"
+  loads="$output" rc_loads="$status"
   load_stand_in "$tmp/raced"
   echo nfsv4 >>"$tmp/raced/others"
   raced="$(run_load_on "$script" "$tmp/raced" "$tmp/bin")"
@@ -772,7 +717,8 @@ test_load_test_script_reports_and_completes() {
   stuck="$(run_load_on "$script" "$tmp/stuck" "$tmp/bin")"
   load_stand_in "$tmp/fails"
   : >"$tmp/fails/modprobe-fails"
-  fails="$(run_load_on "$script" "$tmp/fails" "$tmp/bin")" || rc_fails=$?
+  run run_load_on "$script" "$tmp/fails" "$tmp/bin"
+  fails="$output" rc_fails="$status"
 
   assert_eq "the script exits 0 when modprobe loads every module" "0" "$rc_loads"
   assert_eq "the script prints the four load-test headers in order" "$EXPECTED_LOAD_HEADERS" \
@@ -830,22 +776,4 @@ test_load_test_script_reports_and_completes() {
     "$(section "$fails" '== filesystems')"
   assert_eq "a load that adds no module prints none" "none" \
     "$(section "$fails" '== modules the load added')"
-
-  rm -rf "$tmp"
 }
-
-# --- Run ---
-test_probe_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_render_is_one_privileged_readonly_job
-test_script_ends_with_exit_0_and_writes_nothing
-test_script_reports_the_host_root_and_completes
-test_load_test_job_is_separate_and_bounded
-test_load_test_script_reports_and_completes
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
