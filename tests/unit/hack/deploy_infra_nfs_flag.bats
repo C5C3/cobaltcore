@@ -474,7 +474,7 @@ run_loader() {
 #       Both environments import the shared directory base
 #       (../../../bases/nfs), which LoadRestrictionsRootOnly allows; a file
 #       reference outside the root would not be.
-#       tests/unit/deploy/metal_stack_nfs_test.sh pins that resource list and
+#       tests/unit/deploy/metal_stack_nfs.bats pins that resource list and
 #       renders it under the default restrictor.
 #
 # Either half changing must update the other.

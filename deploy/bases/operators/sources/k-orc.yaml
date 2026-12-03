@@ -23,7 +23,7 @@
 # materialises only the listed directories, so nothing outside them is ever
 # removed, whatever upstream main holds there. The list has to cover the
 # spec.path the Kustomization builds (releases/k-orc.yaml);
-# tests/unit/deploy/korc_flux_source_test.sh guards both.
+# tests/unit/deploy/korc_flux_source.bats guards both.
 #
 # spec.ignore stays next to it and scopes the source ARTIFACT to /config, so it
 # stays small (the full upstream repo carries a website/, examples/, tooling,

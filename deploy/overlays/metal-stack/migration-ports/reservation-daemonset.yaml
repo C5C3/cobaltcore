@@ -31,7 +31,7 @@
 # It ends on SIGTERM because hostPID keeps it from being PID 1.
 #
 # The image is the node probe's (../probe/node-probe.yaml); Renovate bumps
-# both in one group, and tests/unit/deploy/metal_stack_hypervisor_test.sh
+# both in one group, and tests/unit/deploy/metal_stack_hypervisor.bats
 # keeps them equal. The range is the default of hack/lab-node-ports.sh.
 apiVersion: apps/v1
 kind: DaemonSet

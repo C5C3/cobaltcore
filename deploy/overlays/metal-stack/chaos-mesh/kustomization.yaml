@@ -45,7 +45,7 @@
 # defaults to false, and the controller then refuses such an experiment with
 # the event "It's dangerous to inject network chaos on a pod(<ns>/<name>)
 # with `hostNetwork`". This overlay sets neither that value nor clusterScoped;
-# tests/unit/deploy/metal_stack_chaos_mesh_test.sh fails when the render names
+# tests/unit/deploy/metal_stack_chaos_mesh.bats fails when the render names
 # either.
 #
 # POSTURE: chaos-daemon runs privileged with hostPID and the containerd

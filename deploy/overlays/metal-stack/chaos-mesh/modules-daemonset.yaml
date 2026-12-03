@@ -25,7 +25,7 @@
 # image is host-prepare's (../hypervisor/libvirt-daemonset.yaml), pinned like
 # it by its keeper tag and digest; hack/ci-tag-libvirt-keeper.sh mints that
 # tag once and never moves it. hold reuses the image, so the overlay adds no
-# image; tests/unit/deploy/metal_stack_chaos_mesh_test.sh keeps the three
+# image; tests/unit/deploy/metal_stack_chaos_mesh.bats keeps the three
 # equal. Renovate moves both lines in the pull request that moves the
 # DaemonSet's.
 #

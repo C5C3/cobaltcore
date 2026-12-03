@@ -6,7 +6,7 @@
 # apply phase.
 #
 # This directory is an example to copy. No script applies it;
-# tests/unit/deploy/sizing_overlay_example_test.sh renders it and pins every
+# tests/unit/deploy/sizing_overlay_example.bats renders it and pins every
 # patched field. A deployer runs kubectl apply -k on the copy in place of
 # deploy/bases/infrastructure/, after the base phase (../). The MariaDB
 # and MaxScale patches reference the cobaltcore-platform PriorityClass that

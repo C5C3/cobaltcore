@@ -25,7 +25,7 @@ const minimalServiceCPURequest = "15m"
 // control with one thread and 26 s of a 382 s run with four; no other value
 // was measured.
 // deploy/bases/infrastructure/mariadb.yaml follows it, and
-// tests/unit/deploy/mariadb_applier_threads_test.sh keeps the two equal.
+// tests/unit/deploy/mariadb_applier_threads.bats keeps the two equal.
 const StandardDatabaseApplierThreads int32 = 4
 
 // BuiltinSizing returns the sizing of the built-in profile name, as a fresh

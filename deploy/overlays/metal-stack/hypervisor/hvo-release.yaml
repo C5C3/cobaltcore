@@ -93,7 +93,7 @@
 # prometheusRules.labels value cannot help, since it adds a second key of the
 # same name. The patch writes the ref.tag of sources.yaml, the version with
 # its '+' replaced by '_' as the chart's own chart helper does. The value
-# moves with the pin, and tests/unit/deploy/metal_stack_hypervisor_test.sh
+# moves with the pin, and tests/unit/deploy/metal_stack_hypervisor.bats
 # fails while the two differ. The dashboards use the same helper and stay
 # off. Reported upstream as
 # https://github.com/cobaltcore-dev/openstack-hypervisor-operator/issues/361;

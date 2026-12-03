@@ -23,7 +23,7 @@
 #     /host/var/lib, ...) are read-only too where the runtime supports it.
 #   - No hostPID, no hostNetwork, no ServiceAccount token, a read-only root
 #     filesystem. The script enters no host namespace, loads no module and
-#     writes nothing; tests/unit/deploy/metal_stack_probe_test.sh fails when a
+#     writes nothing; tests/unit/deploy/metal_stack_probe.bats fails when a
 #     later edit names nsenter, chroot, modprobe, insmod, rmmod, mount, umount,
 #     sysctl, apt-get, apt, tee, dd, mknod or rm, or adds a redirection other
 #     than 2>/dev/null.

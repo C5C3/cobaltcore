@@ -13,7 +13,7 @@
 # trusts only the first of them in a CA file: every other hostname fails to
 # verify, although each Certificate reports Ready. The suite collects the file
 # with the page's command and runs `openssl verify` for every hostname.
-# tests/unit/deploy/gateway_certificates_test.sh pins the manifests; this suite
+# tests/unit/deploy/gateway_certificates.bats pins the manifests; this suite
 # proves what cert-manager issues from them.
 #
 # The suite is read-only: it applies no fixture and creates nothing.

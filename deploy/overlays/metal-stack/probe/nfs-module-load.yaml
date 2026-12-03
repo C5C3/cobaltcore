@@ -35,7 +35,7 @@
 # kernel's module files. The image string is the DaemonSet's, pinned like it by
 # its keeper tag and digest; hack/ci-tag-libvirt-keeper.sh mints that tag once
 # and never moves it.
-# tests/unit/deploy/metal_stack_probe_test.sh keeps the two equal, and Renovate
+# tests/unit/deploy/metal_stack_probe.bats keeps the two equal, and Renovate
 # moves this line in the pull request that moves the DaemonSet's. No hostPID,
 # no hostNetwork, no ServiceAccount token, a read-only root filesystem.
 #

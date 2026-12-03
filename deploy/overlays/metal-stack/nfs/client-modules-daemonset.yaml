@@ -26,7 +26,7 @@
 # image is host-prepare's (../hypervisor/libvirt-daemonset.yaml), pinned like
 # it by its keeper tag and digest; hack/ci-tag-libvirt-keeper.sh mints that
 # tag once and never moves it. hold reuses the image, so the overlay adds no
-# image; tests/unit/deploy/metal_stack_nfs_test.sh keeps both equal to
+# image; tests/unit/deploy/metal_stack_nfs.bats keeps both equal to
 # host-prepare's.
 # Renovate moves both lines in the pull request that moves the DaemonSet's.
 #

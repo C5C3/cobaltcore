@@ -6,7 +6,7 @@
 # for step 7 of docs/guides/nova/connect-a-compute-cluster.md.
 #
 # This file is an example to copy. No script applies it;
-# tests/unit/deploy/metal_stack_hypervisor_test.sh renders it against the chart
+# tests/unit/deploy/metal_stack_hypervisor.bats renders it against the chart
 # deploy/overlays/metal-stack/hypervisor/sources.yaml pins. It expects the
 # OCIRepository openstack-hypervisor-operator in flux-system. Copy that object
 # from sources.yaml with its ref.tag and ref.digest: the chart takes the image

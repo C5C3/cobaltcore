@@ -4777,7 +4777,7 @@ main() {
         # Probe the bundled CR the hint below names together with the
         # OVNCentral of docs/quick-start-controlplane.md, Step 3. The lab's
         # ovncentral.yaml is the only tracked copy of that manifest, and
-        # tests/unit/deploy/metal_stack_controlplane_test.sh keeps the two equal.
+        # tests/unit/deploy/metal_stack_controlplane.bats keeps the two equal.
         wait_for_controlplane_admission "${WEBHOOK_TIMEOUT}" "${REPO_ROOT}/deploy/overlays/kind/controlplane/controlplane.yaml" "${REPO_ROOT}/deploy/overlays/metal-stack/controlplane/ovncentral.yaml"
       fi
       log "  Operator stack is up. The ControlPlane CR is NOT applied automatically —"
