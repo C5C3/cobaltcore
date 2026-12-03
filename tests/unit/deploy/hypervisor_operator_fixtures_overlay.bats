@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,22 +22,12 @@
 #      build of deploy/bases/operators and deploy/overlays/kind/base render no hvo- object
 #      (kustomize).
 #
-# Checks 3-5 and the kustomize half of check 6 are counted as SKIP when yq or
-# kustomize is not on PATH.
+# Checks 3-5 and the kustomize half of check 6 skip when yq or kustomize is
+# not on PATH.
 #
-# Usage: bash tests/unit/deploy/hypervisor_operator_fixtures_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/hypervisor_operator_fixtures_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 DEPLOY_INFRA_SCRIPT="$PROJECT_ROOT/hack/deploy-infra.sh"
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
@@ -51,41 +41,30 @@ WEBHOOK_SOURCE="$PROJECT_ROOT/operators/c5c3/api/v1alpha1/controlplane_webhook.g
 CIRROS_URL="https://github.com/cirros-dev/cirros/releases/download/0.6.3/cirros-0.6.3-x86_64-disk.img"
 CIRROS_SHA256="7d6355852aeb6dbcd191bcda7cd74f1536cfe5cbf8a10495a7283a8396e4b75b"
 
-have() {
-  command -v "$1" >/dev/null 2>&1
-}
-
 # The first value a yq expression yields over the rendered overlay on stdin.
 rendered_value() {
   yq -N -r "select(. != null) | $1" - | head -n 1
 }
 
 # --- Test 1: overlay files exist with SPDX headers ---
-test_overlay_files_exist_with_spdx() {
-  echo "Test: deploy/overlays/kind/hypervisor-operator-fixtures/{kustomization,fixtures,image}.yaml exist with SPDX headers"
-
+@test "deploy/overlays/kind/hypervisor-operator-fixtures/{kustomization,fixtures,image}.yaml exist with SPDX headers" {
   local f
   for f in "$OVERLAY_KUSTOMIZATION" "$OVERLAY_FIXTURES" "$OVERLAY_IMAGE"; do
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization lists the two files alone, no parent dirs ---
-test_kustomization_is_self_contained() {
-  echo "Test: kustomization lists fixtures.yaml and image.yaml alone and names no parent directory"
-
+@test "kustomization lists fixtures.yaml and image.yaml alone and names no parent directory" {
   if [[ ! -f "$OVERLAY_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $OVERLAY_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$OVERLAY_KUSTOMIZATION does not exist"
   fi
 
   # The items of the top-level resources key only: the range ends at the next
@@ -109,31 +88,19 @@ test_kustomization_is_self_contained() {
 }
 
 # --- Tests 3-5: the rendered overlay ---
-test_rendered_overlay() {
-  echo "Test: kustomize build renders the fixtures with the names the hypervisor operator hard-codes"
-
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (12 checks skipped)"
-    SKIP=$((SKIP + 12))
-    return
-  fi
-  if ! have yq; then
-    echo "  SKIP: yq not installed (12 checks skipped)"
-    SKIP=$((SKIP + 12))
-    return
-  fi
+@test "kustomize build renders the fixtures with the names the hypervisor operator hard-codes" {
+  require_tool kustomize
+  require_tool yq
 
   # No --load-restrictor: kubectl apply -k cannot pass one either.
   local rendered
   if ! rendered="$(kustomize build "$OVERLAY_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $OVERLAY_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 12))
-    return
+    fail "kustomize build $OVERLAY_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   local count outside uncredentialed
-  count="$(printf '%s\n' "$rendered" | yq -N -r 'select(. != null) | .kind' - | grep -c .)"
+  count="$(printf '%s\n' "$rendered" | yq -N -r 'select(. != null) | .kind' - | grep -c . || true)"
   assert_eq "the overlay renders 11 objects" "11" "$count"
   outside="$(printf '%s\n' "$rendered" \
     | yq -N -r 'select(. != null and .metadata.namespace != "openstack") | .kind + "/" + .metadata.name' -)"
@@ -163,58 +130,35 @@ test_rendered_overlay() {
   account="$(sed -n 's/^const NovaHypervisorOperatorAccountName = "\(.*\)"$/\1/p' "$WEBHOOK_SOURCE")"
   user="$(printf '%s\n' "$rendered" | rendered_value 'select(.kind == "User") | .spec.import.filter.name')"
   if [[ -n "$account" && "$user" == "$account" ]]; then
-    echo "  PASS: the User import names the ControlPlane's account ($account)"
-    PASS=$((PASS + 1))
+    check_passed "the User import names the ControlPlane's account ($account)"
   else
-    echo "  FAIL: the User import names '$user'; controlplane_webhook.go provisions '$account'"
-    FAIL=$((FAIL + 1))
+    fail "the User import names '$user'; controlplane_webhook.go provisions '$account'"
   fi
 }
 
 # --- Test 6: the default overlays render no fixture ---
-test_default_overlays_render_no_fixtures() {
-  echo "Test: hack/deploy-infra.sh, deploy/bases/operators and deploy/overlays/kind/base apply no hypervisor-operator fixture"
-
+@test "hack/deploy-infra.sh, deploy/bases/operators and deploy/overlays/kind/base apply no hypervisor-operator fixture" {
   # deploy-infra.sh applies its kind overlays with kubectl apply -k directly,
   # not through the two kustomizations below. Comments may name the overlay;
   # only a non-comment line can apply it.
   if [[ ! -f "$DEPLOY_INFRA_SCRIPT" ]]; then
-    echo "  FAIL: $DEPLOY_INFRA_SCRIPT does not exist"
-    FAIL=$((FAIL + 1))
+    fail "$DEPLOY_INFRA_SCRIPT does not exist"
   else
     local script_refs
     script_refs="$( { grep -vE '^[[:space:]]*#' "$DEPLOY_INFRA_SCRIPT" | grep -F 'hypervisor-operator-fixtures' || true; } | wc -l)"
     assert_eq "hack/deploy-infra.sh never names hypervisor-operator-fixtures outside a comment" "0" "${script_refs// /}"
   fi
 
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+  require_tool kustomize
 
   local dir rendered count
   for dir in "$FLUX_SYSTEM_DIR" "$KIND_BASE_DIR"; do
     if ! rendered="$(kustomize build "$dir" 2>&1)"; then
-      echo "  FAIL: kustomize build $dir failed:"
       echo "$rendered" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "kustomize build $dir failed"
       continue
     fi
     count="$( { printf '%s\n' "$rendered" | grep -E '^[[:space:]]*name:[[:space:]]+hvo-' || true; } | wc -l)"
-    assert_eq "${dir#"$PROJECT_ROOT"/} renders zero hvo- objects" "0" "${count// /}"
+    soft assert_eq "${dir#"$PROJECT_ROOT"/} renders zero hvo- objects" "0" "${count// /}"
   done
 }
-
-# --- Run ---
-test_overlay_files_exist_with_spdx
-test_kustomization_is_self_contained
-test_rendered_overlay
-test_default_overlays_render_no_fixtures
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,19 +23,9 @@
 #     kind/chaos-mesh renders Namespace + HelmRepository + HelmRelease
 #     with the kind-tuning values applied and dependsOn: cert-manager
 #     preserved.
-# Usage: bash tests/unit/deploy/chaos_mesh_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/chaos_mesh_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 FLUX_SYSTEM_KUSTOMIZATION="$FLUX_SYSTEM_DIR/kustomization.yaml"
@@ -52,13 +42,9 @@ KIND_CHAOS_RELEASE="$PROJECT_ROOT/deploy/bases/chaos-mesh/release.yaml"
 
 # --- Test 1: production overlay no longer lists chaos-mesh source/release
 #             files in its resources block ---
-test_flux_system_kustomization_drops_chaos_mesh_entries() {
-  echo "Test: deploy/bases/operators/kustomization.yaml resources list contains no chaos-mesh entries"
-
+@test "deploy/bases/operators/kustomization.yaml resources list contains no chaos-mesh entries" {
   if [[ ! -f "$FLUX_SYSTEM_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $FLUX_SYSTEM_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$FLUX_SYSTEM_KUSTOMIZATION does not exist"
   fi
 
   # Match a list-item entry exactly (`- sources/chaos-mesh.yaml`); a comment
@@ -74,23 +60,17 @@ test_flux_system_kustomization_drops_chaos_mesh_entries() {
 # --- Test 2: chaos-mesh source/release files live INSIDE the opt-in shared base
 #             so the overlay is self-contained — kustomize build does not need
 #             --load-restrictor=LoadRestrictionsNone (/) ---
-test_chaos_mesh_files_local_to_overlay() {
-  echo "Test: chaos-mesh source/release files live inside the opt-in shared base"
-
+@test "chaos-mesh source/release files live inside the opt-in shared base" {
   if [[ -f "$KIND_CHAOS_SOURCE" ]]; then
-    echo "  PASS: $KIND_CHAOS_SOURCE exists"
-    PASS=$((PASS + 1))
+    check_passed "$KIND_CHAOS_SOURCE exists"
   else
-    echo "  FAIL: $KIND_CHAOS_SOURCE missing — overlay must be self-contained"
-    FAIL=$((FAIL + 1))
+    fail "$KIND_CHAOS_SOURCE missing — overlay must be self-contained"
   fi
 
   if [[ -f "$KIND_CHAOS_RELEASE" ]]; then
-    echo "  PASS: $KIND_CHAOS_RELEASE exists"
-    PASS=$((PASS + 1))
+    check_passed "$KIND_CHAOS_RELEASE exists"
   else
-    echo "  FAIL: $KIND_CHAOS_RELEASE missing — overlay must be self-contained"
-    FAIL=$((FAIL + 1))
+    fail "$KIND_CHAOS_RELEASE missing — overlay must be self-contained"
   fi
 
   # The legacy on-disk locations under deploy/bases/operators/ must be gone:
@@ -100,31 +80,23 @@ test_chaos_mesh_files_local_to_overlay() {
   # self-contained, and the only reason to keep the flux-system copies would
   # be to support a parent-directory reference that no longer exists.
   if [[ -f "$FLUX_SYSTEM_CHAOS_SOURCE" ]]; then
-    echo "  FAIL: $FLUX_SYSTEM_CHAOS_SOURCE still exists — should have been moved into the overlay"
-    FAIL=$((FAIL + 1))
+    fail "$FLUX_SYSTEM_CHAOS_SOURCE still exists — should have been moved into the overlay"
   else
-    echo "  PASS: $FLUX_SYSTEM_CHAOS_SOURCE no longer present (relocated)"
-    PASS=$((PASS + 1))
+    check_passed "$FLUX_SYSTEM_CHAOS_SOURCE no longer present (relocated)"
   fi
 
   if [[ -f "$FLUX_SYSTEM_CHAOS_RELEASE" ]]; then
-    echo "  FAIL: $FLUX_SYSTEM_CHAOS_RELEASE still exists — should have been moved into the overlay"
-    FAIL=$((FAIL + 1))
+    fail "$FLUX_SYSTEM_CHAOS_RELEASE still exists — should have been moved into the overlay"
   else
-    echo "  PASS: $FLUX_SYSTEM_CHAOS_RELEASE no longer present (relocated)"
-    PASS=$((PASS + 1))
+    check_passed "$FLUX_SYSTEM_CHAOS_RELEASE no longer present (relocated)"
   fi
 }
 
 # --- Test 3: production namespaces.yaml no longer declares the chaos-mesh
 #             Namespace ---
-test_flux_system_namespaces_drops_chaos_mesh() {
-  echo "Test: deploy/bases/operators/namespaces.yaml no longer creates the chaos-mesh Namespace"
-
+@test "deploy/bases/operators/namespaces.yaml no longer creates the chaos-mesh Namespace" {
   if [[ ! -f "$FLUX_SYSTEM_NAMESPACES" ]]; then
-    echo "  FAIL: $FLUX_SYSTEM_NAMESPACES does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$FLUX_SYSTEM_NAMESPACES does not exist"
   fi
 
   # `name: chaos-mesh` would only appear as a metadata.name of a Namespace
@@ -137,20 +109,12 @@ test_flux_system_namespaces_drops_chaos_mesh() {
 
 # --- Test 4: deploy/overlays/kind/base/kustomization.yaml no longer carries a patch
 #             whose target is the chaos-mesh HelmRelease ---
-test_kind_base_kustomization_drops_chaos_mesh_patch() {
-  echo "Test: deploy/overlays/kind/base/kustomization.yaml no longer patches the chaos-mesh HelmRelease"
-
+@test "deploy/overlays/kind/base/kustomization.yaml no longer patches the chaos-mesh HelmRelease" {
   if [[ ! -f "$KIND_BASE_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_BASE_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_BASE_KUSTOMIZATION does not exist"
   fi
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool yq
 
   # Walk every patch entry's target.name and assert none equals chaos-mesh.
   # `yq -r` returns "null" for missing keys, which we filter out. Any
@@ -165,34 +129,28 @@ test_kind_base_kustomization_drops_chaos_mesh_patch() {
 
 # --- Test 5: deploy/overlays/kind/chaos-mesh/ overlay exists with the expected
 #             on-disk shape ---
-test_kind_chaos_overlay_files_exist() {
-  echo "Test: deploy/overlays/kind/chaos-mesh/{kustomization,namespace}.yaml exist with SPDX + Feature ID"
-
+@test "deploy/overlays/kind/chaos-mesh/{kustomization,namespace}.yaml exist with SPDX + Feature ID" {
   if [[ ! -f "$KIND_CHAOS_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_CHAOS_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_CHAOS_KUSTOMIZATION does not exist"
   fi
 
   if [[ ! -f "$KIND_CHAOS_NAMESPACE" ]]; then
-    echo "  FAIL: $KIND_CHAOS_NAMESPACE does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_CHAOS_NAMESPACE does not exist"
   fi
 
-  assert_file_contains "kustomization.yaml has SPDX FileCopyrightText header" \
+  assert_file_matches "kustomization.yaml has SPDX FileCopyrightText header" \
     "$KIND_CHAOS_KUSTOMIZATION" \
     "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-  assert_file_contains "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
+  assert_file_matches "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
     "$KIND_CHAOS_KUSTOMIZATION" \
     "SPDX-License-Identifier: Apache-2.0"
-  assert_file_contains "kustomization.yaml references the local source.yaml" \
+  assert_file_matches "kustomization.yaml references the local source.yaml" \
     "$KIND_CHAOS_KUSTOMIZATION" \
     "source.yaml$"
-  assert_file_contains "kustomization.yaml references the local release.yaml" \
+  assert_file_matches "kustomization.yaml references the local release.yaml" \
     "$KIND_CHAOS_KUSTOMIZATION" \
     "release.yaml$"
-  assert_file_contains "kustomization.yaml lists the inline namespace.yaml" \
+  assert_file_matches "kustomization.yaml lists the inline namespace.yaml" \
     "$KIND_CHAOS_KUSTOMIZATION" \
     "namespace.yaml"
 
@@ -204,31 +162,23 @@ test_kind_chaos_overlay_files_exist() {
   assert_eq "kustomization.yaml has no '../../' parent-directory resource entries" \
     "0" "${parent_refs// /}"
 
-  assert_file_contains "namespace.yaml declares name: chaos-mesh" \
+  assert_file_matches "namespace.yaml declares name: chaos-mesh" \
     "$KIND_CHAOS_NAMESPACE" \
     "name: chaos-mesh"
-  assert_file_contains "namespace.yaml carries the privileged PodSecurity label" \
+  assert_file_matches "namespace.yaml carries the privileged PodSecurity label" \
     "$KIND_CHAOS_NAMESPACE" \
     "pod-security.kubernetes.io/enforce: privileged"
 }
 
 # --- Test 6: kustomize build of production flux-system renders zero
 #             chaos-mesh resources ---
-test_kustomize_build_flux_system_renders_no_chaos_mesh() {
-  echo "Test: kustomize build deploy/bases/operators renders no chaos-mesh resources"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "kustomize build deploy/bases/operators renders no chaos-mesh resources" {
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(kustomize build "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $FLUX_SYSTEM_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 3))
-    return
+    fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
   local helmrepo_count helmrelease_count namespace_count
@@ -264,21 +214,13 @@ test_kustomize_build_flux_system_renders_no_chaos_mesh() {
 
 # --- Test 7: kustomize build of kind/base succeeds (no orphan patch error)
 #             and renders no chaos-mesh resources ---
-test_kustomize_build_kind_base_succeeds_without_chaos_mesh() {
-  echo "Test: kustomize build deploy/overlays/kind/base succeeds and renders no chaos-mesh resources"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/base succeeds and renders no chaos-mesh resources" {
+  require_tool kustomize
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_BASE_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_BASE_DIR failed (likely orphan chaos-mesh patch):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $KIND_BASE_DIR failed (likely orphan chaos-mesh patch)"
   fi
 
   local chaos_resource_count
@@ -299,19 +241,9 @@ test_kustomize_build_kind_base_succeeds_without_chaos_mesh() {
 # and the same default applies to kubectl's embedded kustomize used by
 # hack/deploy-infra.sh (kubectl does not expose --load-restrictor —
 # kubernetes/kubectl#948 — so the no-flag build is the production caller).
-test_kustomize_build_kind_chaos_overlay_renders_full_bundle() {
-  echo "Test: kustomize build deploy/overlays/kind/chaos-mesh renders Namespace + HelmRepository + HelmRelease with kind tuning"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/chaos-mesh renders Namespace + HelmRepository + HelmRelease with kind tuning" {
+  require_tool kustomize
+  require_tool yq
 
   # Mirror the production invocation: NO --load-restrictor flag. kubectl's
   # embedded kustomize (used by hack/deploy-infra.sh) does not expose one,
@@ -319,10 +251,8 @@ test_kustomize_build_kind_chaos_overlay_renders_full_bundle() {
   # rendering that fails for the production caller.
   local rendered
   if ! rendered="$(kustomize build "$KIND_CHAOS_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_CHAOS_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 8))
-    return
+    fail "kustomize build $KIND_CHAOS_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   # Namespace document with the privileged PodSecurity label.
@@ -374,20 +304,3 @@ test_kustomize_build_kind_chaos_overlay_renders_full_bundle() {
   assert_eq "dashboard.create is false" "false" "$dashboard_create"
   assert_eq "controllerManager.resources.requests.cpu is 25m" "25m" "$cm_cpu"
 }
-
-# --- Run ---
-test_flux_system_kustomization_drops_chaos_mesh_entries
-test_chaos_mesh_files_local_to_overlay
-test_flux_system_namespaces_drops_chaos_mesh
-test_kind_base_kustomization_drops_chaos_mesh_patch
-test_kind_chaos_overlay_files_exist
-test_kustomize_build_flux_system_renders_no_chaos_mesh
-test_kustomize_build_kind_base_succeeds_without_chaos_mesh
-test_kustomize_build_kind_chaos_overlay_renders_full_bundle
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

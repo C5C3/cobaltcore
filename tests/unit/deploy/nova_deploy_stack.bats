@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,22 +20,12 @@
 #     none of them is named by a Renovate manager: they pin no third-party
 #     version.
 #
-# The rendering tests need kustomize and yq; each skips with a counted SKIP when
-# either is missing. The header and Renovate tests run either way.
+# The rendering tests need kustomize and yq; each skips when either is
+# missing. The header and Renovate tests run either way.
 #
-# Usage: bash tests/unit/deploy/nova_deploy_stack_test.sh
+# Usage: bin/bats tests/unit/deploy/nova_deploy_stack.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
@@ -80,35 +70,20 @@ render_dir() {
   kustomize build "$1" 2>&1
 }
 
-# tools_missing <skipped_checks>
-# Reports whether kustomize or yq is off PATH and counts the skipped checks.
-tools_missing() {
-  local skipped="$1"
-  if command -v kustomize >/dev/null 2>&1 && command -v yq >/dev/null 2>&1; then
-    return 1
-  fi
-  echo "  SKIP: kustomize or yq not installed ($skipped checks skipped)"
-  SKIP=$((SKIP + skipped))
-  return 0
-}
-
 # --- Test 1: every new file carries its SPDX header ---
-test_new_files_carry_spdx() {
-  echo "Test: every file the nova deploy stack adds carries an SPDX header"
-
+@test "every file the nova deploy stack adds carries an SPDX header" {
   local rel file first_line header
   for rel in "${NEW_FILES[@]}"; do
     file="$PROJECT_ROOT/$rel"
     if [[ ! -f "$file" ]]; then
-      echo "  FAIL: $rel does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$rel does not exist"
       continue
     fi
     first_line="$(head -n1 "$file")"
     header="$(head -n3 "$file")"
-    assert_contains "$rel opens with the copyright line" \
+    soft assert_contains "$rel opens with the copyright line" \
       "$first_line" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_contains "$rel declares Apache-2.0 in its header" \
+    soft assert_contains "$rel declares Apache-2.0 in its header" \
       "$header" "SPDX-License-Identifier: Apache-2.0"
   done
 }
@@ -126,35 +101,27 @@ test_new_files_carry_spdx() {
 # nfs-health) do pin an image and are named by a manager. Both spellings
 # renovate.json uses are searched, the plain path and the escaped form its
 # managerFilePatterns carry (chainsaw-test\.yaml).
-test_renovate_names_none_of_the_new_files() {
-  echo "Test: renovate.json names none of the new deploy-stack files"
-
+@test "renovate.json names none of the new deploy-stack files" {
   if [[ ! -f "$RENOVATE_CONFIG" ]]; then
-    echo "  FAIL: $RENOVATE_CONFIG does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$RENOVATE_CONFIG does not exist"
   fi
 
   local rel escaped hits
   for rel in "${NEW_FILES[@]}"; do
     escaped="${rel//./\\.}"
     hits="$( { grep -cF -e "$rel" -e "$escaped" "$RENOVATE_CONFIG" || true; } )"
-    assert_eq "renovate.json does not name $rel" "0" "${hits// /}"
+    soft assert_eq "renovate.json does not name $rel" "0" "${hits// /}"
   done
 }
 
 # --- Test 3: the production overlay renders the release ---
-test_flux_system_renders_the_release() {
-  echo "Test: kustomize build deploy/bases/operators renders the nova-operator release"
-
-  tools_missing 8 && return
+@test "kustomize build deploy/bases/operators renders the nova-operator release" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$FLUX_SYSTEM_DIR")"; then
-    echo "  FAIL: kustomize build $FLUX_SYSTEM_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 8))
-    return
+    fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
   local hr='select(.kind == "HelmRelease" and .metadata.name == "nova-operator")'
@@ -189,17 +156,13 @@ test_flux_system_renders_the_release() {
 }
 
 # --- Test 4: the kind base suspends the release and exposes the three hostnames ---
-test_kind_base_suspends_and_declares_the_nova_listeners() {
-  echo "Test: kustomize build deploy/overlays/kind/base suspends the release and declares each Nova listener once"
-
-  tools_missing 13 && return
+@test "kustomize build deploy/overlays/kind/base suspends the release and declares each Nova listener once" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_BASE_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_BASE_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 13))
-    return
+    fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
   local hr='select(.kind == "HelmRelease" and .metadata.name == "nova-operator")'
@@ -215,31 +178,27 @@ test_kind_base_suspends_and_declares_the_nova_listeners() {
 
     # Listener names must be unique within a Gateway: a duplicate gets the whole
     # Gateway rejected on apply.
-    assert_eq "the $name listener is declared once" \
+    soft assert_eq "the $name listener is declared once" \
       "1" "$(render_value "$rendered" "$gw | .spec.listeners | map(select(.name == \"$name\")) | length")"
-    assert_eq "the $name listener answers on its own hostname" \
+    soft assert_eq "the $name listener answers on its own hostname" \
       "$hostname" "$(render_value "$rendered" "$listener | .hostname")"
-    assert_eq "the $name listener terminates with its own certificate" \
+    soft assert_eq "the $name listener terminates with its own certificate" \
       "$cert" "$(render_value "$rendered" "$listener | .tls.certificateRefs[0].name")"
     # Same-namespace routes only: an HTTPRoute from another namespace must not
     # be able to claim a Nova hostname.
-    assert_eq "the $name listener admits routes from its own namespace only" \
+    soft assert_eq "the $name listener admits routes from its own namespace only" \
       "Same" "$(render_value "$rendered" "$listener | .allowedRoutes.namespaces.from")"
   done
 }
 
 # --- Test 5: the kind infrastructure overlay renders the certificates and shims ---
-test_kind_infrastructure_renders_certificates_and_shims() {
-  echo "Test: kustomize build deploy/overlays/kind/infrastructure renders the nova certificates and shims"
-
-  tools_missing 15 && return
+@test "kustomize build deploy/overlays/kind/infrastructure renders the nova certificates and shims" {
+  require_tool kustomize yq
 
   local rendered
   if ! rendered="$(render_dir "$KIND_INFRA_DIR")"; then
-    echo "  FAIL: kustomize build $KIND_INFRA_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 15))
-    return
+    fail "kustomize build $KIND_INFRA_DIR failed"
   fi
 
   local entry name hostname cert crt
@@ -249,11 +208,11 @@ test_kind_infrastructure_renders_certificates_and_shims() {
 
     # The Gateway references the Secret by the Certificate's name, so the two
     # have to agree.
-    assert_eq "$cert writes the Secret its listener references" \
+    soft assert_eq "$cert writes the Secret its listener references" \
       "$cert" "$(render_value "$rendered" "$crt | .spec.secretName")"
-    assert_eq "$cert covers a single hostname" \
+    soft assert_eq "$cert covers a single hostname" \
       "1" "$(render_value "$rendered" "$crt | .spec.dnsNames | length")"
-    assert_eq "$cert covers the hostname of its listener" \
+    soft assert_eq "$cert covers the hostname of its listener" \
       "$hostname" "$(render_value "$rendered" "$crt | .spec.dnsNames[0]")"
   done
 
@@ -265,27 +224,13 @@ test_kind_infrastructure_renders_certificates_and_shims() {
     read -r name remote <<<"$shim"
     es="select(.kind == \"ExternalSecret\" and .metadata.name == \"$name\")"
 
-    assert_eq "$name materializes the Secret the CR selects" \
+    soft assert_eq "$name materializes the Secret the CR selects" \
       "$name" "$(render_value "$rendered" "$es | .spec.target.name")"
-    assert_eq "$name reads its own standalone OpenBao path" \
+    soft assert_eq "$name reads its own standalone OpenBao path" \
       "$remote" "$(render_value "$rendered" "$es | [.spec.data[].remoteRef.key] | unique | join(\",\")")"
     # A brownfield Nova reads the SQL user from the Secret, so username is not
     # optional here.
-    assert_eq "$name carries both the user and the password" \
+    soft assert_eq "$name carries both the user and the password" \
       "username,password" "$(render_value "$rendered" "$es | [.spec.data[].secretKey] | join(\",\")")"
   done
 }
-
-# --- Run ---
-test_new_files_carry_spdx
-test_renovate_names_none_of_the_new_files
-test_flux_system_renders_the_release
-test_kind_base_suspends_and_declares_the_nova_listeners
-test_kind_infrastructure_renders_certificates_and_shims
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
