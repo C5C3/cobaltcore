@@ -158,7 +158,7 @@ test_section_content() {
     '**Posture.**' \
     '`insecureSkipVerify`' \
     '`EXTERNAL_CLUSTER=true make teardown-infra`' \
-    '`tests/unit/deploy/metal_stack_prometheus_test.sh`'; do
+    '`tests/unit/deploy/metal_stack_prometheus.bats`'; do
     assert_contains "the section holds '$text'" "$STACK" "$text"
   done
   local scrape

@@ -217,7 +217,7 @@ test_other_pages() {
     "$([[ -n "$stack" && -n "$soak" && -n "$run" && "$stack" -lt "$soak" && "$soak" -lt "$run" ]] && echo true || echo false)"
   local manifests text
   manifests="$(section "$MANIFESTS_DOC" '#### Lab dizzy soak')"
-  for text in '**Posture.**' '**Teardown.**' '`tests/unit/deploy/metal_stack_dizzy_soak_test.sh`' \
+  for text in '**Posture.**' '**Teardown.**' '`tests/unit/deploy/metal_stack_dizzy_soak.bats`' \
     'ClusterRole and ClusterRoleBinding `dizzy-soak-platform-reader`' 'PersistentVolumeClaim `dizzy-soak-reports`'; do
     assert_contains "Lab dizzy soak holds '$text'" "$manifests" "$text"
   done

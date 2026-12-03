@@ -54,8 +54,8 @@ does not fail them:
 **No authoritative gate exists today.** No CI workflow runs `reuse
 lint`, and nothing else checks headers tree-wide; a handful of shell
 unit tests pin the header on the files they own
-(`tests/unit/deploy/nfs_overlay_test.sh`, `metrics_server_overlay_test.sh`,
-`chaos_mesh_overlay_test.sh`, `dizzy_overlay_test.sh`). The S1–S6
+(`tests/unit/deploy/nfs_overlay.bats`, `metrics_server_overlay.bats`,
+`chaos_mesh_overlay.bats`, `dizzy_overlay.bats`). The S1–S6
 checks below are the only mechanised check. `reuse lint` would fail on
 the three header-less classes above (and on JSON files such as
 `values.schema.json` and the option catalogs, `*.tpl` helpers, lock

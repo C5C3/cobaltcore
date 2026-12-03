@@ -91,9 +91,9 @@ reads provenance from the digest.
    ```bash
    bin/bats tests/unit/hack/ci_deploy_korc_commit_pin.bats
    bin/bats tests/unit/hack/ci_deploy_korc_main_image.bats
-   bash tests/unit/deploy/korc_pin_lockstep_test.sh
-   bash tests/unit/deploy/korc_flux_source_test.sh
-   bash tests/unit/deploy/kind_base_korc_suspend_test.sh
+   bin/bats tests/unit/deploy/korc_pin_lockstep.bats
+   bin/bats tests/unit/deploy/korc_flux_source.bats
+   bin/bats tests/unit/deploy/kind_base_korc_suspend.bats
    bin/bats tests/unit/renovate/korc_source_custommanager.bats
    make test-operator OPERATOR=c5c3
    ```

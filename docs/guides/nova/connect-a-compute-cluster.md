@@ -844,7 +844,7 @@ checks cover the bundle. The suites read `endpoint-ca.crt` and its options in th
 remote contract, and a pool's own bundle in its pod, both on one cluster. The
 image build of hvo logs in to a local TLS server with `OS_CACERT`. A unit test
 renders the release of step 7 against the pinned chart
-(`tests/unit/deploy/metal_stack_hypervisor_test.sh`). hvo and
+(`tests/unit/deploy/metal_stack_hypervisor.bats`). hvo and
 kvm-node-agent run only on the metal-stack lab, by hand, in Part 2 of the
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md#hypervisors).
 [Tested by](#tested-by) lists the suites that cover the pieces this guide puts

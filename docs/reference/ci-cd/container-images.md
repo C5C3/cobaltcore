@@ -3281,7 +3281,7 @@ request fails `nix-lock-check` until `make nix-lock` writes `hash` and
 `vendorHash` for the new commit. Outside the Nix build and `hack/nix-lock.sh`,
 `hack/ci-resolve-kna-commit.sh` is the only parser of the pin in CI. The lab's
 chart ref in `deploy/overlays/metal-stack/hypervisor/sources.yaml` moves with the pin
-by hand, and `tests/unit/deploy/metal_stack_hypervisor_test.sh` fails while the
+by hand, and `tests/unit/deploy/metal_stack_hypervisor.bats` fails while the
 chart's short SHA differs from it. A new commit on which the patch no longer
 applies fails the build in the patch phase; the patch is then re-cut against the
 new commit. Once upstream carries the change, the patch goes together with its
