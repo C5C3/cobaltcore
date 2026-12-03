@@ -299,12 +299,13 @@ load '../../lib/bats/dump_diagnostics'
 | `dump_diagnostics.bash` | `run_dump [<VAR=value>...]` runs `hack/ci-dump-diagnostics.sh` with the declared fakes and a restricted `PATH` | `DUMP_SH`, `STUB_DIR` |
 | `operator_chart.bash` | `make_chart <dir>` creates a chart that holds one CRD file | nothing |
 | `renovate.bash` | `ls_remote_tag <repository> <tag>` prints the refs that `git ls-remote` finds for a tag | nothing |
+| `kustomize_render.bash` | `render <dir>` writes `kustomize build <dir>` to `RENDERED`, skips without kustomize or yq, and records a soft failure for a failed or empty build; `val <kind> <name> <expression>` and `count_named <kind> <name>` read an object of `RENDERED`; `resource_entries <file>` prints the `resources:` entries of a kustomization; `have <tool>` | `RENDERED` |
 
 A helper joins one of these files, or a new one, when three or more test files need it
 with the same body. A helper that two files share, or one whose body differs, stays in
 its test file. A helper that no single family owns goes into `common.bash` or
 `stubs.bash`. Each file names its callers in its header, and
-`tests/unit/lib/bats_family_helpers.bats` tests all six.
+`tests/unit/lib/bats_family_helpers.bats` tests all seven.
 
 ## Fixtures
 

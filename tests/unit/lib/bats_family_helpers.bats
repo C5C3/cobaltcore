@@ -17,7 +17,11 @@
 #     fake is declared;
 #   - operator_chart.bash: make_chart writes the CRD file of its chart;
 #   - renovate.bash: ls_remote_tag prints the refs of a tag, nothing for an
-#     unknown one, and fails without output for a missing repository.
+#     unknown one, and fails without output for a missing repository;
+#   - kustomize_render.bash: render sets RENDERED to the objects of a build,
+#     records a soft failure and returns 1 for an empty or a failed build,
+#     and skips without kustomize; val and count_named read RENDERED, and
+#     resource_entries reads the resources list of a kustomization.
 #
 # Usage: bin/bats tests/unit/lib/bats_family_helpers.bats
 
@@ -29,6 +33,7 @@ load '../../lib/bats/json'
 load '../../lib/bats/dump_diagnostics'
 load '../../lib/bats/operator_chart'
 load '../../lib/bats/renovate'
+load '../../lib/bats/kustomize_render'
 
 # A git hook exports these, in a linked worktree with an absolute GIT_DIR.
 # They would point the git calls of the ls_remote_tag tests at the outer
@@ -209,4 +214,101 @@ make_tagged_repo() {
   assert_failure
   assert_output ''
   assert_equal "$stderr" ''
+}
+
+# kustomization <dir> <resources line> — writes <dir>/kustomization.yaml with
+# that resources line, and <dir>/cm.yaml, a ConfigMap one with data.key value.
+kustomization() {
+  mkdir -p "$1"
+  printf '%s\n' "$2" >"$1/kustomization.yaml"
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata:\n  key: value\n' >"$1/cm.yaml"
+}
+
+@test "render of a kustomization with one ConfigMap returns 0 and sets RENDERED to it" {
+  require_tool kustomize yq
+  local dir="$BATS_TEST_TMPDIR/one" rc=0
+  kustomization "$dir" 'resources: [cm.yaml]'
+
+  render "$dir" || rc=$?
+  assert_eq "render returns 0" 0 "$rc"
+  assert_eq "RENDERED is the ConfigMap" \
+    "$(printf '%s\n' 'apiVersion: v1' 'data:' '  key: value' 'kind: ConfigMap' 'metadata:' '  name: one')" \
+    "$RENDERED"
+}
+
+@test "val and count_named read the rendered objects" {
+  require_tool kustomize yq
+  local dir="$BATS_TEST_TMPDIR/one"
+  kustomization "$dir" 'resources: [cm.yaml]'
+  render "$dir"
+
+  run val ConfigMap one .data.key
+  assert_success
+  assert_output value
+  run val ConfigMap absent .data.key
+  assert_success
+  assert_output ''
+  run count_named ConfigMap one
+  assert_output 1
+  run count_named ConfigMap absent
+  assert_output 0
+}
+
+@test "resource_entries prints the resources list in order and stops at the next key" {
+  local file="$BATS_TEST_TMPDIR/kustomization.yaml"
+  printf '%s\n' 'resources:' '  - b.yaml' '  - a.yaml' 'patches:' '  - path: c.yaml' >"$file"
+
+  run resource_entries "$file"
+  assert_success
+  assert_output "$(printf '%s\n' b.yaml a.yaml)"
+
+  printf '%s\n' 'patches:' '  - path: c.yaml' >"$file"
+  run resource_entries "$file"
+  assert_success
+  assert_output ''
+
+  run --separate-stderr resource_entries "$BATS_TEST_TMPDIR/missing.yaml"
+  assert_failure
+  assert_output ''
+  assert_contains "awk names the missing file" "$stderr" "$BATS_TEST_TMPDIR/missing.yaml"
+}
+
+@test "render of an empty kustomization returns 1 and records a soft failure" {
+  require_tool kustomize yq
+  local dir="$BATS_TEST_TMPDIR/empty"
+  kustomization "$dir" 'resources: []'
+
+  run render "$dir"
+  assert_failure 1
+  assert_file_contains_fixed "the soft failure names the empty build" \
+    "$BATS_TEST_TMPDIR/soft-failures" "kustomize build $dir rendered no document"
+  rm "$BATS_TEST_TMPDIR/soft-failures"
+}
+
+@test "render of a kustomization that names a missing file returns 1 and prints the error" {
+  require_tool kustomize yq
+  local dir="$BATS_TEST_TMPDIR/missing"
+  kustomization "$dir" 'resources: [missing.yaml]'
+
+  run render "$dir"
+  assert_failure 1
+  assert_contains "render prints the error of kustomize" "$output" "Error: accumulating resources"
+  assert_contains "which names the missing file" "$output" "$dir/missing.yaml"
+  assert_file_contains_fixed "the soft failure names the failed build" \
+    "$BATS_TEST_TMPDIR/soft-failures" "kustomize build $dir failed (default LoadRestrictionsRootOnly)"
+  rm "$BATS_TEST_TMPDIR/soft-failures"
+}
+
+@test "render skips without kustomize" {
+  # bats' skip ends a subshell of run with status 0; this one says why.
+  skip() { echo "skipped: $1"; exit 0; }
+  without_tools() {
+    local PATH="$BATS_TEST_TMPDIR/empty-path"
+    render "$1"
+  }
+  mkdir "$BATS_TEST_TMPDIR/empty-path"
+
+  run without_tools "$BATS_TEST_TMPDIR"
+  assert_success
+  assert_output 'skipped: kustomize is not installed'
 }

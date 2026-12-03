@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -41,25 +41,14 @@
 #      and the kind base annotates no Namespace for Chaos Mesh, so the lab
 #      overlay changed nothing under deploy/overlays/kind/.
 #
-# Checks 2 to 5 are counted as SKIP when kustomize or yq is not on PATH; a
-# failing kustomize build counts them as FAIL and prints the build's error. An
-# empty render fails the object checks instead of passing on zero documents.
+# The tests of checks 2 to 5 skip when kustomize or yq is not on PATH; a
+# failing kustomize build fails them and prints the build's error. An empty
+# render fails the object checks instead of passing on zero documents.
 #
-# Usage: bash tests/unit/deploy/metal_stack_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_overlay.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 LAB_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack"
 BASE_DIR="$LAB_DIR/base"
@@ -81,20 +70,17 @@ joined() {
 }
 
 # --- Test 1: both kustomizations exist, carry SPDX and name the kind overlay ---
-test_files_have_spdx_and_one_resource() {
-  echo "Test: the lab kustomizations carry SPDX headers and import the common base and their own gateway resources"
-
+@test "the lab kustomizations carry SPDX headers and import the common base and their own gateway resources" {
   local dir expected f
   for dir in base infrastructure; do
     f="$LAB_DIR/$dir/kustomization.yaml"
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 3))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$dir/kustomization.yaml has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$dir/kustomization.yaml has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$dir/kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$dir/kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
     expected="../../../bases/devstack/$dir"
     if [[ "$dir" == infrastructure ]]; then
@@ -102,21 +88,19 @@ test_files_have_spdx_and_one_resource() {
     else
       expected="$(printf '%s\n' "$expected" openstack-gateway.yaml)"
     fi
-    assert_eq "$dir/kustomization.yaml lists $(tr '\n' ' ' <<<"$expected")" \
+    soft assert_eq "$dir/kustomization.yaml lists $(tr '\n' ' ' <<<"$expected")" \
       "$expected" "$(resource_entries "$f")"
   done
 
   for f in envoy-public.yaml lab-ca.yaml gateway-certificate.yaml; do
-    assert_file_contains "infrastructure/$f has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "infrastructure/$f has SPDX-License-Identifier: Apache-2.0" \
       "$INFRA_DIR/$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the base render ---
-test_base_render() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/base"
-
-  render "$BASE_DIR" 23 || return
+@test "kustomize build deploy/overlays/metal-stack/base" {
+  render "$BASE_DIR" || return
 
   assert_eq "HelmRelease openbao names no storage class" "false" \
     "$(val HelmRelease openbao '.spec.values.server.dataStorage | has("storageClass")')"
@@ -142,7 +126,7 @@ test_base_render() {
 
   local svc
   for svc in $SERVICE_OPERATORS; do
-    assert_eq "HelmRelease ${svc}-operator stays suspended" "true" \
+    soft assert_eq "HelmRelease ${svc}-operator stays suspended" "true" \
       "$(val HelmRelease "${svc}-operator" '.spec.suspend')"
   done
 
@@ -156,10 +140,10 @@ test_base_render() {
   # opt out, and the label is that opt-out. Every namespace, not a list.
   local namespaces labelled
   namespaces="$(printf '%s\n' "$RENDERED" |
-    yq -N -r 'select(.kind == "Namespace") | .metadata.name' - | grep -c .)"
+    yq -N -r 'select(.kind == "Namespace") | .metadata.name' - | grep -c . || true)"
   labelled="$(printf '%s\n' "$RENDERED" |
     yq -N -r 'select(.kind == "Namespace" and .metadata.labels["apiserver-proxy.networking.gardener.cloud/inject"] == "disable") | .metadata.name' - |
-    grep -c .)"
+    grep -c . || true)"
   assert_eq "the base renders namespaces" "true" "$([[ "$namespaces" -gt 0 ]] && echo true || echo false)"
   assert_eq "every rendered Namespace opts out of Gardener's KUBERNETES_SERVICE_HOST injection ($namespaces)" \
     "$namespaces" "$labelled"
@@ -168,7 +152,7 @@ test_base_render() {
   local annotated
   annotated="$(printf '%s\n' "$RENDERED" |
     yq -N -r 'select(.kind == "Namespace" and .metadata.annotations["chaos-mesh.org/inject"] == "enabled") | .metadata.name' - |
-    grep -c .)"
+    grep -c . || true)"
   assert_eq "every rendered Namespace is selectable for Chaos Mesh ($namespaces)" \
     "$namespaces" "$annotated"
   # The scope stops at the lab's own namespaces: the platform's, flux-system
@@ -181,10 +165,8 @@ test_base_render() {
 }
 
 # --- Test 3: the infrastructure render ---
-test_infrastructure_render() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/infrastructure"
-
-  render "$INFRA_DIR" 15 || return
+@test "kustomize build deploy/overlays/metal-stack/infrastructure" {
+  render "$INFRA_DIR" || return
 
   assert_eq "MariaDB openstack-db names no storage class" "false" \
     "$(val MariaDB openstack-db '.spec.storage | has("storageClassName")')"
@@ -240,18 +222,10 @@ test_infrastructure_render() {
 }
 
 # --- Test 3a: the template of the Gateway's certificate ---
-test_gateway_certificate_template() {
-  echo "Test: infrastructure/gateway-certificate.yaml, the template hack/deploy-infra.sh fills"
-
+@test "infrastructure/gateway-certificate.yaml, the template hack/deploy-infra.sh fills" {
   local f="$INFRA_DIR/gateway-certificate.yaml" listener_secret
-  if ! have yq; then
-    echo "  SKIP: yq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
-  if ! render "$BASE_DIR" 7; then
-    return
-  fi
+  require_tool yq
+  render "$BASE_DIR" || return
   listener_secret="$(val Gateway openstack-gw '.spec.listeners[0].tls.certificateRefs[0].name')"
 
   assert_eq "the template is one Certificate openstack-gw-tls" "Certificate openstack-gw-tls 1" \
@@ -276,37 +250,21 @@ test_gateway_certificate_template() {
 assert_no_class() {
   local needle
   for needle in "local-path" "ceph-rbd"; do
-    assert_not_contains "the $1 render names no '$needle'" "$RENDERED" "$needle"
+    soft assert_not_contains "the $1 render names no '$needle'" "$RENDERED" "$needle"
   done
   assert_eq "no line of the $1 render sets storageClass or storageClassName" "" \
     "$(printf '%s\n' "$RENDERED" | grep -E '^[[:space:]]*storageClass(Name)?:')"
 }
 
 # --- Test 4: the kind overlay is unchanged ---
-test_kind_overlay_unchanged() {
-  echo "Test: kustomize build deploy/overlays/kind/infrastructure still renders MariaDB on standard"
-
-  if render "$KIND_INFRA_DIR" 1; then
+@test "kustomize build deploy/overlays/kind/infrastructure still renders MariaDB on standard" {
+  if render "$KIND_INFRA_DIR"; then
     assert_eq "the kind MariaDB stays on the standard class" "standard" \
       "$(val MariaDB openstack-db '.spec.storage.storageClassName')"
   fi
 
   # kind keeps the Chaos Mesh namespace filter off, so it needs no annotation.
-  render "$KIND_BASE_DIR" 1 || return
+  render "$KIND_BASE_DIR" || return
   assert_eq "no Namespace of the kind base carries chaos-mesh.org/inject" "0" \
     "$(grep -c 'chaos-mesh.org/inject' <<<"$RENDERED")"
 }
-
-# --- Run ---
-test_files_have_spdx_and_one_resource
-test_base_render
-test_infrastructure_render
-test_gateway_certificate_template
-test_kind_overlay_unchanged
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

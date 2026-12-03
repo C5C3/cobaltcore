@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -33,35 +33,21 @@
 #   8. deploy/overlays/kind/prometheus still renders the Namespace monitoring without
 #      labels, retention 6h and no storageSpec.
 #
-# The Keystone dashboard is staged from operators/keystone/dashboards/ when
-# deploy/bases/prometheus/keystone-operator.json is absent, and removed on EXIT
-# only when this test staged it; a file found at start is moved aside for
-# check 2 alone and is byte-identical afterwards. Checks 2 to 6 and 8 are
-# counted as SKIP when kustomize or yq is not on PATH, check 7 when jq is not;
-# a failing kustomize build counts its checks as FAIL and prints the build's
-# error.
+# setup copies deploy/bases/prometheus and the kind and lab overlays under
+# $BATS_TEST_TMPDIR and stages the Keystone dashboard from
+# operators/keystone/dashboards/ as the copy's
+# deploy/bases/prometheus/keystone-operator.json, so every render reads the
+# copy and the working tree stays as it is; check 2 removes the copy's file.
+# The tests of checks 2 to 6 and 8 skip without kustomize or yq, the test of
+# check 7 without jq; a failing kustomize build fails its test and prints the
+# build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_prometheus_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_prometheus.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
-
-LAB_PROMETHEUS_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/prometheus"
-KIND_PROMETHEUS_DIR="$PROJECT_ROOT/deploy/overlays/kind/prometheus"
-DASHBOARD="$LAB_PROMETHEUS_DIR/hypervisor-operator.json"
 KEYSTONE_SOURCE="$PROJECT_ROOT/operators/keystone/dashboards/keystone-operator.json"
-KEYSTONE_STAGED="$PROJECT_ROOT/deploy/bases/prometheus/keystone-operator.json"
 
 RENDERED=""
 KIND_RENDERED=""
@@ -76,29 +62,20 @@ WITHOUT_LAB_VALUES="del(.spec.values.kubeEtcd, .spec.values.kubeScheduler,
   $SPEC.retention, $SPEC.retentionSize, $SPEC.ruleSelectorNilUsesHelmValues,
   $SPEC.resources.requests.memory, $SPEC.resources.limits.memory, $SPEC.storageSpec)"
 
-# --- The staged Keystone dashboard ---
-# STAGED_BY_TEST is true when this test copied the file; ASIDE holds a file
-# moved aside during check 2 until it is put back.
-STAGED_BY_TEST=false
-ASIDE=""
-
-stage_keystone_dashboard() {
-  if [[ ! -e "$KEYSTONE_STAGED" ]]; then
-    cp "$KEYSTONE_SOURCE" "$KEYSTONE_STAGED"
-    STAGED_BY_TEST=true
-  fi
-}
-
-# Put a file moved aside back, and remove the one this test staged.
-restore_keystone_dashboard() {
-  if [[ -n "$ASIDE" && -e "$ASIDE/keystone-operator.json" ]]; then
-    mv "$ASIDE/keystone-operator.json" "$KEYSTONE_STAGED"
-  fi
-  [[ -z "$ASIDE" ]] || rmdir "$ASIDE" 2>/dev/null || true
-  ASIDE=""
-  if [[ "$STAGED_BY_TEST" == "true" ]]; then
-    rm -f "$KEYSTONE_STAGED"
-  fi
+# --- The copy of deploy/ with the staged Keystone dashboard ---
+# A developer's own deploy/bases/prometheus/keystone-operator.json is
+# overwritten in the copy, so every test renders the operator's dashboard.
+setup() {
+  local root="$BATS_TEST_TMPDIR/root" dir
+  for dir in bases/prometheus overlays/kind/prometheus overlays/metal-stack/prometheus; do
+    mkdir -p "$root/deploy/${dir%/*}"
+    cp -R "$PROJECT_ROOT/deploy/$dir" "$root/deploy/$dir"
+  done
+  KEYSTONE_STAGED="$root/deploy/bases/prometheus/keystone-operator.json"
+  cp "$KEYSTONE_SOURCE" "$KEYSTONE_STAGED"
+  LAB_PROMETHEUS_DIR="$root/deploy/overlays/metal-stack/prometheus"
+  KIND_PROMETHEUS_DIR="$root/deploy/overlays/kind/prometheus"
+  DASHBOARD="$LAB_PROMETHEUS_DIR/hypervisor-operator.json"
 }
 
 # doc <rendered> <kind> <name> — the whole rendered object of <kind> named
@@ -108,63 +85,44 @@ doc() {
     yq -N -o json -I0 "select(.kind == \"$2\" and .metadata.name == \"$3\")" -
 }
 
-# render_both <checks> — renders the kind overlay into KIND_RENDERED and the lab
+# render_both — renders the kind overlay into KIND_RENDERED and the lab
 # overlay into RENDERED.
 render_both() {
-  render "$KIND_PROMETHEUS_DIR" "$1" || return 1
+  render "$KIND_PROMETHEUS_DIR" || return 1
   KIND_RENDERED="$RENDERED"
-  render "$LAB_PROMETHEUS_DIR" "$1"
+  render "$LAB_PROMETHEUS_DIR"
 }
 
 # --- Test 1: the files ---
-test_files() {
-  echo "Test: the overlay is one kustomization and the dashboard, with SPDX headers and the kind overlay as its one resource"
-
+@test "the overlay is one kustomization and the dashboard, with SPDX headers and the kind overlay as its one resource" {
   assert_eq "deploy/overlays/metal-stack/prometheus holds the kustomization and the dashboard alone" \
     "hypervisor-operator.json kustomization.yaml" \
     "$(find "$LAB_PROMETHEUS_DIR" -type f 2>/dev/null | sed 's#.*/##' | LC_ALL=C sort | paste -sd' ' -)"
   if [[ ! -f "$LAB_PROMETHEUS_DIR/kustomization.yaml" ]]; then
-    echo "  FAIL: $LAB_PROMETHEUS_DIR/kustomization.yaml does not exist"
-    FAIL=$((FAIL + 3))
-    return
+    fail "deploy/overlays/metal-stack/prometheus/kustomization.yaml does not exist"
   fi
-  assert_file_contains "kustomization.yaml has SPDX FileCopyrightText header" \
+  assert_file_matches "kustomization.yaml has SPDX FileCopyrightText header" \
     "$LAB_PROMETHEUS_DIR/kustomization.yaml" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-  assert_file_contains "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
+  assert_file_matches "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
     "$LAB_PROMETHEUS_DIR/kustomization.yaml" "SPDX-License-Identifier: Apache-2.0"
   assert_eq "kustomization.yaml lists the namespace-free Prometheus composition" "../../../bases/prometheus" \
     "$(resource_entries "$LAB_PROMETHEUS_DIR/kustomization.yaml")"
 }
 
 # --- Test 2: no Keystone dashboard, no render ---
-test_build_fails_without_keystone_dashboard() {
-  echo "Test: without the staged Keystone dashboard the lab overlay does not build, as the kind overlay does not"
+@test "without the staged Keystone dashboard the lab overlay does not build, as the kind overlay does not" {
+  require_tool kustomize
 
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-
-  ASIDE="$(mktemp -d)"
-  mv "$KEYSTONE_STAGED" "$ASIDE/keystone-operator.json"
-  local rc
-  rc=0
-  kustomize build "$KIND_PROMETHEUS_DIR" >/dev/null 2>&1 || rc=$?
-  assert_nonzero_exit "kustomize build deploy/overlays/kind/prometheus fails without keystone-operator.json" "$rc"
-  rc=0
-  kustomize build "$LAB_PROMETHEUS_DIR" >/dev/null 2>&1 || rc=$?
-  assert_nonzero_exit "kustomize build deploy/overlays/metal-stack/prometheus fails without it" "$rc"
-  mv "$ASIDE/keystone-operator.json" "$KEYSTONE_STAGED"
-  rmdir "$ASIDE"
-  ASIDE=""
+  rm "$KEYSTONE_STAGED"
+  run kustomize build "$KIND_PROMETHEUS_DIR"
+  assert_nonzero_exit "kustomize build deploy/overlays/kind/prometheus fails without keystone-operator.json" "$status"
+  run kustomize build "$LAB_PROMETHEUS_DIR"
+  assert_nonzero_exit "kustomize build deploy/overlays/metal-stack/prometheus fails without it" "$status"
 }
 
 # --- Test 3: the three objects ---
-test_render_holds_three_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/prometheus renders the HelmRelease and the two dashboard ConfigMaps"
-
-  render "$LAB_PROMETHEUS_DIR" 3 || return
+@test "kustomize build deploy/overlays/metal-stack/prometheus renders the HelmRelease and the two dashboard ConfigMaps" {
+  render "$LAB_PROMETHEUS_DIR" || return
 
   local objects
   objects="$(printf '%s\n' "$RENDERED" |
@@ -184,16 +142,14 @@ test_render_holds_three_objects() {
 }
 
 # --- Test 4: the lab values ---
-test_lab_values() {
-  echo "Test: the HelmRelease turns off the control-plane jobs and keeps 7 days on a 10Gi volume"
-
-  render "$LAB_PROMETHEUS_DIR" 17 || return
+@test "the HelmRelease turns off the control-plane jobs and keeps 7 days on a 10Gi volume" {
+  render "$LAB_PROMETHEUS_DIR" || return
 
   local release=kube-prometheus-stack job
   for job in kubeEtcd kubeScheduler kubeControllerManager kubeProxy; do
-    assert_eq "$job.enabled is false" "false" \
+    soft assert_eq "$job.enabled is false" "false" \
       "$(val HelmRelease "$release" ".spec.values.$job.enabled")"
-    assert_eq "$job holds enabled alone" "enabled" \
+    soft assert_eq "$job holds enabled alone" "enabled" \
       "$(val HelmRelease "$release" ".spec.values.$job | keys | join(\",\")")"
   done
   assert_eq "retention is 7d" "7d" "$(val HelmRelease "$release" "$SPEC.retention")"
@@ -218,21 +174,17 @@ test_lab_values() {
 }
 
 # --- Test 5: the rest is the kind overlay's ---
-test_rest_matches_kind() {
-  echo "Test: without the lab values the HelmRelease is the kind render's, and so is the Keystone ConfigMap"
-
-  render_both 4 || return
+@test "without the lab values the HelmRelease is the kind render's, and so is the Keystone ConfigMap" {
+  render_both || return
 
   local lab kind_doc
   lab="$(doc "$RENDERED" HelmRelease kube-prometheus-stack | yq -N -o json -I0 "$WITHOUT_LAB_VALUES" -)"
   kind_doc="$(doc "$KIND_RENDERED" HelmRelease kube-prometheus-stack | yq -N -o json -I0 "$WITHOUT_LAB_VALUES" -)"
   if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-    echo "  PASS: every other value of the HelmRelease is the kind render's"
-    PASS=$((PASS + 1))
+    check_passed "every other value of the HelmRelease is the kind render's"
   else
-    echo "  FAIL: the HelmRelease differs from the kind render's beyond the lab values, or is missing"
     diff <(yq -P <<<"$kind_doc") <(yq -P <<<"$lab") | head -20
-    FAIL=$((FAIL + 1))
+    fail "the HelmRelease differs from the kind render's beyond the lab values, or is missing"
   fi
   assert_eq "the chart range is the kind render's (>=65.0.0 <70.0.0)" ">=65.0.0 <70.0.0" \
     "$(val HelmRelease kube-prometheus-stack '.spec.chart.spec.version')"
@@ -243,19 +195,15 @@ test_rest_matches_kind() {
   lab="$(doc "$RENDERED" ConfigMap keystone-operator-dashboard)"
   kind_doc="$(doc "$KIND_RENDERED" ConfigMap keystone-operator-dashboard)"
   if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-    echo "  PASS: ConfigMap keystone-operator-dashboard is identical to the kind render's"
-    PASS=$((PASS + 1))
+    check_passed "ConfigMap keystone-operator-dashboard is identical to the kind render's"
   else
-    echo "  FAIL: ConfigMap keystone-operator-dashboard differs from the kind render's, or is missing"
-    FAIL=$((FAIL + 1))
+    fail "ConfigMap keystone-operator-dashboard differs from the kind render's, or is missing"
   fi
 }
 
 # --- Test 6: the dashboard ConfigMap ---
-test_dashboard_configmap() {
-  echo "Test: the ConfigMap hypervisor-operator-dashboard carries the Keystone entry's labels and the file"
-
-  render "$LAB_PROMETHEUS_DIR" 4 || return
+@test "the ConfigMap hypervisor-operator-dashboard carries the Keystone entry's labels and the file" {
+  render "$LAB_PROMETHEUS_DIR" || return
 
   local name=hypervisor-operator-dashboard
   assert_eq "it carries the sidecar label grafana_dashboard: \"1\"" "1" \
@@ -273,18 +221,10 @@ test_dashboard_configmap() {
 
 # --- Test 7: the dashboard ---
 # shellcheck disable=SC2016 # PromQL and legend templates, not shell expansions
-test_dashboard() {
-  echo "Test: hypervisor-operator.json holds the four controller-runtime panels"
-
-  if ! have jq; then
-    echo "  SKIP: jq not installed (8 checks skipped)"
-    SKIP=$((SKIP + 8))
-    return
-  fi
+@test "hypervisor-operator.json holds the four controller-runtime panels" {
+  require_tool jq
   if ! jq -e . "$DASHBOARD" >/dev/null 2>&1; then
-    echo "  FAIL: $DASHBOARD does not parse as JSON (8 checks)"
-    FAIL=$((FAIL + 8))
-    return
+    fail "deploy/overlays/metal-stack/prometheus/hypervisor-operator.json does not parse as JSON"
   fi
 
   assert_eq "the uid is hypervisor-operator" "hypervisor-operator" "$(jq -r '.uid' "$DASHBOARD")"
@@ -309,10 +249,8 @@ test_dashboard() {
 }
 
 # --- Test 8: the kind overlay is unchanged ---
-test_kind_overlay_unchanged() {
-  echo "Test: kustomize build deploy/overlays/kind/prometheus still renders its Namespace and keeps 6 hours in an emptyDir"
-
-  render "$KIND_PROMETHEUS_DIR" 4 || return
+@test "kustomize build deploy/overlays/kind/prometheus still renders its Namespace and keeps 6 hours in an emptyDir" {
+  render "$KIND_PROMETHEUS_DIR" || return
 
   assert_eq "the kind render holds the Namespace monitoring" "1" "$(count_named Namespace monitoring)"
   assert_eq "without labels" "0" "$(val Namespace monitoring '.metadata.labels // {} | length')"
@@ -321,23 +259,3 @@ test_kind_overlay_unchanged() {
   assert_eq "and no storageSpec" "false" \
     "$(val HelmRelease kube-prometheus-stack "$SPEC | has(\"storageSpec\")")"
 }
-
-# --- Run ---
-trap restore_keystone_dashboard EXIT
-stage_keystone_dashboard
-
-test_files
-test_build_fails_without_keystone_dashboard
-test_render_holds_three_objects
-test_lab_values
-test_rest_matches_kind
-test_dashboard_configmap
-test_dashboard
-test_kind_overlay_unchanged
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

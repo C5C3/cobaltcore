@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -31,31 +31,19 @@
 #
 #  14. The kind overlay renders no MaxScale/openstack-db-maxscale.
 #
-# render (tests/lib/kustomize_render.sh) counts each render's checks as SKIP
-# without kustomize or yq, and as FAIL when the build fails or renders
-# nothing.
+# render (tests/lib/bats/kustomize_render.bash) skips each test without
+# kustomize or yq, and fails it when the build fails or renders nothing.
 #
-# Usage: bash tests/unit/deploy/maxscale_single_writer_test.sh
+# Usage: bin/bats tests/unit/deploy/maxscale_single_writer.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 RENDERED=""
 
 # --- Checks 1 to 13: the single-writer service of the production MaxScale ---
-test_maxscale_single_writer() {
-  echo "Test: MaxScale openstack/openstack-db-maxscale spec.services"
+@test "MaxScale openstack/openstack-db-maxscale spec.services" {
+  render "$PROJECT_ROOT/deploy/bases/infrastructure" || return
 
   local mxs=(MaxScale openstack-db-maxscale) svc='.spec.services[0]'
   assert_eq "MaxScale/openstack-db-maxscale renders once" "1" "$(count_named "${mxs[@]}")"
@@ -88,23 +76,9 @@ test_maxscale_single_writer() {
 }
 
 # --- Check 14: the kind overlay deletes the MaxScale ---
-test_kind_overlay_has_no_maxscale() {
-  echo "Test: the kind overlay renders no MaxScale"
+@test "the kind overlay renders no MaxScale" {
+  render "$PROJECT_ROOT/deploy/overlays/kind/infrastructure" || return
+
   assert_eq "deploy/overlays/kind/infrastructure renders no MaxScale/openstack-db-maxscale" "0" \
     "$(count_named MaxScale openstack-db-maxscale)"
 }
-
-# --- Run ---
-if render "$PROJECT_ROOT/deploy/bases/infrastructure" 13; then
-  test_maxscale_single_writer
-fi
-if render "$PROJECT_ROOT/deploy/overlays/kind/infrastructure" 1; then
-  test_kind_overlay_has_no_maxscale
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

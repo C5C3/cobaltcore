@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -55,30 +55,19 @@
 #
 # LAB_ROOT overrides the deploy/overlays/metal-stack tree every check reads; the
 # .gitignore part of check 1 keeps its repository-relative paths.
-# QUICK_START_DOC overrides the page checks 4 and 8 read. Checks 2, 3, 6 and
-# 8 are counted as SKIP when kustomize or yq is not on PATH, checks 4 and 7
-# when yq is not, and the .gitignore part of check 1 outside a git work tree.
-# A failing kustomize build counts checks 2, 3, 6 or 8 as FAIL and prints the
+# QUICK_START_DOC overrides the page checks 4 and 8 read. The tests of checks
+# 2, 3, 6 and 8 skip when kustomize or yq is not on PATH, those of checks 4
+# and 7 when yq is not, and the .gitignore part of check 1 outside a git work
+# tree. A failing kustomize build fails check 2, 3, 6 or 8 and prints the
 # build's error; a page without a marker block fails check 4 or 8 instead of
 # comparing against empty input, and a lab file check 7 reads no value from
 # fails that check with the file's name instead of comparing two empty
 # strings.
 #
-# Usage: bash tests/unit/deploy/metal_stack_controlplane_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_controlplane.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 LAB_ROOT="${LAB_ROOT:-$PROJECT_ROOT/deploy/overlays/metal-stack}"
 CONTROLPLANE_DIR="$LAB_ROOT/controlplane"
@@ -120,36 +109,31 @@ normalize() {
 # compare_block <tmpdir> <marker> <lab file> [expression] [block expression]
 # One check: <lab file> after <expression> equals the page block that starts
 # with <marker> after <block expression>, both normalized. A page without that
-# block is a FAIL.
+# block fails the test.
 compare_block() {
   local tmp="$1" marker="$2" file="$3" expression="${4:-.}" block_expression="${5:-.}" block
   block="$tmp/$(basename "$file")"
   if ! extract_block "$marker" "$QUICK_START_DOC" >"$block" || [[ ! -s "$block" ]]; then
-    echo "  FAIL: could not locate the '$marker' block in $QUICK_START_DOC"
-    FAIL=$((FAIL + 1))
-    return
+    fail "could not locate the '$marker' block in $QUICK_START_DOC"
   fi
   assert_eq "$(basename "$file") matches the '$marker' block" \
     "$(normalize "$block" "$block_expression")" "$(normalize "$file" "$expression")"
 }
 
 # --- Test 1: the four files, their SPDX headers and the resources lists ---
-test_files_spdx_resources_and_not_ignored() {
-  echo "Test: the lab ControlPlane files carry SPDX headers, are listed and are not ignored"
-
+@test "the lab ControlPlane files carry SPDX headers, are listed and are not ignored" {
   local files='controlplane/kustomization.yaml controlplane/ovncentral.yaml
 controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
   local name f
   for name in $files; do
     f="$LAB_ROOT/$name"
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 2))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$name has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$name has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$name has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$name has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 
@@ -158,38 +142,30 @@ controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
       "$(printf '%s\n' ovncentral.yaml controlplane-lab.yaml)" \
       "$(resource_entries "$CONTROLPLANE_DIR/kustomization.yaml")"
   else
-    echo "  FAIL: no kustomization.yaml whose resources could be read"
-    FAIL=$((FAIL + 1))
+    fail "no kustomization.yaml whose resources could be read"
   fi
   if [[ -f "$NFS_VARIANT_DIR/kustomization.yaml" ]]; then
     assert_eq "controlplane-nfs/kustomization.yaml lists ../controlplane alone" \
       "../controlplane" "$(resource_entries "$NFS_VARIANT_DIR/kustomization.yaml")"
   else
-    echo "  FAIL: no controlplane-nfs/kustomization.yaml whose resources could be read"
-    FAIL=$((FAIL + 1))
+    fail "no controlplane-nfs/kustomization.yaml whose resources could be read"
   fi
 
   if ! have git || ! git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "  SKIP: not inside a git work tree (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
+    skip "not inside a git work tree"
   fi
   # --no-index checks the patterns even for a tracked file, which check-ignore
   # otherwise never reports: a force-added controlplane.yaml would still fail.
-  local rc
   for name in $files; do
-    git -C "$PROJECT_ROOT" check-ignore -q --no-index \
+    run git -C "$PROJECT_ROOT" check-ignore -q --no-index \
       "deploy/overlays/metal-stack/$name"
-    rc=$?
-    assert_eq "no .gitignore pattern matches $name" "1" "$rc"
+    soft assert_eq "no .gitignore pattern matches $name" "1" "$status"
   done
 }
 
 # --- Test 2: the render is the OVNCentral and the ControlPlane ---
-test_render_two_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/controlplane"
-
-  render "$CONTROLPLANE_DIR" 5 || return
+@test "kustomize build deploy/overlays/metal-stack/controlplane" {
+  render "$CONTROLPLANE_DIR" || return
 
   assert_eq "the render is ControlPlane/controlplane and OVNCentral/controlplane-ovn alone" \
     "$(printf '%s\n' ControlPlane/controlplane OVNCentral/controlplane-ovn)" \
@@ -206,10 +182,8 @@ test_render_two_objects() {
 }
 
 # --- Test 3: the lab settings on the rendered ControlPlane ---
-test_lab_settings() {
-  echo "Test: the rendered ControlPlane carries the lab settings"
-
-  render "$CONTROLPLANE_DIR" 8 || return
+@test "the rendered ControlPlane carries the lab settings" {
+  render "$CONTROLPLANE_DIR" || return
 
   local mtu='.spec.services.neutron.extraConfig.DEFAULT.global_physnet_mtu'
   assert_eq "neutron global_physnet_mtu is 1460" "1460" \
@@ -251,23 +225,13 @@ test_lab_settings() {
 }
 
 # --- Test 4: no drift from the quick start ---
-test_no_drift_from_the_quick_start() {
-  echo "Test: the lab files match the quick start's blocks (${QUICK_START_DOC#"$PROJECT_ROOT"/})"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+@test "the lab files match the quick start's blocks (docs/quick-start-controlplane.md)" {
+  require_tool yq
   if [[ ! -f "$QUICK_START_DOC" ]]; then
-    echo "  FAIL: $QUICK_START_DOC does not exist"
-    FAIL=$((FAIL + 3))
-    return
+    fail "$QUICK_START_DOC does not exist"
   fi
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR"
 
   compare_block "$tmp" '# controlplane.yaml' "$CONTROLPLANE_DIR/controlplane-lab.yaml" \
     'del(.spec.services.neutron.extraConfig) | del(.spec.services.nova.hypervisorOperator) | del(.spec.services.nova.consoleProxy) | del(.spec.services.cinder)' \
@@ -279,18 +243,14 @@ test_no_drift_from_the_quick_start() {
 }
 
 # --- Test 5: the comment states the tenant MTU ---
-test_comment_states_the_tenant_mtu() {
-  echo "Test: controlplane-lab.yaml states the tenant MTU the setting yields"
-
-  assert_file_contains "controlplane-lab.yaml names the tenant MTU 1402" \
+@test "controlplane-lab.yaml states the tenant MTU the setting yields" {
+  assert_file_matches "controlplane-lab.yaml names the tenant MTU 1402" \
     "$CONTROLPLANE_DIR/controlplane-lab.yaml" "1402"
 }
 
 # --- Test 6: Cinder sits on the lab Ceph ---
-test_cinder_on_the_lab_ceph() {
-  echo "Test: the rendered ControlPlane puts Cinder on the lab Ceph"
-
-  render "$CONTROLPLANE_DIR" 20 || return
+@test "the rendered ControlPlane puts Cinder on the lab Ceph" {
+  render "$CONTROLPLANE_DIR" || return
 
   local cinder='.spec.services.cinder'
   local ceph1="$cinder.backends[] | select(.name == \"ceph1\")"
@@ -340,13 +300,13 @@ test_cinder_on_the_lab_ceph() {
 }
 
 # readable <value> <what> <file>
-# Returns 0 when <value> is not empty. Otherwise records one FAIL that names
-# <what> and <file> relative to LAB_ROOT, and returns 1, so a check never
-# compares two empty strings.
+# Returns 0 when <value> is not empty. Otherwise records a soft failure that
+# names <what> and <file> relative to LAB_ROOT, and returns 1, so a check never
+# compares two empty strings. A plain fail would go unnoticed in the if that
+# calls it.
 readable() {
   [[ -n "$1" ]] && return 0
-  echo "  FAIL: could not read $2 from ${3#"$LAB_ROOT"/}"
-  FAIL=$((FAIL + 1))
+  soft fail "could not read $2 from ${3#"$LAB_ROOT"/}"
   return 1
 }
 
@@ -359,14 +319,8 @@ entry_field() {
 }
 
 # --- Test 7: the Ceph entries' names come from the lab manifests ---
-test_ceph_entries_name_the_lab() {
-  echo "Test: the Ceph entries name the lab's Ceph objects and libvirt secret"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (10 checks skipped)"
-    SKIP=$((SKIP + 10))
-    return
-  fi
+@test "the Ceph entries name the lab's Ceph objects and libvirt secret" {
+  require_tool yq
 
   local cp="$CONTROLPLANE_DIR/controlplane-lab.yaml"
   local configmap="$LAB_ROOT/hypervisor/libvirt-configmap.yaml"
@@ -396,7 +350,7 @@ test_ceph_entries_name_the_lab() {
       key_names="$(yq -r "select(.kind == \"ExternalSecret\" and .metadata.namespace == \"$controlplane_namespace\" and .spec.target.name == \"$secret\") | .spec.data[].secretKey" \
         "$keys" 2>/dev/null)"
       if readable "$key_names" "the data keys of an ExternalSecret in $controlplane_namespace that writes $secret" "$keys"; then
-        assert_eq "${entry}'s Secret $secret is written by an ExternalSecret of ceph/cluster/keys-pull.yaml in $controlplane_namespace with the one key userKey" \
+        soft assert_eq "${entry}'s Secret $secret is written by an ExternalSecret of ceph/cluster/keys-pull.yaml in $controlplane_namespace with the one key userKey" \
           "userKey" "$key_names"
       fi
     fi
@@ -409,22 +363,18 @@ test_ceph_entries_name_the_lab() {
     if readable "$pool" "${entry}'s pool" "$cp" &&
       readable "$pool_names" "the CephBlockPool names" "$pools"; then
       if grep -qxF -- "$pool" <<<"$pool_names"; then
-        echo "  PASS: ${entry}'s pool $pool is a CephBlockPool of ceph/cluster/pools.yaml"
-        PASS=$((PASS + 1))
+        check_passed "${entry}'s pool $pool is a CephBlockPool of ceph/cluster/pools.yaml"
       else
-        echo "  FAIL: ${entry}'s pool $pool is no CephBlockPool of ceph/cluster/pools.yaml ($(paste -sd' ' - <<<"$pool_names"))"
-        FAIL=$((FAIL + 1))
+        soft fail "${entry}'s pool $pool is no CephBlockPool of ceph/cluster/pools.yaml ($(paste -sd' ' - <<<"$pool_names"))"
       fi
     fi
     user="$(entry_field "$entry" rbd.user)"
     if readable "$user" "${entry}'s user" "$cp" &&
       readable "$client_names" "the CephClient names" "$clients"; then
       if grep -qxF -- "$user" <<<"$client_names"; then
-        echo "  PASS: ${entry}'s user $user is a CephClient of ceph/cluster/clients.yaml"
-        PASS=$((PASS + 1))
+        check_passed "${entry}'s user $user is a CephClient of ceph/cluster/clients.yaml"
       else
-        echo "  FAIL: ${entry}'s user $user is no CephClient of ceph/cluster/clients.yaml ($(paste -sd' ' - <<<"$client_names"))"
-        FAIL=$((FAIL + 1))
+        soft fail "${entry}'s user $user is no CephClient of ceph/cluster/clients.yaml ($(paste -sd' ' - <<<"$client_names"))"
       fi
     fi
   done
@@ -439,7 +389,7 @@ test_ceph_entries_name_the_lab() {
     monitors="$(entry_field "$entry" 'rbd.monitors | join(" ")')"
     if readable "$monitors" "${entry}'s monitors" "$cp" &&
       readable "$namespace" "the CephCluster's namespace" "$cluster"; then
-      assert_eq "${entry}'s monitor is rook-ceph-mon-a in the CephCluster's namespace" \
+      soft assert_eq "${entry}'s monitor is rook-ceph-mon-a in the CephCluster's namespace" \
         "rook-ceph-mon-a.${namespace}.svc.cluster.local" "$monitors"
     fi
   done
@@ -449,16 +399,12 @@ test_ceph_entries_name_the_lab() {
 }
 
 # --- Test 8: the NFS variant renders the base plus nfs1 ---
-test_nfs_variant_renders_nfs1() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/controlplane-nfs"
-
-  local checks=10 base tmp
-  render "$CONTROLPLANE_DIR" "$checks" || return
+@test "kustomize build deploy/overlays/metal-stack/controlplane-nfs" {
+  local base tmp="$BATS_TEST_TMPDIR"
+  render "$CONTROLPLANE_DIR" || return
   base="$RENDERED"
-  render "$NFS_VARIANT_DIR" "$checks" || return
+  render "$NFS_VARIANT_DIR" || return
 
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
   printf '%s\n' "$base" >"$tmp/base.yaml"
   printf '%s\n' "$RENDERED" >"$tmp/variant.yaml"
 
@@ -492,8 +438,7 @@ test_nfs_variant_renders_nfs1() {
   if [[ ! -f "$QUICK_START_DOC" ]] ||
     ! extract_block '# block-storage.yaml' "$QUICK_START_DOC" >"$tmp/block-storage.yaml" ||
     [[ ! -s "$tmp/block-storage.yaml" ]]; then
-    echo "  FAIL: could not locate the '# block-storage.yaml' block in $QUICK_START_DOC"
-    FAIL=$((FAIL + 1))
+    fail "could not locate the '# block-storage.yaml' block in $QUICK_START_DOC"
   else
     assert_eq "nfs1 equals the volume backend nfs1 of the '# block-storage.yaml' block" \
       "$(normalize "$tmp/block-storage.yaml" '.cinder.backends[] | select(.name == "nfs1")')" \
@@ -504,20 +449,3 @@ test_nfs_variant_renders_nfs1() {
   assert_eq "without the backends the variant equals the base" \
     "$(normalize "$tmp/base.yaml" "$rest")" "$(normalize "$tmp/variant.yaml" "$rest")"
 }
-
-# --- Run ---
-test_files_spdx_resources_and_not_ignored
-test_render_two_objects
-test_lab_settings
-test_no_drift_from_the_quick_start
-test_comment_states_the_tenant_mtu
-test_cinder_on_the_lab_ceph
-test_ceph_entries_name_the_lab
-test_nfs_variant_renders_nfs1
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

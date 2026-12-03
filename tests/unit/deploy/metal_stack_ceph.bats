@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -48,25 +48,13 @@
 #      of their own names through a SecretStore of the same name that
 #      authenticates as read-ceph-keys.
 #
-# Checks 2 to 4 and 6 to 11 are counted as SKIP when kustomize or yq is not on
-# PATH; a failing kustomize build counts them as FAIL and prints the build's
-# error.
+# The tests of checks 2 to 4 and 6 to 11 skip when kustomize or yq is not on
+# PATH; a failing kustomize build fails them and prints the build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_ceph_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_ceph.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 CEPH_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/ceph"
 CLUSTER_DIR="$CEPH_DIR/cluster"
@@ -80,13 +68,12 @@ RENDERED=""
 assert_spdx() {
   local f="$1" name="${1#"$PROJECT_ROOT"/}"
   if [[ ! -f "$f" ]]; then
-    echo "  FAIL: $name does not exist"
-    FAIL=$((FAIL + 2))
-    return
+    fail "$name does not exist"
+    return 1
   fi
-  assert_file_contains "$name has SPDX FileCopyrightText header" \
+  assert_file_matches "$name has SPDX FileCopyrightText header" \
     "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-  assert_file_contains "$name has SPDX-License-Identifier: Apache-2.0" \
+  assert_file_matches "$name has SPDX-License-Identifier: Apache-2.0" \
     "$f" "SPDX-License-Identifier: Apache-2.0"
 }
 
@@ -107,24 +94,20 @@ objects() {
 }
 
 # --- Test 1: the files of ceph/ ---
-test_operator_files() {
-  echo "Test: the files of deploy/overlays/metal-stack/ceph carry SPDX headers and the kustomization lists the four local files"
-
+@test "the files of deploy/overlays/metal-stack/ceph carry SPDX headers and the kustomization lists the four local files" {
   local f
   for f in kustomization.yaml namespace.yaml source.yaml release.yaml csi-clientprofile-crd.yaml; do
-    assert_spdx "$CEPH_DIR/$f"
+    soft assert_spdx "$CEPH_DIR/$f"
   done
-  assert_file_contains "csi-clientprofile-crd.yaml names its upstream copyright" \
+  assert_file_matches "csi-clientprofile-crd.yaml names its upstream copyright" \
     "$CEPH_DIR/csi-clientprofile-crd.yaml" "SPDX-FileCopyrightText: Copyright The Ceph-CSI Authors"
   assert_local_entries "$CEPH_DIR/kustomization.yaml" \
     "$(printf '%s\n' namespace.yaml source.yaml release.yaml csi-clientprofile-crd.yaml)"
 }
 
 # --- Test 2: the four objects of ceph/ ---
-test_operator_render_holds_four_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/ceph renders the Namespace, the HelmRepository, the HelmRelease and the ClientProfile CRD"
-
-  render "$CEPH_DIR" 1 || return
+@test "kustomize build deploy/overlays/metal-stack/ceph renders the Namespace, the HelmRepository, the HelmRelease and the ClientProfile CRD" {
+  render "$CEPH_DIR" || return
 
   assert_eq "the render holds exactly the four objects" \
     "$(printf '%s\n' \
@@ -140,10 +123,8 @@ test_operator_render_holds_four_objects() {
 }
 
 # --- Test 3: the Namespace and the HelmRepository ---
-test_operator_namespace_and_source() {
-  echo "Test: the Namespace rook-ceph is privileged and opted out of Gardener's proxy, and the source is the Rook repository"
-
-  render "$CEPH_DIR" 5 || return
+@test "the Namespace rook-ceph is privileged and opted out of Gardener's proxy, and the source is the Rook repository" {
+  render "$CEPH_DIR" || return
 
   assert_eq "the Namespace enforces the privileged PodSecurity level" "privileged" \
     "$(val Namespace rook-ceph '.metadata.labels["pod-security.kubernetes.io/enforce"]')"
@@ -158,10 +139,8 @@ test_operator_namespace_and_source() {
 }
 
 # --- Test 4: the HelmRelease ---
-test_operator_release() {
-  echo "Test: the HelmRelease pins rook-ceph, replaces its CRDs and turns CSI, discovery and monitoring off"
-
-  render "$CEPH_DIR" 14 || return
+@test "the HelmRelease pins rook-ceph, replaces its CRDs and turns CSI, discovery and monitoring off" {
+  render "$CEPH_DIR" || return
 
   local version
   version="$(val HelmRelease rook-ceph '.spec.chart.spec.version')"
@@ -201,22 +180,18 @@ rendered() {
 }
 
 # --- Test 5: the files of ceph/cluster/ ---
-test_cluster_files() {
-  echo "Test: the files of deploy/overlays/metal-stack/ceph/cluster carry SPDX headers and the kustomization lists the six local files"
-
+@test "the files of deploy/overlays/metal-stack/ceph/cluster carry SPDX headers and the kustomization lists the six local files" {
   local f
   for f in kustomization.yaml cluster.yaml pools.yaml clients.yaml toolbox.yaml keys-push.yaml keys-pull.yaml; do
-    assert_spdx "$CLUSTER_DIR/$f"
+    soft assert_spdx "$CLUSTER_DIR/$f"
   done
   assert_local_entries "$CLUSTER_DIR/kustomization.yaml" \
     "$(printf '%s\n' cluster.yaml pools.yaml clients.yaml toolbox.yaml keys-push.yaml keys-pull.yaml)"
 }
 
 # --- Test 6: the sixteen objects of ceph/cluster/ ---
-test_cluster_render_holds_sixteen_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/ceph/cluster renders the Ceph, its dependents and both halves of the key hand-off"
-
-  render "$CLUSTER_DIR" 1 || return
+@test "kustomize build deploy/overlays/metal-stack/ceph/cluster renders the Ceph, its dependents and both halves of the key hand-off" {
+  render "$CLUSTER_DIR" || return
 
   assert_eq "the render holds exactly the sixteen objects" \
     "$(printf '%s\n' \
@@ -240,10 +215,8 @@ test_cluster_render_holds_sixteen_objects() {
 }
 
 # --- Test 7: the CephCluster ---
-test_cephcluster() {
-  echo "Test: the CephCluster is one mon, one mgr and nine node-pinned OSDs on raw block volumes of the default class"
-
-  render "$CLUSTER_DIR" 24 || return
+@test "the CephCluster is one mon, one mgr and nine node-pinned OSDs on raw block volumes of the default class" {
+  render "$CLUSTER_DIR" || return
 
   local image
   image="$(val CephCluster rook-ceph '.spec.cephVersion.image')"
@@ -267,7 +240,7 @@ test_cephcluster() {
   # reports as two more warnings; the health wait needs all three muted.
   local code
   for code in AUTH_INSECURE_CLIENT_KEY_TYPE AUTH_INSECURE_KEYS_ALLOWED AUTH_INSECURE_KEYS_CREATABLE; do
-    assert_eq "$code is muted" "mute" \
+    soft assert_eq "$code is muted" "mute" \
       "$(val CephCluster rook-ceph ".spec.healthCheck.muteHealthWarning.$code.policy")"
   done
   assert_eq "no other warning is muted" "3" \
@@ -295,25 +268,23 @@ test_cephcluster() {
   # Neither kustomization names a class: every claim binds to the cluster's
   # default class.
   local cluster_render="$RENDERED"
-  render "$CEPH_DIR" 1 || return
+  render "$CEPH_DIR" || return
   assert_eq "no line of either render sets storageClassName or storageClass" "" \
     "$(printf '%s\n' "$cluster_render" "$RENDERED" | grep -E '^[[:space:]]*storageClass(Name)?:' || true)"
   RENDERED="$cluster_render"
 }
 
 # --- Test 8: the pools and the clients ---
-test_pools_and_clients() {
-  echo "Test: the pools keep two replicas across hosts, and the clients carry rbd caps on their pool and aes keys"
-
-  render "$CLUSTER_DIR" 20 || return
+@test "the pools keep two replicas across hosts, and the clients carry rbd caps on their pool and aes keys" {
+  render "$CLUSTER_DIR" || return
 
   local pool
   for pool in volumes backups; do
-    assert_eq "the pool $pool spreads its replicas across hosts" "host" \
+    soft assert_eq "the pool $pool spreads its replicas across hosts" "host" \
       "$(val CephBlockPool "$pool" '.spec.failureDomain')"
-    assert_eq "the pool $pool keeps two replicas" "2" \
+    soft assert_eq "the pool $pool keeps two replicas" "2" \
       "$(val CephBlockPool "$pool" '.spec.replicated.size')"
-    assert_eq "the pool $pool refuses a single replica" "true" \
+    soft assert_eq "the pool $pool refuses a single replica" "true" \
       "$(val CephBlockPool "$pool" '.spec.replicated.requireSafeReplicaSize')"
   done
 
@@ -321,26 +292,24 @@ test_pools_and_clients() {
   for client in cinder:volumes cinder-backup:backups; do
     pool="${client#*:}"
     client="${client%%:*}"
-    assert_eq "the client $client may read the mon map as an rbd client" "profile rbd" \
+    soft assert_eq "the client $client may read the mon map as an rbd client" "profile rbd" \
       "$(val CephClient "$client" '.spec.caps.mon')"
-    assert_eq "the client $client uses the pool $pool alone on the OSDs" "profile rbd pool=$pool" \
+    soft assert_eq "the client $client uses the pool $pool alone on the OSDs" "profile rbd pool=$pool" \
       "$(val CephClient "$client" '.spec.caps.osd')"
-    assert_eq "and on the mgr" "profile rbd pool=$pool" \
+    soft assert_eq "and on the mgr" "profile rbd pool=$pool" \
       "$(val CephClient "$client" '.spec.caps.mgr')"
-    assert_eq "the key of $client rotates by generation" "KeyGeneration" \
+    soft assert_eq "the key of $client rotates by generation" "KeyGeneration" \
       "$(val CephClient "$client" '.spec.security.cephx.keyRotationPolicy')"
-    assert_eq "at generation 1" "1" "$(val CephClient "$client" '.spec.security.cephx.keyGeneration')"
-    assert_eq "with an aes key" "aes" "$(val CephClient "$client" '.spec.security.cephx.keyType')"
-    assert_eq "the client $client has no other caps" "mgr mon osd" \
+    soft assert_eq "at generation 1" "1" "$(val CephClient "$client" '.spec.security.cephx.keyGeneration')"
+    soft assert_eq "with an aes key" "aes" "$(val CephClient "$client" '.spec.security.cephx.keyType')"
+    soft assert_eq "the client $client has no other caps" "mgr mon osd" \
       "$(val CephClient "$client" '.spec.caps | keys | sort | join(" ")')"
   done
 }
 
 # --- Test 9: the toolbox ---
-test_toolbox() {
-  echo "Test: the toolbox runs the CephCluster's image as UID 2016 with every capability dropped"
-
-  render "$CLUSTER_DIR" 9 || return
+@test "the toolbox runs the CephCluster's image as UID 2016 with every capability dropped" {
+  render "$CLUSTER_DIR" || return
 
   local container='.spec.template.spec.containers[0]'
   assert_eq "the toolbox has one container" "1" \
@@ -389,69 +358,46 @@ assert_store() {
 }
 
 # --- Test 10: the push side ---
-test_push_side() {
-  echo "Test: the PushSecrets in rook-ceph push the raw client keys to OpenBao as push-ceph-keys"
-
-  render "$CLUSTER_DIR" 25 || return
+@test "the PushSecrets in rook-ceph push the raw client keys to OpenBao as push-ceph-keys" {
+  render "$CLUSTER_DIR" || return
 
   assert_store rook-ceph push-ceph-keys ceph-keys-push ceph-keys-push-client-tls
 
   local ps
   for ps in ceph-client-cinder ceph-client-cinder-backup; do
-    assert_eq "the PushSecret $ps reads Rook's Secret rook-$ps" "rook-$ps" \
+    soft assert_eq "the PushSecret $ps reads Rook's Secret rook-$ps" "rook-$ps" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.selector.secret.name')"
-    assert_eq "it pushes one key" "1" "$(rendered PushSecret rook-ceph "$ps" '.spec.data | length')"
-    assert_eq "the key userKey" "userKey" "$(rendered PushSecret rook-ceph "$ps" '.spec.data[0].match.secretKey')"
-    assert_eq "to ceph/${ps#ceph-}" "ceph/${ps#ceph-}" \
+    soft assert_eq "it pushes one key" "1" "$(rendered PushSecret rook-ceph "$ps" '.spec.data | length')"
+    soft assert_eq "the key userKey" "userKey" "$(rendered PushSecret rook-ceph "$ps" '.spec.data[0].match.secretKey')"
+    soft assert_eq "to ceph/${ps#ceph-}" "ceph/${ps#ceph-}" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.data[0].match.remoteRef.remoteKey')"
-    assert_eq "under the property userKey" "userKey" \
+    soft assert_eq "under the property userKey" "userKey" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.data[0].match.remoteRef.property')"
-    assert_eq "through the store of its namespace" "SecretStore openbao-ceph-store" \
+    soft assert_eq "through the store of its namespace" "SecretStore openbao-ceph-store" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.secretStoreRefs | map(.kind + " " + .name) | join(",")')"
-    assert_eq "leaving the value in OpenBao when it is deleted" "None" \
+    soft assert_eq "leaving the value in OpenBao when it is deleted" "None" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.deletionPolicy')"
-    assert_eq "and replacing it on every change" "Replace" \
+    soft assert_eq "and replacing it on every change" "Replace" \
       "$(rendered PushSecret rook-ceph "$ps" '.spec.updatePolicy')"
   done
 }
 
 # --- Test 11: the pull side ---
-test_pull_side() {
-  echo "Test: the ExternalSecrets in openstack read the client keys back as read-ceph-keys"
-
-  render "$CLUSTER_DIR" 21 || return
+@test "the ExternalSecrets in openstack read the client keys back as read-ceph-keys" {
+  render "$CLUSTER_DIR" || return
 
   assert_store openstack read-ceph-keys ceph-keys-read ceph-keys-read-client-tls
 
   local es
   for es in ceph-client-cinder ceph-client-cinder-backup; do
-    assert_eq "the ExternalSecret $es writes a Secret of its own name" "$es" \
+    soft assert_eq "the ExternalSecret $es writes a Secret of its own name" "$es" \
       "$(rendered ExternalSecret openstack "$es" '.spec.target.name')"
-    assert_eq "which it owns" "Owner" "$(rendered ExternalSecret openstack "$es" '.spec.target.creationPolicy')"
-    assert_eq "it reads one key" "1" "$(rendered ExternalSecret openstack "$es" '.spec.data | length')"
-    assert_eq "the property userKey of ceph/${es#ceph-} into userKey" "userKey ceph/${es#ceph-} userKey" \
+    soft assert_eq "which it owns" "Owner" "$(rendered ExternalSecret openstack "$es" '.spec.target.creationPolicy')"
+    soft assert_eq "it reads one key" "1" "$(rendered ExternalSecret openstack "$es" '.spec.data | length')"
+    soft assert_eq "the property userKey of ceph/${es#ceph-} into userKey" "userKey ceph/${es#ceph-} userKey" \
       "$(rendered ExternalSecret openstack "$es" '.spec.data[0] | .secretKey + " " + .remoteRef.key + " " + .remoteRef.property')"
-    assert_eq "through the store of its namespace" "SecretStore openbao-ceph-store" \
+    soft assert_eq "through the store of its namespace" "SecretStore openbao-ceph-store" \
       "$(rendered ExternalSecret openstack "$es" '.spec.secretStoreRef | .kind + " " + .name')"
-    assert_eq "and refreshes every minute" "1m" "$(rendered ExternalSecret openstack "$es" '.spec.refreshInterval')"
+    soft assert_eq "and refreshes every minute" "1m" "$(rendered ExternalSecret openstack "$es" '.spec.refreshInterval')"
   done
 }
-
-test_operator_files
-test_operator_render_holds_four_objects
-test_operator_namespace_and_source
-test_operator_release
-test_cluster_files
-test_cluster_render_holds_sixteen_objects
-test_cephcluster
-test_pools_and_clients
-test_toolbox
-test_push_side
-test_pull_side
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

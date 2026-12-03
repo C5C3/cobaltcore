@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,32 +25,44 @@
 #   7. deploy/overlays/kind/dizzy still renders the NodePort 30428, no volume and a
 #      Namespace without labels.
 #
-# A developer's staged deploy/bases/dizzy/dashboards/ is moved aside before the
-# checks and restored on EXIT (tests/lib/dizzy_dashboards.sh); the checks run
-# on `{}` placeholders. Checks 2 to 7 are counted as SKIP when kustomize or yq
-# is not on PATH; a failing kustomize build counts them as FAIL and prints the
-# build's error.
+# Each test renders from a copy of deploy/bases/dizzy and the kind and lab
+# overlays under $BATS_TEST_TMPDIR without a developer's staged
+# deploy/bases/dizzy/dashboards/; the checks run on `{}` placeholders. The
+# tests of checks 2 to 7 skip when kustomize or yq is not on PATH; a failing
+# kustomize build fails them and prints the build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_dizzy_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_dizzy.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+DASHBOARD_FILES=(overview.json api-operations.json time-to-ready.json)
 
-PASS=0
-FAIL=0
-SKIP=0
+# Copies the three directories the overlays read without the git-ignored
+# dashboards/ dir, and points DASHBOARDS_DIR, LAB_DIZZY_DIR and KIND_DIZZY_DIR
+# at the copy.
+setup() {
+  local root="$BATS_TEST_TMPDIR/root" dir
+  for dir in bases/dizzy overlays/kind/dizzy overlays/metal-stack/dizzy; do
+    mkdir -p "$root/deploy/${dir%/*}"
+    cp -R "$PROJECT_ROOT/deploy/$dir" "$root/deploy/$dir"
+  done
+  rm -rf "$root/deploy/bases/dizzy/dashboards"
+  DASHBOARDS_DIR="$root/deploy/bases/dizzy/dashboards"
+  LAB_DIZZY_DIR="$root/deploy/overlays/metal-stack/dizzy"
+  KIND_DIZZY_DIR="$root/deploy/overlays/kind/dizzy"
+}
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
-# shellcheck source=tests/lib/dizzy_dashboards.sh
-source "$PROJECT_ROOT/tests/lib/dizzy_dashboards.sh"
-
-LAB_DIZZY_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/dizzy"
-KIND_DIZZY_DIR="$PROJECT_ROOT/deploy/overlays/kind/dizzy"
+# Stage the three placeholder dashboard JSONs so the configMapGenerator's
+# `files:` resolve. Content is `{}` — the render assertions only care that the
+# files exist and become ConfigMap data keys.
+stage_placeholder_dashboards() {
+  mkdir -p "$DASHBOARDS_DIR"
+  local f
+  for f in "${DASHBOARD_FILES[@]}"; do
+    printf '{}' > "$DASHBOARDS_DIR/$f"
+  done
+}
 
 RENDERED=""
 KIND_RENDERED=""
@@ -63,59 +75,43 @@ doc() {
     yq -N "select(.kind == \"$2\" and .metadata.name == \"$3\")" -
 }
 
-# render_both <checks> — renders the kind overlay into KIND_RENDERED and the lab
+# render_both — renders the kind overlay into KIND_RENDERED and the lab
 # overlay into RENDERED, with the placeholders staged.
 render_both() {
   stage_placeholder_dashboards
-  render "$KIND_DIZZY_DIR" "$1" || return 1
+  render "$KIND_DIZZY_DIR" || return 1
   KIND_RENDERED="$RENDERED"
-  render "$LAB_DIZZY_DIR" "$1"
+  render "$LAB_DIZZY_DIR"
 }
 
 # --- Test 1: the file ---
-test_file_has_spdx_and_one_resource() {
-  echo "Test: the overlay is one kustomization with SPDX headers and the kind overlay as its one resource"
-
+@test "the overlay is one kustomization with SPDX headers and the kind overlay as its one resource" {
   assert_eq "deploy/overlays/metal-stack/dizzy holds kustomization.yaml alone" "kustomization.yaml" \
     "$(find "$LAB_DIZZY_DIR" -type f 2>/dev/null | sed 's#.*/##' | sort | paste -sd' ' -)"
   if [[ ! -f "$LAB_DIZZY_DIR/kustomization.yaml" ]]; then
-    echo "  FAIL: $LAB_DIZZY_DIR/kustomization.yaml does not exist"
-    FAIL=$((FAIL + 3))
-    return
+    fail "$LAB_DIZZY_DIR/kustomization.yaml does not exist"
   fi
-  assert_file_contains "kustomization.yaml has SPDX FileCopyrightText header" \
+  assert_file_matches "kustomization.yaml has SPDX FileCopyrightText header" \
     "$LAB_DIZZY_DIR/kustomization.yaml" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-  assert_file_contains "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
+  assert_file_matches "kustomization.yaml has SPDX-License-Identifier: Apache-2.0" \
     "$LAB_DIZZY_DIR/kustomization.yaml" "SPDX-License-Identifier: Apache-2.0"
   assert_eq "kustomization.yaml lists ../../../bases/dizzy alone" "../../../bases/dizzy" \
     "$(resource_entries "$LAB_DIZZY_DIR/kustomization.yaml")"
 }
 
 # --- Test 2: no dashboards, no render ---
-test_build_fails_without_dashboards() {
-  echo "Test: without staged dashboards the lab overlay does not build, as the kind overlay does not"
+@test "without staged dashboards the lab overlay does not build, as the kind overlay does not" {
+  require_tool kustomize
 
-  if ! have kustomize; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-
-  rm -rf "$DASHBOARDS_DIR"
-  local rc
-  rc=0
-  kustomize build "$KIND_DIZZY_DIR" >/dev/null 2>&1 || rc=$?
-  assert_nonzero_exit "kustomize build deploy/overlays/kind/dizzy fails without dashboards/" "$rc"
-  rc=0
-  kustomize build "$LAB_DIZZY_DIR" >/dev/null 2>&1 || rc=$?
-  assert_nonzero_exit "kustomize build deploy/overlays/metal-stack/dizzy fails without dashboards/" "$rc"
+  run kustomize build "$KIND_DIZZY_DIR"
+  assert_nonzero_exit "kustomize build deploy/overlays/kind/dizzy fails without dashboards/" "$status"
+  run kustomize build "$LAB_DIZZY_DIR"
+  assert_nonzero_exit "kustomize build deploy/overlays/metal-stack/dizzy fails without dashboards/" "$status"
 }
 
 # --- Test 3: the seven objects ---
-test_render_holds_the_seven_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/dizzy renders the seven objects of the kind overlay"
-
-  render_both 2 || return
+@test "kustomize build deploy/overlays/metal-stack/dizzy renders the seven objects of the kind overlay" {
+  render_both || return
 
   local objects
   objects="$(printf '%s\n' "$RENDERED" |
@@ -135,10 +131,8 @@ test_render_holds_the_seven_objects() {
 }
 
 # --- Test 4: the Namespace ---
-test_namespace_label_without_the_annotation() {
-  echo "Test: the Namespace dizzy carries the Gardener label and is no Chaos Mesh target"
-
-  render_both 2 || return
+@test "the Namespace dizzy carries the Gardener label and is no Chaos Mesh target" {
+  render_both || return
 
   assert_eq "the Namespace opts out of Gardener's kubernetes-service-host webhook" "disable" \
     "$(val Namespace dizzy '.metadata.labels["apiserver-proxy.networking.gardener.cloud/inject"]')"
@@ -147,10 +141,8 @@ test_namespace_label_without_the_annotation() {
 }
 
 # --- Test 5: VictoriaMetrics ---
-test_victoria_metrics_volume_and_service() {
-  echo "Test: dizzy-victoria-metrics keeps its metrics on a volume behind a ClusterIP Service"
-
-  render_both 9 || return
+@test "dizzy-victoria-metrics keeps its metrics on a volume behind a ClusterIP Service" {
+  render_both || return
 
   assert_eq "persistentVolume.enabled is true" "true" \
     "$(val HelmRelease dizzy-victoria-metrics "$VM_SERVER.persistentVolume.enabled")"
@@ -168,7 +160,7 @@ test_victoria_metrics_volume_and_service() {
   local expression kind_value
   for expression in "$VM_SERVER.retentionPeriod" "$VM_SERVER.extraArgs" '.spec.chart.spec.version'; do
     kind_value="$(doc "$KIND_RENDERED" HelmRelease dizzy-victoria-metrics | yq -N -o json -I0 "$expression" -)"
-    assert_eq "$expression equals the kind render's ($kind_value)" "$kind_value" \
+    soft assert_eq "$expression equals the kind render's ($kind_value)" "$kind_value" \
       "$(doc "$RENDERED" HelmRelease dizzy-victoria-metrics | yq -N -o json -I0 "$expression" -)"
   done
   assert_eq "retentionPeriod stays 30d" "30d" \
@@ -176,10 +168,8 @@ test_victoria_metrics_volume_and_service() {
 }
 
 # --- Test 6: the rest is the kind overlay's ---
-test_other_objects_match_kind() {
-  echo "Test: the Grafana release, the HTTPRoute, the ConfigMap and both HelmRepositories are the kind overlay's"
-
-  render_both 7 || return
+@test "the Grafana release, the HTTPRoute, the ConfigMap and both HelmRepositories are the kind overlay's" {
+  render_both || return
 
   local object kind name lab kind_doc
   for object in HelmRelease/dizzy-grafana HTTPRoute/dizzy-grafana ConfigMap/grafana-dashboards \
@@ -192,12 +182,10 @@ test_other_objects_match_kind() {
       kind_doc="$(printf '%s\n' "$kind_doc" | yq -N 'del(.spec.parentRefs[0].sectionName)' -)"
     fi
     if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-      echo "  PASS: $object is identical to the kind render's"
-      PASS=$((PASS + 1))
+      check_passed "$object is identical to the kind render's"
     else
-      echo "  FAIL: $object differs from the kind render's, or is missing"
       diff <(printf '%s\n' "$kind_doc") <(printf '%s\n' "$lab") | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "$object differs from the kind render's, or is missing"
     fi
   done
 
@@ -208,11 +196,9 @@ test_other_objects_match_kind() {
 }
 
 # --- Test 7: the kind overlay is unchanged ---
-test_kind_overlay_unchanged() {
-  echo "Test: kustomize build deploy/overlays/kind/dizzy still publishes NodePort 30428 and keeps an emptyDir"
-
+@test "kustomize build deploy/overlays/kind/dizzy still publishes NodePort 30428 and keeps an emptyDir" {
   stage_placeholder_dashboards
-  render "$KIND_DIZZY_DIR" 4 || return
+  render "$KIND_DIZZY_DIR" || return
 
   assert_eq "the kind Service is a NodePort" "NodePort" \
     "$(val HelmRelease dizzy-victoria-metrics "$VM_SERVER.service.type")"
@@ -223,22 +209,3 @@ test_kind_overlay_unchanged() {
   assert_eq "the kind Namespace carries no label" "0" \
     "$(val Namespace dizzy '.metadata.labels // {} | length')"
 }
-
-# --- Run ---
-guard_setup_dashboards
-trap guard_restore_dashboards EXIT
-
-test_file_has_spdx_and_one_resource
-test_build_fails_without_dashboards
-test_render_holds_the_seven_objects
-test_namespace_label_without_the_annotation
-test_victoria_metrics_volume_and_service
-test_other_objects_match_kind
-test_kind_overlay_unchanged
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
