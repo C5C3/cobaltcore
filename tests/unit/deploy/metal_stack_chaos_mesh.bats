@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -31,24 +31,13 @@
 #   7. deploy/overlays/kind/chaos-mesh still renders three documents, with the filter
 #      off, no annotation and no Gardener label.
 #
-# Checks 2 to 7 are counted as SKIP when kustomize or yq is not on PATH; a
-# failing kustomize build counts them as FAIL and prints the build's error.
+# The tests of checks 2 to 7 skip when kustomize or yq is not on PATH; a
+# failing kustomize build fails them and prints the build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_chaos_mesh_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_chaos_mesh.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 # shellcheck source=tests/lib/module_loader.sh
 source "$PROJECT_ROOT/tests/lib/module_loader.sh"
 
@@ -72,19 +61,16 @@ DS_LOAD="$DS_POD.initContainers[] | select(.name == \"load\")"
 DS_HOLD="$DS_POD.containers[] | select(.name == \"hold\")"
 
 # --- Test 1: the files ---
-test_files_have_spdx_and_two_resources() {
-  echo "Test: the overlay files carry SPDX headers and the kustomization lists the kind overlay and the DaemonSet"
-
+@test "the overlay files carry SPDX headers and the kustomization lists the kind overlay and the DaemonSet" {
   local f
   for f in kustomization.yaml modules-daemonset.yaml; do
     if [[ ! -f "$CHAOS_DIR/$f" ]]; then
-      echo "  FAIL: $CHAOS_DIR/$f does not exist"
-      FAIL=$((FAIL + 2))
+      soft fail "$CHAOS_DIR/$f does not exist"
       continue
     fi
-    assert_file_contains "$f has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$f has SPDX FileCopyrightText header" \
       "$CHAOS_DIR/$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$f has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$f has SPDX-License-Identifier: Apache-2.0" \
       "$CHAOS_DIR/$f" "SPDX-License-Identifier: Apache-2.0"
   done
   assert_eq "kustomization.yaml lists ../../../bases/chaos-mesh and modules-daemonset.yaml alone" \
@@ -93,10 +79,8 @@ test_files_have_spdx_and_two_resources() {
 }
 
 # --- Test 2: the four objects ---
-test_render_holds_the_four_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/chaos-mesh renders the four objects"
-
-  render "$CHAOS_DIR" 2 || return
+@test "kustomize build deploy/overlays/metal-stack/chaos-mesh renders the four objects" {
+  render "$CHAOS_DIR" || return
 
   local objects
   objects="$(printf '%s\n' "$RENDERED" |
@@ -113,10 +97,8 @@ test_render_holds_the_four_objects() {
 }
 
 # --- Test 3: the Namespace ---
-test_namespace_labels_without_the_annotation() {
-  echo "Test: the Namespace chaos-mesh carries both labels and is not selectable itself"
-
-  render "$CHAOS_DIR" 3 || return
+@test "the Namespace chaos-mesh carries both labels and is not selectable itself" {
+  render "$CHAOS_DIR" || return
 
   assert_eq "the Namespace opts out of Gardener's kubernetes-service-host webhook" "disable" \
     "$(val Namespace chaos-mesh '.metadata.labels["apiserver-proxy.networking.gardener.cloud/inject"]')"
@@ -127,10 +109,8 @@ test_namespace_labels_without_the_annotation() {
 }
 
 # --- Test 4: the HelmRelease ---
-test_release_filters_namespaces_and_keeps_the_kind_values() {
-  echo "Test: the HelmRelease turns the namespace filter on and keeps the kind values"
-
-  render "$CHAOS_DIR" 8 || return
+@test "the HelmRelease turns the namespace filter on and keeps the kind values" {
+  render "$CHAOS_DIR" || return
 
   assert_eq "controllerManager.enableFilterNamespace is true" "true" \
     "$(val HelmRelease chaos-mesh '.spec.values.controllerManager.enableFilterNamespace')"
@@ -156,10 +136,8 @@ test_release_filters_namespaces_and_keeps_the_kind_values() {
 }
 
 # --- Test 5: the DaemonSet ---
-test_modules_daemonset() {
-  echo "Test: DaemonSet chaos-mesh-modules loads in a privileged init container and holds without a privilege"
-
-  render "$CHAOS_DIR" 23 || return
+@test "DaemonSet chaos-mesh-modules loads in a privileged init container and holds without a privilege" {
+  render "$CHAOS_DIR" || return
 
   local image
   image="$(host_prepare_image)"
@@ -217,10 +195,8 @@ test_modules_daemonset() {
 }
 
 # --- Test 6: the load script ---
-test_load_script_reports_and_fails_loudly() {
-  echo "Test: the load script loads the six modules in order and fails on the first one modprobe cannot load"
-
-  render "$CHAOS_DIR" 8 || return
+@test "the load script loads the six modules in order and fails on the first one modprobe cannot load" {
+  render "$CHAOS_DIR" || return
 
   # val keeps the first line of a value, so the script is read whole.
   local load
@@ -228,53 +204,41 @@ test_load_script_reports_and_fails_loudly() {
     yq -N -r "select(.kind == \"DaemonSet\" and .metadata.name == \"chaos-mesh-modules\") | $DS_LOAD | .args[0] // \"\"" -)"
 
   if [[ -z "$MODULES" ]]; then
-    echo "  FAIL: hack/deploy-infra.sh has no load_host_kernel_modules \"chaos-mesh NetworkChaos\" line to compare the load script with (8 checks)"
-    FAIL=$((FAIL + 8))
-    return
+    fail "hack/deploy-infra.sh has no load_host_kernel_modules \"chaos-mesh NetworkChaos\" line to compare the load script with"
   fi
 
   # The stubs replace modprobe and uname. A script that calls modprobe by
   # path, or kmod, insmod or rmmod, would reach this machine's kernel past
   # them.
   if [[ -z "$load" ]] || unsafe_load_script "$load"; then
-    echo "  FAIL: the load script is empty, or calls modprobe by path, or kmod, insmod or rmmod; not running it on this host (8 checks)"
-    FAIL=$((FAIL + 8))
-    return
+    fail "the load script is empty, or calls modprobe by path, or kmod, insmod or rmmod; not running it on this host"
   fi
 
-  local tmp out rc
-  tmp="$(mktemp -d)"
+  local tmp="$BATS_TEST_TMPDIR"
   write_stubs "$tmp/bin"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls")" || rc=$?
-  assert_eq "load exits 0 when modprobe loads all six modules" "0" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls"
+  assert_eq "load exits 0 when modprobe loads all six modules" "0" "$status"
   assert_eq "load asks modprobe for the six modules in order, and nothing else" \
     "$(tr ' ' '\n' <<<"$MODULES")" "$(cat "$tmp/calls")"
   assert_eq "load reports the six modules" \
-    "chaos-mesh-modules: ip_set, ip_set_hash_ip, ip_set_hash_net, xt_set, sch_netem and sch_tbf are loaded" "$out"
+    "chaos-mesh-modules: ip_set, ip_set_hash_ip, ip_set_hash_net, xt_set, sch_netem and sch_tbf are loaded" "$output"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls" sch_netem)" || rc=$?
-  assert_eq "load exits 1 when modprobe cannot load sch_netem" "1" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls" sch_netem
+  assert_eq "load exits 1 when modprobe cannot load sch_netem" "1" "$status"
   assert_eq "load stops after sch_netem and never asks for sch_tbf" \
     "$(printf '%s\n' ip_set ip_set_hash_ip ip_set_hash_net xt_set sch_netem)" "$(cat "$tmp/calls")"
   assert_eq "load names sch_netem and the kernel's module directory, and reports no success" \
-    "chaos-mesh-modules: cannot load sch_netem from /lib/modules/${STUB_KERNEL}" "$out"
+    "chaos-mesh-modules: cannot load sch_netem from /lib/modules/${STUB_KERNEL}" "$output"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls" ip_set)" || rc=$?
-  assert_eq "load exits 1 when modprobe cannot load the first module, ip_set" "1" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls" ip_set
+  assert_eq "load exits 1 when modprobe cannot load the first module, ip_set" "1" "$status"
   assert_eq "load asked for ip_set alone" "ip_set" "$(cat "$tmp/calls")"
-
-  rm -rf "$tmp"
 }
 
 # --- Test 7: the kind overlay is unchanged ---
-test_kind_overlay_unchanged() {
-  echo "Test: kustomize build deploy/overlays/kind/chaos-mesh still renders the kind bundle without the lab's changes"
-
-  render "$KIND_CHAOS_DIR" 4 || return
+@test "kustomize build deploy/overlays/kind/chaos-mesh still renders the kind bundle without the lab's changes" {
+  render "$KIND_CHAOS_DIR" || return
 
   assert_eq "the kind overlay renders three documents" "3" \
     "$(printf '%s\n' "$RENDERED" | yq -N -r 'select(. != null) | .kind' - | grep -c .)"
@@ -285,19 +249,3 @@ test_kind_overlay_unchanged() {
   assert_eq "the kind Namespace carries no Gardener label" "0" \
     "$(grep -c 'apiserver-proxy.networking.gardener.cloud' <<<"$RENDERED")"
 }
-
-# --- Run ---
-test_files_have_spdx_and_two_resources
-test_render_holds_the_four_objects
-test_namespace_labels_without_the_annotation
-test_release_filters_namespaces_and_keeps_the_kind_values
-test_modules_daemonset
-test_load_script_reports_and_fails_loudly
-test_kind_overlay_unchanged
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

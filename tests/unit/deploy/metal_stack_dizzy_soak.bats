@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -33,24 +33,13 @@
 #      scenario as ci, gardener and legacy with 3, 2 and 1 servers and no
 #      lane.
 #
-# Checks 3 and 4 count as SKIP without kustomize or yq, 5 and 6 without yq,
-# 7 without the pinned bin/dizzy or jq.
+# The tests of checks 3 and 4 skip without kustomize or yq, 5 and 6 without
+# yq, 7 without the pinned bin/dizzy or jq.
 #
-# Usage: bash tests/unit/deploy/metal_stack_dizzy_soak_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_dizzy_soak.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 SOAK_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/dizzy-soak"
 JOB="$SOAK_DIR/job.yaml"
@@ -93,30 +82,25 @@ names_no_version() {
 }
 
 # --- Test 1: the six files ---
-test_files_exist_with_spdx() {
-  echo "Test: the overlay holds its six files, each with the SPDX pair"
-
+@test "the overlay holds its six files, each with the SPDX pair" {
   assert_eq "the directory holds the six files and nothing else" \
     "identity.yaml job.yaml kustomization.yaml rbac.yaml reports-pvc.yaml scenario.yaml" \
     "$(cd "$SOAK_DIR" 2>/dev/null && find . -type f | sed 's#^\./##' | sort | tr '\n' ' ' | sed 's/ $//')"
   local f
   for f in kustomization.yaml identity.yaml rbac.yaml reports-pvc.yaml job.yaml scenario.yaml; do
     if [[ ! -f "$SOAK_DIR/$f" ]]; then
-      echo "  FAIL: $f does not exist"
-      FAIL=$((FAIL + 2))
+      soft fail "$f does not exist"
       continue
     fi
-    assert_file_contains "$f has the SPDX-FileCopyrightText header" \
+    soft assert_file_matches "$f has the SPDX-FileCopyrightText header" \
       "$SOAK_DIR/$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$f has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$f has SPDX-License-Identifier: Apache-2.0" \
       "$SOAK_DIR/$f" "SPDX-License-Identifier: Apache-2.0"
   done
 }
 
 # --- Test 2: the kustomization's resources ---
-test_kustomization_resources() {
-  echo "Test: the kustomization lists the three files and no parent directory"
-
+@test "the kustomization lists the three files and no parent directory" {
   assert_eq "resources lists identity.yaml, rbac.yaml and reports-pvc.yaml" \
     "identity.yaml rbac.yaml reports-pvc.yaml" \
     "$(resource_entries "$SOAK_DIR/kustomization.yaml" | tr '\n' ' ' | sed 's/ $//')"
@@ -126,10 +110,8 @@ test_kustomization_resources() {
 }
 
 # --- Test 3: the nine rendered objects ---
-test_render() {
-  echo "Test: the render holds the nine objects with their fields"
-
-  render "$SOAK_DIR" 22 || return
+@test "the render holds the nine objects with their fields" {
+  render "$SOAK_DIR" || return
 
   local objects
   objects="$(printf '%s\n' "$RENDERED" |
@@ -150,7 +132,7 @@ test_render() {
     yq 'select(.apiVersion == "openstack.k-orc.cloud/v1alpha1")' - |
     yq -N -r '.kind + " " + .metadata.name' -)"
   while read -r kind name; do
-    assert_eq "$kind/$name authenticates as k-orc-clouds-yaml/admin" "k-orc-clouds-yaml/admin" \
+    soft assert_eq "$kind/$name authenticates as k-orc-clouds-yaml/admin" "k-orc-clouds-yaml/admin" \
       "$(obj "$kind" "$name" '.spec.cloudCredentialsRef.secretName + "/" + .spec.cloudCredentialsRef.cloudName')"
   done <<<"$korc"
 
@@ -189,10 +171,8 @@ test_render() {
 
 # --- Test 4: the ClusterRole reads and nothing else ---
 # shellcheck disable=SC2016 # $g is a yq variable, not expanded here
-test_cluster_role() {
-  echo "Test: the ClusterRole grants get and list on the platform's pods, metrics and service kinds"
-
-  render "$SOAK_DIR" 5 || return
+@test "the ClusterRole grants get and list on the platform's pods, metrics and service kinds" {
+  render "$SOAK_DIR" || return
 
   assert_eq "the verbs are get and list alone" "get list" \
     "$(obj ClusterRole dizzy-soak-platform-reader '[.rules[].verbs[]] | unique | join(" ")')"
@@ -216,14 +196,8 @@ test_cluster_role() {
 }
 
 # --- Test 5: the Job template ---
-test_job() {
-  echo "Test: job.yaml is the soak Job of boundary 6 with one dizzy image token"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (39 checks skipped)"
-    SKIP=$((SKIP + 39))
-    return
-  fi
+@test "job.yaml is the soak Job of boundary 6 with one dizzy image token" {
+  require_tool yq
 
   assert_eq "it is a batch/v1 Job" "batch/v1 Job" "$(job_value '.apiVersion + " " + .kind')"
   assert_eq "named dizzy-soak in dizzy" "dizzy/dizzy-soak" "$(job_value '.metadata.namespace + "/" + .metadata.name')"
@@ -251,11 +225,9 @@ test_job() {
   local image
   image="$(job_value "$pod.containers[0].image")"
   if [[ "$image" =~ $RUNNER_IMAGE_PATTERN ]]; then
-    echo "  PASS: the runner image is pinned by tag and digest ($image)"
-    PASS=$((PASS + 1))
+    check_passed "the runner image is pinned by tag and digest ($image)"
   else
-    echo "  FAIL: the runner image '$image' does not match $RUNNER_IMAGE_PATTERN"
-    FAIL=$((FAIL + 1))
+    fail "the runner image '$image' does not match $RUNNER_IMAGE_PATTERN"
   fi
   assert_eq "it runs the runner script with bash" "bash /runner/dizzy-soak-runner.sh" \
     "$(job_value "$pod.containers[0].command | join(\" \")")"
@@ -272,11 +244,11 @@ test_job() {
 
   local c
   for c in initContainers containers; do
-    assert_eq "$c: no privilege escalation" "false" \
+    soft assert_eq "$c: no privilege escalation" "false" \
       "$(job_value "[$pod.${c}[].securityContext.allowPrivilegeEscalation] | unique | map(tostring) | join(\" \")")"
-    assert_eq "$c: every capability dropped" "ALL" \
+    soft assert_eq "$c: every capability dropped" "ALL" \
       "$(job_value "[$pod.${c}[].securityContext.capabilities.drop[]] | unique | join(\" \")")"
-    assert_eq "$c: pulled IfNotPresent" "IfNotPresent" \
+    soft assert_eq "$c: pulled IfNotPresent" "IfNotPresent" \
       "$(job_value "[$pod.${c}[].imagePullPolicy] | unique | join(\" \")")"
   done
 
@@ -291,25 +263,19 @@ test_job() {
     "$(job_value "$pod.volumes[] | select(.name == \"reports\") | .persistentVolumeClaim.claimName")"
 
   if names_no_version "$JOB"; then
-    echo "  PASS: job.yaml names $DIZZY_IMAGE once and no version number"
-    PASS=$((PASS + 1))
+    check_passed "job.yaml names $DIZZY_IMAGE once and no version number"
   else
-    echo "  FAIL: job.yaml names a version number or $DIZZY_IMAGE other than once"
-    FAIL=$((FAIL + 1))
+    fail "job.yaml names a version number or $DIZZY_IMAGE other than once"
   fi
 
   # The guard itself: a copy with the token replaced by a version fails it.
-  local tmp
-  tmp="$(mktemp)"
+  local tmp="$BATS_TEST_TMPDIR/job.yaml"
   sed 's#dizzy:DIZZY_VERSION#dizzy:v0.3.0#' "$JOB" >"$tmp"
   if names_no_version "$tmp"; then
-    echo "  FAIL: a job.yaml naming ghcr.io/b42labs/dizzy:v0.3.0 passes the version guard"
-    FAIL=$((FAIL + 1))
+    fail "a job.yaml naming ghcr.io/b42labs/dizzy:v0.3.0 passes the version guard"
   else
-    echo "  PASS: a job.yaml naming a dizzy version fails the version guard"
-    PASS=$((PASS + 1))
+    check_passed "a job.yaml naming a dizzy version fails the version guard"
   fi
-  rm -f "$tmp"
 
   assert_eq "the kustomization does not list job.yaml" "" \
     "$(resource_entries "$SOAK_DIR/kustomization.yaml" | grep -x job.yaml || true)"
@@ -318,14 +284,8 @@ test_job() {
 }
 
 # --- Test 6: the scenario ---
-test_scenario() {
-  echo "Test: scenario.yaml is the mix small profile with the lab's names"
-
-  if ! have yq; then
-    echo "  SKIP: yq not installed (26 checks skipped)"
-    SKIP=$((SKIP + 26))
-    return
-  fi
+@test "scenario.yaml is the mix small profile with the lab's names" {
+  require_tool yq
 
   local fixture_image fixture_flavor
   fixture_image="$(yq -N -r 'select(.kind == "Image") | .spec.resource.name' "$FIXTURES_DIR/image.yaml")"
@@ -375,21 +335,17 @@ test_scenario() {
 
 # --- Test 7: dizzy's own plan of the scenario ---
 # shellcheck disable=SC2016 # the pin line's literal text, not expanded here
-test_mix_generate() {
-  echo "Test: the pinned dizzy plans the scenario as 3 CI, 2 Gardener and 1 Legacy server"
-
+@test "the pinned dizzy plans the scenario as 3 CI, 2 Gardener and 1 Legacy server" {
   local pinned bin="$PROJECT_ROOT/bin/dizzy"
   pinned="$(sed -n 's/^DIZZY_VERSION="${DIZZY_VERSION:-\(v[0-9.]*\)}"$/\1/p' "$DIZZY_SH")"
   if ! have jq || ! have go || ! go version -m "$bin" 2>/dev/null | grep -qF "$pinned"; then
-    echo "  SKIP: jq, go or bin/dizzy $pinned missing (4 checks skipped; GOBIN=\$PWD/bin go install github.com/B42Labs/dizzy/cmd/dizzy@$pinned)"
-    SKIP=$((SKIP + 4))
-    return
+    skip "jq, go or bin/dizzy $pinned missing; GOBIN=\$PWD/bin go install github.com/B42Labs/dizzy/cmd/dizzy@$pinned"
   fi
 
-  local plan rc
-  plan="$("$bin" mix generate --scenario "$SCENARIO" 2>/dev/null)"
-  rc=$?
-  assert_eq "mix generate exits 0" "0" "$rc"
+  local plan
+  run --separate-stderr "$bin" mix generate --scenario "$SCENARIO"
+  plan="$output"
+  assert_eq "mix generate exits 0" "0" "$status"
   assert_eq "the personas are ci, gardener and legacy with 3, 2 and 1 servers" "ci=3 gardener=2 legacy=1" \
     "$(jq -r '[.personas[] | .name + "=" + (.servers | tostring)] | join(" ")' <<<"$plan")"
   assert_eq "the plan has no lane" "0" "$(jq -r '.lanes // [] | length' <<<"$plan")"
@@ -397,19 +353,3 @@ test_mix_generate() {
     "$(jq -r '.personas[] | select(.name == "legacy") | .nova.servers[0] |
       [(.liveMigrate // false), (.resize // false), (.coldMigrate // false)] | map(tostring) | join(" ")' <<<"$plan")"
 }
-
-# --- Run ---
-test_files_exist_with_spdx
-test_kustomization_resources
-test_render
-test_cluster_role
-test_job
-test_scenario
-test_mix_generate
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

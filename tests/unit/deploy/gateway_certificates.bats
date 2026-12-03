@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,24 +19,12 @@
 # of several such certificates in one CA file, trusts only the first. On the
 # lab only the first hostname verified (#1189).
 #
-# The checks are counted as SKIP when kustomize or yq is not on PATH.
+# The tests skip when kustomize or yq is not on PATH.
 #
-# Usage: bash tests/unit/deploy/gateway_certificates_test.sh
+# Usage: bin/bats tests/unit/deploy/gateway_certificates.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 INFRASTRUCTURE_DIR="$PROJECT_ROOT/deploy/overlays/kind/infrastructure"
 
@@ -50,9 +38,8 @@ gateway_certificates() {
 }
 
 # --- Test 1: one hostname per Certificate, named as its subject ---
-test_common_name_is_the_hostname() {
-  echo "Test: each Gateway Certificate names its one hostname as commonName"
-  render "$INFRASTRUCTURE_DIR" 2 || return
+@test "each Gateway Certificate names its one hostname as commonName" {
+  render "$INFRASTRUCTURE_DIR" || return
 
   assert_eq "the CA file collects twelve Gateway Certificates" "12" \
     "$(gateway_certificates '.metadata.name' | grep -c .)"
@@ -63,20 +50,9 @@ test_common_name_is_the_hostname() {
 }
 
 # --- Test 2: the subjects differ ---
-test_common_names_differ() {
-  echo "Test: no two Gateway Certificates share a commonName"
-  render "$INFRASTRUCTURE_DIR" 1 || return
+@test "no two Gateway Certificates share a commonName" {
+  render "$INFRASTRUCTURE_DIR" || return
 
   assert_eq "the commonNames that occur more than once" "" \
     "$(gateway_certificates '.spec.commonName' | sort | uniq -d | tr '\n' ' ')"
 }
-
-test_common_name_is_the_hostname
-test_common_names_differ
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

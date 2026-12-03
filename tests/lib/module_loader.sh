@@ -5,15 +5,15 @@
 
 # Shared helpers for the tests that run the module load scripts of the
 # metal-stack lab overlays against a stub modprobe
-# (tests/unit/deploy/metal_stack_nfs_test.sh,
-# tests/unit/deploy/metal_stack_chaos_mesh_test.sh).
+# (tests/unit/deploy/metal_stack_nfs.bats,
+# tests/unit/deploy/metal_stack_chaos_mesh.bats).
 #
 # unsafe_load_script is what keeps such a test from loading modules into this
 # machine's kernel. Kept here so a change to it, or to the stubs, is edited
 # once instead of once per test.
 #
-# Source this after tests/lib/assertions.sh. The sourcing test declares PASS,
-# FAIL, LIBVIRT_DAEMONSET and STUB_KERNEL.
+# Source this after tests/lib/bats/common.bash. The sourcing test declares
+# LIBVIRT_DAEMONSET and STUB_KERNEL.
 
 # host_prepare_image — the image of host-prepare in libvirt-daemonset.yaml.
 host_prepare_image() {
@@ -25,11 +25,9 @@ host_prepare_image() {
 # An empty string on either side fails: two empty images are not one image.
 assert_same_nonempty() {
   if [[ -n "$2" && -n "$3" && "$2" == "$3" ]]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
+    check_passed "$1"
   else
-    echo "  FAIL: $1 (got '$2', want '$3')"
-    FAIL=$((FAIL + 1))
+    fail "$1 (got '$2', want '$3')"
   fi
 }
 

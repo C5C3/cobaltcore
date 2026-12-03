@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,29 +21,41 @@
 #
 # STAGED-ASSET SAFETY a developer may have REAL dashboards staged at
 # deploy/bases/dizzy/dashboards/ (hack/dizzy.sh stage-dashboards writes them
-# there). This test moves any pre-existing dir aside up front and restores it
-# via an EXIT trap, with the guard of tests/lib/dizzy_dashboards.sh, so it
-# never destroys staged assets and never fails spuriously; the placeholder
-# JSONs it stages for the render assertions are `{}` and are removed again
-# afterwards.
+# there). Each test renders from a copy of deploy/bases/dizzy and
+# deploy/overlays/kind/dizzy under $BATS_TEST_TMPDIR without that dir, so it
+# never reads or changes staged assets and never fails spuriously; the
+# placeholder JSONs it stages for the render assertions are `{}` and go with
+# the copy.
 #
-# Usage: bash tests/unit/deploy/dizzy_overlay_test.sh
+# Usage: bin/bats tests/unit/deploy/dizzy_overlay.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+DASHBOARD_FILES=(overview.json api-operations.json time-to-ready.json)
 
-PASS=0
-FAIL=0
-SKIP=0
+# Copies the two directories the overlay reads without the git-ignored
+# dashboards/ dir, and points DASHBOARDS_DIR and DIZZY_DIR at the copy.
+setup() {
+  local root="$BATS_TEST_TMPDIR/root" dir
+  for dir in bases/dizzy overlays/kind/dizzy; do
+    mkdir -p "$root/deploy/${dir%/*}"
+    cp -R "$PROJECT_ROOT/deploy/$dir" "$root/deploy/$dir"
+  done
+  rm -rf "$root/deploy/bases/dizzy/dashboards"
+  DASHBOARDS_DIR="$root/deploy/bases/dizzy/dashboards"
+  DIZZY_DIR="$root/deploy/overlays/kind/dizzy"
+}
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/dizzy_dashboards.sh
-source "$PROJECT_ROOT/tests/lib/dizzy_dashboards.sh"
-
-DIZZY_DIR="$PROJECT_ROOT/deploy/overlays/kind/dizzy"
+# Stage the three placeholder dashboard JSONs so the configMapGenerator's
+# `files:` resolve. Content is `{}` — the render assertions only care that the
+# files exist and become ConfigMap data keys.
+stage_placeholder_dashboards() {
+  mkdir -p "$DASHBOARDS_DIR"
+  local f
+  for f in "${DASHBOARD_FILES[@]}"; do
+    printf '{}' > "$DASHBOARDS_DIR/$f"
+  done
+}
 
 # Count documents of a given kind in a rendered manifest stream read on stdin.
 count_kind() {
@@ -52,9 +64,7 @@ count_kind() {
 }
 
 # --- Test 1: all 7 tracked overlay files carry the SPDX header ---
-test_overlay_files_have_spdx() {
-  echo "Test: every tracked deploy/overlays/kind/dizzy file carries the SPDX header"
-
+@test "every tracked deploy/overlays/kind/dizzy file carries the SPDX header" {
   local tracked
   tracked="$(git -C "$PROJECT_ROOT" ls-files 'deploy/bases/dizzy')"
 
@@ -65,46 +75,25 @@ test_overlay_files_have_spdx() {
   local f
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
-    assert_file_contains "$(basename "$f") has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$(basename "$f") has SPDX FileCopyrightText header" \
       "$PROJECT_ROOT/$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$(basename "$f") has SPDX-License-Identifier: Apache-2.0" \
       "$PROJECT_ROOT/$f" "SPDX-License-Identifier: Apache-2.0"
   done <<< "$tracked"
 }
 
 # --- Test 2: kustomize build FAILS when dashboards/ is unstaged ---
-test_build_fails_without_dashboards() {
-  echo "Test: kustomize build deploy/overlays/kind/dizzy FAILS when dashboards/ is absent"
+@test "kustomize build deploy/overlays/kind/dizzy FAILS when dashboards/ is absent" {
+  require_tool kustomize
 
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
-
-  # Guarantee absence regardless of test order.
-  rm -rf "$DASHBOARDS_DIR"
-
-  local output exit_code
-  output="$(kustomize build "$DIZZY_DIR" 2>&1)"
-  exit_code=$?
-  assert_nonzero_exit "kustomize build fails without the staged dashboards/ dir" "$exit_code"
+  run kustomize build "$DIZZY_DIR"
+  assert_nonzero_exit "kustomize build fails without the staged dashboards/ dir" "$status"
 }
 
 # --- Test 3: kustomize build renders the expected set with dashboards staged ---
-test_build_renders_expected_set() {
-  echo "Test: kustomize build deploy/overlays/kind/dizzy renders the expected resource set"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (13 checks skipped)"
-    SKIP=$((SKIP + 13))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (13 checks skipped)"
-    SKIP=$((SKIP + 13))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/dizzy renders the expected resource set" {
+  require_tool kustomize
+  require_tool yq
 
   stage_placeholder_dashboards
 
@@ -112,11 +101,8 @@ test_build_renders_expected_set() {
   # embedded kustomize (used by hack/deploy-infra.sh) does not expose one.
   local rendered
   if ! rendered="$(kustomize build "$DIZZY_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $DIZZY_DIR failed (default LoadRestrictionsRootOnly):"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 13))
-    rm -rf "$DASHBOARDS_DIR"
-    return
+    fail "kustomize build $DIZZY_DIR failed (default LoadRestrictionsRootOnly)"
   fi
 
   # Namespace: exactly one, named dizzy.
@@ -157,20 +143,11 @@ test_build_renders_expected_set() {
   keys="$(printf '%s\n' "$rendered" | yq -r 'select(.kind == "ConfigMap" and .metadata.name == "grafana-dashboards") | .data | keys | .[]' | sort | tr '\n' ' ' | sed 's/ $//')"
   assert_eq "the ConfigMap wraps the three dashboard JSONs" \
     "api-operations.json overview.json time-to-ready.json" "$keys"
-
-  # Remove the placeholders we staged (the EXIT trap is the safety net).
-  rm -rf "$DASHBOARDS_DIR"
 }
 
 # --- Test 4: the victoria-metrics chart pins to a single 0.x minor ---
-test_victoria_metrics_version_is_single_minor() {
-  echo "Test: the dizzy-victoria-metrics chart version pins to a single 0.x minor"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the dizzy-victoria-metrics chart version pins to a single 0.x minor" {
+  require_tool yq
 
   local version
   version="$(yq -r '.spec.chart.spec.version' "$PROJECT_ROOT/deploy/bases/dizzy/release-victoria-metrics.yaml")"
@@ -185,25 +162,6 @@ test_victoria_metrics_version_is_single_minor() {
     assert_eq "the version window spans exactly one 0.x minor ($version)" \
       "$((lower_minor + 1))" "$upper_minor"
   else
-    echo "  FAIL: version '$version' is not a single 0.x minor window (>=0.N.x <0.(N+1).0)"
-    FAIL=$((FAIL + 1))
+    fail "version '$version' is not a single 0.x minor window (>=0.N.x <0.(N+1).0)"
   fi
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-guard_setup_dashboards
-trap guard_restore_dashboards EXIT
-
-test_overlay_files_have_spdx
-test_build_fails_without_dashboards
-test_build_renders_expected_set
-test_victoria_metrics_version_is_single_minor
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

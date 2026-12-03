@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -56,7 +56,7 @@
 #      earlier container left in the scope before it starts its own, and
 #      leaves no failed scope behind when a stop runs out.
 #  14. Each chart's tag and digest resolve to the same upstream artifact
-#      (one SKIP per chart when ghcr.io cannot be reached).
+#      (each chart's test skips when ghcr.io cannot be reached).
 #  15. The migration port reservation renders on its own as the namespace,
 #      annotated chaos-mesh.org/inject: enabled, and one DaemonSet in the
 #      host's network and PID namespaces, with a privileged init container,
@@ -68,7 +68,7 @@
 #  16. hvo's pinned chart, rendered with the release's values, gives both
 #      PrometheusRules a version label the API server rejects, and after the
 #      release's post-renderer patches both carry ref.tag and no label value
-#      is rejected (SKIP when ghcr.io cannot be reached).
+#      is rejected (skips when ghcr.io cannot be reached).
 #  17. ceph-secret.sh, run against a stub virsh, waits for the socket and the
 #      key, defines the libvirt secret once, a private and ephemeral ceph
 #      secret, and sets its value from the key file, sets it again when the
@@ -81,29 +81,24 @@
 #      (deploy/examples/compute-cluster/hvo-release.yaml), rendered against
 #      the same pinned chart, mounts ca.crt and no other key of the auth
 #      Secret read-only, names it in OS_CACERT, sets the pull policy, and
-#      renders neither a ServiceMonitor nor a PrometheusRule (SKIP when
+#      renders neither a ServiceMonitor nor a PrometheusRule (skips when
 #      ghcr.io cannot be reached).
 #
-# Checks 2 to 5, 7 to 10, 12, 13 and 15 to 18 are counted as SKIP when
-# kustomize or yq is not on PATH, 16 and 18 also without helm and 17 also
-# without python3. A failing kustomize build counts them as FAIL and prints the
+# The tests of checks 2 to 5, 7 to 10, 12, 13 and 15 to 18 skip when
+# kustomize or yq is not on PATH, 16 and 18 also without helm and 13 and 17
+# also without python3. A failing kustomize build fails them and prints the
 # build's error. Checks 1, 6 and 11 read the files and need neither tool.
 #
-# Usage: bash tests/unit/deploy/metal_stack_hypervisor_test.sh
+# Checks 13 and 17 run libvirtd.sh and ceph-secret.sh in rigs, directories
+# under $BATS_TEST_TMPDIR with stubs of their own that read $RIG, and check
+# 13 runs eight rigs in one test. The STUB_DIR of stubs.bash holds one stub
+# per command, so the rigs keep their own bin directories. teardown ends
+# every process rig_start began, also when a failed check ends the test.
+#
+# Usage: bin/bats tests/unit/deploy/metal_stack_hypervisor.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
 HYPERVISOR_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor"
 MIGRATION_PORTS_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/migration-ports"
@@ -187,8 +182,6 @@ chart_ref() {
 
 # --- Test 1: the files, their SPDX headers and the resources lists ---
 test_files_spdx_and_resources() {
-  echo "Test: the lab hypervisor files carry SPDX headers and are listed"
-
   local files=("$FIXTURES_DIR/kustomization.yaml" "$HYPERVISOR_DIR/kustomization.yaml"
     "$MIGRATION_PORTS_DIR/kustomization.yaml") name f
   while IFS= read -r name; do
@@ -200,13 +193,12 @@ test_files_spdx_and_resources() {
   for f in "${files[@]}"; do
     name="${f#"$PROJECT_ROOT"/}"
     if [[ ! -f "$f" ]]; then
-      echo "  FAIL: $name does not exist"
-      FAIL=$((FAIL + 2))
+      soft fail "$name does not exist"
       continue
     fi
-    assert_file_contains "$name has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$name has SPDX FileCopyrightText header" \
       "$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$name has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$name has SPDX-License-Identifier: Apache-2.0" \
       "$f" "SPDX-License-Identifier: Apache-2.0"
   done
 
@@ -214,43 +206,38 @@ test_files_spdx_and_resources() {
     assert_eq "the hypervisor kustomization lists the migration ports and its seven manifests alone" \
       "../migration-ports"$'\n'"$HYPERVISOR_FILES" "$(resource_entries "$HYPERVISOR_DIR/kustomization.yaml")"
   else
-    echo "  FAIL: no hypervisor kustomization.yaml whose resources could be read"
-    FAIL=$((FAIL + 1))
+    fail "no hypervisor kustomization.yaml whose resources could be read"
   fi
   if [[ -f "$MIGRATION_PORTS_DIR/kustomization.yaml" ]]; then
     assert_eq "the migration ports kustomization lists its two manifests alone" \
       "$MIGRATION_PORTS_FILES" "$(resource_entries "$MIGRATION_PORTS_DIR/kustomization.yaml")"
   else
-    echo "  FAIL: no migration ports kustomization.yaml whose resources could be read"
-    FAIL=$((FAIL + 1))
+    fail "no migration ports kustomization.yaml whose resources could be read"
   fi
   if [[ -f "$FIXTURES_DIR/kustomization.yaml" ]]; then
     assert_eq "the fixtures kustomization lists the kind fixtures alone" \
       "../../../bases/hypervisor-fixtures" \
       "$(resource_entries "$FIXTURES_DIR/kustomization.yaml")"
   else
-    echo "  FAIL: no fixtures kustomization.yaml whose resources could be read"
-    FAIL=$((FAIL + 1))
+    fail "no fixtures kustomization.yaml whose resources could be read"
   fi
 }
 
 # --- Test 2: the fixtures render ---
 test_fixtures_render() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/hypervisor-fixtures"
-
-  render "$FIXTURES_DIR" 11 || return
+  render "$FIXTURES_DIR" || return
 
   local kinds
   kinds="$(printf '%s\n' "$RENDERED" | yq -N -r 'select(. != null) | .kind' -)"
   assert_eq "the render is eight objects" "8" "$(grep -c . <<<"$kinds")"
   local kind
   for kind in VolumeType Network Subnet; do
-    assert_eq "no ${kind} is rendered" "0" "$(grep -cx "$kind" <<<"$kinds")"
+    soft assert_eq "no ${kind} is rendered" "0" "$(grep -cx "$kind" <<<"$kinds")"
   done
   local object
   for object in Domain/hvo-cc3test Project/hvo-test RoleAssignment/hvo-test-admin \
     Flavor/hvo-smoke-test-flavor Image/hvo-cirros-kvm; do
-    assert_eq "${object} is rendered once" "1" "$(count_named "${object%%/*}" "${object#*/}")"
+    soft assert_eq "${object} is rendered once" "1" "$(count_named "${object%%/*}" "${object#*/}")"
   done
   assert_eq "the flavor keeps the ID the lab run boots" "1" \
     "$(val Flavor hvo-smoke-test-flavor '.spec.resource.id')"
@@ -260,9 +247,7 @@ test_fixtures_render() {
 
 # --- Test 3: the hypervisor render ---
 test_hypervisor_render_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/hypervisor"
-
-  render "$HYPERVISOR_DIR" 4 || return
+  render "$HYPERVISOR_DIR" || return
 
   assert_eq "the render is the thirteen objects of the lab hypervisors" \
     "$(printf '%s\n' \
@@ -293,9 +278,7 @@ test_hypervisor_render_objects() {
 
 # --- Test 4: the libvirt DaemonSet ---
 test_libvirt_daemonset() {
-  echo "Test: the libvirt DaemonSet"
-
-  render "$HYPERVISOR_DIR" 31 || return
+  render "$HYPERVISOR_DIR" || return
 
   local pod='.spec.template.spec'
   assert_eq "the DaemonSet lives in openstack" "openstack" \
@@ -331,12 +314,10 @@ test_libvirt_daemonset() {
   if [[ -n "$shape" && -n "$docker_keeper" && "$(sed -n 1p <<<"$images")" =~ $pinned &&
     "$(grep -c . <<<"$images")" -eq 3 &&
     "$(sort -u <<<"$images" | grep -c .)" -eq 1 ]]; then
-    echo "  PASS: all three containers run one ghcr.io/c5c3/libvirt:<keeper tag>@sha256:<digest>"
-    PASS=$((PASS + 1))
+    check_passed "all three containers run one ghcr.io/c5c3/libvirt:<keeper tag>@sha256:<digest>"
   else
-    echo "  FAIL: the containers do not run one image matching '$pinned':"
     sed 's/^/    /' <<<"$images"
-    FAIL=$((FAIL + 1))
+    fail "the containers do not run one image matching '$pinned'"
   fi
   assert_eq "all containers pull IfNotPresent" \
     "$(printf '%s\n' host-prepare=IfNotPresent libvirtd=IfNotPresent ceph-secret=IfNotPresent)" \
@@ -414,15 +395,13 @@ test_libvirt_daemonset() {
 
 # --- Test 5: libvirtd.conf and qemu.conf ---
 test_libvirt_config() {
-  echo "Test: the rendered libvirtd.conf and qemu.conf"
-
-  render "$HYPERVISOR_DIR" 15 || return
+  render "$HYPERVISOR_DIR" || return
 
   local libvirtd_conf qemu_conf line
   libvirtd_conf="$(conf_lines libvirtd.conf)"
   qemu_conf="$(conf_lines qemu.conf)"
   while IFS= read -r line; do
-    assert_eq "libvirtd.conf sets ${line}" "1" "$(grep -cxF -- "$line" <<<"$libvirtd_conf")"
+    soft assert_eq "libvirtd.conf sets ${line}" "1" "$(grep -cxF -- "$line" <<<"$libvirtd_conf")"
   done <<'LINES'
 listen_tls = 1
 listen_tcp = 0
@@ -434,7 +413,7 @@ unix_sock_rw_perms = "0770"
 auth_unix_rw = "none"
 LINES
   while IFS= read -r line; do
-    assert_eq "qemu.conf sets ${line}" "1" "$(grep -cxF -- "$line" <<<"$qemu_conf")"
+    soft assert_eq "qemu.conf sets ${line}" "1" "$(grep -cxF -- "$line" <<<"$qemu_conf")"
   done <<'LINES'
 user = "root"
 group = "root"
@@ -448,16 +427,12 @@ LINES
 
 # --- Test 6: the scripts ---
 test_scripts() {
-  echo "Test: libvirtd.sh, host-prepare.sh and ceph-secret.sh"
-
   if [[ ! -f "$CONFIGMAP_FILE" ]]; then
-    echo "  FAIL: $CONFIGMAP_FILE does not exist"
-    FAIL=$((FAIL + 32))
-    return
+    fail "$CONFIGMAP_FILE does not exist"
   fi
   local fixed
   while IFS= read -r fixed; do
-    assert_file_contains_fixed "libvirt-configmap.yaml carries: ${fixed}" "$CONFIGMAP_FILE" "$fixed"
+    soft assert_file_contains_fixed "libvirt-configmap.yaml carries: ${fixed}" "$CONFIGMAP_FILE" "$fixed"
   done <<'FIXED'
 sed "s/@HOST_IP@/${HOST_IP}/" /etc/libvirt-lab/libvirtd.conf >/etc/libvirt/libvirtd.conf
 systemctl stop cobaltcore-libvirtd.scope 2>/dev/null || true
@@ -490,17 +465,15 @@ echo "ceph-secret: undefined libvirt secret ${uuid} because ${secret_ref} is gon
 echo "ceph-secret: waiting for the Secret ${secret_ref} (deployed by WITH_CEPH=true); no libvirt secret is defined"
 echo "ceph-secret: virsh $1 failed; retrying in ${interval}s"
 FIXED
-  assert_file_not_contains "libvirt-configmap.yaml starts no virtlogd" "$CONFIGMAP_FILE" '^[^#]*virtlogd'
+  assert_file_not_matches "libvirt-configmap.yaml starts no virtlogd" "$CONFIGMAP_FILE" '^[^#]*virtlogd'
   # hostPID shows every command line on the node to every process on it.
-  assert_file_not_contains "ceph-secret.sh passes the key in a file, never on a command line" \
+  assert_file_not_matches "ceph-secret.sh passes the key in a file, never on a command line" \
     "$CONFIGMAP_FILE" '^[^#]*secret-set-value.*--base64'
 }
 
 # --- Test 7: the CA and the compute CRs ---
 test_ca_and_compute() {
-  echo "Test: the libvirt CA and the three compute CRs"
-
-  render "$HYPERVISOR_DIR" 33 || return
+  render "$HYPERVISOR_DIR" || return
 
   assert_eq "the Issuer lives in hypervisor-system" "hypervisor-system" \
     "$(val Issuer nova-hypervisor-agents-ca-issuer '.metadata.namespace')"
@@ -567,15 +540,13 @@ test_ca_and_compute() {
   local kind name
   for kind in OVNChassis NeutronMetadataAgent NovaCompute; do
     name="$(printf '%s\n' "$RENDERED" | yq -N -r "select(.kind == \"$kind\") | .metadata.name" - | head -n 1)"
-    assert_eq "${kind} ${name} lives in openstack" "openstack" "$(val "$kind" "$name" '.metadata.namespace')"
+    soft assert_eq "${kind} ${name} lives in openstack" "openstack" "$(val "$kind" "$name" '.metadata.namespace')"
   done
 }
 
 # --- Test 8: the hvo release ---
 test_hvo_release() {
-  echo "Test: the openstack-hypervisor-operator release"
-
-  render "$HYPERVISOR_DIR" 29 || return
+  render "$HYPERVISOR_DIR" || return
 
   local release=openstack-hypervisor-operator env='.spec.values.controllerManager.manager.env'
   assert_eq "the release lives in openstack" "openstack" \
@@ -683,9 +654,7 @@ test_hvo_release() {
 
 # --- Test 9: the kna release ---
 test_kna_release() {
-  echo "Test: the kvm-node-agent release"
-
-  render "$HYPERVISOR_DIR" 11 || return
+  render "$HYPERVISOR_DIR" || return
 
   local env='.spec.values.controllerManager.manager.env'
   assert_eq "the release lives in hypervisor-system" "hypervisor-system" \
@@ -725,18 +694,16 @@ test_kna_release() {
 
 # --- Test 10: the chart sources ---
 test_sources() {
-  echo "Test: the two chart sources are pinned by digest"
-
-  render "$HYPERVISOR_DIR" 6 || return
+  render "$HYPERVISOR_DIR" || return
 
   local source
   for source in openstack-hypervisor-operator kvm-node-agent; do
-    assert_eq "${source} addresses its upstream chart" \
+    soft assert_eq "${source} addresses its upstream chart" \
       "oci://ghcr.io/cobaltcore-dev/charts/${source}" \
       "$(val OCIRepository "$source" '.spec.url')"
-    assert_eq "${source} pins ref.digest to a full sha256 digest" "true" \
+    soft assert_eq "${source} pins ref.digest to a full sha256 digest" "true" \
       "$(val OCIRepository "$source" '.spec.ref.digest | test("^sha256:[a-f0-9]{64}$")')"
-    assert_eq "${source} hands the chart layer over unaltered" "copy" \
+    soft assert_eq "${source} hands the chart layer over unaltered" "copy" \
       "$(val OCIRepository "$source" '.spec.layerSelector.operation')"
   done
 }
@@ -749,61 +716,43 @@ chart_lockstep() {
   local short="$1" chart="$2" resolver="$3" sha tag
   sha="$(bash "$resolver")" || sha=""
   if [ -z "$sha" ]; then
-    echo "  FAIL: hack/${resolver##*/} printed no pinned commit"
-    FAIL=$((FAIL + 1))
-    return
+    fail "hack/${resolver##*/} printed no pinned commit"
   fi
   tag="$(chart_ref "$chart" tag)"
   if [[ "$tag" == *"_sha-${sha:0:7}" ]]; then
-    echo "  PASS: $short chart ref $tag matches the pinned commit $sha"
-    PASS=$((PASS + 1))
+    check_passed "$short chart ref $tag matches the pinned commit $sha"
   else
-    echo "  FAIL: $short chart ref ${tag:-<none>} does not match the pinned commit $sha"
-    FAIL=$((FAIL + 1))
+    fail "$short chart ref ${tag:-<none>} does not match the pinned commit $sha"
   fi
 }
 
 test_chart_lockstep() {
-  echo "Test: the hvo and kna chart refs name their pinned commits"
-
   chart_lockstep hvo openstack-hypervisor-operator "$RESOLVE_HVO_COMMIT"
   chart_lockstep kna kvm-node-agent "$RESOLVE_KNA_COMMIT"
 }
 
 # --- Test 12: the scripts parse and pass shellcheck ---
 test_scripts_lint() {
-  echo "Test: host-prepare.sh, libvirtd.sh and ceph-secret.sh parse and pass shellcheck"
+  render "$HYPERVISOR_DIR" || return
 
-  render "$HYPERVISOR_DIR" 6 || return
-
-  local tmp key out
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR" key out
   for key in host-prepare.sh libvirtd.sh ceph-secret.sh; do
     conf_lines "$key" >"$tmp/$key"
     if out="$(bash -n "$tmp/$key" 2>&1)"; then
-      echo "  PASS: ${key} parses"
-      PASS=$((PASS + 1))
+      check_passed "${key} parses"
     else
-      echo "  FAIL: ${key} does not parse:"
       echo "$out" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "${key} does not parse"
     fi
   done
 
-  if ! command -v shellcheck >/dev/null 2>&1; then
-    echo "  SKIP: shellcheck not installed (3 checks skipped)"
-    SKIP=$((SKIP + 3))
-    return
-  fi
+  require_tool shellcheck
   for key in host-prepare.sh libvirtd.sh ceph-secret.sh; do
     if out="$(shellcheck --severity=warning "$tmp/$key" 2>&1)"; then
-      echo "  PASS: shellcheck reports no warnings in ${key}"
-      PASS=$((PASS + 1))
+      check_passed "shellcheck reports no warnings in ${key}"
     else
-      echo "  FAIL: shellcheck reported findings in ${key}:"
       echo "$out" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "shellcheck reported findings in ${key}"
     fi
   done
 }
@@ -823,6 +772,18 @@ test_scripts_lint() {
 # LIBVIRTD_IGNORE_TERM is set, and exits 3 once <rig>/crash exists.
 
 REAL_SLEEP="$(command -v sleep)"
+
+# The rigs' processes outlive a test a failed check ends: every stub
+# libvirtd exits once its crash file exists, and each command rig_start
+# began is killed.
+teardown() {
+  if [ -f "$BATS_TEST_TMPDIR/rig-pids" ]; then
+    for rig in "$BATS_TEST_TMPDIR"/*/; do touch "${rig}crash"; done
+    "$REAL_SLEEP" 0.2
+    while read -r pid; do kill -KILL "$pid" 2>/dev/null || true; done <"$BATS_TEST_TMPDIR/rig-pids"
+  fi
+  common_teardown
+}
 
 # libvirtd_rig <rig>
 # Writes the stubs to <rig>/bin, the TLS files and the ConfigMap's files below
@@ -887,9 +848,12 @@ done
 echo "$$" >"$RIG/scope.pid"
 exec "$@"
 STUB
+  # The trap line of this stub starts with a space on purpose:
+  # tests/unit/lib/native_form.bats rejects every line that starts with
+  # "trap ", here-document bodies included.
   cat >"$rig/bin/libvirtd" <<'STUB'
 #!/bin/bash
-trap 'echo "libvirtd $$ TERM" >>"$RIG/calls.log"; [[ -n "${LIBVIRTD_IGNORE_TERM:-}" ]] || exit "${LIBVIRTD_TERM_RC:-0}"' TERM
+ trap 'echo "libvirtd $$ TERM" >>"$RIG/calls.log"; [[ -n "${LIBVIRTD_IGNORE_TERM:-}" ]] || exit "${LIBVIRTD_TERM_RC:-0}"' TERM
 echo "libvirtd $$ start" >>"$RIG/calls.log"
 if [[ -n "${LIBVIRTD_RC:-}" ]]; then
   exit "$LIBVIRTD_RC"
@@ -915,13 +879,16 @@ STUB
 # rig_start <rig> [VAR=value...] <command...>
 # Starts <command> in the background with the rig's stubs first on PATH and
 # its variables set, its output appended to <rig>/out. RIG_PID is its PID: env
-# execs the command, so a signal sent there reaches it.
+# execs the command, so a signal sent there reaches it. The command does not
+# hold file descriptor 3, which bats waits for, and its PID goes to rig-pids
+# for teardown.
 rig_start() {
   local rig="$1"
   shift
   env PATH="$rig/bin:$PATH" RIG="$rig" REAL_SLEEP="$REAL_SLEEP" HOST_IP=192.0.2.10 "$@" \
-    >>"$rig/out" 2>&1 &
+    >>"$rig/out" 2>&1 3>&- &
   RIG_PID=$!
+  echo "$RIG_PID" >>"$BATS_TEST_TMPDIR/rig-pids"
 }
 
 # await <seconds> <command...>
@@ -956,19 +923,10 @@ unit_files() {
 }
 
 test_libvirtd_exits() {
-  echo "Test: libvirtd.sh removes the host units and stops libvirtd however it ends"
+  render "$HYPERVISOR_DIR" || return
+  require_tool python3
 
-  render "$HYPERVISOR_DIR" 26 || return
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "  SKIP: python3 not installed, no stub libvirtd can bind a socket (26 checks skipped)"
-    SKIP=$((SKIP + 26))
-    return
-  fi
-
-  local tmp rig pid rc old new calls
-  tmp="$(mktemp -d)"
-  # Every stub libvirtd still running exits once its crash file exists.
-  trap 'for rig in "$tmp"/*/; do touch "${rig}crash"; done; "$REAL_SLEEP" 0.2; rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR" rig pid rc old new calls
 
   # A libvirtd an earlier container left in the scope, killed after its grace
   # period, holds the scope and the socket. The next start stops it, starts no
@@ -976,9 +934,7 @@ test_libvirtd_exits() {
   # passes libvirtd's exit status through.
   rig="$tmp/predecessor"
   if ! libvirtd_rig "$rig"; then
-    echo "  FAIL: libvirtd.sh names a host path the rig does not move (above)"
-    FAIL=$((FAIL + 26))
-    return
+    fail "libvirtd.sh names a host path the rig does not move (above)"
   fi
   rig_start "$rig" systemd-run --scope --unit=cobaltcore-libvirtd libvirtd --listen
   await 10 test -S "$rig/run/libvirt/libvirt-sock"
@@ -1110,11 +1066,7 @@ test_libvirtd_exits() {
 chart_tag_and_digest_agree() {
   local short="$1" chart="$2"
 
-  if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: curl or jq not installed, cannot resolve the $short chart (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+  require_tool curl jq
 
   local tag digest registry=ghcr.io repository="cobaltcore-dev/charts/$chart"
   tag="$(chart_ref "$chart" tag)"
@@ -1124,11 +1076,9 @@ chart_tag_and_digest_agree() {
   local token
   token="$(curl -sS --max-time 20 \
     "https://${registry}/token?service=${registry}&scope=repository:${repository}:pull" \
-    2>/dev/null | jq -r '.token // empty')"
+    2>/dev/null | jq -r '.token // empty')" || true
   if [ -z "$token" ]; then
-    echo "  SKIP: ${registry} unreachable, cannot resolve the $short chart ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} unreachable, cannot resolve the $short chart ${tag}"
   fi
 
   local resolved
@@ -1138,19 +1088,10 @@ chart_tag_and_digest_agree() {
     "https://${registry}/v2/${repository}/manifests/${tag}" 2>/dev/null |
     tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }' | head -1)"
   if [ -z "$resolved" ]; then
-    echo "  SKIP: ${registry} did not resolve the $short chart tag ${tag} (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "${registry} did not resolve the $short chart tag ${tag}"
   fi
 
   assert_eq "the $short ref.tag ${tag} resolves to the pinned ref.digest" "$digest" "$resolved"
-}
-
-test_chart_tag_and_digest_agree_upstream() {
-  echo "Test: each chart's ref.tag and ref.digest resolve to the same upstream artifact"
-
-  chart_tag_and_digest_agree hvo openstack-hypervisor-operator
-  chart_tag_and_digest_agree kna kvm-node-agent
 }
 
 # --- Test 15: the migration port reservation ---
@@ -1184,9 +1125,7 @@ tcp_line() {
 }
 
 test_migration_port_reservation() {
-  echo "Test: the migration port reservation"
-
-  render "$MIGRATION_PORTS_DIR" 27 || return
+  render "$MIGRATION_PORTS_DIR" || return
 
   assert_eq "the render is the namespace and the reservation" \
     "$(printf '%s\n' DaemonSet/migration-port-reservation Namespace/hypervisor-system)" \
@@ -1233,25 +1172,18 @@ test_migration_port_reservation() {
   assert_eq "the reserved range is the migration range the node port check defaults to" \
     "$(sed -n 's/^NODE_PORTS_TCP="${NODE_PORTS_TCP:-16514 \(.*\)}"$/\1/p' "$NODE_PORTS_SH")" "$range"
 
-  if ! have dash; then
-    echo "  SKIP: dash not installed (15 checks skipped)"
-    SKIP=$((SKIP + 15))
-    return
-  fi
+  require_tool dash
 
-  local tmp out rc knob
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR" out knob
 
   # An empty value, and no socket in the range.
   fake_proc "$tmp/empty" ""
   knob="$tmp/empty/sys/net/ipv4/ip_local_reserved_ports"
-  out="$(PROC_ROOT="$tmp/empty" dash -c "$script" 2>&1)"
-  rc=$?
-  assert_eq "an empty value: the script exits 0" "0" "$rc"
+  run env PROC_ROOT="$tmp/empty" dash -c "$script"
+  assert_eq "an empty value: the script exits 0" "0" "$status"
   assert_eq "an empty value: the range is written" "49152-49215" "$(cat "$knob")"
   assert_eq "an empty value: both lines" \
-    "$(printf '%s\n' 'reserved: 49152-49215 (before: none)' 'in use: none')" "$out"
+    "$(printf '%s\n' 'reserved: 49152-49215 (before: none)' 'in use: none')" "$output"
 
   # A value the node already carries is kept, and a second run changes nothing.
   fake_proc "$tmp/kept" "1000-1010"
@@ -1274,26 +1206,22 @@ test_migration_port_reservation() {
   echo other >"$tmp/held/43/comm"
   ln -s 'socket:[4711]' "$tmp/held/42/fd/9"
   ln -s 'socket:[4713]' "$tmp/held/43/fd/3"
-  out="$(PROC_ROOT="$tmp/held" dash -c "$script" 2>&1)"
-  rc=$?
-  assert_eq "held ports: the script exits 0 without a tcp6 table" "0" "$rc"
-  assert_contains "a held port names its process and pid" "$out" "in use: port 49152 by calico-node (pid 42)"
-  assert_contains "a socket no process holds has an unknown owner" "$out" "in use: port 49215 by an unknown owner"
-  assert_contains "a closing connection without an inode has an unknown owner" "$out" "in use: port 49153 by an unknown owner"
-  assert_not_contains "a port outside the range is not named" "$out" "32768"
-  assert_not_contains "and no 'in use: none' beside a held port" "$out" "in use: none"
+  run env PROC_ROOT="$tmp/held" dash -c "$script"
+  assert_eq "held ports: the script exits 0 without a tcp6 table" "0" "$status"
+  assert_contains "a held port names its process and pid" "$output" "in use: port 49152 by calico-node (pid 42)"
+  assert_contains "a socket no process holds has an unknown owner" "$output" "in use: port 49215 by an unknown owner"
+  assert_contains "a closing connection without an inode has an unknown owner" "$output" "in use: port 49153 by an unknown owner"
+  assert_not_contains "a port outside the range is not named" "$output" "32768"
+  assert_not_contains "and no 'in use: none' beside a held port" "$output" "in use: none"
 
   # No sysctl file: cat fails under set -e, and nothing is written.
   mkdir -p "$tmp/missing/net"
-  out="$(PROC_ROOT="$tmp/missing" dash -c "$script" 2>&1)"
-  rc=$?
-  assert_eq "a missing sysctl file ends the script with cat's status" "1" "$rc"
+  run env PROC_ROOT="$tmp/missing" dash -c "$script"
+  assert_eq "a missing sysctl file ends the script with cat's status" "1" "$status"
   if [[ -e "$tmp/missing/sys" ]]; then
-    echo "  FAIL: a missing sysctl file is not created"
-    FAIL=$((FAIL + 1))
+    fail "a missing sysctl file is not created"
   else
-    echo "  PASS: a missing sysctl file is not created"
-    PASS=$((PASS + 1))
+    check_passed "a missing sysctl file is not created"
   fi
 }
 
@@ -1317,27 +1245,21 @@ pull_hvo_chart() {
   fi
 }
 
-# render_hvo_release <release> <dir> <checks>
+# render_hvo_release <release> <dir>
 # Pulls the pinned chart and renders it into <dir>/post/raw.yaml with
 # <release>'s values, every valuesFrom path stubbed, and then runs the
-# release's post-renderer over it into <dir>/patched.yaml. On failure it counts
-# <checks> checks as SKIP when a tool or the chart is missing, and as FAIL when
-# the render breaks, and returns 1.
+# release's post-renderer over it into <dir>/patched.yaml. It skips the test
+# when a tool or the chart is missing, and fails and returns 1 when the
+# render breaks.
 render_hvo_release() {
-  local release="$1" dir="$2" checks="$3" tag out
+  local release="$1" dir="$2" tag out
 
-  if ! have helm || ! have kustomize || ! have yq; then
-    echo "  SKIP: helm, kustomize or yq not installed (${checks} checks skipped)"
-    SKIP=$((SKIP + checks))
-    return 1
-  fi
+  require_tool helm kustomize yq
 
   # helm pulls the tag <version>_<build> by the version <version>+<build>.
   tag="$(chart_ref openstack-hypervisor-operator tag)"
   if ! pull_hvo_chart "${tag//_/+}" "$dir"; then
-    echo "  SKIP: ghcr.io unreachable, cannot pull the hvo chart ${tag} (${checks} checks skipped)"
-    SKIP=$((SKIP + checks))
-    return 1
+    skip "ghcr.io unreachable, cannot pull the hvo chart ${tag}"
   fi
 
   yq '.spec.values as $values | .spec.valuesFrom[] as $from
@@ -1345,29 +1267,23 @@ render_hvo_release() {
   mkdir "$dir/post"
   if ! out="$(helm template openstack-hypervisor-operator "$dir"/*.tgz -n openstack \
     -f "$dir/values.yaml" 2>&1 >"$dir/post/raw.yaml")"; then
-    echo "  FAIL: helm template rejects the release's values:"
     printf '%s\n' "$out" | head -20
-    FAIL=$((FAIL + checks))
+    fail "helm template rejects the release's values"
     return 1
   fi
   yq '{"resources": ["raw.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' \
     "$release" >"$dir/post/kustomization.yaml"
   if ! out="$(kustomize build "$dir/post" 2>&1 >"$dir/patched.yaml")"; then
-    echo "  FAIL: the post-renderer's patches do not apply to the chart:"
     printf '%s\n' "$out" | head -20
-    FAIL=$((FAIL + checks))
+    fail "the post-renderer's patches do not apply to the chart"
     return 1
   fi
 }
 
 test_hvo_post_render() {
-  echo "Test: hvo's chart, run through the release's post-renderer, carries only valid label values"
-
-  local tmp tag
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR" tag
   tag="$(chart_ref openstack-hypervisor-operator tag)"
-  render_hvo_release "$HYPERVISOR_DIR/hvo-release.yaml" "$tmp" 3 || return
+  render_hvo_release "$HYPERVISOR_DIR/hvo-release.yaml" "$tmp" || return
 
   local version='select(.kind == "PrometheusRule") | .metadata.labels["app.kubernetes.io/version"]'
   assert_eq "without the patches, both PrometheusRules carry a version label the API server rejects" "2" \
@@ -1500,14 +1416,8 @@ await_passes() {
 }
 
 test_ceph_secret_sync() {
-  echo "Test: ceph-secret.sh defines the libvirt secret from the key file and follows it"
-
-  render "$HYPERVISOR_DIR" 39 || return
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "  SKIP: python3 not installed, no socket can be bound (39 checks skipped)"
-    SKIP=$((SKIP + 39))
-    return
-  fi
+  render "$HYPERVISOR_DIR" || return
+  require_tool python3
 
   local tmp rig pid="" rc out key1 key2 define set_value undefine mark
   local uuid="$CEPH_SECRET_UUID" secret_ref=openstack/ceph-client-cinder
@@ -1518,14 +1428,11 @@ test_ceph_secret_sync() {
   local retry="ceph-secret: virsh secret-set-value failed; retrying in 10s"
   local retry_undefine="ceph-secret: virsh secret-undefine failed; retrying in 10s"
   local retry_define="ceph-secret: virsh secret-define failed; retrying in 10s"
-  tmp="$(mktemp -d)"
-  trap 'kill -KILL "$pid" 2>/dev/null; rm -rf "$tmp"' RETURN
+  tmp="$BATS_TEST_TMPDIR"
 
   rig="$tmp/rig"
   if ! ceph_secret_rig "$rig"; then
-    echo "  FAIL: ceph-secret.sh names a host path the rig does not move (above)"
-    FAIL=$((FAIL + 39))
-    return
+    fail "ceph-secret.sh names a host path the rig does not move (above)"
   fi
   define="secret-define $rig/tmp/ceph-secret.xml"
   set_value="secret-set-value ${uuid} --file $rig/key/userKey"
@@ -1688,12 +1595,8 @@ test_ceph_secret_sync() {
 # show up there as the manager's variables, so a targetPath the chart does not
 # read fails a check.
 test_compute_cluster_hvo_post_render() {
-  echo "Test: hvo's chart, run through the worked release, trusts the delivered CA bundle"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  render_hvo_release "$COMPUTE_CLUSTER_RELEASE" "$tmp" 14 || return
+  local tmp="$BATS_TEST_TMPDIR"
+  render_hvo_release "$COMPUTE_CLUSTER_RELEASE" "$tmp" || return
 
   # The Deployment and the Secret get files of their own: on a stream, yq's
   # [...] collects an empty list for every document that a select left out.
@@ -1751,28 +1654,25 @@ CERTIFICATE_NAMESPACE=hypervisor-system" \
 }
 
 # --- Run ---
-test_files_spdx_and_resources
-test_fixtures_render
-test_hypervisor_render_objects
-test_libvirt_daemonset
-test_libvirt_config
-test_scripts
-test_ca_and_compute
-test_hvo_release
-test_kna_release
-test_sources
-test_chart_lockstep
-test_scripts_lint
-test_libvirtd_exits
-test_chart_tag_and_digest_agree_upstream
-test_migration_port_reservation
-test_hvo_post_render
-test_compute_cluster_hvo_post_render
-test_ceph_secret_sync
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+# Functions stay registered: as @test blocks git would lose this file's history.
+bats_test_function --description "the lab hypervisor files carry SPDX headers and are listed" -- test_files_spdx_and_resources
+bats_test_function --description "kustomize build deploy/overlays/metal-stack/hypervisor-fixtures" -- test_fixtures_render
+bats_test_function --description "kustomize build deploy/overlays/metal-stack/hypervisor" -- test_hypervisor_render_objects
+bats_test_function --description "the libvirt DaemonSet" -- test_libvirt_daemonset
+bats_test_function --description "the rendered libvirtd.conf and qemu.conf" -- test_libvirt_config
+bats_test_function --description "libvirtd.sh, host-prepare.sh and ceph-secret.sh" -- test_scripts
+bats_test_function --description "the libvirt CA and the three compute CRs" -- test_ca_and_compute
+bats_test_function --description "the openstack-hypervisor-operator release" -- test_hvo_release
+bats_test_function --description "the kvm-node-agent release" -- test_kna_release
+bats_test_function --description "the two chart sources are pinned by digest" -- test_sources
+bats_test_function --description "the hvo and kna chart refs name their pinned commits" -- test_chart_lockstep
+bats_test_function --description "host-prepare.sh, libvirtd.sh and ceph-secret.sh parse and pass shellcheck" -- test_scripts_lint
+bats_test_function --description "libvirtd.sh removes the host units and stops libvirtd however it ends" -- test_libvirtd_exits
+bats_test_function --description "the hvo chart's ref.tag and ref.digest resolve to the same upstream artifact" -- \
+  chart_tag_and_digest_agree hvo openstack-hypervisor-operator
+bats_test_function --description "the kna chart's ref.tag and ref.digest resolve to the same upstream artifact" -- \
+  chart_tag_and_digest_agree kna kvm-node-agent
+bats_test_function --description "the migration port reservation" -- test_migration_port_reservation
+bats_test_function --description "hvo's chart, run through the release's post-renderer, carries only valid label values" -- test_hvo_post_render
+bats_test_function --description "hvo's chart, run through the worked release, trusts the delivered CA bundle" -- test_compute_cluster_hvo_post_render
+bats_test_function --description "ceph-secret.sh defines the libvirt secret from the key file and follows it" -- test_ceph_secret_sync

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -29,25 +29,14 @@
 #      the kustomization, is one NetworkPolicy that selects the server's pods
 #      and admits one ipBlock, the placeholder NODE_NETWORK, to TCP 2049.
 #
-# Checks 2 to 9 are counted as SKIP when kustomize or yq is not on PATH, the
-# placeholder line of check 9 aside; a failing kustomize build counts checks 2
-# to 8 as FAIL and prints the build's error.
+# The tests of checks 2 to 9 skip when kustomize or yq is not on PATH, the
+# placeholder line of check 9 aside; a failing kustomize build fails checks 2
+# to 8 and prints the build's error.
 #
-# Usage: bash tests/unit/deploy/metal_stack_nfs_test.sh
+# Usage: bin/bats tests/unit/deploy/metal_stack_nfs.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 # shellcheck source=tests/lib/module_loader.sh
 source "$PROJECT_ROOT/tests/lib/module_loader.sh"
 
@@ -67,19 +56,16 @@ DS_LOAD="$DS_POD.initContainers[] | select(.name == \"load\")"
 DS_HOLD="$DS_POD.containers[] | select(.name == \"hold\")"
 
 # --- Test 1: the files ---
-test_files_have_spdx_and_two_resources() {
-  echo "Test: the overlay files carry SPDX headers and the kustomization lists the kind overlay and the DaemonSet"
-
+@test "the overlay files carry SPDX headers and the kustomization lists the kind overlay and the DaemonSet" {
   local f
   for f in kustomization.yaml client-modules-daemonset.yaml client-policy.yaml; do
     if [[ ! -f "$NFS_DIR/$f" ]]; then
-      echo "  FAIL: $NFS_DIR/$f does not exist"
-      FAIL=$((FAIL + 2))
+      soft fail "$NFS_DIR/$f does not exist"
       continue
     fi
-    assert_file_contains "$f has SPDX FileCopyrightText header" \
+    soft assert_file_matches "$f has SPDX FileCopyrightText header" \
       "$NFS_DIR/$f" "SPDX-FileCopyrightText: Copyright 2026 SAP SE"
-    assert_file_contains "$f has SPDX-License-Identifier: Apache-2.0" \
+    soft assert_file_matches "$f has SPDX-License-Identifier: Apache-2.0" \
       "$NFS_DIR/$f" "SPDX-License-Identifier: Apache-2.0"
   done
   assert_eq "kustomization.yaml lists ../../../bases/nfs and client-modules-daemonset.yaml alone" \
@@ -88,10 +74,8 @@ test_files_have_spdx_and_two_resources() {
 }
 
 # --- Test 2: the six objects ---
-test_render_holds_the_six_objects() {
-  echo "Test: kustomize build deploy/overlays/metal-stack/nfs renders the six objects and no Namespace"
-
-  render "$NFS_DIR" 3 || return
+@test "kustomize build deploy/overlays/metal-stack/nfs renders the six objects and no Namespace" {
+  render "$NFS_DIR" || return
 
   local objects
   objects="$(printf '%s\n' "$RENDERED" |
@@ -111,10 +95,8 @@ test_render_holds_the_six_objects() {
 }
 
 # --- Test 3: the export claim ---
-test_claim_is_100gi_without_a_class() {
-  echo "Test: the export claim asks for 100Gi and names no storage class"
-
-  render "$NFS_DIR" 4 || return
+@test "the export claim asks for 100Gi and names no storage class" {
+  render "$NFS_DIR" || return
 
   assert_eq "the claim names no storage class" "false" \
     "$(val PersistentVolumeClaim nfs-server-exports '.spec | has("storageClassName")')"
@@ -130,10 +112,8 @@ test_claim_is_100gi_without_a_class() {
 }
 
 # --- Test 4: the server ---
-test_server_pod_is_the_kind_one() {
-  echo "Test: the server pod is the kind one, with prepare-exports alone and no hostPath"
-
-  render "$NFS_DIR" 7 || return
+@test "the server pod is the kind one, with prepare-exports alone and no hostPath" {
+  render "$NFS_DIR" || return
 
   # A container's image and its mounts as name:mountPath:subPath, in order.
   local shape='.image + " " + (.volumeMounts | map(.name + ":" + .mountPath + ":" + (.subPath // "")) | join(" "))'
@@ -161,10 +141,8 @@ test_server_pod_is_the_kind_one() {
 }
 
 # --- Test 5: the mounter ---
-test_mounter_is_the_kind_release() {
-  echo "Test: the csi-driver-nfs HelmRelease is the kind release"
-
-  render "$NFS_DIR" 2 || return
+@test "the csi-driver-nfs HelmRelease is the kind release" {
+  render "$NFS_DIR" || return
 
   local kind_version
   kind_version="$(yq -N -r 'select(.kind == "HelmRelease") | .spec.chart.spec.version' "$PROJECT_ROOT/deploy/bases/nfs/release.yaml")"
@@ -175,10 +153,8 @@ test_mounter_is_the_kind_release() {
 }
 
 # --- Test 6: the DaemonSet ---
-test_client_modules_daemonset() {
-  echo "Test: DaemonSet nfs-client-modules loads in a privileged init container and holds without a privilege"
-
-  render "$NFS_DIR" 22 || return
+@test "DaemonSet nfs-client-modules loads in a privileged init container and holds without a privilege" {
+  render "$NFS_DIR" || return
 
   local image
   image="$(host_prepare_image)"
@@ -234,10 +210,8 @@ test_client_modules_daemonset() {
 }
 
 # --- Test 7: the load script ---
-test_load_script_reports_and_fails_loudly() {
-  echo "Test: the load script reports what it loaded and fails on the first module modprobe cannot load"
-
-  render "$NFS_DIR" 9 || return
+@test "the load script reports what it loaded and fails on the first module modprobe cannot load" {
+  render "$NFS_DIR" || return
 
   # val keeps the first line of a value, so the script is read whole.
   local load
@@ -248,44 +222,35 @@ test_load_script_reports_and_fails_loudly() {
   # path, or kmod, insmod or rmmod, would reach this machine's kernel past
   # them.
   if unsafe_load_script "$load"; then
-    echo "  FAIL: the load script calls modprobe by path, or kmod, insmod or rmmod; not running it on this host (9 checks)"
-    FAIL=$((FAIL + 9))
-    return
+    fail "the load script calls modprobe by path, or kmod, insmod or rmmod; not running it on this host"
   fi
 
-  local tmp out rc
-  tmp="$(mktemp -d)"
+  local tmp="$BATS_TEST_TMPDIR"
   write_stubs "$tmp/bin"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls")" || rc=$?
-  assert_eq "load exits 0 when modprobe loads both modules" "0" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls"
+  assert_eq "load exits 0 when modprobe loads both modules" "0" "$status"
   assert_eq "load asks modprobe for nfs, then nfsv4, and nothing else" \
     "$(printf '%s\n' nfs nfsv4)" "$(cat "$tmp/calls")"
-  assert_eq "load reports both modules" "nfs-client-modules: nfs and nfsv4 are loaded" "$out"
+  assert_eq "load reports both modules" "nfs-client-modules: nfs and nfsv4 are loaded" "$output"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls" nfs)" || rc=$?
-  assert_eq "load exits 1 when modprobe cannot load nfs" "1" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls" nfs
+  assert_eq "load exits 1 when modprobe cannot load nfs" "1" "$status"
   assert_eq "load stops after nfs and never asks for nfsv4" "nfs" "$(cat "$tmp/calls")"
   assert_eq "load names nfs and the kernel's module directory" \
-    "nfs-client-modules: cannot load nfs from /lib/modules/${STUB_KERNEL}" "$out"
+    "nfs-client-modules: cannot load nfs from /lib/modules/${STUB_KERNEL}" "$output"
 
-  rc=0
-  out="$(run_script "$load" "$tmp/bin" "$tmp/calls" nfsv4)" || rc=$?
-  assert_eq "load exits 1 when modprobe cannot load nfsv4" "1" "$rc"
+  run run_script "$load" "$tmp/bin" "$tmp/calls" nfsv4
+  assert_eq "load exits 1 when modprobe cannot load nfsv4" "1" "$status"
   assert_eq "load asked for nfs, then nfsv4" "$(printf '%s\n' nfs nfsv4)" "$(cat "$tmp/calls")"
   assert_eq "load names nfsv4 and reports no success" \
-    "nfs-client-modules: cannot load nfsv4 from /lib/modules/${STUB_KERNEL}" "$out"
+    "nfs-client-modules: cannot load nfsv4 from /lib/modules/${STUB_KERNEL}" "$output"
 
-  rm -rf "$tmp"
 }
 
 # --- Test 8: the kind overlay is unchanged ---
-test_kind_overlay_unchanged() {
-  echo "Test: kustomize build deploy/overlays/kind/nfs still renders the kind claim and one init container"
-
-  render "$KIND_NFS_DIR" 4 || return
+@test "kustomize build deploy/overlays/kind/nfs still renders the kind claim and one init container" {
+  render "$KIND_NFS_DIR" || return
 
   assert_eq "the kind overlay renders five documents" "5" \
     "$(printf '%s\n' "$RENDERED" | yq -N -r 'select(. != null) | .kind' - | grep -c .)"
@@ -298,19 +263,13 @@ test_kind_overlay_unchanged() {
 }
 
 # --- Test 9: the client policy template ---
-test_client_policy_template() {
-  echo "Test: client-policy.yaml admits the placeholder NODE_NETWORK to the server's port 2049"
-
+@test "client-policy.yaml admits the placeholder NODE_NETWORK to the server's port 2049" {
   local policy="$NFS_DIR/client-policy.yaml"
   # deploy-infra.sh replaces the placeholder with sed, anchored on this line.
   assert_eq "one line of the template is the placeholder" "1" \
     "$(grep -cE '^[[:space:]]+cidr: NODE_NETWORK$' "$policy")"
 
-  if ! have kustomize || ! have yq; then
-    echo "  SKIP: kustomize or yq not installed (7 checks skipped)"
-    SKIP=$((SKIP + 7))
-    return
-  fi
+  require_tool kustomize yq
   local server_labels
   server_labels="$(kustomize build "$NFS_DIR" 2>/dev/null |
     yq -N -r 'select(.kind == "Deployment" and .metadata.name == "nfs-server") | .spec.template.metadata.labels | to_entries | map(.key + "=" + .value) | join(",")' -)"
@@ -331,21 +290,3 @@ test_client_policy_template() {
   assert_eq "and one port, TCP 2049" "TCP/2049" \
     "$(yq -N -r '.spec.ingress[0].ports | map(.protocol + "/" + (.port | tostring)) | join(",")' "$policy")"
 }
-
-# --- Run ---
-test_files_have_spdx_and_two_resources
-test_render_holds_the_six_objects
-test_claim_is_100gi_without_a_class
-test_server_pod_is_the_kind_one
-test_mounter_is_the_kind_release
-test_client_modules_daemonset
-test_load_script_reports_and_fails_loudly
-test_kind_overlay_unchanged
-test_client_policy_template
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

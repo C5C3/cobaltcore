@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,26 +22,15 @@
 #   4. MariaDB/openstack-db renders spec.galera as exactly {"enabled":false}:
 #      the single kind replica runs no Galera and carries no thread count.
 #
-# render (tests/lib/kustomize_render.sh) counts each render's checks as SKIP
-# without kustomize or yq, and as FAIL when the build fails or renders
-# nothing.
+# render (tests/lib/bats/kustomize_render.bash) skips each test without
+# kustomize or yq, and fails it when the build fails or renders nothing.
 #
-# Usage: bash tests/unit/deploy/mariadb_applier_threads_test.sh
+# Usage: bin/bats tests/unit/deploy/mariadb_applier_threads.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/kustomize_render'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SIZING_PROFILES="$PROJECT_ROOT/operators/c5c3/api/v1alpha1/sizing_profiles.go"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-# shellcheck source=tests/lib/kustomize_render.sh
-source "$PROJECT_ROOT/tests/lib/kustomize_render.sh"
 
 RENDERED=""
 
@@ -54,8 +43,8 @@ standard_applier_threads() {
 }
 
 # --- Checks 1 to 3: the applier threads of the production MariaDB ---
-test_production_applier_threads() {
-  echo "Test: MariaDB openstack/openstack-db spec.galera.replicaThreads"
+@test "MariaDB openstack/openstack-db spec.galera.replicaThreads" {
+  render "$PROJECT_ROOT/deploy/bases/infrastructure" || return
 
   local threads='.spec.galera.replicaThreads'
   local standard
@@ -70,23 +59,9 @@ test_production_applier_threads() {
 }
 
 # --- Check 4: the kind overlay runs no Galera ---
-test_kind_overlay_galera() {
-  echo "Test: the kind overlay's MariaDB openstack/openstack-db spec.galera"
+@test "the kind overlay's MariaDB openstack/openstack-db spec.galera" {
+  render "$PROJECT_ROOT/deploy/overlays/kind/infrastructure" || return
+
   assert_eq "deploy/overlays/kind/infrastructure renders spec.galera as {\"enabled\":false}" \
     '{"enabled":false}' "$(val MariaDB openstack-db '.spec.galera | to_json(0)')"
 }
-
-# --- Run ---
-if render "$PROJECT_ROOT/deploy/bases/infrastructure" 3; then
-  test_production_applier_threads
-fi
-if render "$PROJECT_ROOT/deploy/overlays/kind/infrastructure" 1; then
-  test_kind_overlay_galera
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
