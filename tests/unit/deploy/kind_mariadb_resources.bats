@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,19 +18,9 @@
 #     on the production MariaDB: the Galera posture is sized by its operators,
 #     not by the kind overlay.
 #
-# Usage: bash tests/unit/deploy/kind_mariadb_resources_test.sh
+# Usage: bin/bats tests/unit/deploy/kind_mariadb_resources.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KIND_INFRA_DIR="$PROJECT_ROOT/deploy/overlays/kind/infrastructure"
 PROD_INFRA_DIR="$PROJECT_ROOT/deploy/bases/infrastructure"
@@ -44,17 +34,10 @@ render_field() {
     | yq -r "$MARIADB_SELECT | $path" 2>/dev/null | head -n1
 }
 
-test_kind_overlay_memory_request_equals_limit() {
-  echo "Test: the kind overlay gives openstack-db a memory request equal to its limit, and no cpu"
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (4 checks skipped)"
-    SKIP=$((SKIP + 4))
-    return
-  fi
+@test "the kind overlay gives openstack-db a memory request equal to its limit, and no cpu" {
+  require_tool kustomize yq
   if ! kustomize build "$KIND_INFRA_DIR" >/dev/null 2>&1; then
-    echo "  FAIL: kustomize build $KIND_INFRA_DIR failed"
-    FAIL=$((FAIL + 4))
-    return
+    fail "kustomize build $KIND_INFRA_DIR failed"
   fi
 
   local mem_request mem_limit cpu_request cpu_limit
@@ -64,36 +47,19 @@ test_kind_overlay_memory_request_equals_limit() {
   cpu_limit="$(render_field "$KIND_INFRA_DIR" '.spec.resources.limits.cpu')"
 
   if [ -z "$mem_request" ] || [ "$mem_request" = "null" ]; then
-    echo "  FAIL: the kind MariaDB renders no memory request (BestEffort, first OOM victim)"
-    FAIL=$((FAIL + 1))
+    fail "the kind MariaDB renders no memory request (BestEffort, first OOM victim)"
   else
-    echo "  PASS: the kind MariaDB renders a memory request ($mem_request)"
-    PASS=$((PASS + 1))
+    check_passed "the kind MariaDB renders a memory request ($mem_request)"
   fi
   assert_eq "memory limit equals the memory request" "$mem_request" "$mem_limit"
   assert_eq "no cpu request (a 500m request starved the 4-vCPU keystone leg, #970)" "null" "$cpu_request"
   assert_eq "no cpu limit (it would throttle the SELECT 1 probe)" "null" "$cpu_limit"
 }
 
-test_production_base_untouched() {
-  echo "Test: the production MariaDB renders no resources block"
-  if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: kustomize or yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the production MariaDB renders no resources block" {
+  require_tool kustomize yq
   local resources
   resources="$(render_field "$PROD_INFRA_DIR" '.spec.resources')"
   assert_eq "deploy/bases/infrastructure renders MariaDB/openstack-db without resources" \
     "null" "$resources"
 }
-
-test_kind_overlay_memory_request_equals_limit
-test_production_base_untouched
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

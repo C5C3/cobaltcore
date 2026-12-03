@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -7,29 +7,37 @@
 # default load restrictions, check ownership and references across stages, and
 # require all reusable assets to live in bases. Use real dashboard data in a temporary copy;
 # this test neither contacts a cluster nor changes a developer's staged assets.
+# The copy and the renders of the five public stages are made once for the
+# file, and no test changes them; each test writes its other renders under its
+# own $BATS_TEST_TMPDIR. A failed public render fails setup_file, and with it
+# every test of the file, including the three that read no public render.
+#
+# Usage: bin/bats tests/unit/deploy/base_catalog.bats
 
-set -euo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-PASS=0
-FAIL=0
+PUBLIC_STAGES="operators tls shared-openbao eso-store controlplane-operator"
 
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+# bats sets errexit but not pipefail. Without it, a yq that fails in front of
+# the jq of canonicalize would go unnoticed, in setup_file as in a test.
+setup_file() {
+  require_tool kustomize yq jq
+  set -o pipefail
+  TEST_ROOT="$BATS_FILE_TMPDIR/root"
+  mkdir -p "$TEST_ROOT"
+  cp -R "$PROJECT_ROOT/deploy" "$TEST_ROOT/deploy"
+  cp "$PROJECT_ROOT/operators/keystone/dashboards/keystone-operator.json" \
+    "$TEST_ROOT/deploy/bases/prometheus/keystone-operator.json"
+  export TEST_ROOT
+  local public
+  for public in $PUBLIC_STAGES; do
+    render "deploy/bases/$public" "$BATS_FILE_TMPDIR/public-$public"
+  done
+}
 
-for tool in kustomize yq jq; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "SKIP: $tool is required for deployment catalog checks"
-    exit 0
-  fi
-done
-
-TEST_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TEST_ROOT"' EXIT
-cp -R "$PROJECT_ROOT/deploy" "$TEST_ROOT/deploy"
-cp "$PROJECT_ROOT/operators/keystone/dashboards/keystone-operator.json" \
-  "$TEST_ROOT/deploy/bases/prometheus/keystone-operator.json"
+setup() {
+  set -o pipefail
+}
 
 # Canonicalize complete objects, retaining list order and every field value.
 # Resource ordering and YAML key ordering are not deployment behavior.
@@ -42,9 +50,8 @@ canonicalize() {
 render() {
   local path="$1" output="$2"
   if ! kustomize build "$TEST_ROOT/$path" > "$output.yaml" 2> "$output.stderr"; then
-    echo "FAIL: kustomize build $path"
     cat "$output.stderr" >&2
-    exit 1
+    fail "kustomize build $path"
   fi
   canonicalize < "$output.yaml" > "$output.json"
 }
@@ -60,16 +67,15 @@ UNIQUE_IDENTITIES='def identity:
    .kind, .metadata.namespace // "", .metadata.name];
   length == (unique_by(identity) | length)'
 
-echo "Test: public stage inventory"
-for public in operators tls shared-openbao eso-store controlplane-operator; do
-  render "deploy/bases/$public" "$TEST_ROOT/public-$public"
-  assert_json "$public has unique resource identities" \
-    "$TEST_ROOT/public-$public.json" "$UNIQUE_IDENTITIES"
+@test "public stage inventory" {
+for public in $PUBLIC_STAGES; do
+  soft assert_json "$public has unique resource identities" \
+    "$BATS_FILE_TMPDIR/public-$public.json" "$UNIQUE_IDENTITIES"
 done
 assert_eq "deployment root contains only bases, overlays and examples" \
   "bases examples overlays" "$(find "$PROJECT_ROOT/deploy" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort | paste -sd ' ' -)"
 
-OPERATORS="$TEST_ROOT/public-operators.json"
+OPERATORS="$BATS_FILE_TMPDIR/public-operators.json"
 assert_json "operators contain only namespaces, sources and operator reconciliation objects" \
   "$OPERATORS" 'all(.[];
     .kind == "Namespace" or .kind == "HelmRepository" or .kind == "GitRepository" or
@@ -90,36 +96,36 @@ assert_json "operators include cert-manager, ESO and the separate OpenBao instan
 
 assert_eq "TLS stage owns the four issuer identities" \
   "openbao-ca-issuer,openstack-db-ca-issuer,openstack-ovn-ca-issuer,selfsigned-cluster-issuer" \
-  "$(jq -r '[.[] | select(.kind == "ClusterIssuer") | .metadata.name] | sort | join(",")' "$TEST_ROOT/public-tls.json")"
+  "$(jq -r '[.[] | select(.kind == "ClusterIssuer") | .metadata.name] | sort | join(",")' "$BATS_FILE_TMPDIR/public-tls.json")"
 assert_json "TLS stage contains certificates and issuers, with no operator or secret backend" \
-  "$TEST_ROOT/public-tls.json" 'length > 0 and all(.[]; .kind == "Certificate" or .kind == "ClusterIssuer")'
+  "$BATS_FILE_TMPDIR/public-tls.json" 'length > 0 and all(.[]; .kind == "Certificate" or .kind == "ClusterIssuer")'
 assert_json "shared OpenBao is one management HelmRelease with environment-selected storage" \
-  "$TEST_ROOT/public-shared-openbao.json" 'length == 1 and
+  "$BATS_FILE_TMPDIR/public-shared-openbao.json" 'length == 1 and
     .[0].kind == "HelmRelease" and .[0].metadata.name == "openbao" and
     .[0].metadata.namespace == "shared-services" and
     (.[0].spec.values.server.dataStorage | has("storageClass") | not) and
     .[0].spec.values.server.ha.enabled == true and .[0].spec.values.server.ha.replicas == 3'
 assert_json "ESO stage is one shared store, retaining its namespace grant boundary" \
-  "$TEST_ROOT/public-eso-store.json" 'length == 1 and
+  "$BATS_FILE_TMPDIR/public-eso-store.json" 'length == 1 and
     .[0].kind == "ClusterSecretStore" and .[0].metadata.name == "openbao-cluster-store" and
     (.[0].spec.conditions | map(.namespaces) | add | sort) == ["openstack", "shared-services"]'
 assert_json "controlplane-operator stage owns one operator release, not a ControlPlane instance" \
-  "$TEST_ROOT/public-controlplane-operator.json" 'length == 1 and
+  "$BATS_FILE_TMPDIR/public-controlplane-operator.json" 'length == 1 and
     .[0].kind == "HelmRelease" and .[0].metadata.name == "c5c3-operator" and
     .[0].metadata.namespace == "c5c3-system"'
 assert_json "controlplane-operator release waits for the three infrastructure operators and is not suspended" \
-  "$TEST_ROOT/public-controlplane-operator.json" \
+  "$BATS_FILE_TMPDIR/public-controlplane-operator.json" \
   '[.[0].spec.dependsOn[] | .namespace + "/" + .name] == ["external-secrets/external-secrets", "mariadb-system/mariadb-operator", "memcached-system/memcached-operator"] and (.[0].spec | has("suspend") | not)'
 
-jq -s 'add' "$TEST_ROOT"/public-*.json > "$TEST_ROOT/stages.json"
+jq -s 'add' "$BATS_FILE_TMPDIR"/public-*.json > "$BATS_TEST_TMPDIR/stages.json"
 assert_json "five independently reconciled stages have no overlapping resource ownership" \
-  "$TEST_ROOT/stages.json" "$UNIQUE_IDENTITIES"
+  "$BATS_TEST_TMPDIR/stages.json" "$UNIQUE_IDENTITIES"
 assert_json "every stage namespace is supplied, except pre-existing Flux bootstrap namespace" \
-  "$TEST_ROOT/stages.json" '. as $all | all(.[];
+  "$BATS_TEST_TMPDIR/stages.json" '. as $all | all(.[];
     .metadata.namespace as $ns | $ns == null or $ns == "flux-system" or
     any($all[]; .kind == "Namespace" and .metadata.name == $ns))'
 assert_json "every chart and Git installer source reference resolves across the stages" \
-  "$TEST_ROOT/stages.json" '. as $all |
+  "$BATS_TEST_TMPDIR/stages.json" '. as $all |
     [.[] as $owner |
       (if $owner.kind == "HelmRelease" then $owner.spec.chart.spec.sourceRef // $owner.spec.chartRef
        elif $owner.kind == "Kustomization" then $owner.spec.sourceRef else empty end) as $ref |
@@ -127,28 +133,30 @@ assert_json "every chart and Git installer source reference resolves across the 
         (.metadata.namespace // "") == ($ref.namespace // $owner.metadata.namespace // ""))] |
     length > 0 and all(.[]; . == true)'
 assert_json "every HelmRelease dependency resolves to a release in the stage set" \
-  "$TEST_ROOT/stages.json" '. as $all |
+  "$BATS_TEST_TMPDIR/stages.json" '. as $all |
     [.[] | select(.kind == "HelmRelease") | . as $owner | .spec.dependsOn[]? as $ref |
       any($all[]; .kind == "HelmRelease" and .metadata.name == $ref.name and
         (.metadata.namespace // "") == ($ref.namespace // $owner.metadata.namespace // ""))] |
     length > 0 and all(.[]; . == true)'
 assert_json "certificate issuer references resolve inside the TLS stage" \
-  "$TEST_ROOT/public-tls.json" '. as $all |
+  "$BATS_FILE_TMPDIR/public-tls.json" '. as $all |
     [.[] | select(.kind == "Certificate") | .spec.issuerRef as $ref |
       any($all[]; .kind == $ref.kind and .metadata.name == $ref.name)] |
     length > 0 and all(.[]; . == true)'
+}
 
-echo "Test: checked-in examples customize public bases under default load restrictions"
-render "deploy/examples/base-customization/shared-openbao" "$TEST_ROOT/customized-openbao"
+@test "checked-in examples customize public bases under default load restrictions" {
+OPERATORS="$BATS_FILE_TMPDIR/public-operators.json"
+render "deploy/examples/base-customization/shared-openbao" "$BATS_TEST_TMPDIR/customized-openbao"
 assert_json "the OpenBao example selects its storage class and volume size" \
-  "$TEST_ROOT/customized-openbao.json" '.[0].spec.values.server.dataStorage.storageClass == "example-fast-storage" and
+  "$BATS_TEST_TMPDIR/customized-openbao.json" '.[0].spec.values.server.dataStorage.storageClass == "example-fast-storage" and
     .[0].spec.values.server.dataStorage.size == "20Gi"'
 assert_eq "a storage customization preserves every unrelated OpenBao field" \
-  "$(jq -S 'map(del(.spec.values.server.dataStorage.storageClass, .spec.values.server.dataStorage.size))' "$TEST_ROOT/public-shared-openbao.json")" \
-  "$(jq -S 'map(del(.spec.values.server.dataStorage.storageClass, .spec.values.server.dataStorage.size))' "$TEST_ROOT/customized-openbao.json")"
-render "deploy/examples/base-customization/operators" "$TEST_ROOT/customized-operators"
+  "$(jq -S 'map(del(.spec.values.server.dataStorage.storageClass, .spec.values.server.dataStorage.size))' "$BATS_FILE_TMPDIR/public-shared-openbao.json")" \
+  "$(jq -S 'map(del(.spec.values.server.dataStorage.storageClass, .spec.values.server.dataStorage.size))' "$BATS_TEST_TMPDIR/customized-openbao.json")"
+render "deploy/examples/base-customization/operators" "$BATS_TEST_TMPDIR/customized-operators"
 assert_json "the operator example sets Keystone replicas and resource requests" \
-  "$TEST_ROOT/customized-operators.json" '[.[] | select(.kind == "HelmRelease" and
+  "$BATS_TEST_TMPDIR/customized-operators.json" '[.[] | select(.kind == "HelmRelease" and
     .metadata.name == "keystone-operator" and .metadata.namespace == "keystone-system")] |
     length == 1 and .[0].spec.values.replicas == 2 and
     .[0].spec.values.resources == {requests: {cpu: "100m", memory: "192Mi"}}'
@@ -156,31 +164,33 @@ WITHOUT_KEYSTONE_SIZING='map(if .kind == "HelmRelease" and .metadata.name == "ke
   .metadata.namespace == "keystone-system" then del(.spec.values.replicas, .spec.values.resources) else . end)'
 assert_eq "the operator example preserves all other operators and Keystone settings" \
   "$(jq -S "$WITHOUT_KEYSTONE_SIZING" "$OPERATORS")" \
-  "$(jq -S "$WITHOUT_KEYSTONE_SIZING" "$TEST_ROOT/customized-operators.json")"
+  "$(jq -S "$WITHOUT_KEYSTONE_SIZING" "$BATS_TEST_TMPDIR/customized-operators.json")"
+}
 
-echo "Test: bootstrap files remain independently consumable"
-canonicalize < "$PROJECT_ROOT/deploy/bases/operators/namespaces.yaml" > "$TEST_ROOT/raw-namespaces.json"
+@test "bootstrap files remain independently consumable" {
+canonicalize < "$PROJECT_ROOT/deploy/bases/operators/namespaces.yaml" > "$BATS_TEST_TMPDIR/raw-namespaces.json"
 assert_json "raw namespace file remains a nonempty Namespace stream" \
-  "$TEST_ROOT/raw-namespaces.json" 'length > 0 and all(.[]; .kind == "Namespace")'
-canonicalize < "$PROJECT_ROOT/deploy/bases/flux/fluxinstance.yaml" > "$TEST_ROOT/raw-fluxinstance.json"
+  "$BATS_TEST_TMPDIR/raw-namespaces.json" 'length > 0 and all(.[]; .kind == "Namespace")'
+canonicalize < "$PROJECT_ROOT/deploy/bases/flux/fluxinstance.yaml" > "$BATS_TEST_TMPDIR/raw-fluxinstance.json"
 assert_json "raw FluxInstance remains the bootstrap CR without automatic Git synchronization" \
-  "$TEST_ROOT/raw-fluxinstance.json" 'length == 1 and .[0].kind == "FluxInstance" and
+  "$BATS_TEST_TMPDIR/raw-fluxinstance.json" 'length == 1 and .[0].kind == "FluxInstance" and
     .[0].metadata.name == "flux" and .[0].metadata.namespace == "flux-system" and
     (.[0].spec | has("sync") | not)'
-render "deploy/bases/flux" "$TEST_ROOT/flux-runtime"
+render "deploy/bases/flux" "$BATS_TEST_TMPDIR/flux-runtime"
 assert_eq "the Flux base owns exactly the independently applied runtime CR" \
-  "$(cat "$TEST_ROOT/raw-fluxinstance.json")" "$(cat "$TEST_ROOT/flux-runtime.json")"
+  "$(cat "$BATS_TEST_TMPDIR/raw-fluxinstance.json")" "$(cat "$BATS_TEST_TMPDIR/flux-runtime.json")"
 
 for raw in cert-manager external-secrets garage-operator mariadb-operator openbao \
   c5c3-charts k-orc openbao-operator prometheus-community rabbitmq-cluster-operator \
   messaging-topology-operator; do
-  canonicalize < "$PROJECT_ROOT/deploy/bases/operators/sources/$raw.yaml" > "$TEST_ROOT/raw-source.json"
-  assert_json "$raw source remains readable inside its owning base" \
-    "$TEST_ROOT/raw-source.json" 'length == 1 and
+  canonicalize < "$PROJECT_ROOT/deploy/bases/operators/sources/$raw.yaml" > "$BATS_TEST_TMPDIR/raw-source.json"
+  soft assert_json "$raw source remains readable inside its owning base" \
+    "$BATS_TEST_TMPDIR/raw-source.json" 'length == 1 and
       (.[0].kind == "HelmRepository" or .[0].kind == "GitRepository" or .[0].kind == "OCIRepository")'
 done
+}
 
-echo "Test: environment overlays are independent consumers of shared bases"
+@test "environment overlays are independent consumers of shared bases" {
 # A base may not depend on an environment. An overlay may depend on its own
 # environment and shared bases, but not on a sibling environment's choices.
 while IFS= read -r recipe; do
@@ -193,30 +203,28 @@ while IFS= read -r recipe; do
       */deploy/overlays/kind/*) forbidden="/deploy/overlays/metal-stack/" ;;
       */deploy/overlays/metal-stack/*) forbidden="/deploy/overlays/kind/" ;;
     esac
-    assert_eq "${recipe#"$TEST_ROOT/"} does not import a dependent/sibling environment" \
+    soft assert_eq "${recipe#"$TEST_ROOT/"} does not import a dependent/sibling environment" \
       "false" "$(case "$resolved/" in *"$forbidden"*) echo true ;; *) echo false ;; esac)"
   done < <(yq -r '.resources[]' "$recipe")
 done < <(find "$TEST_ROOT/deploy/bases" "$TEST_ROOT/deploy/overlays" -name kustomization.yaml -type f | sort)
+}
 
-echo "Test: monitoring namespace has one owner in managed deployments"
-render "deploy/overlays/kind/prometheus" "$TEST_ROOT/prometheus-standalone"
-render "deploy/overlays/kind/prometheus-managed" "$TEST_ROOT/prometheus-managed"
-render "deploy/overlays/metal-stack/prometheus" "$TEST_ROOT/prometheus-lab"
-render "deploy/overlays/kind/base" "$TEST_ROOT/kind-base"
+@test "monitoring namespace has one owner in managed deployments" {
+render "deploy/overlays/kind/prometheus" "$BATS_TEST_TMPDIR/prometheus-standalone"
+render "deploy/overlays/kind/prometheus-managed" "$BATS_TEST_TMPDIR/prometheus-managed"
+render "deploy/overlays/metal-stack/prometheus" "$BATS_TEST_TMPDIR/prometheus-lab"
+render "deploy/overlays/kind/base" "$BATS_TEST_TMPDIR/kind-base"
 assert_json "standalone Prometheus still supplies monitoring" \
-  "$TEST_ROOT/prometheus-standalone.json" '[.[] | select(.kind == "Namespace" and .metadata.name == "monitoring")] | length == 1'
+  "$BATS_TEST_TMPDIR/prometheus-standalone.json" '[.[] | select(.kind == "Namespace" and .metadata.name == "monitoring")] | length == 1'
 assert_json "managed Prometheus delegates namespaces to the environment base" \
-  "$TEST_ROOT/prometheus-managed.json" 'all(.[]; .kind != "Namespace")'
+  "$BATS_TEST_TMPDIR/prometheus-managed.json" 'all(.[]; .kind != "Namespace")'
 assert_json "lab Prometheus also delegates namespaces to the environment base" \
-  "$TEST_ROOT/prometheus-lab.json" 'all(.[]; .kind != "Namespace")'
+  "$BATS_TEST_TMPDIR/prometheus-lab.json" 'all(.[]; .kind != "Namespace")'
 assert_eq "managed Prometheus changes only namespace ownership" \
-  "$(jq -S 'map(select(.kind != "Namespace"))' "$TEST_ROOT/prometheus-standalone.json")" \
-  "$(cat "$TEST_ROOT/prometheus-managed.json")"
-jq -s 'add' "$TEST_ROOT/kind-base.json" "$TEST_ROOT/prometheus-managed.json" \
-  > "$TEST_ROOT/kind-with-monitoring.json"
+  "$(jq -S 'map(select(.kind != "Namespace"))' "$BATS_TEST_TMPDIR/prometheus-standalone.json")" \
+  "$(cat "$BATS_TEST_TMPDIR/prometheus-managed.json")"
+jq -s 'add' "$BATS_TEST_TMPDIR/kind-base.json" "$BATS_TEST_TMPDIR/prometheus-managed.json" \
+  > "$BATS_TEST_TMPDIR/kind-with-monitoring.json"
 assert_json "kind base plus managed Prometheus owns each resource once" \
-  "$TEST_ROOT/kind-with-monitoring.json" "$UNIQUE_IDENTITIES"
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, 0 skipped"
-[[ "$FAIL" -eq 0 ]]
+  "$BATS_TEST_TMPDIR/kind-with-monitoring.json" "$UNIQUE_IDENTITIES"
+}

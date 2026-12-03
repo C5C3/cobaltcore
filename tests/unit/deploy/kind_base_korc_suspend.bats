@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,24 +25,24 @@
 #     c5c3-operator pod started, the kubelet's back-off outlasted the 120 s
 #     admission probe (#1568). Lifted on the external path, the conflict
 #     above comes back.
-# Usage: bash tests/unit/deploy/kind_base_korc_suspend_test.sh
+# Usage: bin/bats tests/unit/deploy/kind_base_korc_suspend.bats
 
-set -euo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+# Tests 5-7 source hack/deploy-infra.sh in a subshell of the test process.
+trace_test_body
 
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
 KIND_KUSTOMIZATION="$PROJECT_ROOT/deploy/bases/devstack/base/kustomization.yaml"
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/operators"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
+
+# bats sets errexit but not pipefail. Without it, a kustomize that fails in
+# front of the yq of render_korc would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
 # The rendered Kustomization/k-orc document, or empty when absent.
 render_korc() {
@@ -53,13 +53,9 @@ render_korc() {
 
 # --- Test 1: the kind base kustomization carries the k-orc suspend patch ---
 #             (source-level, no tools required)
-test_kind_base_declares_korc_suspend_patch() {
-  echo "Test: deploy/overlays/kind/base/kustomization.yaml patches Kustomization/k-orc with spec.suspend: true"
-
+@test "deploy/overlays/kind/base/kustomization.yaml patches Kustomization/k-orc with spec.suspend: true" {
   if [[ ! -f "$KIND_KUSTOMIZATION" ]]; then
-    echo "  FAIL: $KIND_KUSTOMIZATION does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$KIND_KUSTOMIZATION does not exist"
   fi
 
   # Walk the patches list entry by entry: an entry whose target names the
@@ -79,26 +75,14 @@ test_kind_base_declares_korc_suspend_patch() {
 }
 
 # --- Test 2: kustomize build of deploy/overlays/kind/base/ renders the suspend ---
-test_kind_base_renders_korc_suspended() {
-  echo "Test: kustomize build deploy/overlays/kind/base/ renders Kustomization/k-orc with spec.suspend true"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/base/ renders Kustomization/k-orc with spec.suspend true" {
+  require_tool kustomize
+  require_tool yq
 
   local korc
   if ! korc="$(render_korc "$KIND_BASE_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_BASE_DIR failed:"
     echo "$korc" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
   local count
@@ -111,26 +95,14 @@ test_kind_base_renders_korc_suspended() {
 }
 
 # --- Test 3: the production overlay renders k-orc without a suspend ---
-test_production_overlay_renders_korc_active() {
-  echo "Test: kustomize build deploy/bases/operators/ renders Kustomization/k-orc without spec.suspend"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/bases/operators/ renders Kustomization/k-orc without spec.suspend" {
+  require_tool kustomize
+  require_tool yq
 
   local korc
   if ! korc="$(render_korc "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $FLUX_SYSTEM_DIR failed:"
     echo "$korc" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
   local count
@@ -143,13 +115,9 @@ test_production_overlay_renders_korc_active() {
 }
 
 # --- Test 4: the flux path of hack/deploy-infra.sh still un-suspends k-orc ---
-test_deploy_infra_unsuspends_korc_on_flux_path() {
-  echo "Test: hack/deploy-infra.sh un-suspends kustomization/k-orc for CONTROLPLANE_OPERATORS=flux"
-
+@test "hack/deploy-infra.sh un-suspends kustomization/k-orc for CONTROLPLANE_OPERATORS=flux" {
   if [[ ! -f "$DEPLOY_INFRA_SH" ]]; then
-    echo "  FAIL: $DEPLOY_INFRA_SH does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$DEPLOY_INFRA_SH does not exist"
   fi
 
   # The patch spans two lines (kubectl patch ... \ / -p '{"spec":{"suspend":false}}'),
@@ -165,32 +133,25 @@ test_deploy_infra_unsuspends_korc_on_flux_path() {
   assert_eq "a kubectl patch sets kustomization/k-orc spec.suspend false" "1" "$matched"
 }
 
-# run_main_to_first_helmrelease_wait <dir> [VAR=value...]
-# Runs the real main() on stubs of the cluster tools up to its first
+# run_main_to_first_helmrelease_wait [VAR=value...]
+# Runs the real main() on fakes of the cluster tools up to its first
 # wait_for_helmreleases: Flux installs the operators from Step 3 on, so what
-# main() has not lifted by then lands after they started. <dir>/trace gets
-# every stubbed call in order, then the marker FIRST-HELMRELEASE-WAIT. Fails
-# when main() ends without reaching the wait.
+# main() has not lifted by then lands after they started. $STUB_DIR/calls.log
+# gets every faked call in order, then the marker FIRST-HELMRELEASE-WAIT, and
+# $BATS_TEST_TMPDIR/main.log the output of main(). Fails when main() ends
+# without reaching the wait.
 run_main_to_first_helmrelease_wait() {
-  local dir="$1"
-  shift
-  mkdir -p "$dir/bin"
-
   local tool
-  for tool in kubectl kind helm flux docker curl sleep; do
-    cat >"$dir/bin/$tool" <<STUB
-#!/bin/bash
-printf '%s\n' "$tool \$*" >>"$dir/trace"
-STUB
-    chmod +x "$dir/bin/$tool"
+  for tool in kubectl kind helm flux sleep; do
+    stub_on "$tool" '*'
   done
   # hack/refresh-operator-image-digests.sh resolves digests with these two.
   # Failing, it reaches no registry and main() logs a warning and goes on.
-  echo 'exit 1' >>"$dir/bin/docker"
-  echo 'exit 1' >>"$dir/bin/curl"
+  stub_on docker '*' --rc 1
+  stub_on curl '*' --rc 1
 
   (
-    export PATH="$dir/bin:$PATH" SKIP_KIND_CREATE=true HELMRELEASE_TIMEOUT=1
+    export PATH="$STUB_DIR/bin:$PATH" SKIP_KIND_CREATE=true HELMRELEASE_TIMEOUT=1
     local override
     for override in "$@"; do
       export "${override?}"
@@ -205,13 +166,13 @@ STUB
     install_envoy_gateway_crds() { :; }
     reconcile_helmrepository_sources() { :; }
     wait_for_helmreleases() {
-      echo 'FIRST-HELMRELEASE-WAIT' >>"$dir/trace"
+      echo 'FIRST-HELMRELEASE-WAIT' >>"$STUB_DIR/calls.log"
       exit 0
     }
     main
-  ) >"$dir/main.log" 2>&1 || true
+  ) >"$BATS_TEST_TMPDIR/main.log" 2>&1 || true
 
-  grep -qx 'FIRST-HELMRELEASE-WAIT' "$dir/trace"
+  grep -qx 'FIRST-HELMRELEASE-WAIT' "$STUB_DIR/calls.log"
 }
 
 # korc_lifts_before_wait <trace>
@@ -223,41 +184,30 @@ korc_lifts_before_wait() {
 
 # --- Tests 5-7: main() lifts k-orc before the first HelmRelease wait, on the ---
 #               flux path only
+# test_main_lifts_korc_before_the_first_helmrelease_wait <name> <want> [VAR=value...]
+# <name> is the path the registration below names in the test's description.
 test_main_lifts_korc_before_the_first_helmrelease_wait() {
-  local name="$1" want="$2"
+  local want="$2"
   shift 2
-  echo "Test: main() on the $name path lifts kustomization/k-orc $want time(s) before its first HelmRelease wait"
 
-  local tmp
-  tmp="$(mktemp -d)"
-  if ! run_main_to_first_helmrelease_wait "$tmp" "$@"; then
-    echo "  FAIL: main() ended before its first HelmRelease wait:"
-    tail -5 "$tmp/main.log"
-    FAIL=$((FAIL + 1))
-    rm -rf "$tmp"
-    return
+  if ! run_main_to_first_helmrelease_wait "$@"; then
+    tail -5 "$BATS_TEST_TMPDIR/main.log"
+    fail "main() ended before its first HelmRelease wait"
   fi
 
   assert_eq "kustomization/k-orc lifts before the first HelmRelease wait" \
-    "$want" "$(korc_lifts_before_wait "$tmp/trace")"
-  rm -rf "$tmp"
+    "$want" "$(korc_lifts_before_wait "$STUB_DIR/calls.log")"
 }
 
-# --- Run ---
-test_kind_base_declares_korc_suspend_patch
-test_kind_base_renders_korc_suspended
-test_production_overlay_renders_korc_active
-test_deploy_infra_unsuspends_korc_on_flux_path
-test_main_lifts_korc_before_the_first_helmrelease_wait flux 1 \
+bats_test_function \
+  --description "main() on the flux path lifts kustomization/k-orc 1 time(s) before its first HelmRelease wait" \
+  -- test_main_lifts_korc_before_the_first_helmrelease_wait flux 1 \
   WITH_CONTROLPLANE=true CONTROLPLANE_OPERATORS=flux
-test_main_lifts_korc_before_the_first_helmrelease_wait external 0 \
+bats_test_function \
+  --description "main() on the external path lifts kustomization/k-orc 0 time(s) before its first HelmRelease wait" \
+  -- test_main_lifts_korc_before_the_first_helmrelease_wait external 0 \
   WITH_CONTROLPLANE=true CONTROLPLANE_OPERATORS=external
-test_main_lifts_korc_before_the_first_helmrelease_wait default 0 \
+bats_test_function \
+  --description "main() on the default path lifts kustomization/k-orc 0 time(s) before its first HelmRelease wait" \
+  -- test_main_lifts_korc_before_the_first_helmrelease_wait default 0 \
   WITH_CONTROLPLANE=false
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
