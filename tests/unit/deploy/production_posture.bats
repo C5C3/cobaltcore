@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -14,19 +14,9 @@
 # Historical comparisons skip without a Git checkout/origin/main; source checks
 # also run in source archives when kustomize, yq and jq are available.
 #
-# Usage: bash tests/unit/deploy/production_posture_test.sh
+# Usage: bin/bats tests/unit/deploy/production_posture.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 # ---------------------------------------------------------------------------
 # Preconditions — skip gracefully when git context is unavailable.
@@ -47,13 +37,9 @@ preflight() {
 
 # --- Test 1: tracked production-overlay files are unchanged vs origin/main
 #             ---
-test_production_overlay_unchanged() {
-  echo "Test: reference Flux runtime and controller releases unchanged vs origin/main"
-
+@test "reference Flux runtime and controller releases unchanged vs origin/main" {
   if ! preflight; then
-    echo "  SKIP: git / origin/main unavailable (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
+    skip "git / origin/main unavailable"
   fi
 
   local original current name expected actual baseline_flux baseline_releases
@@ -63,13 +49,7 @@ test_production_overlay_unchanged() {
     baseline_flux=deploy/flux-system/fluxinstance.yaml
     baseline_releases=deploy/flux-system/releases
   fi
-  for tool in yq jq; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "  SKIP: $tool required for moved resource comparison"
-      SKIP=$((SKIP + 1))
-      return
-    fi
-  done
+  require_tool yq jq
   expected="$(git -C "$PROJECT_ROOT" show "origin/main:$baseline_flux" | yq -o=json -I0 '.' | jq -S -s '.')"
   actual="$(yq -o=json -I0 '.' "$PROJECT_ROOT/deploy/bases/flux/fluxinstance.yaml" | jq -S -s '.')"
   assert_eq "Flux runtime resource data stays unchanged across the move" "$expected" "$actual"
@@ -81,56 +61,29 @@ test_production_overlay_unchanged() {
     current="$PROJECT_ROOT/deploy/bases/operators/releases/$name"
     expected="$(git -C "$PROJECT_ROOT" show "origin/main:$original" | yq -o=json -I0 '.' | jq -S -s '.')"
     actual="$(yq -o=json -I0 '.' "$current" | jq -S -s '.')"
-    assert_eq "$name retains its historical resource data" "$expected" "$actual"
+    soft assert_eq "$name retains its historical resource data" "$expected" "$actual"
   done < <(git -C "$PROJECT_ROOT" ls-tree -r --name-only origin/main -- "$baseline_releases")
 
 }
 
 # --- Test 2: the source catalog renders only Flux source objects ---
-test_source_catalog_is_flux_sources_only() {
-  echo "Test: deploy/bases/operators/sources renders only Flux source objects"
-
-  local tool
-  for tool in kustomize yq jq; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "  SKIP: $tool unavailable (1 check skipped)"
-      SKIP=$((SKIP + 1))
-      return
-    fi
-  done
+@test "deploy/bases/operators/sources renders only Flux source objects" {
+  require_tool kustomize yq jq
 
   local rendered sources
   if ! rendered="$(kustomize build "$PROJECT_ROOT/deploy/bases/operators/sources" 2>&1)"; then
-    echo "  FAIL: source catalog does not render"
     printf '%s\n' "$rendered" >&2
-    FAIL=$((FAIL + 1))
-    return
+    fail "source catalog does not render"
   fi
   if ! sources="$(printf '%s\n' "$rendered" | yq -o=json -I0 '.' - | jq -s 'map(select(. != null))')"; then
-    echo "  FAIL: source catalog output is not valid YAML objects"
-    FAIL=$((FAIL + 1))
-    return
+    fail "source catalog output is not valid YAML objects"
   fi
   if ! printf '%s\n' "$sources" | jq -e 'length > 0 and all(.[];
     (.apiVersion | startswith("source.toolkit.fluxcd.io/")) and
     (.kind == "HelmRepository" or .kind == "OCIRepository" or .kind == "GitRepository"))' >/dev/null; then
-    echo "  FAIL: source catalog is empty or contains non-source objects"
     printf '%s\n' "$sources" | jq -r '.[] | "    \(.apiVersion) \(.kind)/\(.metadata.name)"'
-    FAIL=$((FAIL + 1))
-    return
+    fail "source catalog is empty or contains non-source objects"
   fi
 
-  echo "  PASS: source catalog renders only Flux source objects"
-  PASS=$((PASS + 1))
+  check_passed "source catalog renders only Flux source objects"
 }
-
-# --- Run ---
-test_production_overlay_unchanged
-test_source_catalog_is_flux_sources_only
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

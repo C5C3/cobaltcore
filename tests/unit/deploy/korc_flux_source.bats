@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -23,23 +23,19 @@
 #     Ready on the CONTROLPLANE_OPERATORS=flux path. It used to log "not Ready
 #     yet (continuing)" and finish, which left a deploy that reported success
 #     with a c5c3-operator that could not start.
-# Usage: bash tests/unit/deploy/korc_flux_source_test.sh
+# Usage: bin/bats tests/unit/deploy/korc_flux_source.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KORC_SOURCE_YAML="$PROJECT_ROOT/deploy/bases/operators/sources/k-orc.yaml"
 KORC_RELEASE_YAML="$PROJECT_ROOT/deploy/bases/operators/releases/k-orc.yaml"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
+
+# bats sets errexit but not pipefail. Without it, a kustomize or yq that
+# fails in front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
 # The entries of spec.sparseCheckout in the source manifest, one per line.
 sparse_dirs() {
@@ -53,18 +49,14 @@ sparse_dirs() {
 
 # --- Test 1: the source declares a sparse checkout ---
 #             (source-level, no tools required)
-test_source_declares_sparse_checkout() {
-  echo "Test: deploy/bases/operators/sources/k-orc.yaml sets spec.sparseCheckout"
-
+@test "deploy/bases/operators/sources/k-orc.yaml sets spec.sparseCheckout" {
   assert_not_empty "GitRepository/k-orc lists at least one sparse checkout directory" \
     "$(sparse_dirs)"
 }
 
 # --- Test 2: the Kustomization path lies inside a sparse directory ---
 #             (source-level, no tools required)
-test_kustomization_path_is_checked_out() {
-  echo "Test: the k-orc Kustomization builds a path the sparse checkout materialises"
-
+@test "the k-orc Kustomization builds a path the sparse checkout materialises" {
   local path dir covered=0
   path="$(awk '/^  path:[[:space:]]*/{print $2; exit}' "$KORC_RELEASE_YAML")"
   assert_not_empty "Kustomization/k-orc carries a spec.path" "$path"
@@ -83,21 +75,11 @@ test_kustomization_path_is_checked_out() {
 }
 
 # --- Test 3: every overlay that ships the source renders the field ---
-test_overlays_render_sparse_checkout() {
-  echo "Test: the production, kind and metal-stack overlays render GitRepository/k-orc with spec.sparseCheckout"
-
+@test "the production, kind and metal-stack overlays render GitRepository/k-orc with spec.sparseCheckout" {
   local overlays=(deploy/bases/operators deploy/overlays/kind/base deploy/overlays/metal-stack/base)
 
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (${#overlays[@]} checks skipped)"
-    SKIP=$((SKIP + ${#overlays[@]}))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (${#overlays[@]} checks skipped)"
-    SKIP=$((SKIP + ${#overlays[@]}))
-    return
-  fi
+  require_tool kustomize
+  require_tool yq
 
   # An empty source list must not match an overlay that renders none either.
   local expected overlay rendered
@@ -106,12 +88,11 @@ test_overlays_render_sparse_checkout() {
 
   for overlay in "${overlays[@]}"; do
     if ! rendered="$(kustomize build "$PROJECT_ROOT/$overlay" 2>&1)"; then
-      echo "  FAIL: kustomize build $overlay failed:"
       echo "$rendered" | head -20
-      FAIL=$((FAIL + 1))
+      soft fail "kustomize build $overlay failed"
       continue
     fi
-    assert_eq "$overlay renders GitRepository/k-orc spec.sparseCheckout" \
+    soft assert_eq "$overlay renders GitRepository/k-orc spec.sparseCheckout" \
       "$expected" \
       "$(printf '%s\n' "$rendered" | yq eval-all -r \
         'select(.kind == "GitRepository" and .metadata.name == "k-orc" and .metadata.namespace == "flux-system") | .spec.sparseCheckout // [] | join(",")' -)"
@@ -120,9 +101,7 @@ test_overlays_render_sparse_checkout() {
 
 # --- Test 4: deploy-infra.sh fails when the k-orc Kustomization is not Ready ---
 #             (source-level, no tools required)
-test_deploy_infra_fails_on_korc_not_ready() {
-  echo "Test: hack/deploy-infra.sh exits when kustomization/k-orc does not become Ready"
-
+@test "hack/deploy-infra.sh exits when kustomization/k-orc does not become Ready" {
   # The wait and its failure branch form one block that ends at the first
   # blank line.
   local block
@@ -136,19 +115,6 @@ test_deploy_infra_fails_on_korc_not_ready() {
   assert_contains "a wait that fails ends the run" "$block" "exit 1"
   assert_contains "the failure prints the state of the K-ORC source" \
     "$block" "kubectl get gitrepository/k-orc kustomization/k-orc"
-  assert_file_not_contains "the tolerant k-orc wait is gone" \
+  assert_file_not_matches "the tolerant k-orc wait is gone" \
     "$DEPLOY_INFRA_SH" "k-orc Kustomization not Ready yet (continuing)"
 }
-
-# --- Run ---
-test_source_declares_sparse_checkout
-test_kustomization_path_is_checked_out
-test_overlays_render_sparse_checkout
-test_deploy_infra_fails_on_korc_not_ready
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

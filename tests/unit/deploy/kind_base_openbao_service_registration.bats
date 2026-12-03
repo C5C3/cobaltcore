@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -15,33 +15,22 @@
 #   - deploy/bases/shared-openbao/ (production) keeps HA mode and its
 #     service_registration stanza, for which the chart grants that Role.
 #
-# Usage: bash tests/unit/deploy/kind_base_openbao_service_registration_test.sh
+# Usage: bin/bats tests/unit/deploy/kind_base_openbao_service_registration.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/shared-openbao"
 OPENBAO='.kind == "HelmRelease" and .metadata.name == "openbao"'
 
 # render <dir> <file>
-# Renders <dir> into <file>; prints kustomize's stderr and returns non-zero on
+# Renders <dir> into <file>; prints kustomize's stderr and fails the test on
 # a failed build.
 render() {
   local dir="$1" out="$2" err
   if ! err="$(kustomize build "$dir" 2>&1 >"$out")"; then
-    echo "  FAIL: kustomize build $dir failed:"
     echo "$err" | head -20
-    return 1
+    fail "kustomize build $dir failed"
   fi
 }
 
@@ -51,12 +40,16 @@ field() {
   yq eval-all "select(${OPENBAO}) | $2" "$1"
 }
 
+setup() {
+  require_tool kustomize yq
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: the kind base runs standalone without service registration
 # ---------------------------------------------------------------------------
-test_kind_base() {
-  local file="$1" config
-  echo "Test: the kind base's standalone OpenBao has no service registration"
+@test "the kind base's standalone OpenBao has no service registration" {
+  local file="$BATS_TEST_TMPDIR/kind.yaml" config
+  render "$KIND_BASE_DIR" "$file"
 
   assert_eq "OpenBao runs in standalone mode" \
     "true" "$(field "$file" '.spec.values.server.standalone.enabled')"
@@ -70,40 +63,12 @@ test_kind_base() {
 # ---------------------------------------------------------------------------
 # Test 2: production keeps HA mode and its service registration
 # ---------------------------------------------------------------------------
-test_production() {
-  local file="$1"
-  echo "Test: deploy/bases/shared-openbao/ keeps HA mode and its service registration"
+@test "deploy/bases/shared-openbao/ keeps HA mode and its service registration" {
+  local file="$BATS_TEST_TMPDIR/prod.yaml"
+  render "$FLUX_SYSTEM_DIR" "$file"
 
   assert_eq "production OpenBao runs in HA mode" \
     "true" "$(field "$file" '.spec.values.server.ha.enabled')"
   assert_contains "with the service_registration stanza" \
     "$(field "$file" '.spec.values.server.ha.raft.config')" 'service_registration "kubernetes" {}'
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-if ! command -v kustomize >/dev/null 2>&1 || ! command -v yq >/dev/null 2>&1; then
-  echo "SKIP: kustomize or yq not installed"
-  SKIP=$((SKIP + 1))
-else
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  if render "$KIND_BASE_DIR" "$tmp/kind.yaml"; then
-    test_kind_base "$tmp/kind.yaml"
-  else
-    FAIL=$((FAIL + 1))
-  fi
-  if render "$FLUX_SYSTEM_DIR" "$tmp/prod.yaml"; then
-    test_production "$tmp/prod.yaml"
-  else
-    FAIL=$((FAIL + 1))
-  fi
-fi
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

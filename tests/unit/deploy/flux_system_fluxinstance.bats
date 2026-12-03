@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -9,32 +9,24 @@
 #   - kustomize build renders FluxInstance with required spec
 #   - kustomize build of kind overlay renders the same FluxInstance
 #   - fluxinstance.yaml has SPDX header
-# Usage: bash tests/unit/deploy/flux_system_fluxinstance_test.sh
+# Usage: bin/bats tests/unit/deploy/flux_system_fluxinstance.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 FLUXINSTANCE_FILE="$PROJECT_ROOT/deploy/bases/flux/fluxinstance.yaml"
 FLUX_SYSTEM_DIR="$PROJECT_ROOT/deploy/bases/flux"
 KIND_BASE_DIR="$PROJECT_ROOT/deploy/overlays/kind/base"
 
-# --- Test 1: fluxinstance.yaml has SPDX header ---
-test_spdx_header() {
-  echo "Test: deploy/bases/flux/fluxinstance.yaml has SPDX header"
+# bats sets errexit but not pipefail. Without it, a kustomize or yq that
+# fails in front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
+# --- Test 1: fluxinstance.yaml has SPDX header ---
+@test "deploy/bases/flux/fluxinstance.yaml has SPDX header" {
   if [[ ! -f "$FLUXINSTANCE_FILE" ]]; then
-    echo "  FAIL: $FLUXINSTANCE_FILE does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$FLUXINSTANCE_FILE does not exist"
   fi
 
   local line1 line2 line3
@@ -53,26 +45,14 @@ test_spdx_header() {
 
 # --- Test 2: kustomize build deploy/bases/operators/ renders FluxInstance
 #             with required spec ---
-test_kustomize_build_flux_system() {
-  echo "Test: kustomize build deploy/bases/operators/ renders FluxInstance with required spec"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (6 checks skipped)"
-    SKIP=$((SKIP + 6))
-    return
-  fi
+@test "kustomize build deploy/bases/operators/ renders FluxInstance with required spec" {
+  require_tool kustomize
+  require_tool yq
 
   local rendered
   if ! rendered="$(kustomize build "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $FLUX_SYSTEM_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 6))
-    return
+    fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
   # Extract the FluxInstance document by kind+name+namespace.
@@ -81,9 +61,7 @@ test_kustomize_build_flux_system() {
     'select(.kind == "FluxInstance" and .metadata.name == "flux" and .metadata.namespace == "flux-system")' -)"
 
   if [[ -z "$fi" ]]; then
-    echo "  FAIL: FluxInstance/flux in flux-system not found in kustomize build output"
-    FAIL=$((FAIL + 6))
-    return
+    fail "FluxInstance/flux in flux-system not found in kustomize build output"
   fi
 
   # Count occurrences — must be exactly one.
@@ -125,26 +103,14 @@ test_kustomize_build_flux_system() {
 
 # --- Test 3: kustomize build deploy/overlays/kind/base/ includes the FluxInstance
 #             unchanged ---
-test_kustomize_build_kind_base() {
-  echo "Test: kustomize build deploy/overlays/kind/base/ renders the FluxInstance unchanged"
-
-  if ! command -v kustomize >/dev/null 2>&1; then
-    echo "  SKIP: kustomize not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "kustomize build deploy/overlays/kind/base/ renders the FluxInstance unchanged" {
+  require_tool kustomize
+  require_tool yq
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_BASE_DIR" 2>&1)"; then
-    echo "  FAIL: kustomize build $KIND_BASE_DIR failed:"
     echo "$rendered" | head -20
-    FAIL=$((FAIL + 2))
-    return
+    fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
   local count
@@ -160,15 +126,3 @@ test_kustomize_build_kind_base() {
     "2.x" \
     "$version_from_kind"
 }
-
-# --- Run ---
-test_spdx_header
-test_kustomize_build_flux_system
-test_kustomize_build_kind_base
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
