@@ -66,7 +66,7 @@ line_of() {
   # Located by the command rather than its payload: the same patch also carries
   # spec.network.apiServerEndpointIPs, so the payload's exact shape is not a stable
   # anchor. That the patch still clears spec.paused is asserted by
-  # tests/unit/deploy/openbao_instance_overlay_test.sh.
+  # tests/unit/deploy/openbao_instance_overlay.bats.
   unpause="$(line_of 'kubectl patch openbaocluster openbao-instance')"
 
   assert_before "the ExternalSecret is waited for before the ownership proof" \
@@ -81,7 +81,7 @@ line_of() {
   # Located by the command rather than its payload: the same patch also carries
   # spec.network.apiServerEndpointIPs, so the payload's exact shape is not a stable
   # anchor. That the patch still clears spec.paused is asserted by
-  # tests/unit/deploy/openbao_instance_overlay_test.sh.
+  # tests/unit/deploy/openbao_instance_overlay.bats.
   unpause="$(line_of 'kubectl patch openbaocluster openbao-instance')"
   garage_wait="$(line_of 'kubectl wait garagecluster/garage')"
   available_wait="$(line_of 'kubectl wait openbaocluster/openbao-instance')"

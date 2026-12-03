@@ -10,7 +10,7 @@
 # Why this test exists
 #   The shell unit tests
 #   (tests/unit/hack/deploy_infra_metrics_server_flag.bats,
-#   tests/unit/deploy/metrics_server_overlay_test.sh) exercise the gating logic
+#   tests/unit/deploy/metrics_server_overlay.bats) exercise the gating logic
 #   and overlay render at the source level. Neither positively asserts "default
 #   cluster has no metrics-server footprint", so a regression that accidentally
 #   installs it (a stray `kubectl apply -k deploy/overlays/kind/metrics-server` outside

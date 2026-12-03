@@ -10,7 +10,7 @@
 #
 # Why this test exists
 #   The shell unit tests (tests/unit/hack/deploy_infra_dizzy_flag.bats,
-#   tests/unit/deploy/dizzy_overlay_test.sh) exercise the gating logic and
+#   tests/unit/deploy/dizzy_overlay.bats) exercise the gating logic and
 #   overlay render at the source level. Neither positively asserts "default
 #   cluster has no dizzy footprint", so a regression that accidentally installs
 #   it (a stray `kubectl apply -k deploy/overlays/kind/dizzy` outside the WITH_DIZZY gate,

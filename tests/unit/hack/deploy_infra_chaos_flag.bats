@@ -188,7 +188,7 @@ resolve_with_chaos_mesh() {
 #       directory resource entries, so the default LoadRestrictionsRootOnly
 #       check is satisfied and the apply succeeds without any flag. The lab
 #       overlay the external mode applies references it as a directory, which
-#       that check allows; tests/unit/deploy/metal_stack_chaos_mesh_test.sh
+#       that check allows; tests/unit/deploy/metal_stack_chaos_mesh.bats
 #       renders it without the flag.
 #
 # Either half changing must update the other. If a future change re-introduces

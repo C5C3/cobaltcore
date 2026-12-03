@@ -153,7 +153,7 @@ setup() {
     "3 days" \
     "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 
-  # The lockstep tests/unit/deploy/kind_base_flux_web_test.sh asserts is
+  # The lockstep tests/unit/deploy/kind_base_flux_web.bats asserts is
   # only reachable because both pins move in one PR. Without the group,
   # a minor bump opens two PRs and each one alone fails that derived-range
   # assertion, so neither can go green.

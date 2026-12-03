@@ -129,7 +129,7 @@ run_kubectl() {
 # ---------------------------------------------------------------------------
 # extract_block <marker> <doc> — Print the first fenced yaml block of <doc>
 # whose first line is <marker>, without the marker. Returns 1 when no block
-# starts with it. The reader of tests/unit/deploy/metal_stack_controlplane_test.sh.
+# starts with it. The reader of tests/unit/deploy/metal_stack_controlplane.bats.
 # ---------------------------------------------------------------------------
 extract_block() {
   awk -v marker="$1" '

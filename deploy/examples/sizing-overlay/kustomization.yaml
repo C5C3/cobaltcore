@@ -5,7 +5,7 @@
 # Example sizing and placement overlay for the base FluxCD manifests.
 #
 # This directory is an example to copy. No script applies it;
-# tests/unit/deploy/sizing_overlay_example_test.sh renders it and pins every
+# tests/unit/deploy/sizing_overlay_example.bats renders it and pins every
 # patched field. A deployer copies the directory, points the resources entry
 # below at a checkout or a remote base, and runs kubectl apply -k on the copy
 # to compose the four controller stages. infrastructure/ does the same for the

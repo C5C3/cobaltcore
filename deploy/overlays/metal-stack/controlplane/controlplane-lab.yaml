@@ -9,7 +9,7 @@
 # NFS ones, plus three keys the lab adds: spec.services.neutron.extraConfig,
 # spec.services.nova.consoleProxy and spec.services.nova.hypervisorOperator.
 # The comments above those three keys, above the Cinder backends and above
-# spec.sizing give the reasons. tests/unit/deploy/metal_stack_controlplane_test.sh
+# spec.sizing give the reasons. tests/unit/deploy/metal_stack_controlplane.bats
 # fails when this file, minus cinder and the three keys, and the first block
 # without its publicEndpoint fields drift apart, and when cinder without its
 # backends and the fragment without its own do.

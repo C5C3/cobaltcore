@@ -101,7 +101,7 @@ DS_HOLD="$DS_POD.containers[] | select(.name == \"hold\")"
   assert_eq "the claim names no storage class" "false" \
     "$(val PersistentVolumeClaim nfs-server-exports '.spec | has("storageClassName")')"
   # A patch value that kustomize kept as `storageClassName: null` fails this
-  # check too. Unlike assert_no_class of metal_stack_overlay_test.sh it does
+  # check too. Unlike assert_no_class of metal_stack_overlay.bats it does
   # not match `storageClass:`, a values key of the csi-driver-nfs release.
   assert_eq "no line of the render sets storageClassName" "" \
     "$(printf '%s\n' "$RENDERED" | grep -E '^[[:space:]]*storageClassName:')"

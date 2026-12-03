@@ -5,7 +5,7 @@
 # The OVN central of the ControlPlane Quick Start (docs/quick-start-controlplane.md,
 # Step 3, the `# controlplane-ovn.yaml` block), data unchanged. The ControlPlane
 # in controlplane-lab.yaml references it by name and does not own it.
-# tests/unit/deploy/metal_stack_controlplane_test.sh fails when this file and
+# tests/unit/deploy/metal_stack_controlplane.bats fails when this file and
 # the page's block drift apart.
 #
 # No storage class is named, so the two 1Gi database volumes bind to the

@@ -13,7 +13,7 @@
 #   applied by the single `kubectl apply -k deploy/overlays/kind/frr-k8s` inside
 #   the WITH_FRR_K8S=true gate of hack/deploy-infra.sh. The shell unit tests
 #   (tests/unit/hack/deploy_infra_frr_k8s_flag.bats,
-#   tests/unit/deploy/frr_k8s_overlay_test.sh) exercise that gate and the
+#   tests/unit/deploy/frr_k8s_overlay.bats) exercise that gate and the
 #   overlay render at the source level. Neither asserts "a default cluster has
 #   no frr-k8s footprint", so a regression that moves the apply outside the
 #   gate, or a kustomize edit that pulls the overlay into

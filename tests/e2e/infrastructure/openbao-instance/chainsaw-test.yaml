@@ -72,7 +72,7 @@ spec:
   # openbao-operator-system/openstack (deploy/overlays/kind/infrastructure/
   # openbao-tenant.yaml) into the namespace it admits, by Server-Side Apply,
   # which prunes a key the spec drops. tests/unit/deploy/
-  # openbao_tenant_guardrails_contract_test.sh pins the file; this step reads
+  # openbao_tenant_guardrails_contract.bats pins the file; this step reads
   # what the provisioner wrote: the quota and the LimitRange carry the tenant's
   # figures, the quota has no limits.* key, and the LimitRange sets the default
   # requests and no default limit.
