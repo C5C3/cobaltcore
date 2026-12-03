@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,12 +20,10 @@
 #
 # The test reads the policy file only; nothing touches a cluster or an OpenBao.
 #
-# Usage: bash tests/unit/deploy/eso_tenant_metadata_delete_policy_test.sh
+# Usage: bin/bats tests/unit/deploy/eso_tenant_metadata_delete_policy.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 ESO_TENANT_POLICY="$PROJECT_ROOT/deploy/bases/shared-openbao/policies/eso-tenant.hcl"
 
 # The ACL template every per-tenant policy path is scoped by.
@@ -34,13 +32,6 @@ NS_TEMPLATE='{{identity.entity.aliases.KUBERNETES_MANAGEMENT_ACCESSOR.metadata.s
 # The data paths that carry delete: fernet-keys, credential-keys, bootstrap
 # admin, admin app-credential, service-accounts, rabbitmq credentials.
 EXPECTED_DELETE_PATHS=6
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # capabilities_of <path> prints the capabilities list of the stanza that grants
 # exactly <path>, as written between the brackets, or nothing when no stanza
@@ -80,9 +71,7 @@ delete_paths() {
 # ---------------------------------------------------------------------------
 # Test: the three backup metadata paths carry delete
 # ---------------------------------------------------------------------------
-test_named_metadata_paths_grant_delete() {
-  echo "Test: eso-tenant.hcl grants delete on the metadata paths of the three backup kinds"
-
+@test "eso-tenant.hcl grants delete on the metadata paths of the three backup kinds" {
   assert_eq "the admin application credential metadata path carries create, update, read and delete" \
     '"create", "update", "read", "delete"' \
     "$(capabilities_of "kv-v2/metadata/openstack/keystone/${NS_TEMPLATE}/+/admin/app-credential")"
@@ -99,9 +88,7 @@ test_named_metadata_paths_grant_delete() {
 # ---------------------------------------------------------------------------
 # ESO deletes the metadata path right after the data path, so a data grant with
 # delete and a metadata twin without it leaves a soft-deleted key behind.
-test_every_delete_on_data_has_delete_on_metadata() {
-  echo "Test: every data path of eso-tenant.hcl that carries delete has a metadata twin that carries delete"
-
+@test "every data path of eso-tenant.hcl that carries delete has a metadata twin that carries delete" {
   local path twin caps offending=""
   while IFS= read -r path; do
     [ -z "$path" ] && continue
@@ -124,9 +111,7 @@ test_every_delete_on_data_has_delete_on_metadata() {
 # ---------------------------------------------------------------------------
 # Guards the pairing check: a scan that matched nothing would let it pass on an
 # empty list.
-test_scan_finds_every_delete_path() {
-  echo "Test: the scan finds the ${EXPECTED_DELETE_PATHS} data paths of eso-tenant.hcl that carry delete"
-
+@test "the scan finds the 6 data paths of eso-tenant.hcl that carry delete" {
   assert_eq "the scan finds every data path with delete" \
     "${EXPECTED_DELETE_PATHS}" "$(delete_paths data | grep -c .)"
 }
@@ -136,9 +121,7 @@ test_scan_finds_every_delete_path() {
 # ---------------------------------------------------------------------------
 # delete on a metadata path removes every version of the key, so a path without
 # the template would let one tenant's store destroy another tenant's keys.
-test_every_metadata_delete_is_namespace_scoped() {
-  echo "Test: every metadata path of eso-tenant.hcl that carries delete is scoped to the caller's namespace"
-
+@test "every metadata path of eso-tenant.hcl that carries delete is scoped to the caller's namespace" {
   local paths
   paths="$(delete_paths metadata)"
   assert_eq "the policy grants delete on exactly ${EXPECTED_DELETE_PATHS} metadata paths" \
@@ -160,22 +143,7 @@ test_every_metadata_delete_is_namespace_scoped() {
 # ---------------------------------------------------------------------------
 # Guards the parser itself: a helper that echoed a capability list for any path
 # would let the grant and pairing tests pass on a policy without the stanzas.
-test_ungranted_path_reads_empty() {
-  echo "Test: a path eso-tenant.hcl does not grant reads as no capabilities"
-
+@test "a path eso-tenant.hcl does not grant reads as no capabilities" {
   assert_eq "an unscoped service-account metadata path is not granted" \
     "" "$(capabilities_of "kv-v2/metadata/openstack/keystone/+/+/service-accounts/+")"
 }
-
-test_named_metadata_paths_grant_delete
-test_every_delete_on_data_has_delete_on_metadata
-test_scan_finds_every_delete_path
-test_every_metadata_delete_is_namespace_scoped
-test_ungranted_path_reads_empty
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,21 +21,16 @@
 # hands out a synthetic init-output Secret, logs every argv it is called with,
 # and captures what the unseal call receives on stdin.
 #
-# Usage: bash tests/unit/deploy/openbao_unseal_key_stdin_test.sh
+# Usage: bin/bats tests/unit/deploy/openbao_unseal_key_stdin.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+# Test 2 sources hack/deploy-infra.sh in a subshell of the test process.
+trace_test_body
+
 INIT_UNSEAL_SH="$PROJECT_ROOT/deploy/bases/shared-openbao/bootstrap/init-unseal.sh"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # The shares the stubbed Secret hands out. Distinctive strings, so a substring
 # search over the recorded argv cannot match one by accident.
@@ -48,54 +43,31 @@ INIT_OUTPUT="{\"unseal_keys_b64\":[\"${SHARE_0}\",\"${SHARE_1}\",\"${SHARE_2}\",
 # Helpers
 # ---------------------------------------------------------------------------
 
-# make_kubectl_stub <dir>
-# Writes a recording kubectl shim into <dir>:
-#   get secret …  — echoes $INIT_OUTPUT_B64 (the base64 the scripts pipe into
+# make_kubectl_stub
+# Declares the recording kubectl fake:
+#   get secret …  — prints $INIT_OUTPUT_B64 (the base64 the scripts pipe into
 #                   `base64 -d` to recover the init JSON).
 #   bao status    — reports initialized + sealed and exits 2, the real exit
 #                   code for a sealed store, so the init branch is skipped and
 #                   the unseal branch is taken.
 #   bao write …   — the post-fix unseal call: appends its stdin to $STDIN_LOG.
-# Every invocation appends its full argv to $KUBECTL_ARGV_LOG first, so a share
-# passed as an argument — the pre-fix `bao operator unseal <key>` shape — is
-# recorded there and fails the assertions below.
+# The fake logs the arguments of every call, which stub_calls kubectl prints,
+# so a share passed as an argument — the pre-fix `bao operator unseal <key>`
+# shape — is recorded there and fails the assertions below.
 make_kubectl_stub() {
-  local dir="$1"
-  mkdir -p "$dir"
-
-  cat >"$dir/kubectl" <<'STUB'
-#!/bin/bash
-printf '%s\n' "$*" >> "$KUBECTL_ARGV_LOG"
-
-case "$*" in
-  *"get secret"*)
-    printf '%s' "$INIT_OUTPUT_B64"
-    ;;
-  *"bao write sys/unseal"*)
-    { cat; echo; } >> "$STDIN_LOG"
-    ;;
-  *"bao status"*)
-    echo '{"initialized":true,"sealed":true}'
-    exit 2
-    ;;
-esac
-exit 0
-STUB
-
-  chmod +x "$dir/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl '*get secret*' --out-raw "$INIT_OUTPUT_B64"
+  stub_on kubectl '*bao write sys/unseal*' --exec '{ cat; echo; } >> "$STDIN_LOG"'
+  stub_on kubectl '*bao status*' --out '{"initialized":true,"sealed":true}' --rc 2
 }
 
-# setup_env <tmpdir>
-# Prepares the stub and the two log files, and exports what the stub reads.
+# setup_env
+# Prepares the fake and the stdin log, and exports what the fake reads.
 setup_env() {
-  local tmp="$1"
-  make_kubectl_stub "$tmp/bin"
-  export KUBECTL_ARGV_LOG="$tmp/kubectl-argv.log"
-  export STDIN_LOG="$tmp/unseal-stdin.log"
-  : >"$KUBECTL_ARGV_LOG"
+  export STDIN_LOG="$BATS_TEST_TMPDIR/unseal-stdin.log"
   : >"$STDIN_LOG"
   INIT_OUTPUT_B64="$(printf '%s' "$INIT_OUTPUT" | base64 | tr -d '\n')"
-  export INIT_OUTPUT_B64
+  make_kubectl_stub
 }
 
 # assert_shares_only_on_stdin <label> <threshold-count>
@@ -105,14 +77,14 @@ setup_env() {
 assert_shares_only_on_stdin() {
   local label="$1" expected_writes="$2"
   local argv_log stdin_log
-  argv_log="$(cat "$KUBECTL_ARGV_LOG")"
+  argv_log="$(stub_calls kubectl)"
   stdin_log="$(cat "$STDIN_LOG")"
 
   local share
   for share in "$SHARE_0" "$SHARE_1" "$SHARE_2"; do
-    assert_not_contains "${label}: share ${share} never reaches a kubectl argv" \
+    soft assert_not_contains "${label}: share ${share} never reaches a kubectl argv" \
       "$argv_log" "$share"
-    assert_contains "${label}: share ${share} is delivered on stdin" \
+    soft assert_contains "${label}: share ${share} is delivered on stdin" \
       "$stdin_log" "$share"
   done
 
@@ -126,6 +98,18 @@ assert_shares_only_on_stdin() {
     "$expected_writes" "$(grep -c . "$STDIN_LOG")"
 }
 
+# run_deploy_infra_unseal
+# Sources hack/deploy-infra.sh with the fakes first on PATH and calls its
+# openbao_init_unseal. Test 2 calls it through run, whose subshell keeps the
+# sourced functions and the PATH change out of the test.
+run_deploy_infra_unseal() {
+  PATH="$STUB_DIR/bin:$PATH"
+  export PATH
+  # shellcheck source=/dev/null
+  source "$DEPLOY_INFRA_SH"
+  openbao_init_unseal
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: the production init-unseal.sh keeps every share off the command line
 #
@@ -133,18 +117,12 @@ assert_shares_only_on_stdin() {
 # subprocess. It unseals all three replica pods at a threshold of 3, so a full
 # run applies nine shares — the nine argv-borne copies the pre-fix loop emitted.
 # ---------------------------------------------------------------------------
-test_init_unseal_uses_stdin() {
-  echo "Test: init-unseal.sh applies each share over stdin, never as an argument"
+@test "init-unseal.sh applies each share over stdin, never as an argument" {
+  setup_env
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_env "$tmp"
+  run with_stubs bash "$INIT_UNSEAL_SH"
 
-  local output rc=0
-  output="$(PATH="$tmp/bin:$PATH" bash "$INIT_UNSEAL_SH" 2>&1)" || rc=$?
-
-  assert_eq "init-unseal.sh completes" "0" "$rc"
+  assert_eq "init-unseal.sh completes" "0" "$status"
   assert_contains "the run reports the unseal" "$output" "unsealed successfully"
   assert_shares_only_on_stdin "init-unseal.sh" 9
 }
@@ -155,37 +133,12 @@ test_init_unseal_uses_stdin() {
 # deploy-infra.sh guards its `main`, so the function is called directly in a
 # subshell. One pod at a threshold of 3 means three shares.
 # ---------------------------------------------------------------------------
-test_deploy_infra_uses_stdin() {
-  echo "Test: deploy-infra.sh::openbao_init_unseal applies each share over stdin"
+@test "deploy-infra.sh::openbao_init_unseal applies each share over stdin" {
+  setup_env
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  setup_env "$tmp"
+  run --separate-stderr run_deploy_infra_unseal
 
-  local output rc=0
-  output="$(
-    PATH="$tmp/bin:$PATH"
-    export PATH
-    # shellcheck source=/dev/null
-    source "$DEPLOY_INFRA_SH"
-    openbao_init_unseal
-  )" || rc=$?
-
-  assert_eq "openbao_init_unseal completes" "0" "$rc"
+  assert_eq "openbao_init_unseal completes" "0" "$status"
   assert_contains "the run reports the unseal" "$output" "openbao-0 unsealed successfully"
   assert_shares_only_on_stdin "deploy-infra.sh" 3
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_init_unseal_uses_stdin
-test_deploy_infra_uses_stdin
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

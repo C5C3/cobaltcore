@@ -6,7 +6,7 @@
 # Shared reader for the SERVICE_TENANTS table of
 # deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh, for the tests that pin
 # another file against it (tests/unit/hack/deploy_infra_tenant_wait_set.bats,
-# tests/unit/deploy/nova_openbao_bootstrap_test.sh).
+# tests/unit/deploy/nova_openbao_bootstrap.bats).
 #
 # How to load the table without running the script, and the order of its
 # columns, are one piece of knowledge. Kept here so a change to either — a new
