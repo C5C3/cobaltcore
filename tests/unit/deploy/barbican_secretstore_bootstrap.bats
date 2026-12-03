@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -27,12 +27,11 @@
 # way to the behavior under test and appends every invocation to a log file, so
 # the assertions can check the exact arguments that reached the pod.
 #
-# Usage: bash tests/unit/deploy/barbican_secretstore_bootstrap_test.sh
+# Usage: bin/bats tests/unit/deploy/barbican_secretstore_bootstrap.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 ENGINES_SCRIPT="$PROJECT_ROOT/deploy/bases/shared-openbao/bootstrap/setup-secret-engines.sh"
 AUTH_SCRIPT="$PROJECT_ROOT/deploy/bases/shared-openbao/bootstrap/setup-auth.sh"
 SEED_SCRIPT="$PROJECT_ROOT/deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh"
@@ -48,16 +47,9 @@ ENGINES_WITH_BARBICAN='{"kv-v2/":{},"pki/":{},"database/mariadb/":{},"barbican/"
 # A fresh instance: no engine is mounted yet.
 ENGINES_EMPTY='{}'
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-# make_kubectl <dir> <log> <secrets_json> <readable_kv_path> [<unreadable_kv_path> [<failures>]]
-# Installs a recording kubectl stub in <dir>. Every invocation's argument string
-# lands in <log>; the canned answers are the ones the scripts branch on:
+# make_kubectl <secrets_json> <readable_kv_path> [<unreadable_kv_path> [<failures>]]
+# Declares a recording kubectl fake; stub_calls kubectl prints the argument
+# string of every call. The canned answers are the ones the scripts branch on:
 #
 #   - `bao secrets list` returns <secrets_json>, the engine map
 #     setup-secret-engines.sh pipes through `jq -r 'keys[]'`.
@@ -73,87 +65,47 @@ source "$PROJECT_ROOT/tests/lib/assertions.sh"
 # Everything else (engine enables, role writes, kv puts, metadata puts) is
 # recorded and answered with exit 0, so each script runs to completion.
 make_kubectl() {
-  local dir="$1" log="$2" secrets_json="$3" readable_kv_path="$4" unreadable_kv_path="${5:-}" failures="${6:-}"
-  mkdir -p "$dir"
-  : >"$log"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >>"${log}"
-
-case "\$*" in
-  *"bao secrets list"*)
-    printf '%s' '${secrets_json}'
-    ;;
-  *"bao auth list"*)
-    printf '%s' '{}'
-    ;;
-  *"bao kv get"*)
-    if [[ -n "${unreadable_kv_path}" && "\$*" == *"${unreadable_kv_path}"* ]]; then
-      failed="\$(cat "${dir}/probe-failures" 2>/dev/null || echo 0)"
-      if [[ -z "${failures}" || "\${failed}" -lt "${failures}" ]]; then
-        echo "\$((failed + 1))" >"${dir}/probe-failures"
-        echo 'error: unable to upgrade connection: container not found ("openbao")' >&2
-        exit 1
-      fi
-    fi
-    if [[ -n "${readable_kv_path}" && "\$*" == *"${readable_kv_path}"* ]]; then
-      printf '%s' '{"data":{"data":{}}}'
-      exit 0
-    fi
-    echo "No value found at \${!#}" >&2
-    exit 2
-    ;;
-esac
-exit 0
-STUB
-  chmod +x "$dir/kubectl"
+  local secrets_json="$1" readable_kv_path="$2" unreadable_kv_path="${3:-}" failures="${4:-}"
+  local unreachable='error: unable to upgrade connection: container not found ("openbao")'
+  stub_on kubectl '*'
+  stub_on kubectl '*bao secrets list*' --out-raw "$secrets_json"
+  stub_on kubectl '*bao auth list*' --out-raw '{}'
+  stub_on kubectl '*bao kv get*' --exec 'echo "No value found at ${!#}" >&2; exit 2'
+  if [[ -n "$readable_kv_path" ]]; then
+    stub_on kubectl "*bao kv get*${readable_kv_path}*" --out-raw '{"data":{"data":{}}}'
+  fi
+  if [[ -n "$unreadable_kv_path" && -n "$failures" ]]; then
+    stub_on kubectl "*bao kv get*${unreadable_kv_path}*" --err "$unreachable" --rc 1 --times "$failures"
+  elif [[ -n "$unreadable_kv_path" ]]; then
+    stub_on kubectl "*bao kv get*${unreadable_kv_path}*" --err "$unreachable" --rc 1
+  fi
 }
 
-# make_failing_kubectl <dir> <log>
-# A recording kubectl stub whose every invocation fails: the OpenBao pod is
+# make_failing_kubectl
+# A recording kubectl fake whose every invocation fails: the OpenBao pod is
 # unreachable.
 make_failing_kubectl() {
-  local dir="$1" log="$2"
-  mkdir -p "$dir"
-  : >"$log"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >>"${log}"
-exit 1
-STUB
-  chmod +x "$dir/kubectl"
+  stub_on kubectl '*' --rc 1
 }
 
-# run_bootstrap <stub_dir> <script>
-# Runs a bootstrap script with the kubectl stub prepended to PATH. Echoes the
+# run_bootstrap <script>
+# Runs a bootstrap script with the kubectl fake in front of PATH. Prints the
 # combined stdout/stderr; returns the script's exit code. KORC_CONTROLPLANES is
 # pinned so a change to the script's default identity cannot move these tests.
 run_bootstrap() {
-  local stub_dir="$1" script="$2"
-  (
-    PATH="$stub_dir:$PATH"
-    BAO_TOKEN="dummy-token"
-    KORC_CONTROLPLANES="openstack/controlplane"
-    export PATH BAO_TOKEN KORC_CONTROLPLANES
-    bash "$script"
-  ) 2>&1
+  with_stubs env BAO_TOKEN="dummy-token" KORC_CONTROLPLANES="openstack/controlplane" \
+    bash "$1" 2>&1
 }
 
 # ---------------------------------------------------------------------------
 # Test: the barbican mount is created when it is absent
 # ---------------------------------------------------------------------------
-test_mounts_barbican_kv_when_absent() {
-  echo "Test: setup-secret-engines.sh mounts barbican KV v2 when it is absent"
+@test "setup-secret-engines.sh mounts barbican KV v2 when it is absent" {
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" ""
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" ""
-
-  local output calls
-  output="$(run_bootstrap "$tmp" "$ENGINES_SCRIPT")"
-  calls="$(cat "$tmp/calls.log")"
+  local calls
+  run run_bootstrap "$ENGINES_SCRIPT"
+  calls="$(stub_calls kubectl)"
 
   assert_contains "the barbican mount is created as KV version 2" \
     "$calls" "bao secrets enable -path=barbican -version=2 kv"
@@ -169,21 +121,14 @@ test_mounts_barbican_kv_when_absent() {
 # The engine list of an uninitialized OpenBao is an empty JSON object, which
 # `jq -r 'keys[]'` turns into no output at all. A guard reading that as "the
 # path is there" would leave the brownfield leg without its mount.
-test_mounts_barbican_kv_on_an_empty_engine_list() {
-  echo "Test: setup-secret-engines.sh mounts barbican KV v2 on an empty engine list"
+@test "setup-secret-engines.sh mounts barbican KV v2 on an empty engine list" {
+  make_kubectl "$ENGINES_EMPTY" ""
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local calls
+  run run_bootstrap "$ENGINES_SCRIPT"
+  calls="$(stub_calls kubectl)"
 
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_EMPTY" ""
-
-  local exit_code calls
-  run_bootstrap "$tmp" "$ENGINES_SCRIPT" >/dev/null
-  exit_code=$?
-  calls="$(cat "$tmp/calls.log")"
-
-  assert_eq "the run succeeds" "0" "$exit_code"
+  assert_eq "the run succeeds" "0" "$status"
   assert_contains "the barbican mount is created on a fresh instance" \
     "$calls" "bao secrets enable -path=barbican -version=2 kv"
   assert_contains "the other engines are created as well" \
@@ -193,21 +138,14 @@ test_mounts_barbican_kv_on_an_empty_engine_list() {
 # ---------------------------------------------------------------------------
 # Test: an existing barbican mount is left alone
 # ---------------------------------------------------------------------------
-test_skips_the_barbican_mount_when_it_exists() {
-  echo "Test: setup-secret-engines.sh skips the barbican mount when it exists"
+@test "setup-secret-engines.sh skips the barbican mount when it exists" {
+  make_kubectl "$ENGINES_WITH_BARBICAN" ""
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local calls
+  run run_bootstrap "$ENGINES_SCRIPT"
+  calls="$(stub_calls kubectl)"
 
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITH_BARBICAN" ""
-
-  local output exit_code calls
-  output="$(run_bootstrap "$tmp" "$ENGINES_SCRIPT")"
-  exit_code=$?
-  calls="$(cat "$tmp/calls.log")"
-
-  assert_eq "the re-run succeeds" "0" "$exit_code"
+  assert_eq "the re-run succeeds" "0" "$status"
   assert_contains "the skip is logged" \
     "$output" "already enabled at barbican/"
   assert_not_contains "the existing mount is not enabled a second time" \
@@ -217,23 +155,16 @@ test_skips_the_barbican_mount_when_it_exists() {
 # ---------------------------------------------------------------------------
 # Test: the barbican approle role binds the barbican-secretstore policy alone
 # ---------------------------------------------------------------------------
-test_writes_the_barbican_approle_role() {
-  echo "Test: setup-auth.sh writes the barbican AppRole role"
+@test "setup-auth.sh writes the barbican AppRole role" {
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" ""
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local role_call role_calls policies
+  run run_bootstrap "$AUTH_SCRIPT"
+  role_calls="$(stub_calls kubectl | grep -c "auth/approle/role/barbican" || true)"
+  role_call="$(stub_calls kubectl | grep "auth/approle/role/barbican" || true)"
+  policies="$(printf '%s\n' "$role_call" | tr ' ' '\n' | grep '^token_policies=' || true)"
 
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" ""
-
-  local exit_code role_call role_calls policies
-  run_bootstrap "$tmp" "$AUTH_SCRIPT" >/dev/null
-  exit_code=$?
-  role_calls="$(grep -c "auth/approle/role/barbican" "$tmp/calls.log")"
-  role_call="$(grep "auth/approle/role/barbican" "$tmp/calls.log")"
-  policies="$(printf '%s\n' "$role_call" | tr ' ' '\n' | grep '^token_policies=')"
-
-  assert_eq "the run succeeds" "0" "$exit_code"
+  assert_eq "the run succeeds" "0" "$status"
   assert_eq "the role is written exactly once" "1" "$role_calls"
   assert_contains "the role is an upsert on the approle mount" \
     "$role_call" "bao write auth/approle/role/barbican"
@@ -253,25 +184,21 @@ test_writes_the_barbican_approle_role() {
 # ---------------------------------------------------------------------------
 # setup-policies.sh names each policy after its file basename, so the role's
 # token_policies=barbican-secretstore resolves to this file and nothing else.
-test_barbican_secretstore_policy_backs_the_role() {
-  echo "Test: the barbican-secretstore policy exists and grants the barbican/ mount"
-
+@test "the barbican-secretstore policy exists and grants the barbican/ mount" {
   if [[ ! -f "$POLICY_FILE" ]]; then
-    echo "  FAIL: $POLICY_FILE does not exist — the role is bound to a policy that is never written"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$POLICY_FILE does not exist — the role is bound to a policy that is never written"
   fi
 
-  assert_file_contains "the policy grants the KV v2 data path" \
+  assert_file_matches "the policy grants the KV v2 data path" \
     "$POLICY_FILE" 'path "barbican/data/\*"'
-  assert_file_contains "the policy grants the KV v2 metadata path" \
+  assert_file_matches "the policy grants the KV v2 metadata path" \
     "$POLICY_FILE" 'path "barbican/metadata/\*"'
 
   # A DELETE on metadata/ destroys every version of a secret permanently — the
   # one KV v2 operation Barbican's tenant key material has no recovery from.
   local metadata_caps
   metadata_caps="$(sed -n '/path "barbican\/metadata\/\*"/,/}/p' "$POLICY_FILE" \
-    | grep 'capabilities')"
+    | grep 'capabilities' || true)"
   assert_not_contains "the metadata path grants no irreversible delete" \
     "$metadata_caps" '"delete"'
 }
@@ -279,22 +206,15 @@ test_barbican_secretstore_policy_backs_the_role() {
 # ---------------------------------------------------------------------------
 # Test: the unseal key is seeded when it is missing
 # ---------------------------------------------------------------------------
-test_seeds_the_unseal_key_when_it_is_missing() {
-  echo "Test: write-bootstrap-secrets.sh seeds the unseal key when it is missing"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
+@test "write-bootstrap-secrets.sh seeds the unseal key when it is missing" {
   # No path is readable, so every probe reports a miss.
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" ""
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" ""
 
-  local exit_code write_call
-  run_bootstrap "$tmp" "$SEED_SCRIPT" >/dev/null
-  exit_code=$?
-  write_call="$(grep "bao kv put" "$tmp/calls.log" | grep "BAO_KV_PATH=$UNSEAL_PATH")"
+  local write_call
+  run run_bootstrap "$SEED_SCRIPT"
+  write_call="$(stub_calls kubectl | grep "bao kv put" | grep "BAO_KV_PATH=$UNSEAL_PATH" || true)"
 
-  assert_eq "the run succeeds" "0" "$exit_code"
+  assert_eq "the run succeeds" "0" "$status"
   assert_not_empty "the unseal key is written" "$write_call"
   assert_contains "the key is generated inside the pod, never on the host" \
     "$write_call" "sys/tools/random/32"
@@ -308,22 +228,15 @@ test_seeds_the_unseal_key_when_it_is_missing() {
 # A rewrite is unrecoverable: the openbao-operator has already handed the seeded
 # value to the proving instance as its static seal, so a second, different key
 # leaves the instance sealed for good.
-test_never_rewrites_an_existing_unseal_key() {
-  echo "Test: write-bootstrap-secrets.sh never rewrites an existing unseal key"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
+@test "write-bootstrap-secrets.sh never rewrites an existing unseal key" {
   # The unseal key is readable; every other seed path still reports a miss.
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" "$UNSEAL_PATH"
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" "$UNSEAL_PATH"
 
-  local output exit_code puts
-  output="$(run_bootstrap "$tmp" "$SEED_SCRIPT")"
-  exit_code=$?
-  puts="$(grep "bao kv put" "$tmp/calls.log")"
+  local puts
+  run run_bootstrap "$SEED_SCRIPT"
+  puts="$(stub_calls kubectl | grep "bao kv put" || true)"
 
-  assert_eq "the re-run succeeds" "0" "$exit_code"
+  assert_eq "the re-run succeeds" "0" "$status"
   assert_contains "the skip is logged for the unseal key" \
     "$output" "Secret '$UNSEAL_PATH' already exists"
   assert_not_contains "the stored key is left untouched" \
@@ -337,22 +250,15 @@ test_never_rewrites_an_existing_unseal_key() {
 # A probe that fails for any other reason than a missing path says nothing about
 # the path. Seeding on it would rewrite a key that may exist, and a second,
 # different static-seal key leaves the proving instance sealed for good.
-test_never_rewrites_the_unseal_key_on_a_failed_probe() {
-  echo "Test: write-bootstrap-secrets.sh never rewrites the unseal key when its probe fails"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
+@test "write-bootstrap-secrets.sh never rewrites the unseal key when its probe fails" {
   # The unseal key's probe fails; every other seed path reports a miss.
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" "" "$UNSEAL_PATH"
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" "" "$UNSEAL_PATH"
 
-  local output exit_code puts
-  output="$(run_bootstrap "$tmp" "$SEED_SCRIPT")"
-  exit_code=$?
-  puts="$(grep "bao kv put" "$tmp/calls.log")"
+  local puts
+  run run_bootstrap "$SEED_SCRIPT"
+  puts="$(stub_calls kubectl | grep "bao kv put" || true)"
 
-  assert_nonzero_exit "the run fails" "$exit_code"
+  assert_nonzero_exit "the run fails" "$status"
   assert_contains "the failure names the path it could not check" \
     "$output" "could not check whether '$UNSEAL_PATH' exists"
   assert_not_contains "the unseal key is not written" \
@@ -365,22 +271,15 @@ test_never_rewrites_the_unseal_key_on_a_failed_probe() {
 # ---------------------------------------------------------------------------
 # A single dropped `kubectl exec` on a loaded node must not end the bootstrap.
 # The retry reads the key as present, so the run goes on and leaves it alone.
-test_retries_a_probe_that_fails_once() {
-  echo "Test: write-bootstrap-secrets.sh retries a failed probe of the unseal key"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
+@test "write-bootstrap-secrets.sh retries a failed probe of the unseal key" {
   # The unseal key's first probe fails; the retry finds the key.
-  make_kubectl "$tmp" "$tmp/calls.log" "$ENGINES_WITHOUT_BARBICAN" "$UNSEAL_PATH" "$UNSEAL_PATH" 1
+  make_kubectl "$ENGINES_WITHOUT_BARBICAN" "$UNSEAL_PATH" "$UNSEAL_PATH" 1
 
-  local output exit_code puts
-  output="$(run_bootstrap "$tmp" "$SEED_SCRIPT")"
-  exit_code=$?
-  puts="$(grep "bao kv put" "$tmp/calls.log")"
+  local puts
+  run run_bootstrap "$SEED_SCRIPT"
+  puts="$(stub_calls kubectl | grep "bao kv put" || true)"
 
-  assert_eq "the run succeeds" "0" "$exit_code"
+  assert_eq "the run succeeds" "0" "$status"
   assert_contains "the failed probe is logged" \
     "$output" "probe of '$UNSEAL_PATH' failed (attempt 1/3)"
   assert_contains "the retry finds the unseal key" \
@@ -392,29 +291,20 @@ test_retries_a_probe_that_fails_once() {
 # ---------------------------------------------------------------------------
 # Test: every bootstrap script refuses to run without a token
 # ---------------------------------------------------------------------------
-test_every_bootstrap_script_demands_a_token() {
-  echo "Test: the bootstrap scripts refuse to run without BAO_TOKEN"
+@test "the bootstrap scripts refuse to run without BAO_TOKEN" {
+  make_failing_kubectl
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  make_failing_kubectl "$tmp" "$tmp/calls.log"
-
-  local script name output exit_code
+  local script name
   for script in "$ENGINES_SCRIPT" "$AUTH_SCRIPT" "$SEED_SCRIPT"; do
     name="$(basename "$script")"
-    output="$(
-      PATH="$tmp:$PATH" env -u BAO_TOKEN bash "$script" 2>&1
-    )"
-    exit_code=$?
-    assert_nonzero_exit "$name exits non-zero without a token" "$exit_code"
-    assert_contains "$name names the missing token" \
+    run with_stubs env -u BAO_TOKEN bash "$script"
+    soft assert_nonzero_exit "$name exits non-zero without a token" "$status"
+    soft assert_contains "$name names the missing token" \
       "$output" "BAO_TOKEN must be set"
   done
 
   assert_eq "no script reaches the OpenBao pod without a token" \
-    "" "$(cat "$tmp/calls.log")"
+    "" "$(stub_calls kubectl)"
 }
 
 # ---------------------------------------------------------------------------
@@ -424,21 +314,14 @@ test_every_bootstrap_script_demands_a_token() {
 # cannot read ends the run there. Reading it as an empty list would send an
 # enable for every engine to an OpenBao that may already have them; going on
 # past a failed enable would report success for engines that were never created.
-test_aborts_when_openbao_is_unreachable() {
-  echo "Test: setup-secret-engines.sh aborts when OpenBao is unreachable"
+@test "setup-secret-engines.sh aborts when OpenBao is unreachable" {
+  make_failing_kubectl
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local calls
+  run run_bootstrap "$ENGINES_SCRIPT"
+  calls="$(stub_calls kubectl)"
 
-  make_failing_kubectl "$tmp" "$tmp/calls.log"
-
-  local output exit_code calls
-  output="$(run_bootstrap "$tmp" "$ENGINES_SCRIPT")"
-  exit_code=$?
-  calls="$(cat "$tmp/calls.log")"
-
-  assert_nonzero_exit "the script exits non-zero" "$exit_code"
+  assert_nonzero_exit "the script exits non-zero" "$status"
   assert_contains "the failure names the list it could not read" \
     "$output" "ERROR: could not list the secret engines"
   assert_not_contains "the barbican mount is not attempted after the failure" \
@@ -447,25 +330,3 @@ test_aborts_when_openbao_is_unreachable() {
     "$calls" "bao secrets enable -path=pki"
   assert_not_contains "the run does not report success" "$output" "=== Done ==="
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_mounts_barbican_kv_when_absent
-test_mounts_barbican_kv_on_an_empty_engine_list
-test_skips_the_barbican_mount_when_it_exists
-test_writes_the_barbican_approle_role
-test_barbican_secretstore_policy_backs_the_role
-test_seeds_the_unseal_key_when_it_is_missing
-test_never_rewrites_an_existing_unseal_key
-test_never_rewrites_the_unseal_key_on_a_failed_probe
-test_retries_a_probe_that_fails_once
-test_every_bootstrap_script_demands_a_token
-test_aborts_when_openbao_is_unreachable
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

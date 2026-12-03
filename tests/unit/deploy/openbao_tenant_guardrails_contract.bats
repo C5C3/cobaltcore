@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,19 +18,9 @@
 #   - compare_guardrails reports a copy of the YAML whose figures or shape
 #     differ, naming the const or the key.
 #
-# Usage: bash tests/unit/deploy/openbao_tenant_guardrails_contract_test.sh
+# Usage: bin/bats tests/unit/deploy/openbao_tenant_guardrails_contract.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 TENANT_FILE="$PROJECT_ROOT/deploy/bases/devstack/infrastructure/openbao-tenant.yaml"
 CONTROLLER_FILE="$PROJECT_ROOT/operators/c5c3/internal/controller/reconcile_barbican_openbao.go"
@@ -86,74 +76,36 @@ compare_guardrails() {
 }
 
 # --- Test 1: the kind tenant carries the operator's guardrail spec ----------
-test_kind_tenant_matches_the_operator() {
-  echo "Test: the kind tenant carries the guardrail spec of the c5c3 operator"
+@test "the kind tenant carries the guardrail spec of the c5c3 operator" {
+  require_tool yq
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-
-  local out rc
-  out="$(compare_guardrails "$TENANT_FILE" "$CONTROLLER_FILE")"
-  rc=$?
-  assert_eq "compare_guardrails passes on the committed files" "0" "$rc"
-  assert_eq "it reports no mismatch" "" "$out"
+  run compare_guardrails "$TENANT_FILE" "$CONTROLLER_FILE"
+  assert_eq "compare_guardrails passes on the committed files" "0" "$status"
+  assert_eq "it reports no mismatch" "" "$output"
 }
 
 # --- Test 2: a changed figure is reported, naming the const -----------------
-test_changed_figure_is_reported() {
-  echo "Test: a tenant copy with another pod figure is reported"
+@test "a tenant copy with another pod figure is reported" {
+  require_tool yq
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-
-  local tmp out rc want
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR" want
   want="$(go_const "$CONTROLLER_FILE" openBaoTenantQuotaPods)"
   yq '(select(.kind == "OpenBaoTenant") | .spec.quota.hard.pods) = "1"' "$TENANT_FILE" >"$tmp/tenant.yaml"
-  out="$(compare_guardrails "$tmp/tenant.yaml" "$CONTROLLER_FILE")"
-  rc=$?
-  assert_eq "compare_guardrails fails on another pod figure" "1" "$rc"
-  assert_contains "the mismatch names the const" "$out" \
+  run compare_guardrails "$tmp/tenant.yaml" "$CONTROLLER_FILE"
+  assert_eq "compare_guardrails fails on another pod figure" "1" "$status"
+  assert_contains "the mismatch names the const" "$output" \
     "mismatch: openBaoTenantQuotaPods is '${want}'"
 }
 
 # --- Test 3: a default limit is reported as a shape mismatch ----------------
-test_default_limit_is_reported() {
-  echo "Test: a tenant copy with a default limit is reported"
+@test "a tenant copy with a default limit is reported" {
+  require_tool yq
 
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
-
-  local tmp out rc
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  local tmp="$BATS_TEST_TMPDIR"
   yq '(select(.kind == "OpenBaoTenant") | .spec.limitRange.limits[0].default.memory) = "512Mi"' \
     "$TENANT_FILE" >"$tmp/tenant.yaml"
-  out="$(compare_guardrails "$tmp/tenant.yaml" "$CONTROLLER_FILE")"
-  rc=$?
-  assert_eq "compare_guardrails fails on a default limit" "1" "$rc"
-  assert_contains "the mismatch names the item's keys" "$out" \
+  run compare_guardrails "$tmp/tenant.yaml" "$CONTROLLER_FILE"
+  assert_eq "compare_guardrails fails on a default limit" "1" "$status"
+  assert_contains "the mismatch names the item's keys" "$output" \
     "mismatch: .spec.limitRange.limits[0] | keys | sort | join(\" \") is 'default defaultRequest type'"
 }
-
-# --- Run ---
-test_kind_tenant_matches_the_operator
-test_changed_figure_is_reported
-test_default_limit_is_reported
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

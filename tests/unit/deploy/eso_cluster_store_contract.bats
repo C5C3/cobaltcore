@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,19 +24,9 @@
 #     `namespaceRegexes: [".*"]` added alongside the list widens the store to
 #     every namespace while the list itself still reads clean.
 #
-# Usage: bash tests/unit/deploy/eso_cluster_store_contract_test.sh
+# Usage: bin/bats tests/unit/deploy/eso_cluster_store_contract.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 STORE_FILE="$PROJECT_ROOT/deploy/bases/eso-store/clustersecretstore.yaml"
 CONTROLLER_FILE="$PROJECT_ROOT/operators/c5c3/internal/controller/reconcile_dbcredentials.go"
@@ -52,14 +42,8 @@ go_const() {
 }
 
 # --- Test 1: the operator's fallbacks match the production store -------------
-test_operator_fallbacks_match_manifest() {
-  echo "Test: the c5c3 OpenBao fallbacks match the production ClusterSecretStore"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (2 checks skipped)"
-    SKIP=$((SKIP + 2))
-    return
-  fi
+@test "the c5c3 OpenBao fallbacks match the production ClusterSecretStore" {
+  require_tool yq
 
   local manifest_server manifest_mount const_server const_mount
   manifest_server="$(yq -r \
@@ -78,14 +62,8 @@ test_operator_fallbacks_match_manifest() {
 }
 
 # --- Test 2: the namespace allow-list is pinned ------------------------------
-test_namespace_allow_list_is_pinned() {
-  echo "Test: the ClusterSecretStore allow-lists exactly the reviewed namespaces"
-
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (1 check skipped)"
-    SKIP=$((SKIP + 1))
-    return
-  fi
+@test "the ClusterSecretStore allow-lists exactly the reviewed namespaces" {
+  require_tool yq
 
   # Compare the whole conditions array, not just the .namespaces entries: an
   # added namespaceSelector/namespaceRegexes entry is OR'd with the list and can
@@ -98,14 +76,3 @@ test_namespace_allow_list_is_pinned() {
   assert_eq "adding a condition here grants those namespaces read access to all of bootstrap/*" \
     "$EXPECTED_CONDITIONS" "$actual"
 }
-
-# --- Run ---
-test_operator_fallbacks_match_manifest
-test_namespace_allow_list_is_pinned
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -41,12 +41,11 @@
 # cluster or an OpenBao. No CI job authenticates with these roles: preflight
 # refuses WITH_CEPH=true in kind mode.
 #
-# Usage: bash tests/unit/deploy/ceph_openbao_bootstrap_test.sh
+# Usage: bin/bats tests/unit/deploy/ceph_openbao_bootstrap.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AUTH_SCRIPT="$PROJECT_ROOT/deploy/bases/shared-openbao/bootstrap/setup-auth.sh"
 POLICY_DIR="$PROJECT_ROOT/deploy/bases/shared-openbao/policies"
 READ_POLICY="$POLICY_DIR/read-ceph-keys.hcl"
@@ -68,63 +67,34 @@ CEPH_ROLES=(
 ENGINES='{"kv-v2/":{},"pki/":{},"database/mariadb/":{}}'
 
 # The auth map of an instance setup-auth.sh has already run against, the same
-# map as in tests/unit/deploy/openbao_mount_guard_test.sh.
+# map as in tests/unit/deploy/openbao_mount_guard.bats.
 AUTH_BOOTSTRAPPED='{"approle/":{},"kubernetes/control-plane/":{},"kubernetes/hypervisor/":{},"kubernetes/management/":{},"kubernetes/storage/":{},"token/":{}}'
 
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-# make_kubectl <dir> <log> [<auth-json>] [<fail-pattern>]
-# Installs a recording kubectl stub in <dir>. Every invocation's argument string
-# lands in <log>. `bao secrets list` answers the engine map and `bao auth list`
-# <auth-json>, an empty map by default, so setup-auth.sh enables its mounts. A
-# call whose argument string contains <fail-pattern> is recorded, then prints
-# OpenBao's 403 on stderr and exits 1; the default empty pattern fails nothing.
-# Everything else is recorded and answered with exit 0.
+# make_kubectl [<auth-json>] [<fail-pattern>]
+# Declares a recording kubectl fake; stub_calls kubectl prints the argument
+# string of every call. `bao secrets list` answers the engine map and `bao auth
+# list` <auth-json>, an empty map by default, so setup-auth.sh enables its
+# mounts. A call whose argument string contains <fail-pattern> is recorded, then
+# prints OpenBao's 403 on stderr and exits 1; the default empty pattern fails
+# nothing. Everything else is recorded and answered with exit 0.
 make_kubectl() {
-  local dir="$1" log="$2" auth_json="${3-}" fail_pattern="${4-}"
+  local auth_json="${1-}" fail_pattern="${2-}"
   [[ -n "$auth_json" ]] || auth_json='{}'
-  mkdir -p "$dir"
-  : >"$log"
-  cat >"$dir/kubectl" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >>"${log}"
-
-fail='${fail_pattern}'
-if [[ -n "\$fail" && "\$*" == *"\$fail"* ]]; then
-  printf 'Error writing data: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied\n' >&2
-  exit 1
-fi
-
-case "\$*" in
-  *"bao secrets list"*)
-    printf '%s' '${ENGINES}'
-    ;;
-  *"bao auth list"*)
-    printf '%s' '${auth_json}'
-    ;;
-esac
-exit 0
-STUB
-  chmod +x "$dir/kubectl"
+  stub_on kubectl '*'
+  stub_on kubectl '*bao secrets list*' --out-raw "$ENGINES"
+  stub_on kubectl '*bao auth list*' --out-raw "$auth_json"
+  if [[ -n "$fail_pattern" ]]; then
+    stub_on kubectl "*${fail_pattern}*" --rc 1 \
+      --err "$(printf 'Error writing data: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied')"
+  fi
 }
 
-# run_bootstrap <stub_dir>
-# Runs setup-auth.sh with the kubectl stub prepended to PATH. Echoes the
+# run_bootstrap
+# Runs setup-auth.sh with the kubectl fake in front of PATH. Prints the
 # combined stdout/stderr; returns the script's exit code.
 run_bootstrap() {
-  local stub_dir="$1"
-  (
-    PATH="$stub_dir:$PATH"
-    BAO_TOKEN="dummy-token"
-    KORC_CONTROLPLANES="openstack/controlplane"
-    export PATH BAO_TOKEN KORC_CONTROLPLANES
-    bash "$AUTH_SCRIPT"
-  ) 2>&1
+  with_stubs env BAO_TOKEN="dummy-token" KORC_CONTROLPLANES="openstack/controlplane" \
+    bash "$AUTH_SCRIPT" 2>&1
 }
 
 # role_arg <role call> <name>
@@ -137,39 +107,33 @@ role_arg() {
 # Test: the four Ceph key roles are written, each bound to one ServiceAccount
 # in one namespace
 # ---------------------------------------------------------------------------
-test_writes_the_ceph_key_roles() {
-  echo "Test: setup-auth.sh writes the four Ceph key roles"
+@test "setup-auth.sh writes the four Ceph key roles" {
+  local tmp="$BATS_TEST_TMPDIR"
+  make_kubectl
 
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  make_kubectl "$tmp" "$tmp/calls.log"
-
-  local output exit_code
-  output="$(run_bootstrap "$tmp")"
-  exit_code=$?
-  assert_eq "the run succeeds" "0" "$exit_code"
+  run run_bootstrap
+  stub_calls kubectl >"$tmp/calls.log"
+  assert_eq "the run succeeds" "0" "$status"
 
   local row mount role sa ns policy role_call
   for row in "${CEPH_ROLES[@]}"; do
     IFS=: read -r mount role sa ns policy <<<"$row"
-    role_call="$(grep "auth/kubernetes/${mount}/role/${role} " "$tmp/calls.log")"
+    role_call="$(grep "auth/kubernetes/${mount}/role/${role} " "$tmp/calls.log" || true)"
 
-    assert_eq "the ${role} role on kubernetes/${mount} is written exactly once" "1" \
+    soft assert_eq "the ${role} role on kubernetes/${mount} is written exactly once" "1" \
       "$(grep -c . <<<"$role_call")"
-    assert_contains "the ${role} role on kubernetes/${mount} is an upsert" \
+    soft assert_contains "the ${role} role on kubernetes/${mount} is an upsert" \
       "$role_call" "bao write auth/kubernetes/${mount}/role/${role} "
-    assert_eq "the ${role} role on kubernetes/${mount} binds the ServiceAccount ${sa} alone" \
+    soft assert_eq "the ${role} role on kubernetes/${mount} binds the ServiceAccount ${sa} alone" \
       "$sa" "$(role_arg "$role_call" bound_service_account_names)"
     # Never "*": the Ceph paths are not namespace-templated.
-    assert_eq "the ${role} role on kubernetes/${mount} binds the namespace ${ns} alone" \
+    soft assert_eq "the ${role} role on kubernetes/${mount} binds the namespace ${ns} alone" \
       "$ns" "$(role_arg "$role_call" bound_service_account_namespaces)"
-    assert_eq "the ${role} role on kubernetes/${mount} binds the policy ${policy} and nothing else" \
+    soft assert_eq "the ${role} role on kubernetes/${mount} binds the policy ${policy} and nothing else" \
       "$policy" "$(role_arg "$role_call" token_policies)"
-    assert_eq "the ${role} token on kubernetes/${mount} lives for an hour" "1h" \
+    soft assert_eq "the ${role} token on kubernetes/${mount} lives for an hour" "1h" \
       "$(role_arg "$role_call" token_ttl)"
-    assert_eq "the ${role} token on kubernetes/${mount} cannot be renewed past four hours" "4h" \
+    soft assert_eq "the ${role} token on kubernetes/${mount} cannot be renewed past four hours" "4h" \
       "$(role_arg "$role_call" token_max_ttl)"
   done
 
@@ -182,8 +146,8 @@ test_writes_the_ceph_key_roles() {
   # policy.
   local cluster eso_call
   for cluster in storage hypervisor; do
-    eso_call="$(grep "auth/kubernetes/${cluster}/role/eso-${cluster} " "$tmp/calls.log")"
-    assert_eq "the eso-${cluster} role binds the policy eso-${cluster} and nothing else" \
+    eso_call="$(grep "auth/kubernetes/${cluster}/role/eso-${cluster} " "$tmp/calls.log" || true)"
+    soft assert_eq "the eso-${cluster} role binds the policy eso-${cluster} and nothing else" \
       "eso-${cluster}" "$(role_arg "$eso_call" token_policies)"
   done
   assert_eq "only the two push-ceph-keys roles bind the push-ceph-keys policy" "2" \
@@ -196,7 +160,7 @@ test_writes_the_ceph_key_roles() {
     IFS=: read -r mount role <<<"$pair"
     enabled="$(grep -m1 -n -F -- "bao auth enable -path=kubernetes/${mount} kubernetes" "$tmp/calls.log" | cut -d: -f1)"
     written="$(grep -m1 -n -F -- "bao write auth/kubernetes/${mount}/role/${role} " "$tmp/calls.log" | cut -d: -f1)"
-    assert_eq "kubernetes/${mount} is enabled before its ${role} role is written" "yes" \
+    soft assert_eq "kubernetes/${mount} is enabled before its ${role} role is written" "yes" \
       "$([[ -n "$enabled" && -n "$written" && "$enabled" -lt "$written" ]] && echo yes || echo no)"
   done
 
@@ -207,73 +171,16 @@ test_writes_the_ceph_key_roles() {
 }
 
 # ---------------------------------------------------------------------------
-# Test: a re-run against a bootstrapped OpenBao writes the four roles again
-# and enables no mount
-# ---------------------------------------------------------------------------
-test_rerun_writes_the_roles_without_enabling_a_mount() {
-  echo "Test: a re-run against a bootstrapped OpenBao writes the four Ceph key roles"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  make_kubectl "$tmp" "$tmp/calls.log" "$AUTH_BOOTSTRAPPED"
-
-  local exit_code
-  run_bootstrap "$tmp" >/dev/null
-  exit_code=$?
-  assert_eq "the re-run succeeds" "0" "$exit_code"
-  assert_file_not_contains "the re-run enables no auth mount" "$tmp/calls.log" "bao auth enable"
-
-  local row mount role
-  for row in "${CEPH_ROLES[@]}"; do
-    IFS=: read -r mount role _ <<<"$row"
-    assert_eq "the re-run writes the ${role} role on kubernetes/${mount} once" "1" \
-      "$(grep -c "auth/kubernetes/${mount}/role/${role} " "$tmp/calls.log")"
-  done
-}
-
-# ---------------------------------------------------------------------------
-# Test: a refused write of the storage push role stops the bootstrap
-# ---------------------------------------------------------------------------
-test_a_failed_storage_role_write_stops_the_bootstrap() {
-  echo "Test: a refused write of the push-ceph-keys role on kubernetes/storage stops setup-auth.sh"
-
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-
-  make_kubectl "$tmp" "$tmp/calls.log" '{}' 'auth/kubernetes/storage/role/push-ceph-keys'
-
-  local output exit_code
-  output="$(run_bootstrap "$tmp")"
-  exit_code=$?
-  # set -e ends setup-auth.sh with kubectl's exit code.
-  assert_eq "the run fails with kubectl's exit code" "1" "$exit_code"
-  assert_contains "the run shows OpenBao's refusal" "$output" "permission denied"
-  assert_not_contains "the run does not report the refused role as written" \
-    "$output" "push-ceph-keys role on kubernetes/storage written."
-  assert_file_contains_fixed "the refused call is the write of the storage push role" \
-    "$tmp/calls.log" "bao write auth/kubernetes/storage/role/push-ceph-keys "
-  assert_file_not_contains "the run stops before the read-ceph-client-cinder role on kubernetes/hypervisor" \
-    "$tmp/calls.log" "auth/kubernetes/hypervisor/role/read-ceph-client-cinder"
-}
-
-# ---------------------------------------------------------------------------
 # Test: the policies behind the roles
 # ---------------------------------------------------------------------------
 # setup-policies.sh names each policy after its file's basename, so
 # token_policies=<policy> resolves to <policy>.hcl and nothing else.
-test_ceph_policies_back_the_roles() {
-  echo "Test: the Ceph key policies grant what their roles need and no more"
-
+@test "the Ceph key policies grant what their roles need and no more" {
   local policy
   for policy in "$READ_POLICY" "$PUSH_POLICY" "$CINDER_POLICY" \
     "$ESO_STORAGE_POLICY" "$ESO_HYPERVISOR_POLICY"; do
     if [[ ! -f "$policy" ]]; then
-      echo "  FAIL: $policy does not exist, so its role is bound to a policy that is never written"
-      FAIL=$((FAIL + 1))
-      return
+      fail "$policy does not exist, so its role is bound to a policy that is never written"
     fi
   done
 
@@ -281,9 +188,9 @@ test_ceph_policies_back_the_roles() {
     "$(grep '^path ' "$READ_POLICY" | grep -v '^path "kv-v2/data/ceph/' || true)"
   assert_eq "read-ceph-keys grants read and nothing more" 'capabilities = ["read"]' \
     "$(grep 'capabilities' "$READ_POLICY" | sed 's/^[[:space:]]*//' | sort -u)"
-  assert_file_contains "push-ceph-keys writes the KV data of ceph/" \
+  assert_file_matches "push-ceph-keys writes the KV data of ceph/" \
     "$PUSH_POLICY" 'path "kv-v2/data/ceph/\*"'
-  assert_file_contains "push-ceph-keys writes the KV metadata of ceph/, which ESO sets on every push" \
+  assert_file_matches "push-ceph-keys writes the KV metadata of ceph/, which ESO sets on every push" \
     "$PUSH_POLICY" 'path "kv-v2/metadata/ceph/\*"'
   assert_eq "push-ceph-keys never deletes" "" "$(grep -E 'capabilities.*"(delete|sudo)"' "$PUSH_POLICY" || true)"
 
@@ -296,7 +203,7 @@ test_ceph_policies_back_the_roles() {
     "$(grep '^path ' "$ESO_STORAGE_POLICY" | grep -v '^path "kv-v2/data/ceph/' || true)"
   assert_eq "eso-storage grants read and nothing more" 'capabilities = ["read"]' \
     "$(grep '^[[:space:]]*capabilities' "$ESO_STORAGE_POLICY" | sed 's/^[[:space:]]*//' | sort -u)"
-  assert_file_not_contains "eso-storage holds no KV metadata path, so no PushSecret goes through it" \
+  assert_file_not_matches "eso-storage holds no KV metadata path, so no PushSecret goes through it" \
     "$ESO_STORAGE_POLICY" 'kv-v2/metadata'
   assert_eq "eso-hypervisor reads the Nova compute configuration alone" \
     'path "kv-v2/data/openstack/nova/compute-*" {' "$(grep '^path ' "$ESO_HYPERVISOR_POLICY")"
@@ -314,16 +221,42 @@ test_ceph_policies_back_the_roles() {
 }
 
 # ---------------------------------------------------------------------------
-# Run
+# Test: a re-run against a bootstrapped OpenBao writes the four roles again
+# and enables no mount
 # ---------------------------------------------------------------------------
-test_writes_the_ceph_key_roles
-test_ceph_policies_back_the_roles
-test_rerun_writes_the_roles_without_enabling_a_mount
-test_a_failed_storage_role_write_stops_the_bootstrap
+@test "a re-run against a bootstrapped OpenBao writes the four Ceph key roles" {
+  local tmp="$BATS_TEST_TMPDIR"
+  make_kubectl "$AUTH_BOOTSTRAPPED"
 
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+  run run_bootstrap
+  stub_calls kubectl >"$tmp/calls.log"
+  assert_eq "the re-run succeeds" "0" "$status"
+  assert_file_not_matches "the re-run enables no auth mount" "$tmp/calls.log" "bao auth enable"
+
+  local row mount role
+  for row in "${CEPH_ROLES[@]}"; do
+    IFS=: read -r mount role _ <<<"$row"
+    soft assert_eq "the re-run writes the ${role} role on kubernetes/${mount} once" "1" \
+      "$(grep -c "auth/kubernetes/${mount}/role/${role} " "$tmp/calls.log")"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Test: a refused write of the storage push role stops the bootstrap
+# ---------------------------------------------------------------------------
+@test "a refused write of the push-ceph-keys role on kubernetes/storage stops setup-auth.sh" {
+  local tmp="$BATS_TEST_TMPDIR"
+  make_kubectl '{}' 'auth/kubernetes/storage/role/push-ceph-keys'
+
+  run run_bootstrap
+  stub_calls kubectl >"$tmp/calls.log"
+  # set -e ends setup-auth.sh with kubectl's exit code.
+  assert_eq "the run fails with kubectl's exit code" "1" "$status"
+  assert_contains "the run shows OpenBao's refusal" "$output" "permission denied"
+  assert_not_contains "the run does not report the refused role as written" \
+    "$output" "push-ceph-keys role on kubernetes/storage written."
+  assert_file_contains_fixed "the refused call is the write of the storage push role" \
+    "$tmp/calls.log" "bao write auth/kubernetes/storage/role/push-ceph-keys "
+  assert_file_not_matches "the run stops before the read-ceph-client-cinder role on kubernetes/hypervisor" \
+    "$tmp/calls.log" "auth/kubernetes/hypervisor/role/read-ceph-client-cinder"
+}
