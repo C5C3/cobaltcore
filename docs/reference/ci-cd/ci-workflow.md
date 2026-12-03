@@ -120,7 +120,7 @@ Most gate, test, and E2E jobs run **only on `pull_request` events** — they eac
 `github.event_name == 'pull_request'` guard. `test-shell` is the exception. It carries no
 guard and also runs on pushes to `main` and on dispatches. A breakage that lands on `main`
 therefore turns main's own run red at the commit that caused it, instead of surfacing on
-the next PR branch. A push to `main` publishes development image tags. A candidate dispatch verifies the reviewed component pins and publishes a distribution installation bundle. A stable dispatch promotes the validated candidate at that commit. See [GitHub release publishing](#github-release).
+the next PR branch. A push to `main` publishes development image tags. A candidate dispatch publishes pending component versions from the series branch and bundles their verified digests with the unchanged components. A stable dispatch promotes the validated candidate at that commit. See [GitHub release publishing](#github-release).
 
 A scheduled run or a dispatch with the default input is the nightly chaos run of #1388. It runs `changes`,
 `test-shell`, `build-e2e-images`, the seven [`e2e-chaos`](#e2e-chaos) matrix entries,
@@ -193,7 +193,7 @@ evaluates the new label set. A label outside this set resolves to nothing: the
 concurrency group of its own so it does not cancel the pipeline in flight. See
 [Concurrency](#concurrency).
 
-On a push to `main`, the `publish_legacy` class selects operators for the development image matrix. A distribution dispatch reads the series branch’s component lock.
+On a push to `main`, the `publish_legacy` class selects operators for the development image matrix. A candidate dispatch generates the component lock from the selected series commit.
 
 ### Sizing measurement
 
@@ -279,7 +279,8 @@ same permissions at its top level; it can lower them, never raise them:
 | `build-and-push` | `packages: write` | Push per-platform operator image digests to GHCR |
 | `merge-operator-images` | `packages: write`, `id-token: write` | Push final multi-arch operator image manifest list; sign its digest with cosign keyless signing through Sigstore OIDC |
 | `github-release` | `contents: write`, `packages: read` | Verify the selected artifacts and publish the GitHub Release |
-| `candidate-state` | `contents: write` | Preview the version and notes with semantic-release |
+| `candidate-state` | `contents: write`, `packages: read` | Preview the distribution and freeze component versions and upstream pins |
+| `candidate-components` | `contents: write`, `packages: write`, `id-token: write` | Publish and sign changed components on a candidate dispatch |
 
 ## Job Dependency DAG
 
@@ -293,7 +294,7 @@ The figure groups the jobs into stages and draws the order of the stages. The
 table lists every job with its stage and its `needs:` list, and links the
 section that describes the job.
 
-![The jobs of the CI workflow, grouped into stages. The changes job selects work for pull requests, main pushes and nightly runs. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a main push, build-and-push and merge-operator-images publish development images. On a distribution dispatch, candidate-state plans the version and github-release publishes the selected combination.](../../diagrams/ci-stage-overview.svg)
+![The jobs of the CI workflow, grouped into stages. The changes job selects work for pull requests, main pushes and nightly runs. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a main push, build-and-push and merge-operator-images publish development images. On a distribution dispatch, candidate-state plans the version. For a candidate, candidate-components publishes pending component versions. Then github-release assembles the candidate or promotes the validated RC to stable.](../../diagrams/ci-stage-overview.svg)
 
 | Job | Stage | `needs` |
 | --- | --- | --- |
@@ -337,9 +338,10 @@ section that describes the job.
 | [`tempest`](#tempest) | Tempest | `changes`, `build-e2e-images`, `e2e-infra`, `e2e-operator`, `e2e-chaos`, `e2e-prometheus` |
 | [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
 | [`candidate-state`](#candidate-state) | Release planning | none |
+| [`candidate-components`](#candidate-components) | Publish candidate components | `candidate-state` |
 | [`build-and-push`](#build-and-push) | Publish images | `changes` |
 | [`merge-operator-images`](#merge-operator-images) | Publish images | `changes`, `build-and-push` |
-| [`github-release`](#github-release) | Release | `candidate-state` |
+| [`github-release`](#github-release) | Release | `candidate-state`, `candidate-components` (skipped on stable promotion) |
 
 `e2e-infra`, `e2e-bgp-fabric`, the jobs of the E2E fan-out, `e2e-chaos` and
 `tempest` bring up a kind cluster through the `create-kind-cluster` and `setup-e2e-infra` composite
@@ -2439,14 +2441,26 @@ Timeout: 15 minutes.
 
 ### candidate-state
 
-On a distribution dispatch, `preview.mjs` runs semantic-release at the selected
-commit. The `distributionCommits` function in `distribution-history.mjs`
-filters its commit list to changes in the bundle inputs, including the component
-lock and Flux manifests. For example, a Nova controller fix can release Nova
-on `main`. Selecting that Nova version in the distribution lock is the change
-the distribution planner sees. If the filtered history warrants a release,
-the job saves the version, source SHA and notes in `release-plan.json` and
-passes the version to `github-release`. Otherwise the publish job is skipped.
+On a candidate dispatch, the planner analyzes commits included on the selected
+series branch that change a registered component's release inputs, the component
+roster, workload source refs, installation manifests or the bundle generator.
+For example, `fix(keycloak): correct federation login` in the Keystone operator
+counts as a distribution patch once the branch includes the fix. A workflow-only
+fix or a change confined to an end-to-end Keycloak fixture contributes no bump.
+The highest qualifying change determines the version and the same commits supply
+the release notes.
+
+The candidate plan records each component's version and source commit, the
+release notes for new versions, and the upstream pins. CI saves this plan for
+the publish jobs and their retries. A dispatch with no qualifying commits skips
+publication.
+
+### candidate-components
+
+On a candidate dispatch, this job calls the component release workflow with
+the saved plan. It publishes and signs the pending versions. For a component
+already released with those inputs, it reuses the recorded version and digests.
+Stable promotion skips this job.
 
 ### build-and-push
 
@@ -2523,8 +2537,8 @@ its preceding stable tag. Features advance minor and fixes advance patch.
 For the initial series, breaking changes count as minor. After `v0.1.0`
 the standard breaking-change rule advances major.
 
-The series branch selects the independent component releases in
-`distribution/components.lock.json`. CI verifies the pinned artifacts and
+The candidate workflow generates `components.lock.json` from the release
+branch and the published component tags. CI verifies the pinned artifacts and
 publishes their versions, original source revisions and a digest-pinned
 installation bundle as GitHub prerelease assets. The ten owned operators each
 supply a chart and controller image. The eleventh chart, `target-cluster-access`,
@@ -2548,14 +2562,12 @@ the chart-only access package on each target cluster with that target's
 namespace configuration. The bundle covers operators. OpenStack workload
 images and the infrastructure prerequisites have their own release lifecycles.
 
-To select a newly published operator on a series branch, refresh one pin
-and review the diff before cutting the next candidate. For example:
-
-```bash
-python3 hack/ci-distribution-assets.py capture --component keystone-operator --version "$KEYSTONE_VERSION"
-git diff -- distribution/components.lock.json
-python3 hack/ci-distribution-assets.py verify
-```
+To include a fix that landed on `main` after `release/X.Y` branched, backport
+it with its original Conventional Commit subject. CI analyzes the inputs at
+the selected series commit. If another candidate already published identical
+component inputs, CI reuses its original version, revision and digests. If
+the fix introduces a new component version, this candidate publishes it.
+Changes still exclusive to `main` wait for a candidate that includes them.
 
 Validate the RC installation and upgrade in the intended environments. To
 promote the highest validated RC at the selected SHA, dispatch stable:
@@ -2568,8 +2580,8 @@ If the series branch advanced, dispatch on a `promote/X.Y` branch at the
 approved SHA. In `hack/ci-distribution-assets.py`, `stable()` finds the
 highest RC number for the planned stable version, then checks its commit.
 If a newer RC exists at another commit, promotion stops. For a matching RC,
-the script verifies the downloaded files against GitHub's asset digests and
-the checked-in lock, then reuses those bytes for stable. The release body
+the script verifies the RC's asset digests, checksums, manifest and signed
+component pins, then reuses those bytes for stable. The release body
 identifies the RC.
 
 For an interrupted upload, rerun the failed jobs of the original run.
@@ -2578,23 +2590,33 @@ If only the Git tag exists, it creates the GitHub Release at that tag. If a
 draft exists, it verifies each uploaded digest before sending the missing
 files and making the release public. A mismatch stops the retry.
 
-## Component releases on main
+## Component releases at candidate cut
+
+A push to `main` reports the pending version of each affected component.
+Changes accumulate independently until a distribution candidate publishes
+the component. For example, if an operator last shipped `0.1.0`, two
+`feat` commits before the next candidate give it one pending version,
+`0.2.0`. A fix to a second operator last released at `0.1.0` gives that
+operator a pending `0.1.1`. The candidate publishes both and freezes their
+digests. A later fix to the first operator on the series can publish
+`0.2.1` in the next candidate while the second operator keeps its pins.
+Stable promotion reuses the validated candidate bundle.
 
 `initialVersion` in the release catalog records where each existing component
 enters semantic-release. For example, Keystone already shipped Helm chart
 `0.16.0`, so its entry specifies `0.16.0`. Adoption verifies the signed
 artifacts in `releases/component-adoption.json` and tags their original
-commit as `keystone-operator-v0.16.0`. A subsequent Keystone fix releases
+commit as `keystone-operator-v0.16.0`. A candidate that includes a subsequent Keystone fix publishes
 `0.16.1`. The catalog keeps the original `0.16.0` baseline.
 
 `.github/actions/semantic-release/components.json` lists the components that
 `.github/workflows/component-release.yaml` may publish. A new operator can be
 built and tested while its directory is unlisted. To enable releases, add its
 full chart name to `components`. An empty object inherits
-`defaultInitialVersion` (currently `1.0.0`). Set `initialVersion` on that
+`defaultInitialVersion` (currently `0.1.0`). Set `initialVersion` on that
 entry to choose the exact first stable version. For example, adding these
 two entries inside the existing `components` object would start them at
-`1.0.0` and `0.3.0` respectively.
+`0.1.0` and `0.3.0` respectively.
 
 ```json
 {
@@ -2615,17 +2637,17 @@ npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --n
 node .github/actions/semantic-release/components.mjs inventory
 ```
 
-| Component history on main | How CI chooses the version |
+| Component history at the selected commit | How CI chooses the version |
 | --- | --- |
 | First release | CI considers the component's own directory, including commits made before registration. A release-worthy commit triggers the configured starting version exactly. A scaffold containing only ordinary `chore` or `docs` commits waits. |
 | Existing component tag | CI starts at the latest reachable `<component>-vX.Y.Z` and applies the highest matching Conventional Commit bump. A `fix` or `perf` gives a patch, a `feat` gives a minor, and a breaking change gives a major. Editing either starting-version setting has no effect on an existing tag history. |
 | Previously published by legacy CI | Adoption verifies the signed artifacts and records their published version at the original source commit. CI then calculates bumps from that tag. |
 
-In `.github/actions/semantic-release/components.mjs`, `componentPaths()`
-lists the inputs for one component. Inside `componentPlugin()`, `filter()`
-intersects the commits touching those paths with semantic-release's commit
-list. The Conventional Commit type of each surviving commit determines the
-bump. The same filtered list supplies the notes. After
+In `.github/actions/semantic-release/component-catalog.mjs`, `componentPaths()`
+lists the inputs for one component. In `distribution-components.mjs`,
+`planComponents()` selects commits that touched those paths since the last
+matching release. The highest Conventional Commit bump determines the
+pending version, and the same commits supply the notes. After
 the first tag, an operator's inputs include its module, shared Go code, the
 shared Helm library, selected Nix image inputs, and the API, `go.mod` and
 `go.sum` of locally replaced sibling operators. A fix confined to Nova's
@@ -2636,8 +2658,8 @@ The workflow records the tag after publishing and verifying the artifacts.
 If publication stops after uploading one artifact, rerun the failed jobs at
 the original commit so the workflow can finish that version. Once recorded,
 rerunning at that commit reuses the tag and can restore its GitHub Release
-from the annotated tag's notes. The planner's `Planned <component>-vX.Y.Z`
-line gives the version used for publication, including a custom first version.
+from the annotated tag's notes. To preview pending versions locally, run
+`node .github/actions/semantic-release/components.mjs pending`.
 
 The publisher packages the chart with that version and appVersion. For an
 operator it also publishes a multi-platform image under the same version.
@@ -2662,13 +2684,12 @@ and review its final digest and source revision. To inspect a replacement
 baseline, run `python3 hack/ci-component-artifacts.py capture NAME VERSION FULL_SIGNING_SHA`.
 Review its output against the registry and update the named adoption entry.
 Keep adoption entries for components published by the legacy workflow.
-Later series branches can independently select older or newer releases of
-each component in `distribution/components.lock.json`. Once a new component
-has published its first version, add its verified pin before cutting a
-distribution from a branch that includes it.
+Each series uses the component inputs at its selected commit. Register a new
+component once its own history includes a release-worthy change. The first
+candidate that includes it publishes its configured starting version.
 
 To retire an operator, remove its catalog entry on the affected branch.
-Align that branch's distribution lock, Flux deployment inputs and dependents
+Align that branch's Flux deployment inputs and dependents
 before cutting a distribution. Existing series use the catalog at their
 selected commit. A different component name has its own tag history, so
 review a rename as a retirement and a new registration.
@@ -2689,12 +2710,13 @@ source revisions of the components it selected.
 ### Verifying a signature
 
 For a new stable component, take the full digest reference from the distribution
-manifest or component release. Verify the component publisher's identity:
+manifest or component release. Set `SIGNING_SERIES` to the series that first
+published that component version, for example `0.1`.
 
 ```bash
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main \
+  --certificate-identity "https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/${SIGNING_SERIES}" \
   "$artifact_ref"
 ```
 

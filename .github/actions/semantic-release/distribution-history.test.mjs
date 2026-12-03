@@ -6,36 +6,60 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { catalogFile } from './component-catalog.mjs'
+import { planComponents, publishedPins } from './distribution-components.mjs'
 import { distributionHistory } from './distribution-history.mjs'
 
-test('distribution version and notes follow lock, workload and installation changes', async t => {
+function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'distribution-history-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-  git('init', '-q')
+  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main')
   git('config', 'user.name', 'Release fixture')
   git('config', 'user.email', 'fixture@example.invalid')
   git('config', 'commit.gpgsign', 'false')
-  function commit(path, message) {
+  function write(path, contents) {
     const file = join(cwd, path)
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, message)
-    git('add', path)
+    writeFileSync(file, contents)
+  }
+  function commit(path, message, content = message) {
+    write(path, content)
+    git('add', '.')
     git('commit', '-qm', message)
     return { hash: git('rev-parse', 'HEAD'), message }
   }
+  write('.github/actions/semantic-release/components.json', JSON.stringify({defaultInitialVersion: '0.1.0',
+    components: {'keystone-operator': {}, 'target-cluster-access': {}}}))
+  write('releases/component-adoption.json', '{}')
+  const config = new URL('../../../release.config.mjs', import.meta.url).href
+  write('release.config.mjs', 'export { default } from ' + JSON.stringify(config))
+  write('package.json', JSON.stringify({ repository: 'https://github.com/example/release-fixture.git' }))
+  write('operators/keystone/go.mod', 'module example/keystone')
+  write('operators/keystone/helm/keystone-operator/Chart.yaml', 'name: keystone-operator')
+  write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access')
   commit('README', 'chore: initialize')
+  return {cwd, git, commit}
+}
+
+test('distribution version and notes follow shipped component, workload and installation changes', async t => {
+  const {cwd, git, commit} = fixture(t)
   git('tag', 'v0.0.0')
-  const first = commit('distribution/components.lock.json', 'fix: select first component')
+  const first = commit('operators/keystone/federation.go', 'fix(keycloak): correct federation login')
   git('tag', 'v0.1.0-rc.1')
-  const unrelated = commit('operators/nova/main.go', 'feat: extend Nova alone')
+  const unrelated = commit('.github/workflows/ci.yaml', 'fix(ci): retry the build')
   const adoption = commit('releases/component-adoption.json', 'feat: adopt component alone')
   const second = commit('releases/2026.1/source-refs.yaml', 'fix: select workload refs')
-  const breaking = commit('deploy/bases/operators/releases/barbican-operator.yaml', 'fix(distribution)!: require a new installation value')
+  const breaking = commit('deploy/bases/operators/releases/barbican-operator.yaml', 'fix(barbican)!: require a new installation value')
+  const catalog = JSON.parse(readFileSync(join(cwd, catalogFile)))
+  catalog.defaultInitialVersion = '0.2.0'
+  const defaults = commit(catalogFile, 'fix(ci): change the default starting version', JSON.stringify(catalog))
   const context = {
     cwd, env: {}, logger: { log() {} }, options: { repositoryUrl: 'https://github.com/fixture/release' },
     lastRelease: { gitTag: 'v0.1.0-rc.1', gitHead: first.hash },
@@ -43,12 +67,77 @@ test('distribution version and notes follow lock, workload and installation chan
     commits: [second, adoption, unrelated],
   }
   assert.equal(await distributionHistory.analyzeCommits({}, context), 'patch')
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [first] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({ bootstrap: true }, context), 'minor')
-  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [adoption, unrelated] }), null)
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [adoption, unrelated, defaults] }), null)
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [breaking] }), 'major')
   const notes = await distributionHistory.generateNotes({}, context)
-  assert.match(notes, /select first component/)
+  assert.match(notes, /correct federation login/)
   assert.match(notes, /select workload refs/)
   assert.match(notes, /Since v0.1.0-rc.1/)
-  assert.doesNotMatch(notes, /extend Nova alone|adopt component alone/)
+  assert.doesNotMatch(notes, /retry the build|adopt component alone/)
+  delete catalog.components['keystone-operator']
+  const retired = commit(catalogFile, 'feat: retire Keystone from this series', JSON.stringify(catalog))
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [retired] }), 'minor')
+})
+
+test('a series picks the signed component release corresponding to a backport', async t => {
+  const {cwd, git, commit} = fixture(t)
+  function publish(name, version, revision, digit) {
+    const kinds = name === 'target-cluster-access' ? ['chart'] : ['chart', 'image']
+    const footer = kinds.map(kind => '- ' + kind + ' `ghcr.io/c5c3/' + (kind === 'chart' ? 'charts/' : '') +
+      name + '@sha256:' + digit.repeat(64) + '`').join('\n')
+    git('tag', '-a', '--cleanup=verbatim', name + '-v' + version, revision, '-m', 'Notes\n\n## Published artifacts\n\n' + footer)
+  }
+  const base = git('rev-parse', 'HEAD')
+  git('tag', 'v0.1.0', base)
+  publish('keystone-operator', '0.16.0', base, '1')
+  publish('target-cluster-access', '0.1.0', base, '2')
+  const fix = commit('operators/keystone/federation.go', 'fix(keycloak): correct federation login')
+  const built = commit('docs/user.md', 'docs: explain the fix')
+  const newer = commit('operators/keystone/new.go', 'feat(keystone): add another feature')
+  publish('keystone-operator', '0.17.0', newer.hash, '3')
+
+  git('switch', '-qc', 'release/0.1', base)
+  commit('series.txt', 'chore: open the series')
+  const baseline = await planComponents(cwd, 'HEAD')
+  assert.equal(baseline['keystone-operator'].version, '0.16.0')
+  git('cherry-pick', '-x', fix.hash)
+  const pending = await planComponents(cwd, 'HEAD')
+  assert.equal(pending['keystone-operator'].version, '0.16.1')
+  assert.match(pending['keystone-operator'].notes, /correct federation login/)
+  publish('keystone-operator', '0.16.1', built.hash, '4')
+  const picked = await planComponents(cwd, 'HEAD')
+  assert.equal(picked['keystone-operator'].version, '0.16.1')
+  assert.equal(picked['keystone-operator'].source, built.hash)
+  assert.equal(publishedPins(cwd, picked)['keystone-operator'].image.digest, 'sha256:' + '4'.repeat(64))
+  assert.deepEqual(picked['target-cluster-access'], baseline['target-cluster-access'])
+
+  // Run the workflow entry point against a local remote, with network protocols disabled.
+  const remote = mkdtempSync(join(tmpdir(), 'distribution-remote-'))
+  t.after(() => rmSync(remote, { recursive: true, force: true }))
+  git('init', '--bare', '-q', '-b', 'main', remote)
+  git('config', 'url.' + pathToFileURL(remote).href + '.insteadOf', 'https://github.com/example/release-fixture.git')
+  git('remote', 'add', 'origin', 'https://github.com/example/release-fixture.git')
+  git('push', '-q', '--tags', 'origin', 'main', 'release/0.1')
+  execFileSync(process.execPath, [fileURLToPath(new URL('./preview.mjs', import.meta.url))], {
+    cwd, env: { PATH: process.env.PATH, HOME: remote, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1', GITHUB_REF_NAME: 'release/0.1', GITHUB_SHA: git('rev-parse', 'HEAD'),
+      GITHUB_OUTPUT: join(remote, 'output'), GITHUB_STEP_SUMMARY: join(remote, 'summary'),
+      RELEASE_MODE: 'candidate', RELEASE_PREVIEW: 'true' },
+    stdio: 'pipe',
+  })
+  const plan = JSON.parse(readFileSync(join(cwd, 'release-plan.json')))
+  assert.equal(plan.nextRelease.gitTag, 'v0.1.1-rc.1')
+  assert.match(plan.nextRelease.notes, /correct federation login/)
+  assert.deepEqual(plan.componentReleases, picked)
+  rmSync(join(cwd, 'release-plan.json'))
+
+  commit('operators/keystone/README.md', 'docs: clarify the series configuration')
+  assert.deepEqual(await planComponents(cwd, 'HEAD'), picked)
+  commit('internal/common/shared.go', 'fix: correct a shared build input')
+  assert.equal((await planComponents(cwd, 'HEAD'))['keystone-operator'].version, '0.16.2')
+
+  git('switch', '-q', 'main')
+  assert.equal((await planComponents(cwd, 'HEAD'))['keystone-operator'].version, '0.17.0')
 })

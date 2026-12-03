@@ -1297,16 +1297,18 @@ jobs:
             --min-age-hours 0 \
             --max-deletions 0
 
-  # Calculate the distribution tag before verifying or promoting its lock.
+  # Freeze the candidate selection at the series commit before publishing.
   candidate-state:
+    # Forks can dispatch on the same branch names. Only the upstream repo cuts distribution releases.
     if: |
       github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' &&
       ((startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')) ||
        (startsWith(github.ref, 'refs/heads/promote/') && inputs.distribution == 'stable'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
+      packages: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -1322,6 +1324,22 @@ jobs:
           RELEASE_MODE: ${{ inputs.distribution }}
           RELEASE_PREVIEW: 'true'
         run: node .github/actions/semantic-release/preview.mjs
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        if: inputs.distribution == 'candidate' && steps.plan.outputs.version
+        with:
+          go-version-file: go.work
+          cache: false
+      - uses: ./.github/actions/setup-docker-registry
+        if: inputs.distribution == 'candidate' && steps.plan.outputs.version
+        with:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          setup-buildx: 'false'
+      - name: Freeze upstream digests for this candidate
+        if: inputs.distribution == 'candidate' && steps.plan.outputs.version
+        run: |
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          python3 hack/ci-distribution-assets.py capture-upstream
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.version
         with:
@@ -1329,6 +1347,15 @@ jobs:
           path: release-plan.json
           overwrite: true
           if-no-files-found: error
+
+  candidate-components:
+    needs: candidate-state
+    if: inputs.distribution == 'candidate' && needs.candidate-state.outputs.version
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/component-release.yaml
 
   # Build operator container images per platform on native runners.
   # Each platform is pushed by digest; merge-operator-images assembles the manifest list.
@@ -1495,8 +1522,11 @@ jobs:
   # semantic-release creates the Git tag and the GitHub Release after all
   # artifacts for the planned version are available.
   github-release:
-    needs: candidate-state
-    if: needs.candidate-state.outputs.version
+    needs: [candidate-state, candidate-components]
+    if: |
+      !cancelled() && needs.candidate-state.result == 'success' && needs.candidate-state.outputs.version &&
+      ((inputs.distribution == 'candidate' && needs.candidate-components.result == 'success') ||
+       (inputs.distribution == 'stable' && needs.candidate-components.result == 'skipped'))
     permissions:
       contents: write
       packages: read
@@ -1529,6 +1559,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
           setup-buildx: 'false'
+      - name: Resolve the frozen component tags to their signed artifact pins
+        if: inputs.distribution == 'candidate'
+        run: node .github/actions/semantic-release/components.mjs pins
       - name: Verify and prepare the signed distribution
         env:
           GH_TOKEN: ${{ github.token }}

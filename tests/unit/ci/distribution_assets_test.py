@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
 
-"""Test candidate assembly, stable promotion, and pin updates with read-only fixtures.
+"""Test candidate assembly, stable promotion, and frozen release plans with read-only fixtures.
 
 Check asset reuse on promotion and rejection of drift or untrusted artifacts.
 """
@@ -46,8 +46,6 @@ elif cmd.endswith("cosign"):
     assert re.fullmatch(args[args.index("--certificate-identity-regexp")+1], p["signer"])
 elif cmd.endswith("git"):
     if args[:2] == ["tag","--list"]: print("v0.9.0-rc.1\\nv0.9.0-rc.2")
-    elif args == ["tag", "--merged", "HEAD", "--sort=-version:refname", "--list", "keystone-operator-v*"]:
-        print("keystone-operator-v9.0.0-rc.1\\nkeystone-operator-v8.1.2")
     elif args == ["rev-parse", "--verify", "refs/tags/keystone-operator-v8.1.2^{commit}"]: print(os.environ.get("COMPONENT_SOURCE",os.environ["GITHUB_SHA"]))
     elif args == ["rev-parse","v0.9.0-rc.2^{commit}"]: print(os.environ["RC_SOURCE"])
     else: sys.exit(9)
@@ -70,8 +68,7 @@ class Distribution(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cwd = Path(self.temp.name)
-        # Freeze the test series. A newly registered component may be waiting
-        # for its first signed release before a maintainer can capture its pin.
+        # Use a small series and separate fixtures for the signed registry and saved plan.
         def write(path, content):
             path = self.cwd / path
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +77,12 @@ class Distribution(unittest.TestCase):
         names = ("barbican-operator", "keystone-operator", "target-cluster-access")
         legacy = json.loads((ROOT / "releases/component-adoption.json").read_bytes())
         components = {name: legacy[name] for name in names}
-        upstream = json.loads((ROOT / "distribution/components.lock.json").read_bytes())["upstream"]
+        upstream_revision = "b" * 40
+        upstream = {"openbao-operator": {"version": "0.5.3"}}
+        for kind, repository in (("chart", "charts/openbao-operator"), ("image", "openbao-operator"),
+                                 ("init", "openbao-init"), ("backup", "openbao-backup"), ("upgrade", "openbao-upgrade")):
+            upstream["openbao-operator"][kind] = {"repository": "ghcr.io/kubebao/" + repository,
+                                                  "revision": upstream_revision, "digest": shasum(kind.encode())}
         self.pins = {"schemaVersion": 1, "components": components, "upstream": upstream}
         write("releases/component-adoption.json", json.dumps(components))
         self.catalog = self.cwd / CATALOG
@@ -91,14 +93,15 @@ class Distribution(unittest.TestCase):
             write(chart / "Chart.yaml", f"name: {name}\nversion: {pin['version']}\n")
         bases = Path("deploy/bases/operators")
         source = bases / "sources/openbao-operator.yaml"
-        write(source, (ROOT / source).read_text())
+        upstream_chart = upstream["openbao-operator"]["chart"]
+        write(source, json.dumps({"spec": {"url": "oci://" + upstream_chart["repository"],
+                                           "ref": {"tag": "0.5.3", "digest": upstream_chart["digest"]}}}))
         write(bases / "namespaces.yaml", json.dumps({"kind": "Namespace", "metadata": {"name": "test"}}))
         for name in ("barbican-operator", "keystone-operator", "openbao-operator"):
             write(bases / f"releases/{name}.yaml", json.dumps({
                 "kind": "HelmRelease", "metadata": {"name": name, "namespace": "test"}, "spec": {},
             }))
-        self.lock = self.cwd / "distribution/components.lock.json"
-        write(self.lock, json.dumps(self.pins))
+        self.lock = self.cwd / "components.lock.json"
         self.registry = {}
         for name, p in (self.pins["components"] | self.pins["upstream"]).items():
             for kind, art in p.items():
@@ -116,7 +119,9 @@ class Distribution(unittest.TestCase):
             script = self.cwd / "bin" / tool
             script.write_text(REGISTRY)
             script.chmod(0o755)
-        (self.cwd / "release-plan.json").write_text('{"nextRelease":{"notes":"candidate notes"}}')
+        self.plan = self.cwd / "release-plan.json"
+        self.release = {"gitHead": COMMIT, "gitTag": "v" + RC, "notes": "candidate notes"}
+        self.plan.write_text(json.dumps({"nextRelease": self.release, "components": components}))
         self.env = dict(os.environ, PATH=str(self.cwd / "bin") + os.pathsep + os.environ["PATH"],
                         GITHUB_SHA=COMMIT, RC_SOURCE=COMMIT, GITHUB_ENV=str(self.cwd / "env"))
 
@@ -135,10 +140,12 @@ class Distribution(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
 
     def test_candidate_retry_frozen_pins_and_promotion(self):
+        self.cli("capture-upstream")
+        self.assertEqual(json.loads(self.plan.read_bytes())["upstream"], self.pins["upstream"])
         self.cli("candidate")
         directory = self.cwd / "assets"
         original = {p.name: p.read_bytes() for p in directory.iterdir()}
-        self.assertEqual(original["components.lock.json"], self.lock.read_bytes())
+        self.assertEqual(json.loads(original["components.lock.json"]), self.pins)
         self.assertEqual(json.loads(original["release-manifest.json"])["candidate"], "v" + RC)
         self.cli("candidate")
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
@@ -146,7 +153,7 @@ class Distribution(unittest.TestCase):
         release = {"isDraft": False, "isPrerelease": True, "assets": [
             {"name": n, "digest": shasum(data)} for n, data in original.items()]}
         (self.cwd / "release.json").write_text(json.dumps(release))
-        (self.cwd / "release-plan.json").unlink()
+        self.plan.unlink()
         self.cli("stable")
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
         self.assertEqual((self.cwd / "env").read_text(), "CANDIDATE_TAG=v" + RC + "\n")
@@ -156,27 +163,32 @@ class Distribution(unittest.TestCase):
         (self.cwd / "published/install.yaml").write_text("modified")
         self.cli("stable", ok=False)
 
-    def test_pin_update(self):
+    def test_select_new_signed_version_from_plan(self):
         name = "keystone-operator"
+        pin = self.pins["components"][name]
+        signer = "https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/0.9"
         for kind in ("chart", "image"):
-            pin = self.pins["components"][name][kind]
-            self.register(pin["repository"], "8.1.2", shasum(kind.encode()), COMMIT,
-                          "https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main")
+            artifact = pin[kind]
+            artifact.update(digest=shasum(kind.encode()), revision=COMMIT)
+            self.register(artifact["repository"], "8.1.2", artifact["digest"], COMMIT, signer)
+        pin["version"] = "8.1.2"
+        self.plan.write_text(json.dumps({"nextRelease": self.release, "components": self.pins["components"]}))
         self.save_registry()
+        self.cli("capture-upstream")
         self.env["COMPONENT_SOURCE"] = "d" * 40
-        self.cli("capture", "--component", name, "--version", "8.1.2", ok=False)
-        self.assertEqual(json.loads(self.lock.read_bytes()), self.pins)
+        self.cli("candidate", ok=False)
         del self.env["COMPONENT_SOURCE"]
-        self.cli("capture", "--component", name, "--version", "8.1.2")
-        updated = json.loads(self.lock.read_bytes())
-        new_pin = updated["components"].pop(name)
-        self.pins["components"].pop(name)
-        self.assertEqual(updated, self.pins)
-        self.assertEqual(new_pin["version"], "8.1.2")
-        self.assertEqual(new_pin["chart"]["revision"], COMMIT)
         self.cli("candidate")
+        self.assertEqual(json.loads((self.cwd / "assets/components.lock.json").read_bytes()), self.pins)
+
+        chart = pin["chart"]
+        record = self.registry[chart["repository"] + ":" + pin["version"]]
+        record["signer"] = signer + "-unrelated"
+        self.save_registry()
+        self.cli("candidate", ok=False)
 
     def test_registry_drift_and_untrusted_signer(self):
+        self.cli("capture-upstream")
         pin = self.pins["components"]["barbican-operator"]
         chart = pin["chart"]
         record = self.registry[chart["repository"] + ":" + pin["version"]]
@@ -191,36 +203,19 @@ class Distribution(unittest.TestCase):
         self.cli("candidate", ok=False)
         self.assertFalse((self.cwd / "assets").exists())
 
-    def test_register_and_pin_first_component_release(self):
-        name = "keystone-operator"
-        catalog_bytes = self.catalog.read_bytes()
-        catalog = json.loads(catalog_bytes)
-        del catalog["components"][name]
-        self.catalog.write_text(json.dumps(catalog))
-        adopted = self.cwd / "releases/component-adoption.json"
-        adoption = json.loads(adopted.read_bytes())
-        del adoption[name]
-        adopted.write_text(json.dumps(adoption))
-        del self.pins["components"][name]
-        self.lock.write_text(json.dumps(self.pins))
-
-        # The module and chart are present but publication is opt-in.
-        self.cli("verify")
-        self.cli("capture", "--component", name, "--version", "8.1.2", ok=False)
-        self.catalog.write_bytes(catalog_bytes)
+    def test_stale_plan_or_incomplete_inventory(self):
+        self.cli("capture-upstream")
+        plan = json.loads(self.plan.read_bytes())
+        lock = dict(self.pins)
+        del lock["components"]["keystone-operator"]
+        self.lock.write_text(json.dumps(lock))
         self.cli("verify", ok=False)
-
-        signer = "https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main"
-        for kind, repo in (("chart", f"ghcr.io/c5c3/charts/{name}"), ("image", f"ghcr.io/c5c3/{name}")):
-            self.register(repo, "8.1.2", shasum(kind.encode()), COMMIT, signer)
-        self.save_registry()
-        self.cli("capture", "--component", name, "--version", "8.1.2")
-        self.cli("candidate")
-        pinned = json.loads(self.lock.read_bytes())
-        self.assertEqual(pinned["components"][name]["version"], "8.1.2")
-        self.lock.unlink()
-        self.cli("capture")
-        self.assertEqual(json.loads(self.lock.read_bytes()), pinned)
+        self.plan.write_text(json.dumps({**plan, "components": lock["components"]}))
+        self.cli("candidate", ok=False)
+        self.plan.write_text(json.dumps(plan))
+        self.env["GITHUB_SHA"] = "d" * 40
+        self.cli("candidate", ok=False)
+        self.assertFalse((self.cwd / "assets").exists())
 
 
 if __name__ == "__main__":

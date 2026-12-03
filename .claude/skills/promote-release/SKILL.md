@@ -24,7 +24,7 @@ If the series advanced, use `promote/X.Y` at the approved SHA. Verify the
 remote ref before dispatch and obtain authorization to publish that branch
 if needed. The planner must produce the stable tag obtained by removing
 the RC suffix. CI checks the highest RC, its source commit, release asset
-digests and checksums, the reviewed lock and the signed component pins.
+digests and checksums, the generated candidate lock and the signed component pins.
 
 After publication, confirm the stable tag resolves to the approved commit
 and the GitHub Release links to the tested RC. Compare the six asset names

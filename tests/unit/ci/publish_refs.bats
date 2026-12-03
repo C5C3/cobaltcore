@@ -355,14 +355,24 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
   assert_contains "a promotion branch can only promote stable" "$plan" \
     "startsWith(github.ref, 'refs/heads/promote/') && inputs.distribution == 'stable'"
   publish="$(job_caller github-release)"
-  assert_contains "publishing needs the preview job" "$publish" "    needs: candidate-state"
-  assert_eq "publishing requires its version" "needs.candidate-state.outputs.version" "$(job_if "$publish")"
+  assert_contains "publishing waits for preview and components" "$publish" "    needs: [candidate-state, candidate-components]"
+  local gate
+  gate="$(job_if "$publish")"
+  assert_contains "a release requires a version" "$gate" "needs.candidate-state.outputs.version"
+  assert_contains "candidate requires verified component publication" "$gate" "inputs.distribution == 'candidate' && needs.candidate-components.result == 'success'"
+  assert_contains "stable skips component publication" "$gate" "inputs.distribution == 'stable' && needs.candidate-components.result == 'skipped'"
+  assert_eq "only a versioned candidate starts the component workflow" \
+    "inputs.distribution == 'candidate' && needs.candidate-state.outputs.version" "$(job_if "$(job_caller candidate-components)")"
+  assert_contains "the candidate invokes the component publisher" "$(job_caller candidate-components)" "uses: ./.github/workflows/component-release.yaml"
 }
 
-@test "component releases plan only on main and publish only a successful plan" {
+@test "main previews pending versions and only a release series dispatch can publish components" {
   local CI_YAML="$COMPONENT_WORKFLOW"
-  assert_eq "the plan requires this repository and main" \
-    "github.repository == 'C5C3/cobaltcore' && github.ref == 'refs/heads/main'" "$(job_if "$(job_caller plan)")"
+  assert_eq "main pushes run the pending preview" \
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'" "$(job_if "$(job_caller pending)")"
+  assert_contains "main uses the read-only component command" "$(job_caller pending)" "components.mjs pending"
+  assert_eq "the publishing plan requires an upstream series dispatch" \
+    "github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')" "$(job_if "$(job_caller plan)")"
   assert_contains "building requires the plan" "$(job_caller build)" "    needs: plan"
   assert_contains "publishing waits for the plan and builds" "$(job_caller publish)" "    needs: [plan, build]"
   assert_contains "publishing requires a successful plan" "$(job_if "$(job_caller publish)")" \

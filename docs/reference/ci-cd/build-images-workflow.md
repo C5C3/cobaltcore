@@ -1131,7 +1131,7 @@ survives while it carries a **keeper** tag:
 | Version | `keystone:29.0.0` | Names an upstream release |
 | Release | `keystone:2026.1` | Names an OpenStack release |
 | Semver prerelease | `keystone-operator:1.2.0-rc1` | Tagged operator build |
-| Operator component version | `keystone-operator:0.14.1` | The [component release workflow](./ci-workflow.md#component-releases-on-main) publishes the chart and image at the same stable version. The [operator upgrade suites](../testing/operator-upgrade-e2e-tests.md) can pin it as their baseline. |
+| Operator component version | `keystone-operator:0.14.1` | The [component release workflow](./ci-workflow.md#component-releases-at-candidate-cut) publishes the chart and image at the same stable version. The [operator upgrade suites](../testing/operator-upgrade-e2e-tests.md) can pin it as their baseline. |
 | Pinned upstream commit | `openstack-hypervisor-operator:upstream-<commit>`, `kvm-node-agent:upstream-<commit>` | A chart of that commit names the image |
 | Libvirt keeper | `libvirt:12.2.0-r57`, and `libvirt:10.0.0-2ubuntu8.19-r2` of the Docker-built image | The lab manifests pin that build by digest; the Docker-built keepers are the lab's rollback target |
 

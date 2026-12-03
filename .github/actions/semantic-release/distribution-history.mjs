@@ -10,28 +10,37 @@ import { execFileSync } from 'node:child_process'
 import { analyzeCommits } from '@semantic-release/commit-analyzer'
 import { generateNotes } from '@semantic-release/release-notes-generator'
 
-// Accept the Conventional Commits bang marker with the Angular preset.
-const conventional = { parserOpts: {
-  headerPattern: /^(\w*)(?:\((.*)\))?!?: (.*)$/,
-  breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/,
-  headerCorrespondence: ['type', 'scope', 'subject'],
-} }
+import { catalogFile, componentCatalog, componentPaths, conventional } from './component-catalog.mjs'
 
-const paths = [
-  'distribution/', 'deploy/bases/operators/', 'deploy/bases/controlplane-operator/',
-  'hack/ci-distribution-assets.py', ':(glob)releases/*/source-refs.yaml',
-]
+function distributionPaths(cwd) {
+  const paths = ['deploy/bases/operators/', 'deploy/bases/controlplane-operator/',
+    'hack/ci-distribution-assets.py', ':(glob)releases/*/source-refs.yaml']
+  for (const name of componentCatalog(cwd).keys()) paths.push(...componentPaths(name, cwd))
+  return [...new Set(paths)]
+}
 
 // Use the exact commit list semantic-release supplied (including its channel
 // boundaries), checking changes against the inputs used to assemble the bundle.
 export function distributionCommits({ cwd, commits }) {
   if (!commits.length) return []
-  const hashes = execFileSync('git', [
+  const input = commits.map(commit => commit.hash).join('\n') + '\n'
+  const changed = paths => new Set(execFileSync('git', [
     'diff-tree', '--stdin', '--root', '-r', '-m', '--first-parent',
-    '--no-renames', '--no-patch', '--format=%H', '--',
-    ...paths,
-  ], { cwd, input: commits.map(commit => commit.hash).join('\n') + '\n', encoding: 'utf8' })
-  const selected = new Set(hashes.trim().split('\n'))
+    '--no-renames', '--no-patch', '--format=%H', '--', ...paths,
+  ], { cwd, input, encoding: 'utf8' }).trim().split('\n').filter(Boolean))
+  const selected = changed(distributionPaths(cwd))
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const roster = revision => {
+    if (!revision || !git('ls-tree', revision, '--', catalogFile)) return '[]'
+    return JSON.stringify(Object.keys(JSON.parse(git('show', revision + ':' + catalogFile)).components).sort())
+  }
+  // Registering or retiring a component changes the bundle. Editing its
+  // initial version only configures future component publications.
+  for (const hash of changed([catalogFile])) {
+    if (selected.has(hash)) continue
+    const parent = git('show', '-s', '--format=%P', hash).split(' ')[0]
+    if (roster(hash) !== roster(parent)) selected.add(hash)
+  }
   return commits.filter(commit => selected.has(commit.hash))
 }
 
@@ -60,7 +69,7 @@ export const distributionHistory = {
       .split('\n').find(tag => /^v\d+\.\d+\.\d+$/.test(tag))
     if (!stable) throw Error('Missing stable distribution baseline')
     const fields = git('log', '--full-history', '-z', '--format=%H%x00%B',
-      stable + '..' + context.nextRelease.gitHead, '--', ...paths)
+      stable + '..' + context.nextRelease.gitHead, '--', ...distributionPaths(context.cwd), catalogFile)
       .split('\0')
     const commits = []
     for (let index = 0; index + 1 < fields.length; index += 2) {

@@ -17,8 +17,7 @@
 #   - a missing or malformed digest reference, a missing GITHUB_WORKFLOW_REF
 #     and a bad COSIGN_ATTEMPTS or COSIGN_DELAY fail before cosign runs.
 #
-# The publish jobs that call the script run on a push only, so no pull request
-# run shows a broken signing step before the artifacts are public.
+# Signing runs on development pushes and release candidate dispatches.
 #
 # Usage: bin/bats tests/unit/hack/ci_cosign_sign.bats
 
@@ -119,6 +118,15 @@ verify --certificate-oidc-issuer $ISSUER --certificate-identity https://github.c
     "Signed $REF; verified against https://github.com/$MAIN_REF"
   assert_not_contains "no retry warning on success" "$output" "::warning::"
   assert_not_contains "the payloads verify prints stay out of the log" "$output" "STUB-VERIFY-PAYLOAD"
+}
+
+@test "a reusable component publisher verifies its own signing identity" {
+  make_stub
+  local signer_ref="C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/0.1"
+  COSIGN_WORKFLOW_REF="$signer_ref" run run_sign "C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/release/0.1" "$REF"
+  assert_eq "the script exits 0" "0" "$status"
+  assert_file_contains_fixed "verify gets the reusable workflow identity" "$STUB_DIR/calls/cosign" \
+    "--certificate-identity https://github.com/$signer_ref $REF"
 }
 
 @test "on a tag push the identity ends in the tag ref" {

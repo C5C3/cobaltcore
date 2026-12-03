@@ -6,6 +6,7 @@
 
 import { appendFileSync, writeFileSync } from 'node:fs'
 import semanticRelease from 'semantic-release'
+import { planComponents } from './distribution-components.mjs'
 
 const result = await semanticRelease({ dryRun: true })
 // With no release-worthy distribution commits, leave the version output
@@ -13,7 +14,11 @@ const result = await semanticRelease({ dryRun: true })
 if (result) {
   const { nextRelease, lastRelease } = result
   if (nextRelease.gitHead !== process.env.GITHUB_SHA) throw new Error('Release branch moved')
-  writeFileSync('release-plan.json', JSON.stringify({ nextRelease, lastRelease }) + '\n')
+  const plan = { nextRelease, lastRelease }
+  if (process.env.RELEASE_MODE === 'candidate') {
+    plan.componentReleases = await planComponents(process.cwd(), nextRelease.gitHead, { requireAll: true })
+  }
+  writeFileSync('release-plan.json', JSON.stringify(plan) + '\n')
   appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + nextRelease.version + '\n')
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Planned **' + nextRelease.gitTag + '** at `' + nextRelease.gitHead + '`.\n')
 }

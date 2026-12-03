@@ -11,11 +11,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy/bases,operators/shared/helm,blobs,bin}
 cp -R "$repo/operators/shared/helm/operator-library" "$tmp/operators/shared/helm/"
 cp -R "$repo/deploy/bases/target-cluster-access" "$tmp/deploy/bases/"
-# Render operators already selected for this series. $registered is a yq variable.
-# shellcheck disable=SC2016
-operator_names=$(yq ea -r 'select(fi == 0).components as $registered |
-  select(fi == 1).components | keys | .[] | select($registered[.] != null and . != "target-cluster-access")' \
-  "$repo/.github/actions/semantic-release/components.json" "$repo/distribution/components.lock.json")
+# The candidate selects a published artifact for every registered component.
+operator_names=$(yq -r '.components | keys | .[] | select(. != "target-cluster-access")' \
+  "$repo/.github/actions/semantic-release/components.json")
 cd "$tmp"
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
@@ -56,8 +54,7 @@ for chart in tmp.glob("*-1.2.3.tgz"):
     pins[name] = {"chart": {"repository": "ghcr.io/c5c3/charts/" + name, "digest": digest}, "version": "1.2.3"}
     if name != "target-cluster-access":
         pins[name]["image"] = {"repository": "ghcr.io/c5c3/" + name, "digest": "sha256:" + "a" * 64}
-locked = json.loads(assets["LOCK"].read_bytes())["components"]
-assert pins.keys() == assets["inventory"]().keys() & locked.keys()
+assert pins.keys() == assets["inventory"]().keys()
 (tmp / "install.yaml").write_bytes(assets["installation"]({"components": pins, "upstream": {}}))
 PY
 python3 hack/ci-render-distribution.py "$tmp/install.yaml"
@@ -69,5 +66,5 @@ if python3 hack/ci-render-distribution.py "$tmp/install.yaml" >"$tmp/corrupt.log
 fi
 grep -Fq "incorrect chart bytes" "$tmp/corrupt.log"
 [[ $(yq -r '.jobs.github-release.permissions.packages' .github/workflows/ci.yaml) == read ]]
-[[ $(yq -r '.jobs.github-release.needs' .github/workflows/ci.yaml) == candidate-state ]]
+[[ $(yq -r '.jobs.github-release.needs | join(",")' .github/workflows/ci.yaml) == candidate-state,candidate-components ]]
 [[ $(yq -r '.jobs.merge-operator-images.steps[] | select(.id == "meta") | .with.tags' .github/workflows/ci.yaml) == $'type=sha,format=long\ntype=raw,value=latest,enable={{is_default_branch}}' ]]

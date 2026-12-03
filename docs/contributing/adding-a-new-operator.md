@@ -96,11 +96,11 @@ bottom when scaffolding `operators/<op>/`:
 - **Component releases.** When the operator is ready to publish, add its
   full chart name under `components` in
   `.github/actions/semantic-release/components.json`. An empty object uses
-  the default first version. An entry such as `{"initialVersion": "0.1.0"}`
+  the default first version of `0.1.0`. An entry such as `{"initialVersion": "0.3.0"}`
   starts a new component at that version. If another operator will import
   this module through a local `replace`, use a lowercase alphanumeric module
   directory name. The Nix image builder and vendor-lock generator expect
-  that form for sibling imports. [Component release and pinning rules](../reference/ci-cd/ci-workflow.md#component-releases-on-main)
+  that form for sibling imports. [Component release and pinning rules](../reference/ci-cd/ci-workflow.md#component-releases-at-candidate-cut)
 - **Option catalog** (oslo-INI services only): map the service to its
   upstream oslo-config-generator config in `hack/gen-option-catalog.sh`, add
   it to the service loops of the `gen-option-catalogs` and

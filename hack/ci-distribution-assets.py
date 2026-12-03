@@ -10,7 +10,6 @@ Keep each build reproducible and reuse the candidate bundle for stable promotion
 import argparse
 import base64
 import concurrent.futures
-import fcntl
 import hashlib
 import json
 import os
@@ -19,7 +18,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-LOCK = Path("distribution/components.lock.json")
+LOCK = Path("components.lock.json")
 CATALOG = Path(".github/actions/semantic-release/components.json")
 ASSETS = Path("assets")
 MANIFEST = "release-manifest.json"
@@ -32,9 +31,12 @@ SHA = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 ISSUER = "https://token.actions.githubusercontent.com"
-CI_IDENTITY = "https://github.com/C5C3/cobaltcore/.github/workflows/{}@refs/heads/main"
-LEGACY_SIGNER = re.escape(CI_IDENTITY.format("ci.yaml"))
-COMPONENT_SIGNER = re.escape(CI_IDENTITY.format("component-release.yaml"))
+WORKFLOWS = "https://github.com/C5C3/cobaltcore/.github/workflows/"
+LEGACY_SIGNER = re.escape(WORKFLOWS + "ci.yaml@refs/heads/main")
+# Retain verification of older main-published component tags. New releases
+# are signed by the reusable component workflow on a numeric release series.
+COMPONENT_SIGNER = (re.escape(WORKFLOWS + "component-release.yaml@refs/heads/")
+                    + r"(main|release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))")
 ADOPTION = Path("releases/component-adoption.json")
 CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 
@@ -128,27 +130,25 @@ def resolve(repository, version, kind, identity, pin=None):
     return {"repository": repository, "revision": revision, "digest": actual}
 
 
-def owned(name, version, selected=None):
+def owned(name, selected):
+    version = selected["version"]
     require(re.fullmatch(VERSION, version), f"Expected a stable component version for {name}")
     kinds = {"chart": f"ghcr.io/c5c3/charts/{name}"}
     if name != TARGET:
         kinds["image"] = f"ghcr.io/c5c3/{name}"
-    if selected is not None:
-        require(set(selected) == {"version", *kinds}, f"Wrong artifact set for {name}")
+    require(set(selected) == {"version", *kinds}, f"Wrong artifact set for {name}")
     baseline = json.loads(ADOPTION.read_bytes()).get(name)
     # Accept the legacy CI identity only for the version recorded at cutover.
     # Every later version must carry the component workflow's signature and
     # have a matching component Git tag at the signed commit.
     legacy = baseline is not None and baseline["version"] == version
-    if legacy and selected is not None:
+    if legacy:
         require(selected == baseline, f"Adopted version changed for {name}:{version}")
     signer = LEGACY_SIGNER if legacy else COMPONENT_SIGNER
     result = {"version": version}
     for kind, repo in kinds.items():
-        expected = baseline[kind] if legacy else (selected[kind] if selected is not None else None)
-        result[kind] = resolve(repo, version, kind, signer, expected)
-    if selected is not None:
-        require(result == selected, f"Unexpected artifact fields in the pin for {name}:{version}")
+        result[kind] = resolve(repo, version, kind, signer, selected[kind])
+    require(result == selected, f"Unexpected artifact fields in the pin for {name}:{version}")
     source = result["chart"]["revision"]
     if "image" in result:
         require(source == result["image"]["revision"], f"Chart and image source commits differ for {name}:{version}")
@@ -186,63 +186,18 @@ def verify_lock(lock):
             "Expected exactly the owned component inventory")
     require(lock["upstream"].keys() == {"openbao-operator"}, "Expected the reviewed upstream inventory")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        checks = [pool.submit(owned, name, pin["version"], pin) for name, pin in components.items()]
+        checks = [pool.submit(owned, name, pin) for name, pin in components.items()]
         for check in checks:
             check.result()
     require(openbao(lock["upstream"]["openbao-operator"]) == lock["upstream"]["openbao-operator"],
             "Upstream pin differs from deployment")
 
 
-def capture(name, version):
-    # Serialize read/modify/replace so concurrent pin refreshes preserve each other's edits.
-    LOCK.parent.mkdir(exist_ok=True)
-    directory = os.open(LOCK.parent, os.O_RDONLY)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        update_lock(name, version)
-    finally:
-        os.close(directory)
-
-
-def update_lock(name, version):
-    charts = inventory()
-    if name:
-        require(name in {*charts, "openbao-operator"} and version, "Specify one component and its exact version")
-        lock = json.loads(LOCK.read_bytes())
-        if name == "openbao-operator":
-            pin = openbao()
-            require(pin["version"] == version, "Update the OpenBao deployment pin first")
-            lock["upstream"][name] = pin
-        else:
-            old = lock["components"].get(name)
-            # Selecting the same version again verifies the reviewed digest.
-            # Selecting a different version captures its signed artifacts.
-            lock["components"][name] = owned(name, version, old if old and old["version"] == version else None)
-    else:
-        require(not LOCK.exists(), "Bootstrap requires an absent lock; update one component at a time")
-        require(not version, "--version requires --component")
-        adopted = json.loads(ADOPTION.read_bytes())
-        def current(item):
-            component, path = item
-            # A legacy release can predate component Git tags. For those
-            # charts, start with the checkout's chart version. For components
-            # added later, select the newest stable tag reachable from this branch.
-            if component in adopted:
-                return component, owned(component, yaml_file(path)["version"])
-            prefix = component + "-v"
-            tags = run("git", "tag", "--merged", "HEAD", "--sort=-version:refname",
-                       "--list", prefix + "*").decode().splitlines()
-            versions = (tag.removeprefix(prefix) for tag in tags)
-            published = next((v for v in versions if re.fullmatch(VERSION, v)), None)
-            require(published, f"No released component tag for {component}")
-            return component, owned(component, published)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            components = dict(pool.map(current, charts.items()))
-        lock = {"schemaVersion": 1, "components": components, "upstream": {"openbao-operator": openbao()}}
-    with tempfile.NamedTemporaryFile(dir=LOCK.parent, delete=False) as tmp:
-        tmp.write(encoded(lock))
-    os.chmod(tmp.name, 0o644)
-    os.replace(tmp.name, LOCK)
+def capture_upstream():
+    """Freeze upstream pins before building the candidate components."""
+    plan = json.loads(Path("release-plan.json").read_bytes())
+    plan["upstream"] = {"openbao-operator": openbao()}
+    Path("release-plan.json").write_bytes(encoded(plan))
 
 
 def installation(lock):
@@ -343,14 +298,16 @@ def release_manifest(lock_bytes, tag, commit):
 
 
 def candidate(tag, commit):
-    lock_bytes = LOCK.read_bytes()
-    lock = json.loads(lock_bytes)
+    plan = json.loads(Path("release-plan.json").read_bytes())
+    require(plan["nextRelease"]["gitHead"] == commit and plan["nextRelease"]["gitTag"] == tag,
+            "Candidate checkout differs from the saved plan")
+    lock = {"schemaVersion": 1, "components": plan["components"], "upstream": plan["upstream"]}
     verify_lock(lock)
-    plan = json.loads(Path("release-plan.json").read_bytes())["nextRelease"]
+    lock_bytes = encoded(lock)
     manifest = release_manifest(lock_bytes, tag, commit)
     install = installation(lock)
     content = {LOCK.name: lock_bytes, MANIFEST: encoded(manifest), "install.yaml": install,
-               "COMPONENTS.md": component_list(lock, install), "RELEASE_NOTES.md": plan["notes"].encode()}
+               "COMPONENTS.md": component_list(lock, install), "RELEASE_NOTES.md": plan["nextRelease"]["notes"].encode()}
     content[SUMS] = checksums(content, commit)
     write_assets(content)
 
@@ -375,17 +332,15 @@ def stable(tag, commit):
         content = {name: (Path(tmp) / name).read_bytes() for name in assets}
     require(all(digest(content[n]) == d for n, d in assets.items()), "Candidate asset digest differs")
     # GitHub reports a digest for each uploaded file. The candidate's own
-    # checksum file also names the source commit. Its lock must match the
-    # reviewed checkout before the downloaded bytes can ship as stable.
+    # checksum file binds the generated lock and bundle to the tested commit.
     sums = content.pop(SUMS)
     require(sums == checksums(content, commit), "Candidate checksums or source commit differ")
-    require(LOCK.read_bytes() == content[LOCK.name], "Candidate and reviewed lock differ")
     lock = json.loads(content[LOCK.name])
     manifest = json.loads(content[MANIFEST])
     require(manifest["candidate"] == rc and manifest["sourceRevision"] == commit
             and manifest["lockDigest"] == digest(content[LOCK.name])
             and all(manifest[key] == value for key, value in lock.items()),
-            "Candidate manifest and reviewed lock differ")
+            "Candidate manifest and generated lock differ")
     verify_lock(lock)
     write_assets({**content, SUMS: sums})
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
@@ -395,15 +350,13 @@ def stable(tag, commit):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    cap = commands.add_parser("capture", help="capture and verify a component pin or bootstrap an absent lock")
-    cap.add_argument("--component")
-    cap.add_argument("--version")
+    commands.add_parser("capture-upstream", help="save verified upstream pins in the candidate plan")
     for action in ("verify", "candidate", "stable"):
         commands.add_parser(action)
     args = parser.parse_args()
     try:
-        if args.mode == "capture":
-            capture(args.component, args.version)
+        if args.mode == "capture-upstream":
+            capture_upstream()
         elif args.mode == "verify":
             verify_lock(json.loads(LOCK.read_bytes()))
         else:

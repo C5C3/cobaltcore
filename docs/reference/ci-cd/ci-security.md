@@ -101,7 +101,7 @@ Development images, versioned components and distribution releases have separate
 | Workflow | Publishes on | Condition |
 | --- | --- | --- |
 | `ci.yaml` development images | a push to `main` | `build-and-push` and `merge-operator-images` require both the push event and the main ref |
-| `component-release.yaml` | a push or dispatch on `main` | `plan` checks the repository and main ref. The build and publish jobs depend on its plan |
+| `component-release.yaml` | a distribution candidate dispatch on `release/X.Y` | `plan` checks the upstream repository, dispatch event and release branch. Main pushes have a read-only pending-version job |
 | `ci.yaml` distributions | a dispatch on `release/X.Y`, or on `promote/X.Y` for stable only | `candidate-state` checks the repository, event, branch prefix and mode. The release configuration checks the numeric series. `github-release` requires the resulting version |
 | `build-images.yaml` | a push or a dispatch on `main` or `stable/**` | each of the nine merge jobs requires `github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/heads/stable/'))` |
 
@@ -121,7 +121,7 @@ so a consumer checks the exact identity:
 | Artifact | Certificate identity |
 | --- | --- |
 | Development operator image, or an adopted legacy image or chart | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
-| Newly versioned operator image or owned chart | `https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/main` |
+| Newly versioned operator image or owned chart | `https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/X.Y`, with the series that published the component |
 | Service or release-independent image, published on `main` | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/main` |
 | Service or release-independent image, published on a stable branch | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/stable/2026.1`, with the name of the branch |
 

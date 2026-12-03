@@ -102,7 +102,7 @@ def adopt(path):
             raise ValueError(f"Invalid original revision for {tag}")
         command("git", "merge-base", "--is-ancestor", source, "HEAD")
         if command("git", "tag", "--list", tag).strip():
-            # Adoption runs on every main build. After the first adoption,
+            # Adoption runs during candidate preparation. After the first adoption,
             # newer versions can exist in GHCR. The original tag must still
             # point to the commit that signed this version.
             if command("git", "rev-parse", tag + "^{commit}").decode().strip() != source:
