@@ -131,7 +131,7 @@ test_section_content() {
     '`EXTERNAL_CLUSTER=true make teardown-infra`' \
     '`https://dizzy.<suffix>`' \
     '`_output/dizzy/lab-ca.pem`' \
-    '`tests/unit/deploy/metal_stack_dizzy_test.sh`'; do
+    '`tests/unit/deploy/metal_stack_dizzy.bats`'; do
     assert_contains "the section holds '$text'" "$STACK" "$text"
   done
 }

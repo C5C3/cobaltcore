@@ -205,7 +205,7 @@ Copy `releases/<newest>/` as the template and adjust:
   `08-patch-upgrade.yaml`, the `ghcr.io/c5c3/keystone:<v>` client pins of its
   `chainsaw-test.yaml`, and the sixteen service image refs of the
   `e2e-controlplane` job, which `tests/unit/ci/e2e_controlplane_output.bats`
-  checks against the fixtures. `tests/unit/deploy/fake_compute_overlay_test.sh`
+  checks against the fixtures. `tests/unit/deploy/fake_compute_overlay.bats`
   compares `06-fake-compute.yaml` with the kind fake compute, which pins the
   default release, so a `<prev>` off the default reddens it until both agree.
   `tests/e2e/keystone/upgrade-abort/` needs no move: its stuck patch pulls

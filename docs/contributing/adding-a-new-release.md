@@ -278,7 +278,7 @@ moves to `<prev> -> <version>` as well:
   its load steps, which `tests/unit/ci/e2e_controlplane_output.bats` checks
   against the fixtures.
 
-`tests/unit/deploy/fake_compute_overlay_test.sh` compares `06-fake-compute.yaml`
+`tests/unit/deploy/fake_compute_overlay.bats` compares `06-fake-compute.yaml`
 with `deploy/overlays/kind/fake-compute/fake-compute.yaml`, which pins the default
 release, so a `<prev>` that is not the default release reddens that test until
 both agree.
@@ -361,7 +361,7 @@ None of these are mechanical; decide and record each in the PR description:
   lab manifests `deploy/overlays/metal-stack/controlplane/controlplane-lab.yaml`
   and `deploy/overlays/metal-stack/hypervisor/compute.yaml`, the `Makefile`
   comment that names `neutron:<default>` for the multicluster target, the
-  quick-start step `tests/unit/deploy/metal_stack_controlplane_test.sh` ties
+  quick-start step `tests/unit/deploy/metal_stack_controlplane.bats` ties
   to the lab ControlPlane (`docs/quick-start-controlplane.md`), the image
   tags hard-coded in the `.github/workflows/ci-<job>.yaml` workflows of the E2E
   jobs (image-upgrade re-tagging and kind preloads), the tempest client image `ghcr.io/c5c3/tempest:<default>`
@@ -408,7 +408,7 @@ are the record of the last retirement.
    `tests/unit/ci/{nova,cinder,neutron}_e2e_matrix.bats`,
    `tests/unit/ci/e2e_multicluster_output.bats`,
    `tests/unit/hack/ci_resolve_changes_nova_libvirt.bats`,
-   `tests/unit/deploy/metal_stack_hypervisor_test.sh` and
+   `tests/unit/deploy/metal_stack_hypervisor.bats` and
   `tests/unit/hack/ci_resolve_e2e_images.bats`. Gate: every e2e matrix entry is
    green, and the inventory reports the new default at every decision point.
 2. **Remove the release** in one pull request. Delete every

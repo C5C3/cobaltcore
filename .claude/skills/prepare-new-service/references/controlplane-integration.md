@@ -41,7 +41,7 @@ prefix-free**: the engine role is `<role>-<namespace>`, so a role `nova`
 in namespace `api-x` and a role `nova-api` in namespace `x` would both
 flatten to `nova-api-x`; Nova's roles are therefore `nova-api` and
 `nova-cell`, and `test_shipped_role_names_are_prefix_free`
-(`tests/unit/deploy/setup_database_tenant_multi_schema_test.sh`) pins
+(`tests/unit/deploy/setup_database_tenant_multi_schema.bats`) pins
 the rule. The c5c3 side gets one credential target per block
 (`reconcile_nova_dbcredentials.go`).
 

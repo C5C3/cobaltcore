@@ -213,7 +213,7 @@ keeps the source working while upstream moves: for a `ref.commit` the source-con
 clones the tip of `main` and hard-resets to the pin, and that reset fails when the tip
 carries a symlink to a non-empty directory that the pin lacks. A sparse checkout starts
 from an empty worktree, so paths outside `config` are never removed.
-`tests/unit/deploy/korc_flux_source_test.sh` checks that the list covers the path the
+`tests/unit/deploy/korc_flux_source.bats` checks that the list covers the path the
 Kustomization builds.
 It is applied by a Flux `Kustomization`, not a HelmRelease; see
 [K-ORC (OpenStack Resource Controller)](#k-orc-openstack-resource-controller).
@@ -409,7 +409,7 @@ install fails. The release has no install remediation, so it stays failed and
 not `Ready`, the terminal state the install comment in
 `deploy/bases/operators/releases/external-secrets.yaml` describes. Every dependent
 release waits at `dependsOn`, so the release that reports the failure is
-cert-manager itself. `tests/unit/deploy/cert_manager_release_test.sh` pins the
+cert-manager itself. `tests/unit/deploy/cert_manager_release.bats` pins the
 value in the three renders.
 
 ### Prometheus Operator CRDs
@@ -1229,14 +1229,14 @@ router sends autocommit reads to the other members unless `max_slave_connections
 so the file states the `rw-router` service with `max_slave_connections: "0"` on port
 3306. Name, router and port are the values `MaxScale.SetDefaults` writes on a MaxScale
 without `spec.services`, so an existing install keeps its router, which the webhook
-keeps immutable. `tests/unit/deploy/maxscale_single_writer_test.sh` pins the service.
+keeps immutable. `tests/unit/deploy/maxscale_single_writer.bats` pins the service.
 
 Each Galera member applies replicated write sets with four threads, the value of
 `StandardDatabaseApplierThreads` in `operators/c5c3/api/v1alpha1/sizing_profiles.go`
 and of the ControlPlane's `Standard` sizing profile. A changed value changes the
 Galera pod template, so on a site that applies the base, mariadb-operator rolls the
 members one at a time at the next apply. The devstack patch runs one replica without
-Galera and drops the value. `tests/unit/deploy/mariadb_applier_threads_test.sh` keeps
+Galera and drops the value. `tests/unit/deploy/mariadb_applier_threads.bats` keeps
 the base equal to the constant and checks the kind overlay's `spec.galera`.
 
 The OpenStack service operators and the MariaDBDatabase orders route through a MaxScale
@@ -1334,7 +1334,7 @@ that the live connection is encrypted lives in
 
 On the MaxScale CR, `status.tls.listenerCert.issuer` and `status.tls.adminCert.issuer`
 read `CN=openstack-db-ca`. No CI job deploys MaxScale, so
-`tests/unit/deploy/maxscale_tls_issuer_test.sh` checks the rendered manifests: both
+`tests/unit/deploy/maxscale_tls_issuer.bats` checks the rendered manifests: both
 refs name the `openstack-db-ca-issuer` ClusterIssuer, the listener ref equals the
 MariaDB's `spec.tls.serverCertIssuerRef`, and the four `*CertSecretRef` /
 `*CASecretRef` fields for the listener and admin API stay unset.
@@ -1445,7 +1445,7 @@ because the chart's admission policy accepts `spec.quota` and `spec.limitRange` 
 a tenant in the operator namespace. Its spec is the guardrail spec the c5c3-operator
 also gives the tenant of a [dedicated Barbican store](../c5c3/controlplane-crd.md#barbicandedicatedsecretstorespec).
 The `openBaoTenant*` consts in `operators/c5c3/internal/controller/reconcile_barbican_openbao.go`
-hold the same figures, and `tests/unit/deploy/openbao_tenant_guardrails_contract_test.sh`
+hold the same figures, and `tests/unit/deploy/openbao_tenant_guardrails_contract.bats`
 fails when the two differ:
 
 | Object | Setting | Value |
@@ -1493,7 +1493,7 @@ operator stage ships only the [openbao-operator](#openbao-operator) controller. 
 instance a ControlPlane projects for a managed Barbican secret store carries the same
 proving-grade `Development` profile; a `Hardened` production-shaped instance is still
 future work.
-[`tests/unit/deploy/openbao_instance_overlay_test.sh`](https://github.com/c5c3/cobaltcore/blob/main/tests/unit/deploy/openbao_instance_overlay_test.sh)
+[`tests/unit/deploy/openbao_instance_overlay.bats`](https://github.com/c5c3/cobaltcore/blob/main/tests/unit/deploy/openbao_instance_overlay.bats)
 asserts both directions of that split.
 
 **Two Certificates, one trust domain.** The operator's External TLS contract reads two
@@ -1622,7 +1622,7 @@ itself sets `automountServiceAccountToken: false`, since every consumer mints ex
 > work (minting AppRole secret IDs, writing secrets) goes through the `provisioner` role
 > instead. Because that failure is silent — the CR reconciles, `Available` stays `True`,
 > and the new request is simply never applied —
-> [`tests/unit/deploy/openbao_instance_overlay_test.sh`](https://github.com/c5c3/cobaltcore/blob/main/tests/unit/deploy/openbao_instance_overlay_test.sh)
+> [`tests/unit/deploy/openbao_instance_overlay.bats`](https://github.com/c5c3/cobaltcore/blob/main/tests/unit/deploy/openbao_instance_overlay.bats)
 > pins the request names, so an edit cannot land without confronting it.
 
 **Shared names with the brownfield leg.** The mount, policy, and role names (`barbican/`,
@@ -1891,7 +1891,7 @@ The manifests under `deploy/bases/operators/` ship the components' own sizing an
 node placement. A deployer changes both with a kustomize overlay per apply phase
 and leaves the shipped files untouched. `deploy/examples/sizing-overlay/` is an
 example of such an overlay. No script applies it, and
-`tests/unit/deploy/sizing_overlay_example_test.sh` renders it and pins every
+`tests/unit/deploy/sizing_overlay_example.bats` renders it and pins every
 field it patches. The kind devstack's `deploy/overlays/kind/base/` is an overlay built
 the same way.
 
@@ -3006,7 +3006,7 @@ host's `/dev/kvm`. The host root is mounted read-only at `/host`, with
 runtime supports it. The pod shares no host PID or network namespace and
 mounts no ServiceAccount token. The script loads no module, writes nothing and
 installs nothing, so the probe needs no egress beyond the image pull.
-`tests/unit/deploy/metal_stack_probe_test.sh` fails when an edit adds
+`tests/unit/deploy/metal_stack_probe.bats` fails when an edit adds
 `nsenter`, `chroot`, `modprobe`, `insmod`, `rmmod`, `mount`, `umount`,
 `sysctl`, `apt-get`, `apt`, `tee`, `dd`, `mknod` or `rm` to the script, or a
 redirection other than `2>/dev/null`.
@@ -3352,7 +3352,7 @@ outside the kustomization: the deploy script applies the NetworkPolicy of
 | Client policy | the NetworkPolicy `nfs-server-clients` in `openstack`, from the template `client-policy.yaml`. It selects the server's pods and admits one `ipBlock`, the cluster's node network, to TCP 2049. `csi-nfs-node` and `nova-compute` are host-network pods, so the node network names every client. The template carries the placeholder `NODE_NETWORK`; the deploy script replaces it with `data.nodeNetwork` of the ConfigMap `kube-system/shoot-info`, which Gardener writes into every shoot, `10.128.44.0/22` on `forge` |
 | Namespaces | `openstack` for the server and `nfs-client-modules`, `kube-system` for the chart, `flux-system` for the HelmRepository |
 | Gardener label | none added. The server and `nfs-client-modules` pods run in `openstack`, which the [Lab overlay](#lab-overlay) labels, and mount no ServiceAccount token. The chart's pods are host-network pods in `kube-system`, the platform's namespace, so the lab's `gardener.cloud--deny-all` NetworkPolicy there does not apply to them, and they reach the API server as the platform's own host-network pods do |
-| Pinned by | `tests/unit/deploy/metal_stack_nfs_test.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_nfs.bats` |
 
 In this mode the deploy script's preflight accepts `WITH_NFS=true` only for an
 overlay with `nfs/kustomization.yaml` and refuses any other before it contacts
@@ -3543,7 +3543,7 @@ kustomization is local, so `kubectl apply -k` needs no `--load-restrictor`.
 | Toolbox | the Deployment `rook-ceph-tools`, Rook's `deploy/examples/toolbox.yaml` of `v1.21.0` with the cluster's image and 10m CPU and 64Mi requested, 256Mi limit. It runs as UID 2016 with every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile, and mounts no ServiceAccount token |
 | Namespace | `rook-ceph`, with `pod-security.kubernetes.io/enforce: privileged` and `apiserver-proxy.networking.gardener.cloud/inject: disable`, and no `chaos-mesh.org/inject` annotation: Ceph faults are not a lab scope |
 | The deploy waits for | the HelmRelease `rook-ceph` (Phase 3), the three CRDs (Step 5), the CephCluster `Ready` with `HEALTH_OK` and at least one ready OSD per device, then the stores, the PushSecrets and the ExternalSecrets of the hand-off (after Step 8) |
-| Pinned by | `tests/unit/deploy/metal_stack_ceph_test.sh`, `tests/unit/hack/deploy_infra_ceph_flag.bats` |
+| Pinned by | `tests/unit/deploy/metal_stack_ceph.bats`, `tests/unit/hack/deploy_infra_ceph_flag.bats` |
 
 The health wait logs `Ceph: phase Ready, HEALTH_OK, 9 of 9 OSDs ready, fsid <fsid>`;
 the fsid is the default `rbd_secret_uuid` of #1341. On a timeout it exits 1
@@ -3692,7 +3692,7 @@ loader follow the decisions D2 and D3 of #1219.
 | NetworkChaos modules | the DaemonSet `chaos-mesh-modules` in `chaos-mesh`, on every node, tolerating every taint. A privileged init container `load` on the image of `host-prepare` in [Lab hypervisors](#lab-hypervisors) loads `ip_set`, `ip_set_hash_ip`, `ip_set_hash_net`, `xt_set`, `sch_netem` and `sch_tbf` from the node's `/lib/modules`, and an unprivileged container `hold` keeps the pod running, so the load repeats after a reboot. The chart renders `chaos-daemon`, so it cannot carry an init container from this repository (D3) |
 | Inherited from kind | the HelmRepository; the HelmRelease in `chaos-mesh` with the chart range `>=2.6.0 <3.0.0` and its dependency on `cert-manager`; `chaosDaemon.runtime: containerd` with the socket `/run/containerd/containerd.sock`, which the [Node probe](#node-probe) found on both workers; no dashboard; the reduced requests |
 | Namespaces | `chaos-mesh` for the release and the loader, `flux-system` for the HelmRepository |
-| Pinned by | `tests/unit/deploy/metal_stack_chaos_mesh_test.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_chaos_mesh.bats` |
 
 In this mode the deploy script's preflight accepts `WITH_CHAOS_MESH=true` only
 for an overlay with `chaos-mesh/kustomization.yaml` and refuses any other
@@ -4306,7 +4306,7 @@ differences from kind; the storage follows the decision D7 of #1219.
 | VictoriaMetrics | the StatefulSet `dizzy-victoria-metrics-server` keeps its metrics on the claim `server-volume-dizzy-victoria-metrics-server-0`, 10Gi on the cluster's default class, behind the headless ClusterIP Service `dizzy-victoria-metrics-server` on port 8428. On kind it keeps them in an emptyDir and publishes NodePort 30428 |
 | Shared base | both HelmRepositories and both chart ranges; `retentionPeriod: 30d` and the two `opentelemetry.*` arguments of VictoriaMetrics; the Grafana release with anonymous Viewer access, the provisioned `victoriametrics` datasource and the three dashboards, without a volume; the HTTPRoute with no listener restriction; the dashboard ConfigMap |
 | Namespaces | `dizzy` for the two releases, the HTTPRoute and the ConfigMap, `flux-system` for the HelmRepositories |
-| Pinned by | `tests/unit/deploy/metal_stack_dizzy_test.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_dizzy.bats` |
 
 In this mode the deploy script's preflight accepts `WITH_DIZZY=true` only for
 an overlay with `dizzy/kustomization.yaml` and refuses any other before it
@@ -4433,7 +4433,7 @@ ConfigMaps with their namespaces. A Job delete that outlives
 `TEARDOWN_TIMEOUT` stops the teardown with exit 1 before any hypervisor is
 touched.
 
-**Pinned by:** `tests/unit/deploy/metal_stack_dizzy_soak_test.sh`.
+**Pinned by:** `tests/unit/deploy/metal_stack_dizzy_soak.bats`.
 
 #### Lab dizzy run
 
@@ -4567,7 +4567,7 @@ renders one namespaced object outside `monitoring`, the Service
 `kube-system/kube-prometheus-stack-coredns`, which the uninstall removes. The
 Prometheus Operator writes a second Service there,
 `kube-prometheus-stack-kubelet`, with its Endpoints, for the `kubelet`
-job; no uninstall removes those two. `tests/unit/deploy/metal_stack_prometheus_test.sh`
+job; no uninstall removes those two. `tests/unit/deploy/metal_stack_prometheus.bats`
 pins the render.
 
 `hypervisor-operator.json` is a Grafana dashboard with the uid
@@ -4788,7 +4788,7 @@ the default name matches. Without `WITH_CEPH=true` the preflight refuses the
 directory as well, because the CR's `ceph1` and `cephbk` name the monitor of
 the Lab Ceph, which only `WITH_CEPH=true` deploys; without the flag both would
 wait for their key Secrets, and the ControlPlane would never become `Ready`.
-`tests/unit/deploy/metal_stack_controlplane_test.sh` compares both files with
+`tests/unit/deploy/metal_stack_controlplane.bats` compares both files with
 three blocks of the page, the first `# controlplane.yaml` block and the
 `# block-storage.yaml` fragment, each without its `publicEndpoint` fields and
 the fragment without its backends, and the `# controlplane-ovn.yaml` block,
@@ -4817,7 +4817,7 @@ the lab. The c5c3-operator projects no `spec.networkPolicy` onto the Cinder,
 and the Cinder operator creates no NetworkPolicy for a Cinder without one.
 With one, the networks would open the Ceph ports to every pod and Service
 address of the shoot, which is where Rook's daemons answer.
-`tests/unit/deploy/metal_stack_controlplane_test.sh` pins both entries and
+`tests/unit/deploy/metal_stack_controlplane.bats` pins both entries and
 checks their pools, users, key Secrets, monitor and libvirt secret UUID
 against the lab manifests they come from. Nothing checks the table below
 against the CR.
@@ -4880,7 +4880,7 @@ network endpoints of the catalog, which are the in-cluster Service URLs.
 | Metadata gateway | none; the metadata API stays in-cluster at `controlplane-nova-metadata.openstack.svc:8775` |
 | Block storage | Cinder with the RBD volume backend `ceph1` on the pool `volumes` and the RBD backup target `cephbk` on the pool `backups` of the [Lab Ceph](#lab-ceph). The NFS variant adds the NFS volume backend `nfs1` on the share `/volumes` of the [Lab NFS stack](#lab-nfs-stack). `CinderReady` reports `True` with reason `CinderReady` |
 | Removed by | `EXTERNAL_CLUSTER=true make teardown-infra`, which deletes the ControlPlane and then the `OVNCentral` in its first step |
-| Pinned by | `tests/unit/deploy/metal_stack_controlplane_test.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_controlplane.bats` |
 
 ### Lab autoscaling
 
@@ -5296,7 +5296,7 @@ which Part 2, Step 1 of the
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md#hv-nodes) applies
 on its own before the [node port check](#node-port-check).
 `hack/deploy-infra.sh` applies none of the three.
-`tests/unit/deploy/metal_stack_hypervisor_test.sh` pins the three renders.
+`tests/unit/deploy/metal_stack_hypervisor.bats` pins the three renders.
 
 | File | Content |
 | --- | --- |
@@ -5582,7 +5582,7 @@ migration](../nova/novacompute-crd.md#live-migration)).
 | hvo | post-renderer | `imagePullPolicy: Always` on the manager | The chart sets no pull policy, so a node would keep the image it cached under `sha-<commit>`. `build-images.yaml` moves that tag to every `main` build, so its content changes whenever a patch does. An image built before patch 0002 refuses the flag below, and one built before patch 0004 ignores `OS_INTERFACE` |
 | hvo | post-renderer | `--default-high-availability=false` appended to the manager's `args` | The flag of the image's patch 0002: hvo creates each `Hypervisor` with `spec.highAvailability: false`. While the field is `true`, onboarding waits for `HaEnabled=True`, which only SAP's kvm-ha-service sets. The chart has no value for the flag, so a JSON patch appends it to the argument list the chart renders, and `controllerManager.manager.args` stays unset |
 | hvo | post-renderer | `bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token` on the ServiceMonitor's one endpoint | hvo defaults `--metrics-secure` to `true` and serves its metrics behind controller-runtime's authentication and authorization filter, and the chart's ServiceMonitor sends no token, so every scrape would answer 401. With the JSON patch Prometheus presents its own ServiceAccount token, and the chart's ClusterRole `kube-prometheus-stack-prometheus` grants `get` on `/metrics`, which the filter asks the API server about. The ServiceMonitor CRD marks the field deprecated in favour of `authorization`, which would need a token Secret in `openstack`. The endpoint keeps the chart's `insecureSkipVerify` |
-| hvo | post-renderer | `app.kubernetes.io/version: 1.2.3_sha-a2baf3f` on both PrometheusRules | The chart's `monitoringLabels` helper writes `.Chart.Version` into this label unsanitized, where its `labels` helper writes `.Chart.AppVersion`. Upstream publishes the chart of every `main` commit as `<last tag>+sha-<commit>`, and helm-controller sets the build metadata of a chart pinned by digest to the digest's first 12 characters, so the label reads `1.2.3+a2442e53f92d`. A label value may not contain `+`. The API server rejects both rules, and the install ends `Stalled=True` with `RetriesExceeded` after the Deployment and the RBAC exist. The hypervisors onboard, and the release wait of [Part 2, Step 3](../../quick-start-metal-stack.md#hv-apply) runs out ([#1302](https://github.com/c5c3/cobaltcore/issues/1302)). The base stack installs the PrometheusRule CRD, so this happens with or without the Lab Prometheus stack. The JSON patch writes the chart's `ref.tag`, the version with its `+` replaced by `_` as the chart's own `chart` helper does, and `tests/unit/deploy/metal_stack_hypervisor_test.sh` fails while the two differ. The patch goes once the pinned chart carries the fix of [cobaltcore-dev/openstack-hypervisor-operator#361](https://github.com/cobaltcore-dev/openstack-hypervisor-operator/issues/361) |
+| hvo | post-renderer | `app.kubernetes.io/version: 1.2.3_sha-a2baf3f` on both PrometheusRules | The chart's `monitoringLabels` helper writes `.Chart.Version` into this label unsanitized, where its `labels` helper writes `.Chart.AppVersion`. Upstream publishes the chart of every `main` commit as `<last tag>+sha-<commit>`, and helm-controller sets the build metadata of a chart pinned by digest to the digest's first 12 characters, so the label reads `1.2.3+a2442e53f92d`. A label value may not contain `+`. The API server rejects both rules, and the install ends `Stalled=True` with `RetriesExceeded` after the Deployment and the RBAC exist. The hypervisors onboard, and the release wait of [Part 2, Step 3](../../quick-start-metal-stack.md#hv-apply) runs out ([#1302](https://github.com/c5c3/cobaltcore/issues/1302)). The base stack installs the PrometheusRule CRD, so this happens with or without the Lab Prometheus stack. The JSON patch writes the chart's `ref.tag`, the version with its `+` replaced by `_` as the chart's own `chart` helper does, and `tests/unit/deploy/metal_stack_hypervisor.bats` fails while the two differ. The patch goes once the pinned chart carries the fix of [cobaltcore-dev/openstack-hypervisor-operator#361](https://github.com/cobaltcore-dev/openstack-hypervisor-operator/issues/361) |
 | kna | chart | `0.2.0_sha-1e4e4b8` | The upstream chart of the pinned kna commit, the `rev` key of `images/kvm-node-agent/source.json`. Its `appVersion`, `sha-<commit>`, is the image tag. Upstream publishes no image under that tag, and the tag `0.2.0` would leave the private keys at 0644 |
 | kna | `controllerManager.manager.image.repository` | `ghcr.io/c5c3/kvm-node-agent` | The image built from that commit with the key mode patch, which writes the private keys with mode 0600 (see [kvm-node-agent](../ci-cd/container-images.md#kvm-node-agent)) |
 | kna | `controllerManager.manager.env.libvirtDefaultUri` | `qemu:///system` | The chart's default `ch:///system` is Cloud Hypervisor |
@@ -5863,7 +5863,7 @@ lab.
 | Namespaces | `openstack` (libvirt, the compute CRs, hvo), `hypervisor-system` (the CA, the node certificates, kna, the migration port reservation), `flux-system` (the chart sources) |
 | Applied | by hand: `migration-ports/`, then the node labels, then `hypervisor-fixtures/`, then `hypervisor/`, after the Lab ControlPlane is `Ready` |
 | Removed by | `EXTERNAL_CLUSTER=true make teardown-infra`, step 0, the servers and volumes in OpenStack, the labels and the `maint-<node>` objects included. The node state under `/var/lib/nova`, `/var/lib/libvirt` and `/etc/pki` stays, and so do the reserved ports in `net.ipv4.ip_local_reserved_ports` until a node reboots |
-| Pinned by | `tests/unit/deploy/metal_stack_hypervisor_test.sh`; the hvo chart tag follows `hack/ci-resolve-hvo-commit.sh`, and the kna chart tag `hack/ci-resolve-kna-commit.sh` |
+| Pinned by | `tests/unit/deploy/metal_stack_hypervisor.bats`; the hvo chart tag follows `hack/ci-resolve-hvo-commit.sh`, and the kna chart tag `hack/ci-resolve-kna-commit.sh` |
 | Dependencies | the Lab ControlPlane with `spec.services.nova.hypervisorOperator`; `/dev/kvm` and `vhost_net` on every node; TCP 16514 and 49152 to 49215 open between the nodes ([Node port check](#node-port-check)) |
 
 The run of 2026-10-01 on the lab ran upstream's kna v0.2.0 image and chart,
