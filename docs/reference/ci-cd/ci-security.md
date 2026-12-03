@@ -120,7 +120,7 @@ so a consumer checks the exact identity:
 
 | Artifact | Certificate identity |
 | --- | --- |
-| Development operator image, or an adopted legacy image or chart | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
+| Development operator image | `https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main` |
 | Newly versioned operator image or owned chart | `https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/X.Y`, with the series that published the component |
 | Service or release-independent image, published on `main` | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/main` |
 | Service or release-independent image, published on a stable branch | `https://github.com/C5C3/cobaltcore/.github/workflows/build-images.yaml@refs/heads/stable/2026.1`, with the name of the branch |
@@ -155,9 +155,9 @@ Nix Image Build says.
 The workflows follow four further conventions:
 
 - Every `actions/checkout` step sets `persist-credentials: false`, so no token lies
-  in the git configuration of the workspace for a later step to read. The path filter and the component ancestry check fetch from the public repository.
-  The component adoption and publication steps pass `GH_TOKEN` to the GitHub CLI
-  credential helper for their tag push. The
+  in the git configuration of the workspace for a later step to read. The path filter fetches from the public repository.
+  The component publisher passes `GH_TOKEN` to the GitHub CLI credential helper
+  when it pushes a component tag. The
   scripts that clone another repository, `hack/ci-deploy-korc.sh`,
   `hack/nix-lock.sh` and `make install-bats`, never used the checkout token:
   `hack/ci-deploy-korc.sh` takes its token from `GITHUB_TOKEN` in the step's `env:`.

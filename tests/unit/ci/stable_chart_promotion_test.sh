@@ -12,8 +12,7 @@ mkdir -p "$tmp"/{deploy/bases,operators/shared/helm,blobs,bin}
 cp -R "$repo/operators/shared/helm/operator-library" "$tmp/operators/shared/helm/"
 cp -R "$repo/deploy/bases/target-cluster-access" "$tmp/deploy/bases/"
 # The candidate selects a published artifact for every registered component.
-operator_names=$(yq -r '.components | keys | .[] | select(. != "target-cluster-access")' \
-  "$repo/.github/actions/semantic-release/components.json")
+operator_names=$(cd "$repo" && node .github/actions/semantic-release/components.mjs inventory | yq -r '.[] | select(. != "target-cluster-access")')
 cd "$tmp"
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
@@ -54,7 +53,7 @@ for chart in tmp.glob("*-1.2.3.tgz"):
     pins[name] = {"chart": {"repository": "ghcr.io/c5c3/charts/" + name, "digest": digest}, "version": "1.2.3"}
     if name != "target-cluster-access":
         pins[name]["image"] = {"repository": "ghcr.io/c5c3/" + name, "digest": "sha256:" + "a" * 64}
-assert pins.keys() == assets["inventory"]().keys()
+assert pins.keys() == assets["inventory"]()
 (tmp / "install.yaml").write_bytes(assets["installation"]({"components": pins, "upstream": {}}))
 PY
 python3 hack/ci-render-distribution.py "$tmp/install.yaml"

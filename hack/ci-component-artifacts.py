@@ -2,10 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 # SPDX-License-Identifier: Apache-2.0
 
-"""Adopt verified legacy artifacts and publish immutable OCI component versions.
-
-Preserve release history at cutover and make publication safe to retry.
-"""
+"""Publish and sign a component's chart and optional controller image at its planned version."""
 
 import argparse
 import gzip
@@ -20,13 +17,10 @@ import time
 from pathlib import Path
 
 DIGEST = r"sha256:[0-9a-f]{64}"
-ISSUER = "https://token.actions.githubusercontent.com"
-LEGACY_SIGNER = "https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main"
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 HELM_CONFIG = "application/vnd.cncf.helm.config.v1+json"
 HELM_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
-CATALOG = Path(".github/actions/semantic-release/components.json")
 
 
 def command(*args, data=None):
@@ -53,71 +47,6 @@ def head(ref):
     if not re.fullmatch(DIGEST, digest):
         raise ValueError(f"Invalid registry digest for {ref}: {digest}")
     return digest
-
-
-def verify_legacy_artifact(repo, digest, source):
-    command("cosign", "verify", "--certificate-github-workflow-sha", source,
-            "--certificate-identity", LEGACY_SIGNER, "--certificate-oidc-issuer", ISSUER, repo + "@" + digest)
-
-
-def capture(name, version, source):
-    """Refresh one cutover entry after a maintainer identifies the original CI commit."""
-    if not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Invalid component or version")
-    if not re.fullmatch(r"[0-9a-f]{40}", source):
-        raise ValueError("Expected the full original signing commit")
-    pin = {"version": version}
-    for kind in (["chart"] if name == "target-cluster-access" else ["chart", "image"]):
-        repo = ("ghcr.io/c5c3/charts/" if kind == "chart" else "ghcr.io/c5c3/") + name
-        versions = json.loads(command("regctl", "tag", "ls", repo, "--format", "{{json .Tags}}"))
-        numeric = [v for v in versions if re.fullmatch(r"\d+\.\d+\.\d+", v)]
-        if not numeric or max(numeric, key=lambda v: tuple(map(int, v.split(".")))) != version:
-            raise ValueError(f"{version} must be the latest published stable version of {repo}")
-        digest = head(f"{repo}:{version}")
-        if digest is None:
-            raise ValueError(f"Missing artifact {repo}:{version}")
-        verify_legacy_artifact(repo, digest, source)
-        pin[kind] = {"repository": repo, "digest": digest, "revision": source}
-    return pin
-
-
-def adopt(path):
-    """Seed Git history from reviewed legacy artifacts after the old publisher stops.
-
-    A new component has no adoption entry. Its first release goes through
-    the normal planner using the starting version in the release catalog.
-    """
-    pins = json.loads(path.read_text())
-    names = json.loads(command("node", ".github/actions/semantic-release/components.mjs", "inventory"))
-    pending = []
-    for name, pin in pins.items():
-        if name not in names:
-            continue  # Retired components retain their historical adoption evidence.
-        version = pin["version"]
-        if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
-            raise ValueError(f"Invalid adoption version for {name}")
-        tag = f"{name}-v{version}"
-        source = pin["chart"]["revision"]
-        if not re.fullmatch(r"[0-9a-f]{40}", source):
-            raise ValueError(f"Invalid original revision for {tag}")
-        command("git", "merge-base", "--is-ancestor", source, "HEAD")
-        if command("git", "tag", "--list", tag).strip():
-            # Adoption runs during candidate preparation. After the first adoption,
-            # newer versions can exist in GHCR. The original tag must still
-            # point to the commit that signed this version.
-            if command("git", "rev-parse", tag + "^{commit}").decode().strip() != source:
-                raise ValueError(f"Adopted tag {tag} moved")
-            continue
-        if pin != capture(name, version, source):
-            raise ValueError(f"Reviewed artifacts of {tag} differ from the verified registry content")
-        pending.append((tag, source))
-    # Check every outstanding pin before creating tags. The atomic push lets
-    # the planner see all of these historical baselines together.
-    for tag, source in pending:
-        command("git", "tag", tag, source)
-    if pending:
-        command("git", "-c", "credential.https://github.com.helper=!gh auth git-credential",
-                "push", "--atomic", "origin", *["refs/tags/" + tag for tag, _ in pending])
 
 
 def canonical_archive(path):
@@ -210,29 +139,20 @@ def publish(name, version, source, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("adopt")
-    refresh = sub.add_parser("capture")
-    for arg in ("name", "version", "source"):
-        refresh.add_argument(arg)
-    pub = sub.add_parser("publish")
-    pub.add_argument("name")
-    pub.add_argument("version")
-    pub.add_argument("source")
-    pub.add_argument("directory", type=Path)
+    parser.add_argument("command", choices=["publish"])
+    parser.add_argument("name")
+    parser.add_argument("version")
+    parser.add_argument("source")
+    parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    if args.command in ("capture", "publish") and args.name not in json.loads(CATALOG.read_bytes())["components"]:
+    names = json.loads(command("node", ".github/actions/semantic-release/components.mjs", "inventory"))
+    if args.name not in names:
         parser.error(f"Unregistered component: {args.name}")
-    if args.command == "adopt":
-        adopt(Path("releases/component-adoption.json"))
-    elif args.command == "capture":
-        print(json.dumps(capture(args.name, args.version, args.source), indent=2, sort_keys=True))
-    else:
-        if not re.fullmatch(r"[a-z0-9-]+", args.name) or not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
-            parser.error("Invalid component name or version")
-        if args.source != os.environ["GITHUB_SHA"] or args.source != command("git", "rev-parse", "HEAD").decode().strip():
-            parser.error("Source differs from release checkout")
-        publish(args.name, args.version, args.source, args.directory)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+        parser.error("Invalid component version")
+    if args.source != os.environ["GITHUB_SHA"] or args.source != command("git", "rev-parse", "HEAD").decode().strip():
+        parser.error("Source differs from release checkout")
+    publish(args.name, args.version, args.source, args.directory)
 
 
 if __name__ == "__main__":

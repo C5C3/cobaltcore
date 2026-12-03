@@ -2602,26 +2602,26 @@ digests. A later fix to the first operator on the series can publish
 `0.2.1` in the next candidate while the second operator keeps its pins.
 Stable promotion reuses the validated candidate bundle.
 
-`initialVersion` in the release catalog records where each existing component
-enters semantic-release. For example, Keystone already shipped Helm chart
-`0.16.0`, so its entry specifies `0.16.0`. Adoption verifies the signed
-artifacts in `releases/component-adoption.json` and tags their original
-commit as `keystone-operator-v0.16.0`. A candidate that includes a subsequent Keystone fix publishes
-`0.16.1`. The catalog keeps the original `0.16.0` baseline.
+The first candidate builds each registered component from the selected
+commit. For packages already on GHCR, the catalog assigns the next unused
+patch above the previously published versions. For example, Keystone's
+first candidate build uses `0.16.1` after its existing `0.16.0`. Once
+`keystone-operator-v0.16.1` exists, later releases follow that tag history.
 
-`.github/actions/semantic-release/components.json` lists the components that
+`.github/actions/semantic-release/components.mjs` lists the components that
 `.github/workflows/component-release.yaml` may publish. A new operator can be
 built and tested while its directory is unlisted. To enable releases, add its
 full chart name to `components`. An empty object inherits
 `defaultInitialVersion` (currently `0.1.0`). Set `initialVersion` on that
 entry to choose the exact first stable version. For example, adding these
-two entries inside the existing `components` object would start them at
+two entries to the exported `components` object would start them at
 `0.1.0` and `0.3.0` respectively.
 
-```json
-{
-  "example-operator": {},
-  "preview-operator": { "initialVersion": "0.3.0" }
+```js
+export const components = {
+  // Existing entries ...
+  'example-operator': {},
+  'preview-operator': { initialVersion: '0.3.0' },
 }
 ```
 
@@ -2633,7 +2633,6 @@ controller image at the same version. The required chart-only entry
 release and signing identity. To print the roster from a checkout:
 
 ```bash
-npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --no-fund
 node .github/actions/semantic-release/components.mjs inventory
 ```
 
@@ -2641,9 +2640,8 @@ node .github/actions/semantic-release/components.mjs inventory
 | --- | --- |
 | First release | CI considers the component's own directory, including commits made before registration. A release-worthy commit triggers the configured starting version exactly. A scaffold containing only ordinary `chore` or `docs` commits waits. |
 | Existing component tag | CI starts at the latest reachable `<component>-vX.Y.Z` and applies the highest matching Conventional Commit bump. A `fix` or `perf` gives a patch, a `feat` gives a minor, and a breaking change gives a major. Editing either starting-version setting has no effect on an existing tag history. |
-| Previously published by legacy CI | Adoption verifies the signed artifacts and records their published version at the original source commit. CI then calculates bumps from that tag. |
 
-In `.github/actions/semantic-release/component-catalog.mjs`, `componentPaths()`
+In `.github/actions/semantic-release/components.mjs`, `componentPaths()`
 lists the inputs for one component. In `distribution-components.mjs`,
 `planComponents()` selects commits that touched those paths since the last
 matching release. The highest Conventional Commit bump determines the
@@ -2670,20 +2668,6 @@ helm upgrade --install keystone-operator oci://ghcr.io/c5c3/charts/keystone-oper
   --version "$KEYSTONE_VERSION" --namespace keystone-system --create-namespace
 ```
 
-Adopted charts retain their historical appVersion. For those versions, pass
-`--set-string image.tag="$KEYSTONE_VERSION"` and
-`--set-string image.digest="$KEYSTONE_DIGEST"` using the selected image from
-the lock. The distribution bundle sets both values for every owned operator.
-
-At cutover, finish or cancel in-flight runs of the legacy main publisher
-before adopting any numeric tags. Review `releases/component-adoption.json`
-against the final legacy artifacts on GHCR. Adoption verifies the exact
-version, each digest and the signing workflow's source commit before creating
-the initial component tags. If a legacy tag moved before cutover, recapture
-and review its final digest and source revision. To inspect a replacement
-baseline, run `python3 hack/ci-component-artifacts.py capture NAME VERSION FULL_SIGNING_SHA`.
-Review its output against the registry and update the named adoption entry.
-Keep adoption entries for components published by the legacy workflow.
 Each series uses the component inputs at its selected commit. Register a new
 component once its own history includes a release-worthy change. The first
 candidate that includes it publishes its configured starting version.
@@ -2720,9 +2704,8 @@ cosign verify \
   "$artifact_ref"
 ```
 
-For an adopted chart or image originally signed by the main CI workflow,
-use `ci.yaml@refs/heads/main` in that identity. Development images published by
-`merge-operator-images` also use the main CI identity. Service images use
+Development images published by `merge-operator-images` use the
+`ci.yaml@refs/heads/main` identity. Service images use
 their own build workflow. [Verifying service image signatures](build-images-workflow.md#verifying-signatures)
 
 ## Reusable CI Scripts

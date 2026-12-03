@@ -19,7 +19,6 @@ import tempfile
 from pathlib import Path
 
 LOCK = Path("components.lock.json")
-CATALOG = Path(".github/actions/semantic-release/components.json")
 ASSETS = Path("assets")
 MANIFEST = "release-manifest.json"
 SUMS = "SHA256SUMS"
@@ -32,12 +31,8 @@ DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 ISSUER = "https://token.actions.githubusercontent.com"
 WORKFLOWS = "https://github.com/C5C3/cobaltcore/.github/workflows/"
-LEGACY_SIGNER = re.escape(WORKFLOWS + "ci.yaml@refs/heads/main")
-# Retain verification of older main-published component tags. New releases
-# are signed by the reusable component workflow on a numeric release series.
 COMPONENT_SIGNER = (re.escape(WORKFLOWS + "component-release.yaml@refs/heads/")
-                    + r"(main|release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))")
-ADOPTION = Path("releases/component-adoption.json")
+                    + r"release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 
 
@@ -63,21 +58,7 @@ def digest(data):
 
 
 def inventory():
-    names = json.loads(CATALOG.read_bytes())["components"]
-    require(isinstance(names, dict) and TARGET in names and "openbao-operator" not in names,
-            f"Invalid owned component inventory in {CATALOG}")
-    charts = {}
-    for name in names:
-        if name == TARGET:
-            path = Path("deploy/bases") / name / "Chart.yaml"
-        else:
-            require(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*-operator", name),
-                    f"Invalid operator name in {CATALOG}: {name}")
-            path = Path("operators") / name.removesuffix("-operator") / "helm" / name / "Chart.yaml"
-        require(path.is_file() and ("name: " + name) in path.read_text().splitlines(),
-                f"Missing or incorrect component chart: {path}")
-        charts[name] = path
-    return charts
+    return set(json.loads(run("node", ".github/actions/semantic-release/components.mjs", "inventory")))
 
 
 def verify_signature(ref, revision, identity):
@@ -117,7 +98,7 @@ def resolve(repository, version, kind, identity, pin=None):
     # pin supplies it, so a tag moving to a different build fails the check.
     revision = (annotation or signing_revision(ref)) if pin is None else pin.get("revision")
     require(isinstance(revision, str) and re.fullmatch(SHA, revision), f"Invalid revision for {tag}")
-    if annotation or (kind == "image" and identity in {LEGACY_SIGNER, COMPONENT_SIGNER}):
+    if annotation or identity == COMPONENT_SIGNER:
         require(annotation == revision, f"Source revision differs for {ref}")
     verify_signature(ref, revision, identity)
     if kind == "chart":
@@ -137,25 +118,16 @@ def owned(name, selected):
     if name != TARGET:
         kinds["image"] = f"ghcr.io/c5c3/{name}"
     require(set(selected) == {"version", *kinds}, f"Wrong artifact set for {name}")
-    baseline = json.loads(ADOPTION.read_bytes()).get(name)
-    # Accept the legacy CI identity only for the version recorded at cutover.
-    # Every later version must carry the component workflow's signature and
-    # have a matching component Git tag at the signed commit.
-    legacy = baseline is not None and baseline["version"] == version
-    if legacy:
-        require(selected == baseline, f"Adopted version changed for {name}:{version}")
-    signer = LEGACY_SIGNER if legacy else COMPONENT_SIGNER
     result = {"version": version}
     for kind, repo in kinds.items():
-        result[kind] = resolve(repo, version, kind, signer, selected[kind])
+        result[kind] = resolve(repo, version, kind, COMPONENT_SIGNER, selected[kind])
     require(result == selected, f"Unexpected artifact fields in the pin for {name}:{version}")
     source = result["chart"]["revision"]
     if "image" in result:
         require(source == result["image"]["revision"], f"Chart and image source commits differ for {name}:{version}")
-    if not legacy:
-        tag = f"refs/tags/{name}-v{version}"
-        require(run("git", "rev-parse", "--verify", tag + "^{commit}").decode().strip() == source,
-                f"Component tag differs from signed source revision: {tag}")
+    tag = f"refs/tags/{name}-v{version}"
+    require(run("git", "rev-parse", "--verify", tag + "^{commit}").decode().strip() == source,
+            f"Component tag differs from signed source revision: {tag}")
     return result
 
 
@@ -182,7 +154,7 @@ def openbao(selected=None):
 def verify_lock(lock):
     require(lock.keys() == {"schemaVersion", "components", "upstream"}, "Unexpected lock fields")
     components = lock["components"]
-    require(lock["schemaVersion"] == 1 and components.keys() == inventory().keys(),
+    require(lock["schemaVersion"] == 1 and components.keys() == inventory(),
             "Expected exactly the owned component inventory")
     require(lock["upstream"].keys() == {"openbao-operator"}, "Expected the reviewed upstream inventory")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

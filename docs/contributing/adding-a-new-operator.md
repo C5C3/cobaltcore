@@ -95,7 +95,7 @@ bottom when scaffolding `operators/<op>/`:
   ClusterRole of a `webhook.standalone` release.
 - **Component releases.** When the operator is ready to publish, add its
   full chart name under `components` in
-  `.github/actions/semantic-release/components.json`. An empty object uses
+  `.github/actions/semantic-release/components.mjs`. An empty object uses
   the default first version of `0.1.0`. An entry such as `{"initialVersion": "0.3.0"}`
   starts a new component at that version. If another operator will import
   this module through a local `replace`, use a lowercase alphanumeric module

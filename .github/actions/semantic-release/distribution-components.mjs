@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import semver from 'semver'
 import { generateNotes } from '@semantic-release/release-notes-generator'
 import { analyzeCommits } from '@semantic-release/commit-analyzer'
-import { componentCatalog, componentPaths, conventional, isStableVersion, target } from './component-catalog.mjs'
+import { componentCatalog, componentPaths, conventional, isStableVersion, target } from './components.mjs'
 
 function componentHistory(git, from, to, paths) {
   const range = from ? from + '..' + to : to
@@ -20,16 +18,13 @@ function componentHistory(git, from, to, paths) {
 // A release branch may have published a component at a commit that was cherry-picked
 // or never merged into this branch. Find the equivalent component tree here so
 // changes already shipped in another series are counted only once.
-async function planComponent(git, cwd, head, name, initial, adopted) {
+async function planComponent(git, cwd, head, name, initial) {
   const prefix = name + '-v'
   const tags = (...args) => git('tag', ...args, '--sort=-version:refname', '--list', prefix + '*')
     .split('\n').filter(tag => isStableVersion(tag.slice(prefix.length)))
   const published = tags()
   const merged = tags('--merged', head)[0]
   let previous = merged && { version: merged.slice(prefix.length), source: git('rev-parse', merged + '^{commit}') }
-  if (!previous && adopted && git('merge-base', adopted.chart.revision, head) === adopted.chart.revision) {
-    previous = { version: adopted.version, source: adopted.chart.revision }
-  }
   let since = previous?.source
   const paths = componentPaths(name, cwd)
   const newer = published.filter(tag => !previous || semver.gt(tag.slice(prefix.length), previous.version))
@@ -64,13 +59,9 @@ async function planComponent(git, cwd, head, name, initial, adopted) {
   return { version, source: head, notes }
 }
 
-function componentPin(git, name, tag, adopted) {
+function componentPin(git, name, tag) {
   const version = tag.slice(name.length + 2)
   const revision = git('rev-parse', tag + '^{commit}')
-  if (adopted?.version === version) {
-    if (revision !== adopted.chart.revision) throw Error('Adopted tag moved: ' + tag)
-    return adopted
-  }
   const notes = git('for-each-ref', '--format=%(contents)', 'refs/tags/' + tag)
   const footer = notes.split('\n## Published artifacts\n')
   if (footer.length < 2) throw Error('Missing published artifact references on ' + tag)
@@ -96,10 +87,9 @@ function gitIn(cwd) {
 export async function planComponents(cwd, revision, { requireAll = false } = {}) {
   const git = gitIn(cwd)
   const head = git('rev-parse', revision + '^{commit}')
-  const adoption = JSON.parse(readFileSync(join(cwd, 'releases/component-adoption.json'), 'utf8'))
   const releases = {}
   for (const [name, initial] of componentCatalog(cwd)) {
-    const release = await planComponent(git, cwd, head, name, initial, adoption[name])
+    const release = await planComponent(git, cwd, head, name, initial)
     if (release) releases[name] = release
     else if (requireAll) throw Error('No release-worthy history or published version for ' + name)
   }
@@ -108,12 +98,11 @@ export async function planComponents(cwd, revision, { requireAll = false } = {})
 
 export function publishedPins(cwd, releases) {
   const git = gitIn(cwd)
-  const adopted = JSON.parse(readFileSync(join(cwd, 'releases/component-adoption.json'), 'utf8'))
   const pins = {}
   for (const name of componentCatalog(cwd).keys()) {
     const { version, source } = releases[name]
     if (!isStableVersion(version)) throw Error('Invalid planned version for ' + name)
-    const pin = componentPin(git, name, name + '-v' + version, adopted[name])
+    const pin = componentPin(git, name, name + '-v' + version)
     if (pin.chart.revision !== source) throw Error('Published source differs from the plan for ' + name)
     pins[name] = pin
   }

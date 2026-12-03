@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "hack/ci-distribution-assets.py"
 RC = "0.9.0-rc.2"
 COMMIT = "a" * 40
-CATALOG = Path(".github/actions/semantic-release/components.json")
+INVENTORY = Path(".github/actions/semantic-release/components.mjs")
 
 # Each mock below implements only the exact read commands assembly is allowed.
 REGISTRY = '''#!/usr/bin/env python3
@@ -47,6 +47,7 @@ elif cmd.endswith("cosign"):
 elif cmd.endswith("git"):
     if args[:2] == ["tag","--list"]: print("v0.9.0-rc.1\\nv0.9.0-rc.2")
     elif args == ["rev-parse", "--verify", "refs/tags/keystone-operator-v8.1.2^{commit}"]: print(os.environ.get("COMPONENT_SOURCE",os.environ["GITHUB_SHA"]))
+    elif args[:2] == ["rev-parse", "--verify"] and args[2] in ["refs/tags/"+name+"-v0.1.0^{commit}" for name in ("barbican-operator","keystone-operator","target-cluster-access")]: print(os.environ["GITHUB_SHA"])
     elif args == ["rev-parse","v0.9.0-rc.2^{commit}"]: print(os.environ["RC_SOURCE"])
     else: sys.exit(9)
 elif cmd.endswith("gh"):
@@ -75,8 +76,13 @@ class Distribution(unittest.TestCase):
             path.write_text(content)
 
         names = ("barbican-operator", "keystone-operator", "target-cluster-access")
-        legacy = json.loads((ROOT / "releases/component-adoption.json").read_bytes())
-        components = {name: legacy[name] for name in names}
+        components = {}
+        for name in names:
+            pin = {"version": "0.1.0"}
+            for kind in (["chart"] if name == "target-cluster-access" else ["chart", "image"]):
+                prefix = "ghcr.io/c5c3/charts/" if kind == "chart" else "ghcr.io/c5c3/"
+                pin[kind] = {"repository": prefix + name, "revision": COMMIT, "digest": shasum((name + kind).encode())}
+            components[name] = pin
         upstream_revision = "b" * 40
         upstream = {"openbao-operator": {"version": "0.5.3"}}
         for kind, repository in (("chart", "charts/openbao-operator"), ("image", "openbao-operator"),
@@ -84,13 +90,7 @@ class Distribution(unittest.TestCase):
             upstream["openbao-operator"][kind] = {"repository": "ghcr.io/kubebao/" + repository,
                                                   "revision": upstream_revision, "digest": shasum(kind.encode())}
         self.pins = {"schemaVersion": 1, "components": components, "upstream": upstream}
-        write("releases/component-adoption.json", json.dumps(components))
-        self.catalog = self.cwd / CATALOG
-        write(CATALOG, json.dumps({"defaultInitialVersion": "1.0.0", "components": {n: {} for n in names}}))
-        for name, pin in components.items():
-            chart = (Path("deploy/bases") / name if name == "target-cluster-access" else
-                     Path("operators") / name.removesuffix("-operator") / "helm" / name)
-            write(chart / "Chart.yaml", f"name: {name}\nversion: {pin['version']}\n")
+        write(INVENTORY, "console.log(JSON.stringify(" + json.dumps(names) + "))")
         bases = Path("deploy/bases/operators")
         source = bases / "sources/openbao-operator.yaml"
         upstream_chart = upstream["openbao-operator"]["chart"]
@@ -108,7 +108,7 @@ class Distribution(unittest.TestCase):
                 if kind == "version":
                     continue
                 repo, version = art["repository"], p["version"]
-                signer = "https://github.com/C5C3/cobaltcore/.github/workflows/ci.yaml@refs/heads/main"
+                signer = "https://github.com/C5C3/cobaltcore/.github/workflows/component-release.yaml@refs/heads/release/0.9"
                 if name == "openbao-operator":
                     workflow = "release" if kind == "chart" else "reusable-build"
                     signer = f"https://github.com/kubebao/openbao-operator/.github/workflows/{workflow}.yml@refs/tags/{version}"

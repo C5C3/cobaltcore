@@ -5,12 +5,88 @@
 // Annotated tags preserve verified artifact digests and recoverable release notes.
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { componentCatalog, isStableVersion, target } from './component-catalog.mjs'
-import { planComponents, publishedPins } from './distribution-components.mjs'
+// Unreleased components with an empty entry start at this version.
+export const defaultInitialVersion = '0.1.0'
+
+// Existing GHCR packages start one patch above their last numbered release.
+// After the first candidate, each component follows its own Git tags.
+export const components = {
+  'barbican-operator': { initialVersion: '0.8.1' },
+  'c5c3-operator': { initialVersion: '0.21.1' },
+  'cinder-operator': { initialVersion: '0.7.1' },
+  'glance-operator': { initialVersion: '0.8.1' },
+  'horizon-operator': { initialVersion: '0.9.1' },
+  'keystone-operator': { initialVersion: '0.16.1' },
+  'neutron-operator': { initialVersion: '0.8.1' },
+  'nova-operator': { initialVersion: '0.7.1' },
+  'ovn-operator': { initialVersion: '0.7.1' },
+  'placement-operator': { initialVersion: '0.8.1' },
+  'target-cluster-access': { initialVersion: '0.1.1' },
+}
+
+export const target = 'target-cluster-access'
+export const isStableVersion = version => typeof version === 'string' &&
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+  version.split('.').every(part => Number.isSafeInteger(Number(part)))
+
+export function componentCatalog(cwd = '.') {
+  if (!isStableVersion(defaultInitialVersion)) throw Error('Invalid defaultInitialVersion')
+  if (!components || typeof components !== 'object' || Array.isArray(components) || !Object.hasOwn(components, target)) {
+    throw Error('Expected a components object including ' + target)
+  }
+  if (Object.hasOwn(components, 'openbao-operator')) {
+    throw Error('openbao-operator is an upstream distribution dependency')
+  }
+  const versions = new Map()
+  for (const name of Object.keys(components).sort()) {
+    const settings = components[name]
+    if (name !== target && !/^[a-z0-9]+(?:-[a-z0-9]+)*-operator$/.test(name)) {
+      throw Error('Invalid component name ' + name)
+    }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
+        Object.keys(settings).some(key => key !== 'initialVersion') ||
+        (Object.hasOwn(settings, 'initialVersion') && !isStableVersion(settings.initialVersion))) {
+      throw Error('Invalid settings or initialVersion for ' + name)
+    }
+    if (name !== target && !existsSync(join(cwd, `operators/${name.slice(0, -9)}/go.mod`))) {
+      throw Error('Missing operator module for ' + name)
+    }
+    const metadata = readFileSync(join(cwd, chartPath(name), 'Chart.yaml'), 'utf8')
+    if (!metadata.split('\n').includes('name: ' + name)) throw Error('Unexpected chart for ' + name)
+    versions.set(name, settings.initialVersion ?? defaultInitialVersion)
+  }
+  return versions
+}
+
+function chartPath(name) {
+  return name === target ? 'deploy/bases/' + target : `operators/${name.slice(0, -9)}/helm/${name}`
+}
+
+export function componentPaths(name, cwd = '.') {
+  // target-cluster-access ships a chart only. Operators also depend on Go,
+  // the shared Helm library and the Nix files that build their images.
+  if (name === target) return [chartPath(name)]
+  const dir = 'operators/' + name.slice(0, -9)
+  const module = readFileSync(join(cwd, dir, 'go.mod'), 'utf8')
+  const paths = [dir, 'internal/common', 'operators/shared/helm/operator-library', 'flake.nix',
+    'flake.lock', 'nix/lib/operator-image.nix', 'nix/lib/static-image.nix', 'nix/lib/image-defaults.nix']
+  for (const [, sibling] of module.matchAll(/^replace github\.com\/c5c3\/cobaltcore\/operators\/([a-z0-9-]+) => \.\.\/\1$/gm)) {
+    // A local replacement pulls the sibling's API and module dependencies
+    // into this build. Its private controller changes stay with the sibling.
+    paths.push(`operators/${sibling}/api`, `operators/${sibling}/go.mod`, `operators/${sibling}/go.sum`)
+  }
+  return paths
+}
+
+export const conventional = { parserOpts: {
+  headerPattern: /^(\w*)(?:\((.*)\))?!?: (.*)$/,
+  breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/,
+  headerCorrespondence: ['type', 'scope', 'subject'],
+}}
 
 const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim()
 const hasTag = tag => Boolean(git('tag', '--list', tag))
@@ -28,6 +104,7 @@ async function cli([command, name, expected]) {
   const catalog = componentCatalog()
   if (command === 'inventory') return console.log(JSON.stringify([...catalog.keys()]))
   if (command === 'pending') {
+    const { planComponents } = await import('./distribution-components.mjs')
     const releases = await planComponents(process.cwd(), 'HEAD')
     const pending = Object.entries(releases).filter(([, release]) => Object.hasOwn(release, 'notes'))
     const summary = pending.map(([component, release]) => '- ' + component + ' ' + release.version).join('\n')
@@ -38,6 +115,7 @@ async function cli([command, name, expected]) {
   }
   const plan = candidatePlan()
   if (command === 'pins') {
+    const { publishedPins } = await import('./distribution-components.mjs')
     plan.components = publishedPins(process.cwd(), plan.componentReleases)
     writeFileSync('release-plan.json', JSON.stringify(plan) + '\n')
     return
@@ -107,4 +185,9 @@ function ensureNotes(tag) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await cli(process.argv.slice(2))
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  cli(process.argv.slice(2)).catch(error => {
+    console.error(error)
+    process.exitCode = 1
+  })
+}

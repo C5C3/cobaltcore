@@ -14,7 +14,7 @@ authorized.
 
 ## Select component releases
 
-The [release catalog](../../../.github/actions/semantic-release/components.json)
+The [release catalog](../../../.github/actions/semantic-release/components.mjs)
 lists the owned components and their starting versions. Main pushes preview
 the pending versions. A candidate freezes each affected component at the
 highest bump accumulated on the selected series branch.

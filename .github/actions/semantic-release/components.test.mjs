@@ -11,16 +11,17 @@ import {tmpdir} from 'node:os'
 import {dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import test from 'node:test'
-import { planComponents } from './distribution-components.mjs'
+import { components, defaultInitialVersion } from './components.mjs'
+import { catalogModule, catalogPath, installReleaseTools } from './catalog-fixture.mjs'
 
 const cli = fileURLToPath(new URL('./components.mjs', import.meta.url))
-const catalogPath = '.github/actions/semantic-release/components.json'
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'component-release-test-'))
   t.after(() => rmSync(dir, {recursive: true, force: true}))
   const cwd = join(dir, 'work')
   mkdirSync(cwd)
+  installReleaseTools(cwd)
   const env = {HOME: dir, PATH: dir + ':' + process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null',
     GITHUB_OUTPUT: join(dir, 'outputs'), GH_STATE: join(dir, 'release-created'), GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file'}
   function run(file, args) {
@@ -29,9 +30,9 @@ function fixture(t) {
     return result.stdout.trim()
   }
   const git = (...args) => run('git', args)
-  const entry = (...args) => run(process.execPath, [cli, ...args])
+  const entry = (...args) => run(process.execPath, [catalogPath, ...args])
   function failure(...args) {
-    const result = spawnSync(process.execPath, [cli, ...args], {cwd, env, encoding: 'utf8'})
+    const result = spawnSync(process.execPath, [catalogPath, ...args], {cwd, env, encoding: 'utf8'})
     assert.notEqual(result.status, 0, result.stdout)
     return result.stderr
   }
@@ -52,7 +53,9 @@ function fixture(t) {
     git('commit', '-m', title)
   }
   async function plan() {
-    const componentReleases = await planComponents(cwd, 'HEAD', { requireAll: true })
+    const componentReleases = JSON.parse(run(process.execPath, ['--input-type=module', '-e',
+      "import { planComponents } from './.github/actions/semantic-release/distribution-components.mjs';" +
+      "console.log(JSON.stringify(await planComponents(process.cwd(), 'HEAD', {requireAll: true})))"]))
     write('release-plan.json', JSON.stringify({ nextRelease: { gitHead: git('rev-parse', 'HEAD') }, componentReleases }))
     writeFileSync(env.GITHUB_OUTPUT, '')
     entry('plan')
@@ -69,8 +72,8 @@ function fixture(t) {
     write(name + '.pins.json', JSON.stringify(pin))
   }
 
-  write('releases/component-adoption.json', '{}')
   git('init', '-b', 'main')
+  write('.git/info/exclude', 'node_modules\n')
   git('config', 'user.name', 'Release Fixture')
   git('config', 'user.email', 'fixture@example.invalid')
   git('init', '--bare', join(dir, 'origin'))
@@ -80,22 +83,18 @@ function fixture(t) {
   return {cwd, git, entry, write, commit, plan, pins, failure, github}
 }
 
-test('validate registered modules, charts and adopted starting versions in the repository catalog', () => {
-  const catalog = JSON.parse(readFileSync(catalogPath))
+test('validate registered modules and charts in the repository catalog', () => {
   const result = spawnSync(process.execPath, [cli, 'inventory'], {encoding: 'utf8'})
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), Object.keys(catalog.components).sort())
-  const adopted = JSON.parse(readFileSync('releases/component-adoption.json'))
-  for (const [name, settings] of Object.entries(catalog.components)) {
-    if (Object.hasOwn(adopted, name)) assert.equal(settings.initialVersion, adopted[name].version, name)
-  }
+  assert.deepEqual(JSON.parse(result.stdout), Object.keys(components).sort())
+  assert.equal(defaultInitialVersion, '0.1.0')
 })
 
 test('plan, record and recover releases for registered components', async t => {
   const {cwd, git, entry, write, commit, plan, pins, failure, github} = fixture(t)
   const names = ['c5c3-operator', 'keystone-operator', 'neutron-operator', 'nova-operator', 'ovn-operator', 'target-cluster-access']
   const catalog = {defaultInitialVersion: '1.0.0', components: Object.fromEntries(names.map(name => [name, {}]))}
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   for (const name of names) {
     if (name === 'target-cluster-access') {
       write('deploy/bases/' + name + '/Chart.yaml', 'name: ' + name + '\n')
@@ -159,7 +158,7 @@ test('main accumulates changes and each candidate freezes only the affected comp
   const nova = 'nova-operator'
   const swift = 'swift-operator'
   const names = [nova, swift, chart]
-  write(catalogPath, JSON.stringify({defaultInitialVersion: '0.1.0', components: Object.fromEntries(names.map(n => [n, {}]))}))
+  write(catalogPath, catalogModule({defaultInitialVersion: '0.1.0', components: Object.fromEntries(names.map(n => [n, {}]))}))
   for (const op of ['nova', 'swift']) {
     write('operators/' + op + '/go.mod', 'module example/' + op)
     write('operators/' + op + '/helm/' + op + '-operator/Chart.yaml', 'name: ' + op + '-operator')
@@ -216,9 +215,8 @@ test('main accumulates changes and each candidate freezes only the affected comp
 
 test('register new components and publish their configured first versions', async t => {
   const {cwd, git, entry, write, commit, plan, pins, failure} = fixture(t)
-  const {defaultInitialVersion} = JSON.parse(readFileSync(catalogPath))
   const catalog = {defaultInitialVersion, components: {'target-cluster-access': {}}}
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access\n')
   git('add', '.')
   git('commit', '-m', 'chore: seed the catalog')
@@ -242,7 +240,7 @@ test('register new components and publish their configured first versions', asyn
 
   catalog.components['defaulted-operator'] = {}
   catalog.components['overridden-operator'] = {initialVersion: '0.4.2'}
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   git('add', catalogPath)
   git('commit', '-m', 'feat: register two operators')
   git('tag', 'target-cluster-access-v0.1.0')
@@ -268,7 +266,7 @@ test('register new components and publish their configured first versions', asyn
   commit('operators/service-api/api/types.go', 'fix: repair a sibling API consumed by the overridden operator')
   catalog.components['overridden-operator'].initialVersion = '2.0.0'
   catalog.defaultInitialVersion = '0.2.0'
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   git('add', catalogPath)
   git('commit', '-m', 'chore: change starting versions')
   const next = await plan()
@@ -277,7 +275,7 @@ test('register new components and publish their configured first versions', asyn
   ])
 
   catalog.components['draft-operator'] = {}
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   git('add', catalogPath)
   git('commit', '-m', 'chore: register a scaffold')
   assert.doesNotMatch(entry('pending'), /draft-operator/)
@@ -289,7 +287,7 @@ test('reject invalid versions and missing or mismatched declared components', as
   const catalog = {defaultInitialVersion: '1.0.0', components: {'example-operator': {}, 'target-cluster-access': {}}}
   const chart = 'operators/example/helm/example-operator/Chart.yaml'
   write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access\n')
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   write(chart, 'name: example-operator\n')
   assert.match(failure('inventory'), /example/)
   write('operators/example/go.mod', 'module example.invalid/example\n')
@@ -299,10 +297,10 @@ test('reject invalid versions and missing or mismatched declared components', as
   assert.deepEqual(JSON.parse(entry('inventory')), ['example-operator', 'target-cluster-access'])
 
   catalog.defaultInitialVersion = '01.0.0'
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   assert.match(failure('inventory'), /default/i)
   catalog.defaultInitialVersion = '1.0.0'
   catalog.components['example-operator'].initialVersion = '1.2.3-rc.1'
-  write(catalogPath, JSON.stringify(catalog))
+  write(catalogPath, catalogModule(catalog))
   assert.match(failure('inventory'), /example-operator/)
 })

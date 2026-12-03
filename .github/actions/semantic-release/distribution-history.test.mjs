@@ -9,13 +9,11 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { catalogFile } from './component-catalog.mjs'
-import { planComponents, publishedPins } from './distribution-components.mjs'
-import { distributionHistory } from './distribution-history.mjs'
+import { catalogModule, catalogPath, installReleaseTools } from './catalog-fixture.mjs'
 
-function fixture(t) {
+async function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'distribution-history-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
@@ -35,54 +33,67 @@ function fixture(t) {
     git('commit', '-qm', message)
     return { hash: git('rev-parse', 'HEAD'), message }
   }
-  write('.github/actions/semantic-release/components.json', JSON.stringify({defaultInitialVersion: '0.1.0',
-    components: {'keystone-operator': {}, 'target-cluster-access': {}}}))
-  write('releases/component-adoption.json', '{}')
-  const config = new URL('../../../release.config.mjs', import.meta.url).href
-  write('release.config.mjs', 'export { default } from ' + JSON.stringify(config))
+  installReleaseTools(cwd)
+  write('.git/info/exclude', 'node_modules\n')
+  const catalog = {defaultInitialVersion: '0.1.0', components: {'keystone-operator': {}, 'target-cluster-access': {}}}
+  write(catalogPath, catalogModule(catalog))
   write('package.json', JSON.stringify({ repository: 'https://github.com/example/release-fixture.git' }))
   write('operators/keystone/go.mod', 'module example/keystone')
   write('operators/keystone/helm/keystone-operator/Chart.yaml', 'name: keystone-operator')
   write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access')
   commit('README', 'chore: initialize')
-  return {cwd, git, commit}
+  const scripts = dirname(join(cwd, catalogPath))
+  const { distributionHistory } = await import(pathToFileURL(join(scripts, 'distribution-history.mjs')))
+  const { planComponents, publishedPins } = await import(pathToFileURL(join(scripts, 'distribution-components.mjs')))
+  return {cwd, git, commit, catalog, scripts, distributionHistory, planComponents, publishedPins}
 }
 
 test('distribution version and notes follow shipped component, workload and installation changes', async t => {
-  const {cwd, git, commit} = fixture(t)
+  const {cwd, git, commit, catalog, distributionHistory} = await fixture(t)
   git('tag', 'v0.0.0')
   const first = commit('operators/keystone/federation.go', 'fix(keycloak): correct federation login')
   git('tag', 'v0.1.0-rc.1')
   const unrelated = commit('.github/workflows/ci.yaml', 'fix(ci): retry the build')
-  const adoption = commit('releases/component-adoption.json', 'feat: adopt component alone')
   const second = commit('releases/2026.1/source-refs.yaml', 'fix: select workload refs')
   const breaking = commit('deploy/bases/operators/releases/barbican-operator.yaml', 'fix(barbican)!: require a new installation value')
-  const catalog = JSON.parse(readFileSync(join(cwd, catalogFile)))
   catalog.defaultInitialVersion = '0.2.0'
-  const defaults = commit(catalogFile, 'fix(ci): change the default starting version', JSON.stringify(catalog))
+  const defaults = commit(catalogPath, 'fix(ci): change the default starting version', catalogModule(catalog))
   const context = {
     cwd, env: {}, logger: { log() {} }, options: { repositoryUrl: 'https://github.com/fixture/release' },
     lastRelease: { gitTag: 'v0.1.0-rc.1', gitHead: first.hash },
     nextRelease: { gitTag: 'v0.1.0-rc.2', version: '0.1.0-rc.2', gitHead: second.hash },
-    commits: [second, adoption, unrelated],
+    commits: [second, unrelated],
   }
   assert.equal(await distributionHistory.analyzeCommits({}, context), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [first] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({ bootstrap: true }, context), 'minor')
-  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [adoption, unrelated, defaults] }), null)
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [unrelated, defaults] }), null)
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [breaking] }), 'major')
   const notes = await distributionHistory.generateNotes({}, context)
   assert.match(notes, /correct federation login/)
   assert.match(notes, /select workload refs/)
   assert.match(notes, /Since v0.1.0-rc.1/)
-  assert.doesNotMatch(notes, /retry the build|adopt component alone/)
+  assert.doesNotMatch(notes, /retry the build/)
   delete catalog.components['keystone-operator']
-  const retired = commit(catalogFile, 'feat: retire Keystone from this series', JSON.stringify(catalog))
+  const retired = commit(catalogPath, 'feat: retire Keystone from this series', catalogModule(catalog))
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [retired] }), 'minor')
 })
 
+test('moving the JSON roster to commented JavaScript preserves distribution history', async t => {
+  const {cwd, git, commit, catalog, distributionHistory} = await fixture(t)
+  const oldFile = '.github/actions/semantic-release/components.json'
+  commit(oldFile, 'chore: record the original roster', JSON.stringify(catalog))
+  git('rm', oldFile)
+  const source = catalogModule(catalog)
+  const moved = commit(catalogPath, 'feat(ci): move and document the roster', '// First versions\n' + source)
+  const context = {cwd, logger: {log() {}}, commits: [moved]}
+  assert.equal(await distributionHistory.analyzeCommits({}, context), null)
+  const edited = commit(catalogPath, 'fix(ci): clarify a comment', source + '\n// Component notes\n')
+  assert.equal(await distributionHistory.analyzeCommits({}, {...context, commits: [edited]}), null)
+})
+
 test('a series picks the signed component release corresponding to a backport', async t => {
-  const {cwd, git, commit} = fixture(t)
+  const {cwd, git, commit, scripts, planComponents, publishedPins} = await fixture(t)
   function publish(name, version, revision, digit) {
     const kinds = name === 'target-cluster-access' ? ['chart'] : ['chart', 'image']
     const footer = kinds.map(kind => '- ' + kind + ' `ghcr.io/c5c3/' + (kind === 'chart' ? 'charts/' : '') +
@@ -120,7 +131,7 @@ test('a series picks the signed component release corresponding to a backport', 
   git('config', 'url.' + pathToFileURL(remote).href + '.insteadOf', 'https://github.com/example/release-fixture.git')
   git('remote', 'add', 'origin', 'https://github.com/example/release-fixture.git')
   git('push', '-q', '--tags', 'origin', 'main', 'release/0.1')
-  execFileSync(process.execPath, [fileURLToPath(new URL('./preview.mjs', import.meta.url))], {
+  execFileSync(process.execPath, [join(scripts, 'preview.mjs')], {
     cwd, env: { PATH: process.env.PATH, HOME: remote, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1', GITHUB_REF_NAME: 'release/0.1', GITHUB_SHA: git('rev-parse', 'HEAD'),
       GITHUB_OUTPUT: join(remote, 'output'), GITHUB_STEP_SUMMARY: join(remote, 'summary'),
