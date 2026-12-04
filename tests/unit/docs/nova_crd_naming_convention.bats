@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,19 +20,10 @@
 # CRD_DOC overrides the page under test, so the script can also be pointed at a
 # scratch copy or at a path that does not exist.
 #
-# Usage: bash tests/unit/docs/nova_crd_naming_convention_test.sh
+# Usage: bin/bats tests/unit/docs/nova_crd_naming_convention.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 CRD_DOC="${CRD_DOC:-$PROJECT_ROOT/docs/reference/nova/nova-crd.md}"
 SECTION_HEADING="Sub-Resource Naming Convention"
@@ -44,52 +35,33 @@ SECTION_HEADING="Sub-Resource Naming Convention"
 # Deployment names are all over the owned-resources and rendered-configuration
 # sections.
 #
-# A missing $CRD_DOC yields an empty body instead of an awk failure: test 1
-# already reports the missing file, and under `set -e` a failing awk inside a
-# `body="$(section_body)"` assignment would abort the script before it prints
-# its results line.
-section_body() {
-  [[ -f "$CRD_DOC" ]] || return 0
-
-  awk -v h="^## ${SECTION_HEADING}[[:space:]]*\$" '
-    $0 ~ h { f = 1; next }
-    f && /^## / { exit }
-    f { print }
-  ' "$CRD_DOC"
-}
+# A missing $CRD_DOC yields an empty body, and test 1 reports the missing
+# file.
 
 # --- Test 1: heading exists ---
-test_heading_exists() {
-  echo "Test: '## Sub-Resource Naming Convention' heading exists"
-
+@test "'## Sub-Resource Naming Convention' heading exists" {
   if [[ ! -f "$CRD_DOC" ]]; then
-    echo "  FAIL: $CRD_DOC does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CRD_DOC does not exist"
   fi
 
-  assert_file_contains \
+  assert_file_matches \
     "nova-crd.md carries the naming-convention heading" \
     "$CRD_DOC" \
     "^## Sub-Resource Naming Convention"
 }
 
 # --- Test 2: bare-name Service DNS example ---
-test_bare_name_dns_example() {
-  echo "Test: section shows the bare-CR-name Service DNS example"
-
+@test "section shows the bare-CR-name Service DNS example" {
   assert_contains \
     "the naming-convention section shows the bare Service DNS name" \
-    "$(section_body)" \
+    "$(section_body "$CRD_DOC" "$SECTION_HEADING")" \
     "nova.openstack.svc.cluster.local:8774"
 }
 
 # --- Test 3: the derived-resource exceptions are documented ---
-test_derived_names_documented() {
-  echo "Test: section documents the derived-resource naming exceptions"
-
+@test "section documents the derived-resource naming exceptions" {
   local body
-  body="$(section_body)"
+  body="$(section_body "$CRD_DOC" "$SECTION_HEADING")"
 
   # The four non-API Deployments. Each is asserted on its own so a dropped row
   # names the workload that went missing.
@@ -182,11 +154,9 @@ test_derived_names_documented() {
 }
 
 # --- Test 4: the metadata.name rules ---
-test_name_cap_documented() {
-  echo "Test: section states the metadata.name cap and the forbidden suffixes"
-
+@test "section states the metadata.name cap and the forbidden suffixes" {
   local body
-  body="$(section_body)"
+  body="$(section_body "$CRD_DOC" "$SECTION_HEADING")"
 
   assert_contains \
     "the section names the 41-character cap" \
@@ -201,21 +171,3 @@ test_name_cap_documented() {
     "$body" \
     "It must not end in \`-api\`"
 }
-
-# --- Run all tests ---
-echo "=== Nova CRD naming-convention doc tests ==="
-echo ""
-test_heading_exists
-echo ""
-test_bare_name_dns_example
-echo ""
-test_derived_names_documented
-echo ""
-test_name_cap_documented
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

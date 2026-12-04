@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,94 +21,60 @@
 #   3. The per-domain config-file naming convention (keystone.<domain>.conf) is
 #      documented.
 #
-# Usage: bash tests/unit/docs/identity_backend_crd_naming_convention_test.sh
+# Usage: bin/bats tests/unit/docs/identity_backend_crd_naming_convention.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 CRD_DOC="$PROJECT_ROOT/docs/reference/keystone/identity-backend-crd.md"
 
 # --- Test 1: conditions section documents the full condition set ---
-test_conditions_documented() {
-  echo "Test: '### Conditions' section documents the reconciler's condition set"
-
+@test "'### Conditions' section documents the reconciler's condition set" {
   if [[ ! -f "$CRD_DOC" ]]; then
-    echo "  FAIL: $CRD_DOC does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CRD_DOC does not exist"
   fi
 
-  assert_file_contains "conditions heading present" \
+  assert_file_matches "conditions heading present" \
     "$CRD_DOC" \
     '^### Conditions'
-  assert_file_contains "documents DomainReady" \
+  assert_file_matches "documents DomainReady" \
     "$CRD_DOC" \
     'DomainReady'
-  assert_file_contains "documents ConfigProjected" \
+  assert_file_matches "documents ConfigProjected" \
     "$CRD_DOC" \
     'ConfigProjected'
-  assert_file_contains "documents the federation-only FederationObjectsReady" \
+  assert_file_matches "documents the federation-only FederationObjectsReady" \
     "$CRD_DOC" \
     'FederationObjectsReady'
-  assert_file_contains "documents the federation-only MappingsReady" \
+  assert_file_matches "documents the federation-only MappingsReady" \
     "$CRD_DOC" \
     'MappingsReady'
-  assert_file_contains "documents the aggregate Ready reason AllReady" \
+  assert_file_matches "documents the aggregate Ready reason AllReady" \
     "$CRD_DOC" \
     'AllReady'
-  assert_file_contains "documents the Keystone-side aggregate IdentityBackendsReady" \
+  assert_file_matches "documents the Keystone-side aggregate IdentityBackendsReady" \
     "$CRD_DOC" \
     'IdentityBackendsReady'
 }
 
 # --- Test 2: retained-artefact Secret naming convention ---
-test_retained_artefact_naming() {
-  echo "Test: '## Retained Artefacts' documents the content-hashed Secret naming"
-
-  assert_file_contains "retained-artefacts heading present" \
+@test "'## Retained Artefacts' documents the content-hashed Secret naming" {
+  assert_file_matches "retained-artefacts heading present" \
     "$CRD_DOC" \
     '^## Retained Artefacts'
-  assert_file_contains "documents the <keystone>-domains-<hash> Secret name" \
+  assert_file_matches "documents the <keystone>-domains-<hash> Secret name" \
     "$CRD_DOC" \
     '<keystone>-domains-<hash>'
-  assert_file_contains "documents the <keystone>-federation-<hash> Secret name" \
+  assert_file_matches "documents the <keystone>-federation-<hash> Secret name" \
     "$CRD_DOC" \
     '<keystone>-federation-<hash>'
-  assert_file_contains "documents the stable-named crypto-passphrase Secret" \
+  assert_file_matches "documents the stable-named crypto-passphrase Secret" \
     "$CRD_DOC" \
     '<keystone>-oidc-crypto-passphrase'
 }
 
 # --- Test 3: per-domain config-file naming convention ---
-test_per_domain_config_naming() {
-  echo "Test: the per-domain config-file naming convention is documented"
-
-  assert_file_contains "documents the keystone.<domain>.conf per-domain file name" \
+@test "the per-domain config-file naming convention is documented" {
+  assert_file_matches "documents the keystone.<domain>.conf per-domain file name" \
     "$CRD_DOC" \
     'keystone.<domain>.conf'
 }
-
-# --- Run ---
-echo "=== KeystoneIdentityBackend CRD naming-convention doc tests ==="
-echo ""
-test_conditions_documented
-echo ""
-test_retained_artefact_naming
-echo ""
-test_per_domain_config_naming
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

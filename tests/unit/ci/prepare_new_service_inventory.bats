@@ -96,6 +96,21 @@ Summary: 0 done, 63 todo (inventory only — todo is expected for a fresh servic
     "$(lines_with Summary)"
 }
 
+@test "the naming test of the service counts under its bats name" {
+  local stem=tests/unit/docs/nova_crd_naming_convention
+  add_lines "$stem.bats" '#'
+  inventory nova
+  assert_eq "the script exits 0" 0 "$status"
+  assert_eq "the bats file of the naming test is the touch point that is done" \
+    "  [DONE] tests/unit/docs/nova_crd_naming_convention.bats" "$(lines_with '[DONE]')"
+
+  rm "$TREE/$stem.bats"
+  add_lines "${stem}_test.sh" '#'
+  inventory nova
+  assert_eq "the script exits 0 with only the old name" 0 "$status"
+  assert_eq "the old name counts for nothing" "" "$(lines_with '[DONE]')"
+}
+
 @test "the key in source-refs.yaml is checked for each release" {
   add_lines releases/2026.1/source-refs.yaml 'nova: "33.0.0"'
   add_lines releases/2026.2/source-refs.yaml 'glance: "32.0.0" # nova: follows'
