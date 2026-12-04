@@ -610,7 +610,7 @@ spec.extraConfig [%s] %s: deprecated option in neutron %s with no replacement
 ```
 
 The first two are the fail-open paths: an unresolvable release skips the option
-check, so the webhook admits the object with one warning. The last two name a
+check, so the webhook admits the object with a warning. The last two name a
 deprecated-but-accepted option and, where upstream declares one, its
 replacement.
 
