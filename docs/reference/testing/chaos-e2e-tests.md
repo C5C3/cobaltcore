@@ -1613,7 +1613,7 @@ dump, `kubectl get networkchaos -o yaml`, and the neutron-operator logs from
   for proof.
 - The fail-closed `POST` is attempted once, bounded at 90 seconds. A retry could create a
   second network under the same name and blur what step 8 reads.
-- Step 8 judges the parked write by the API's request log, not by a listing alone.
+- Step 8 uses the API's request log to judge the parked write.
   uWSGI's http router closes the client's connection after about 60 s without a
   response, while the request stays parked in the worker: neutron-lib retries a
   `DBConnectionError` up to 20 times with a growing interval (`is_retriable` in
@@ -4512,10 +4512,10 @@ Cinder's events, and dumps the workload.
 
 **Design notes:**
 
-- The partitions are NetworkPolicies, not NetworkChaos. A phase Job's pod appears
-  only once the operator enters the phase, and every NetworkChaos selects pods that
-  exist when it is injected. A `podSelector` also covers pods created later, so each
-  policy is in place before its pod starts.
+- The suite implements the partitions with NetworkPolicies. A phase Job's pod
+  appears only once the operator enters the phase, and every NetworkChaos
+  selects pods that exist when it is injected. A `podSelector` also covers pods
+  created later, so each policy is in place before its pod starts.
 - The operator puts no label on a phase Job's pod template (`database.BuildJob`),
   so the `job-name` label Kubernetes sets is the selector. The one egress rule
   admits DNS to the kube-dns pods; kindnet drops the SYN of every other connection,
@@ -4700,7 +4700,7 @@ pods; step 5 dumps the workload.
   `operators/keystone/internal/controller/scripts/db_sync_reset.py`. The pre-step
   waits for the restarted database and drops the schema, in which no table holds a
   row yet, and the `db_sync` of the same attempt rebuilds it.
-- The kill can also land before the first connect or after the migration, where the
+- The kill can also occur before the first connect or after the migration, where the
   pre-step drops nothing, so the suite asserts no reset line.
   `tests/e2e/keystone/db-sync-partial-schema` seeds the half-built schema by hand
   and pins the reset on every keystone run.
@@ -4811,10 +4811,10 @@ the workload.
   interval falls due twice more in the 150-second hold and still yields
   generation 2 alone.
 - By the lift the anchor of the re-point is more than a minute old, so the
-  rotation is due again. The pass that sees generation 2 applied stamps
+  rotation is due again. The pass that sees generation 2 applied records
   `lastPasswordRotation` once more (`keystoneuser_provision.go`), and the schedule
   counts from the apply. Step 5 keeps the schedule on until 15 seconds before the
-  next due time, so a missing stamp shows as an anchor older than the lift and as
+  next due time, so a missing record shows as an anchor older than the lift and as
   a third generation. The hold starts at the first read of the apply, and the
   delivery, which waits for an ESO push and the pass after it, is judged once the
   schedule is off, so the hold does not depend on how long ESO takes. A read of

@@ -82,19 +82,21 @@ On the management cluster the ClusterRole gains the order verbs and the
 mariadb-operator's `databases`:
 
 ```go
-// +kubebuilder:rbac:groups=c5c3.io,resources=mariadbdatabases,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=c5c3.io,resources=mariadbdatabases/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=c5c3.io,resources=mariadbdatabases,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=c5c3.io,resources=mariadbdatabases/status,verbs=get;update
 // +kubebuilder:rbac:groups=c5c3.io,resources=mariadbdatabases/finalizers,verbs=update
-// +kubebuilder:rbac:groups=k8s.mariadb.com,resources=databases,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=k8s.mariadb.com,resources=databases,verbs=get;list;watch;create;patch;delete
 ```
 
 The ServiceAccounts, Certificates, VaultDynamicSecrets, ExternalSecrets and
 Secrets it writes in the ControlPlane's namespace, and the ControlPlane and
 MariaDB reads, are granted by the ControlPlane's marker block.
 
-On a target cluster the `target-cluster-access` chart grants the same order
-verbs and Secret write in each assigned namespace, and read on the kind in each
-placed namespace. A placed Keystone's namespace already grants `databases`. See
+On a target cluster the `target-cluster-access` chart's assigned-namespace
+Role grants these order verbs plus `patch` on orders and their status; it also
+grants Secret write. The Role for each namespace listed in the registration
+Secret's `namespaces` key grants read access to order kinds in the placed
+namespace. A placed Keystone's namespace already grants `databases`. See
 [Assigned namespaces](../target-clusters.md#assigned-namespaces).
 
 ## Reconciliation Flow
@@ -132,7 +134,9 @@ management cluster then waits for an event; every other order comes back after
    `DatabaseCollision`. The collision message names the schema only, because
    the other Database CR may be another owner's order; the log line
    `the database an order names is taken on the shared MariaDB` names it under
-   `takenBy`. The list reads the cache without copying it. No refusal requeues.
+   `takenBy`. The list reads the cache without copying it. A refusal does not
+   request a short requeue; the shared pass result checks again after
+   `orderRefreshAfter` (10 minutes).
 3. The ServiceAccount `order-db-creds` and the cert-manager Certificate
    `order-db-openbao-client` are applied in the ControlPlane's namespace,
    without labels and without an owner. Until cert-manager has written

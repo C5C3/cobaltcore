@@ -120,7 +120,8 @@ Most gate, test, and E2E jobs run **only on `pull_request` events** — they eac
 `github.event_name == 'pull_request'` guard. `test-shell` is the exception. It carries no
 guard and also runs on pushes to `main` and on tag pushes. A breakage that lands on `main`
 therefore turns main's own run red at the commit that caused it, instead of surfacing on
-the next PR branch. Otherwise, pushes to `main` and tag pushes
+the next PR branch. The `changes` job and `test-shell` also run on pushes. Beyond those,
+pushes to `main` and tag pushes
 (`v*`) run only the publish and release jobs (`build-and-push`, `merge-operator-images`,
 `helm-push`, `helm-push-target-cluster`, `github-release`): the merged commit's PR was
 already green, so the E2E suite is not re-run on push ("publish-only-on-merge"). On tag
@@ -421,6 +422,7 @@ The flags come first. Each one is `true` or `false`:
 | `target-cluster-chart` | Gates `helm-push-target-cluster` |
 | `e2e-infra` | Gates `e2e-infra` |
 | `e2e-chaos` | Gates `e2e-chaos` |
+| `e2e-chaos-random` | Gates `e2e-chaos-random` |
 | `e2e-prometheus` | Gates `e2e-prometheus` |
 | `e2e-controlplane` | Gates `e2e-controlplane` |
 | `e2e-controlplane-sso` | Gates `e2e-controlplane-sso` |
@@ -1075,7 +1077,7 @@ validates health of all operators, CRs, and ExternalSecrets.
 | 7 | `chainsaw test --report-name chainsaw-report-rerun` | Re-runs the full infrastructure suite to prove the healthy stack is left unchanged |
 | 8 | `make deploy-infra` with `WITH_METRICS_SERVER=true` and `WITH_NFS=true` | Additive re-run — the script's Phase-3 wait gates the new metrics-server and `csi-driver-nfs` HelmReleases on Ready, and its Step-3 rollout wait gates `Deployment/nfs-server` |
 | 9 | `kubectl get deployment nfs-server -n openstack` + `kubectl get helmrelease csi-driver-nfs -n kube-system` | Asserts the additive `WITH_NFS` opt-in landed. nfs-health *skips* when the server is absent, so without this step dropping `WITH_NFS: "true"` from step 8 would leave the job green with the NFS stack untested |
-| 10 | `chainsaw test --report-name chainsaw-report-additive` | Scoped run over infra-stack-health, garage-health, flux-web-health, no-prometheus-when-disabled, openbao-instance, and nfs-health; the metrics-server and NFS absence suites are deliberately excluded |
+| 10 | `chainsaw test --report-name chainsaw-report-additive` | Scoped run over infra-stack-health, garage-health, flux-web-health, no-prometheus-when-disabled, openbao-instance, and nfs-health; the metrics-server and NFS absence suites are excluded |
 | 11 | `hack/ci-dump-diagnostics.sh` (always) | Dumps HelmReleases, pods, node pressure (capacity and allocated requests, containers with restarts and their last termination reason, per-pod memory working set, kernel OOM lines from the kind node), events, Flux logs |
 | 12 | Upload JUnit report | Uploads test results as artifact (14-day retention) |
 | 13 | `hack/ci-delete-kind-cluster.sh` (always) | Deletes the kind cluster; a cluster that survives is a warning, never a job failure |
@@ -1512,11 +1514,10 @@ a job or a matrix entry of its own, never on a runner that also holds a
 create. The `e2e-multicluster` job sidesteps the same collision by creating its
 management cluster with no kind config.
 
-The path the file takes into the job is the `config:` input of the
-`create-kind-cluster` step, not the `KIND_CONFIG` variable: `setup-e2e-infra` runs
-with `SKIP_KIND_CREATE: "true"`, so the cluster already exists by the time
-`hack/deploy-infra.sh` sees the variable, and it warns that the value is being
-ignored rather than recreating anything.
+The job passes cluster configuration through the `config:` input of the
+`create-kind-cluster` step. `setup-e2e-infra` sets `SKIP_KIND_CREATE: "true"`,
+so `hack/deploy-infra.sh` sees an existing cluster and warns that `KIND_CONFIG`
+is ignored.
 
 The modules come from `WITH_OVN_KERNEL_MODULES=true` in the `setup-e2e-infra`
 step's `env`, which threads through to `hack/deploy-infra.sh` and runs
@@ -1777,7 +1778,7 @@ guest with a Chaos Mesh PodChaos (the lab's faults F1 and F2), reads the
 volume's counter on the backend, and runs four `tempest.scenario` tests. KVM,
 live migration and north-south traffic are proven by the lab run of
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md). See
-[Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-leg).
+[Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-job).
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs only when `e2e-nova-libvirt == 'true'`, the upstream
@@ -1831,9 +1832,8 @@ own `e2e-operator` jobs cover. `ci:full` forces it on.
 Compares the Keystone service image a pull request built with the one `main`
 last published, under dizzy's closed-loop load on Keystone's token path
 (`dizzy keystone pressure`). It exists for the downstream Keystone patches of
-#1456: every leg puts the numbers of both builds side by side, so the reviewer
-of a patch reads its effect on a Keystone with MariaDB and Memcached rather
-than on the one-process profile the issue started from.
+#1456: every leg puts the numbers of both builds side by side on Keystone with
+MariaDB and Memcached. The issue started from a one-process profile.
 [Keystone Pressure Testing](../testing/keystone-pressure-testing.md) describes
 the profiles and how to read the comparison.
 
@@ -1980,10 +1980,10 @@ domain dropdown, the websso round trip through the gateway, and LDAP-domain
 login. The suite lives outside `tests/e2e/` so the per-CR `e2e-operator` matrix
 leg, which runs `tests/e2e/<operator>/` wholesale, does not sweep it up.
 
-**A sibling job rather than a second suite directory on `e2e-controlplane`.**
+**The SSO suite runs in a separate job and cluster.**
 The ControlPlane webhook permits one ControlPlane per namespace, and
 `openstack-gw` sets `allowedRoutes.namespaces.from: Same` (the operators
-deliberately do not manage `ReferenceGrant`), so the two suites can share
+do not manage `ReferenceGrant`), so the two suites can share
 neither the `openstack` namespace nor the Gateway. Each therefore needs its own
 kind cluster.
 
@@ -1995,13 +1995,12 @@ It mirrors `e2e-controlplane`'s setup with `CONTROLPLANE_NAME: controlplane-sso`
 (so the OpenBao bootstrap seeds the per-CR admin-password and Horizon
 `SECRET_KEY` paths the chain reads) and additionally loads
 `keystone-federation-proxy:dev` into kind, because the suite's ControlPlane CR
-pins `services.keystone.federationProxyImage.tag: dev`. Without that override
-the suite would validate the sidecar already published on `main` rather than the
-one under review. The job takes the proxy from the image map: built in this run by the
-`Build Nix images` step of `build-e2e-images` and tagged `:dev` when the `image_proxy`
-filter matched (`images/keystone-federation-proxy/**`, the flake inputs, `nix/lib/**`
-or the build script), and otherwise the digest behind
-`ghcr.io/c5c3/keystone-federation-proxy:latest`.
+pins `services.keystone.federationProxyImage.tag: dev`. The suite needs this tag
+to use the image map's selection: the proxy built in this run when the
+`image_proxy` filter matches, or the digest behind
+`ghcr.io/c5c3/keystone-federation-proxy:latest` otherwise. The filter matches
+`images/keystone-federation-proxy/**`, the flake inputs, `nix/lib/**` or the
+build script; `build-e2e-images` tags the proxy `:dev`.
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -2101,7 +2100,7 @@ usability and rotation, out-of-band password rotation and drift detection, the
 `endpoint_type` failure detection, the wrong-password and ambiguous-catalog
 negative paths, and zero-blast-radius deletion.
 
-**A sibling job rather than a second suite directory on `e2e-controlplane`.** The
+**The external ControlPlane suite runs in a separate job and cluster.** The
 ControlPlane webhook permits one ControlPlane per namespace, and this suite
 stands up a wholly different infrastructure shape (a plain, operator-free
 Keystone fixture plus four External ControlPlanes, none provisioning
@@ -2335,7 +2334,7 @@ with, see
 | 16a | Create the external network for Tempest *(neutron leg only)* | Applies `05-external-network-job.yaml`, waits 300 s for the `neutron-tempest-external-network` Job and prints its log. The Job creates the flat external network `tempest-public` on `physnet1` and its subnet `203.0.113.0/24` for the router, floating-IP and external-network suites, then prints the network's flags and the extension aliases Neutron serves |
 | 17 | Bootstrap block-storage catalog *(cinder leg only)* | Applies `matrix.config-dir/01-catalog-setup-job.yaml` and waits 300 s for the `cinder-tempest-catalog-setup` Job, which registers the block-storage, image, compute, placement and network services with their endpoints |
 | 18 | Bootstrap compute catalog *(nova leg only)* | Applies `matrix.config-dir/01-catalog-setup-job.yaml` and waits 300 s for the `nova-tempest-catalog-setup` Job, which registers the compute, placement, image and network services with their endpoints |
-| 19 | Apply the independent compute-stack CRs *(nova and cinder legs)* | Applies `*-messaging-secret.yaml`, `*-ovncentral-cr.yaml` and `*-placement-cr.yaml`, and waits on nothing. Neither CR has an upstream in this set, so both reconcile through the waits below instead of adding their own after them; the steps that wait on them re-apply the same manifests, which is a no-op. The Neutron is deliberately left out: its controller error-requeues until the OVNCentral publishes its database addresses |
+| 19 | Apply the independent compute-stack CRs *(nova and cinder legs)* | Applies `*-messaging-secret.yaml`, `*-ovncentral-cr.yaml` and `*-placement-cr.yaml`, and waits on nothing. Neither CR has an upstream in this set, so both reconcile through the waits below instead of adding their own after them; the steps that wait on them re-apply the same manifests, which is a no-op. Neutron is omitted because its controller requeues on an error until the OVNCentral publishes its database addresses |
 | 20 | Deploy Glance CR *(cinder leg only)* | Applies `02-glance-cr.yaml` and `03-glancebackend-cr.yaml`, waits 300 s for `matrix.glance-cr-name` Ready; the volume tests create volumes from an image and upload volumes back to one |
 | 21 | Deploy Cinder CR *(cinder leg only)* | Applies `04-cinderbackend-cr.yaml`, `05-cinderbackupbackend-cr.yaml` and `06-cinder-cr.yaml`, waits 600 s for `matrix.cinder-cr-name` Ready. 600 s, because the Cinder brings up four Deployments and a db-sync Job, and the backends have to be attached before the volume and backup services are projected |
 | 22 | Seed the image the volume tests boot from *(cinder leg only)* | Applies `07-image-seed-job.yaml` and waits 300 s for the `cinder-tempest-image-seed` Job; `tempest.conf` pins `[compute] image_ref` to the UUID it creates |
@@ -2417,16 +2416,16 @@ fails for every such job.
 The package list is the `cleanup-e2e-packages` output of the `changes` job,
 derived by `hack/ci-generate-cleanup-matrix.sh` from `images/` and `operators/`.
 It was a hardcoded list until `keystone-federation-proxy` was left out of it and
-accumulated 352 stale tags. A package whose image this run reused rather than built
-carries no run-scoped tag, so the narrowed plan finds no candidate there and deletes
-nothing. A package GHCR does not know yet, the case for a new `images/<name>/`
-directory until its first publish from `main`, is reported as a warning and the
-leg exits 0. A full sweep still fails on an unknown package.
+accumulated 352 stale tags. A package whose image this run reused carries no
+run-scoped tag, so the narrowed plan finds no candidate there and deletes
+nothing. If GHCR does not yet know a package, as with a new `images/<name>/`
+directory before its first publish from `main`, the cleanup step reports a
+warning and the leg exits 0. A full sweep still fails on an unknown package.
 
 Deletion runs through `hack/ghcr-prune-stale-versions.py` in
 `--only-tag-pattern` mode, scoped to `^e2e-${run_id}-`. That mode only considers
-versions whose tags all match the pattern, so untagged versions are out of scope
-by construction — the job runs in parallel with `build-and-push`, which uploads
+versions whose tags all match the pattern, excluding untagged versions. The job
+runs in parallel with `build-and-push`, which uploads
 per-platform manifests untagged via `push-by-digest` and needs those digests
 intact for `merge-operator-images` (GH-312).
 
@@ -3062,8 +3061,8 @@ its own keeps it: the first reset in a job leaves a marker in `RUNNER_TEMP`, and
 later resets remove only the cluster they are about to create.
 
 **The retry.** A failed creation leaves its partial cluster on the host, so the
-reset in front of the next attempt is what makes the retry a clean one. Two
-attempts is the default. A job that wants more sets `KIND_CREATE_ATTEMPTS` in its
+reset before the next attempt removes the partial cluster. Two attempts is the
+default. A job that wants more sets `KIND_CREATE_ATTEMPTS` in its
 own `env`, and `KIND_WAIT` overrides the 60s control-plane wait the same way.
 Before each retry, and before the step fails for good, the script prints the node
 containers on the host and the tail of their logs. The cluster never came up, so
@@ -3263,8 +3262,8 @@ All Go-based jobs use `actions/setup-go@v7` with:
 go-version-file: go.work
 ```
 
-This reads the Go version from `go.work` (currently Go 1.27.4) rather than hardcoding a
-`go-version` value. The repository root contains `go.work` (not `go.mod`) because the
+This reads the Go version from `go.work` (currently Go 1.27.4), with no
+hardcoded `go-version` value. The repository root contains `go.work` (not `go.mod`) because the
 project uses a Go Workspace with multiple modules (`internal/common`, `operators/keystone`,
 `operators/c5c3`). Module dependency caching is enabled by default in
 `actions/setup-go@v7`.

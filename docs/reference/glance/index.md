@@ -11,14 +11,12 @@ shared scaffolding the Keystone operator established (`internal/common`, the
 `operator-library` Helm chart, the parameterized operator image), after
 Keystone and Horizon.
 
-Glance is the first service operator that is a Keystone **API consumer**: the
-API server runs with a `[keystone_authtoken]` service user and validates a
-Keystone token on every request, so a plain `spec.keystoneEndpoint` URL points
-the pods at the auth endpoint they reach server-side. Its other distinguishing
-trait is state: images live in a shared object store, and each store is modeled
-out-of-band as a separate [`GlanceBackend`](./glance-backend-crd.md) CR rather
-than inline in the Glance spec, so stores can be attached and detached without
-editing the Glance CR.
+Glance is the first service operator that consumes the Keystone **API**. Its
+API server uses a service user in `[keystone_authtoken]` and validates Keystone
+tokens on requests, so `spec.keystoneEndpoint` must be reachable from the API
+pods. Glance also stores images in shared object storage. Each store has a
+separate [`GlanceBackend`](./glance-backend-crd.md) CR, which lets operators
+attach and detach stores without editing the Glance CR.
 
 ## Design decisions
 
@@ -32,21 +30,20 @@ The v1 operator resolves the onboarding decisions as follows:
 - **Always-rendered reserved stores.** Glance registers the
   `os_glance_staging_store` and `os_glance_tasks_store` filesystem stores at
   `/var/lib/glance/staging` and `/var/lib/glance/tasks-work` on every
-  deployment, even an all-object-store
-  one: import staging and async task work land on local disk regardless of the
-  image store. Both are `emptyDir`s bounded by a default `sizeLimit` of 10Gi
-  (`spec.staging.sizeLimit`), so an oversized import gets the glance-api pod
-  evicted rather than running until the node's disk is full; see
+  deployment, including those whose image backends all use object storage.
+  Import staging and async task work use local disk regardless of the image
+  store. Both are `emptyDir`s bounded by a default `sizeLimit` of 10Gi
+  (`spec.staging.sizeLimit`), so an import that exceeds the limit can evict the
+  glance-api pod before it fills the node's disk; see
   [StagingSpec](./glance-crd.md#stagingspec) for what that bound does and does
   not guarantee.
-  `enabled_import_methods` is rendered as `[web-download,copy-image]`
-  — `glance-direct` is deliberately excluded because it stages the uploaded
-  image on the API pod's local disk, and there is no staging volume shared
-  across replicas, so an import begun on one pod could not be finished by
-  another. Every deployment also renders an `[import_filtering_opts]` group, so
-  a `web-download` URI is filtered before glance fetches it: HTTPS on port 443,
-  plus a literal host denylist covering loopback, the link-local metadata
-  address, and the in-cluster API server. See
+  `enabled_import_methods` is rendered as `[web-download,copy-image]`. The
+  operator excludes `glance-direct` because it stages uploads on the API pod's
+  local disk. No staging volume is shared across replicas, so another pod
+  cannot finish an import started by the first. Every deployment also renders
+  an `[import_filtering_opts]` group. It restricts `web-download` to HTTPS on
+  port 443 and applies a literal host denylist covering loopback, the link-local
+  metadata address, and the in-cluster API server. See
   [ImportFilteringSpec](./glance-crd.md#importfilteringspec).
 - **Image cache: sqlite driver, bounded `emptyDir`, sidecar pruner.**
   `spec.imageCache` turns on a per-replica cache of the image data the API has
@@ -77,10 +74,9 @@ The v1 operator resolves the onboarding decisions as follows:
   `lhafile`, the two the conversion and decompression plugins shell out to and
   import at run time. See
   [ImportPluginsSpec](./glance-crd.md#importpluginsspec).
-- **`isDefault` lives on the backend CR.** Exactly one attached,
-  credential-ready `GlanceBackend` must be marked `isDefault`; that backend
-  becomes the `[glance_store] default_backend`. The glance-side sub-reconciler
-  and a sibling-uniqueness webhook both enforce the single-default invariant.
+- **`isDefault` lives on the backend CR.** The marker selects the
+  `[glance_store] default_backend`. A sibling-uniqueness webhook prevents more
+  than one attached `GlanceBackend` from being marked as the default.
 - **Keystone endpoints: two plain URL fields.** `spec.keystoneEndpoint` renders
   as `[keystone_authtoken] auth_url` (the pod-reachable, server-side URL) and
   the optional `spec.keystonePublicEndpoint` as `www_authenticate_uri` (the

@@ -30,12 +30,12 @@ that CR's finalizer completes.
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
-| DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
+| DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and prunes the history down to three, and records the `ExtraConfigHealthy` guard. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` | `DeploymentReady` |
@@ -229,7 +229,7 @@ because a request can hold a second connection behind its first. Measured on the
 `ghcr.io/c5c3/placement` 2025.2 and 2026.1 images, a single-threaded process
 peaked at 2 connections, a 4-thread process at 6, and an 8-thread process at 9.
 The trailing `+ 2` is the `{name}-db-sync` Job, whose three commands run in
-sequence and hold up to two connections. Placement renders no CronJob.
+sequence and hold up to two connections; the operator creates no CronJob.
 
 The cap rises in the pass that sizes it. It is lowered only once the API
 Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
@@ -307,7 +307,7 @@ attempts, so the operator never starts without the watch for a kind its
 cluster serves at that moment. That setup probe answers for CRs
 without a `spec.targetClusterRef`; a CR that names a target cluster has the
 kind probed against that cluster's RESTMapper on every pass, so the verdict
-follows the cluster its children land on. The CR's own
+follows the cluster that receives its children. The CR's own
 status-only updates are filtered out, so a status write does not re-wake the
 controller.
 
@@ -327,5 +327,5 @@ Beyond the owned set it watches:
   soon as ESO flips the store's Ready condition. A Placement that omits
   `spec.secretStoreRef` resolves to the shared cluster store, so the default
   fan-out is preserved while a Placement pinned to a namespaced store is woken
-  only by its own. The `ClusterSecretStore` leg is not registered when the
+  only by its own. The `ClusterSecretStore` watch is not registered when the
   operator runs with `--namespace`.

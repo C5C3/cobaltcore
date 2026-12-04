@@ -217,7 +217,7 @@ that outlives the CR.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `schedule` | `string` | no | `0 2 * * *` | The cron expression the backup runs on, resolved at reconcile time when empty. A stated expression is parsed at admission with the library the CronJob controller uses |
-| `retentionDays` | `*int32` (Minimum=1) | no | `14` | How long a snapshot is kept before a later run deletes it. Shortening the window is echoed back as an admission warning |
+| `retentionDays` | `*int32` (Minimum=1) | no | `14` | The GNU `find -mtime +N` retention threshold. With the default of 14, a snapshot becomes eligible for deletion after 15 full days. Shortening the window is echoed back as an admission warning |
 | `suspend` | `bool` | no | `false` | Stops the CronJob from firing without deleting it or the snapshots already taken. The switch to reach for during a maintenance window that would otherwise snapshot a half-migrated database |
 | `storage` | [`OVNStorageSpec`](#ovnstoragespec) | no | `{}` | Sizes the claim the snapshots are written to |
 | `s3` | [`*OVNBackupS3Spec`](#ovnbackups3spec) | no | `nil` | Copies each snapshot off-cluster. Without it the snapshots share the fate of the cluster that holds them |
@@ -480,13 +480,16 @@ constants in `ovncentral_webhook.go`): `0 2 * * *` and 14 days when
 
 Each run writes `nb-<timestamp>.backup` and `sb-<timestamp>.backup` under
 `/backup`, where the timestamp is `date -u +%Y%m%dT%H%M%SZ`, for example
-`nb-20260906T020000Z.backup`. The script writes to a `.tmp` file first and
-renames it only after `ovsdb-client` exits zero with a non-empty result, so a
-run that dies mid-copy leaves nothing that looks like a snapshot. A volume that
-filled up lets `ovsdb-client` exit zero with nothing written, and a zero-byte
-file restores no database, which is why an empty result fails the run. Retention
-prunes `*.backup` files older than `retentionDays`, sweeps `*.backup.tmp`
-leftovers older than a day, and deletes any zero-byte file it still finds.
+`nb-20260906T020000Z.backup`. The script writes each database to a `.tmp` file
+and renames it only after `ovsdb-client` exits zero with a non-empty result.
+If the NB dump succeeds but the SB dump fails, the completed NB snapshot
+remains. A run killed during a dump can leave a `.tmp` file; the next run
+removes leftovers matched by `find -mtime +1`. A volume that filled up lets
+`ovsdb-client` exit zero with nothing written, and a zero-byte file restores no
+database, which is why an empty result fails the run. Retention uses GNU
+`find -mtime +N`. With the default `retentionDays: 14`, a snapshot becomes
+eligible for deletion after 15 full days; the script also deletes any zero-byte
+snapshot it finds.
 
 With `spec.backup.s3` set, the snapshot moves into an init container and a
 shifter container copies `/backup` to the bucket with `rclone` once it has

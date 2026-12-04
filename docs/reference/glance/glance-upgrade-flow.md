@@ -64,9 +64,10 @@ year:
 | --- | --- | --- |
 | Release | `YYYY.N` where N is 1 or 2 | `2026.1`, `2026.2`, `2027.1` |
 
-The CRD pattern `^\d{4}\.[12]$`, the validating webhook, and
-`release.ParseRelease` agree on this shape, so a non-cadence minor such as
-`2025.9` is rejected at admission.
+The CRD pattern `^\d{4}\.[12]$` requires this exact shape. The shared
+`release.ParseRelease` helper also accepts an optional patch suffix, such as
+`2026.1-p1`, but `spec.openStackRelease` rejects that suffix at admission.
+Non-cadence minors such as `2025.9` are also rejected by the CRD pattern.
 
 ### Accepted Transitions
 
@@ -177,13 +178,13 @@ types. The message carries the source and target release strings, for example
 
 | Reason | Cause |
 | --- | --- |
-| `VersionParseError` | The installed or target release is not a valid `YYYY.N` string |
+| `VersionParseError` | The installed or target release cannot be parsed by `release.ParseRelease` |
 | `DowngradeNotSupported` | The target release is older than the installed release |
 | `UpgradePathInvalid` | The jump is not a single sequential step (skip-level) |
 | `UpgradeTargetChanged` | `spec.openStackRelease` changed to a third value mid-upgrade |
-| `ExpandFailed` | The expand Job failed past its backoff limit |
-| `MigrateFailed` | The migrate Job failed past its backoff limit |
-| `ContractFailed` | The contract Job failed past its backoff limit |
+| `ExpandFailed` | Running the expand Job returns an error |
+| `MigrateFailed` | Running the migrate Job returns an error |
+| `ContractFailed` | Running the contract Job returns an error |
 
 A validation failure and a phase-Job failure both set `DatabaseReady=False`,
 emit a Warning event, and return an error, so the controller backs off and
@@ -212,9 +213,9 @@ phase machine.
 | Warning | `DowngradeNotSupported` | Target older than installed |
 | Warning | `UpgradePathInvalid` | Non-sequential jump |
 | Warning | `UpgradeTargetChanged` | Spec target changed mid-upgrade |
-| Warning | `ExpandFailed` | The expand Job failed permanently |
-| Warning | `MigrateFailed` | The migrate Job failed permanently |
-| Warning | `ContractFailed` | The contract Job failed permanently |
+| Warning | `ExpandFailed` | Running the expand Job returns an error |
+| Warning | `MigrateFailed` | Running the migrate Job returns an error |
+| Warning | `ContractFailed` | Running the contract Job returns an error |
 
 No events fire for the in-progress polling states, so a requeue loop does not
 flood the event stream.

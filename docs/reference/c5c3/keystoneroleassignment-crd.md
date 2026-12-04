@@ -9,14 +9,16 @@ Reference documentation for the KeystoneRoleAssignment Custom Resource
 Definition. A KeystoneRoleAssignment orders one Keystone role for the user of a
 [KeystoneUser](./keystoneuser-crd.md) on the project of a
 [KeystoneProject](./keystoneproject-crd.md), both ordered from the same
-namespace. The c5c3-operator assigns the role through K-ORC and reports the
-role, user and project ids in status. No Secret is delivered: the user's own
-Secret scopes a token to the project through `OS_PROJECT_NAME` and
-`OS_PROJECT_DOMAIN_NAME`.
+namespace. The c5c3-operator assigns the role through [K-ORC (OpenStack
+Resource Controller)](https://k-orc.cloud/) and reports the role, user and
+project ids in status. The assignment order delivers no Secret. A client
+authenticates with the user's [delivered Secret](./keystoneuser-crd.md#delivered-secret-contract)
+and sets `OS_PROJECT_NAME` and `OS_PROJECT_DOMAIN_NAME` to scope a token to the
+project.
 
-The role must be on the `allowedRoles` of the namespace's
+The role must appear in the `allowedRoles` list of the namespace's
 [`spec.namespaceAssignments`](./controlplane-crd.md#namespaceassignmentspec)
-entry. No other order kind reads that list.
+entry; among Keystone order kinds, only this kind reads that list.
 
 For the control loop, the watches and the teardown, see
 [Keystone Orders Reconciler Architecture](./keystone-orders-reconciler.md). The
@@ -85,15 +87,15 @@ spec:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose identity plane the role is assigned in. Both referenced orders must name the same ControlPlane. Both halves are immutable. |
+| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose identity plane the role is assigned in. Both referenced orders must name the same ControlPlane. An empty namespace means the order's namespace. Both halves are immutable. |
 | `userRef.name` | `string` | Yes | — | The KeystoneUser in the order's namespace on the order's cluster (`MinLength=1`, `MaxLength=63`). **Immutable**. |
 | `projectRef.name` | `string` | Yes | — | The KeystoneProject in the order's namespace on the order's cluster (`MinLength=1`, `MaxLength=63`). **Immutable**. |
 | `role` | `string` | Yes | — | The Keystone role name (`MinLength=1`, `MaxLength=255`, no comma, mirroring K-ORC's `KeystoneName`), matched against `allowedRoles` by its case-sensitive name. **Immutable**. |
 
-The references name orders, not Keystone names. A KeystoneService account, a
-project another namespace ordered, or a Keystone name no order created cannot
-be referenced. The scope is always a project; there is no domain or system
-scope and no group actor.
+Both references resolve only to KeystoneUser and KeystoneProject orders in the
+same namespace and on the same cluster. This API accepts a user actor and
+project scope; it excludes KeystoneService accounts, arbitrary Keystone
+identities, domain or system scope, and group actors.
 
 ## Consent
 
@@ -176,8 +178,10 @@ CRD rule:
 - `role`: `MinLength=1`, `MaxLength=255`, pattern `^[^,]+$`, and a transition
   rule ("role is immutable; delete and re-create the KeystoneRoleAssignment to
   assign another role").
-- `controlPlaneRef`: the two transition rules a KeystoneUser carries, naming
-  KeystoneRoleAssignment in their messages.
+- `controlPlaneRef.name`: required, `MinLength=1`, immutable by transition
+  rule.
+- `controlPlaneRef.namespace`: optional, RFC-1123 label, ≤ 63; empty means the
+  order's namespace; immutable by transition rule.
 - On the object: `metadata.name` is at most 63 bytes ("metadata.name must be at
   most 63 bytes").
 
@@ -222,8 +226,9 @@ order's namespace. While one has the same `userRef` and `projectRef`, the order
 reads `AssignmentReady=False/ReferencedByApplicationCredentials`, deletes
 nothing, and checks again every minute and whenever a credential order changes:
 K-ORC creates and deletes the credentials with a token scoped to the project,
-which needs the role. Every assignment of the pair holds, not only the last
-one, so delete the credential orders first.
+which needs the role. Every RoleAssignment for the user and project stays held
+until the credential orders are deleted, so delete the credential orders
+first.
 
 While the ControlPlane exists the finalizer is held until neither child is
 listed. Once it is gone the teardown fails open. A frozen order tears down the
@@ -239,7 +244,10 @@ order then proceeds on its own.
 `workflow-member` before the role is allowed and reads `RoleNotAllowed`, admits
 the role, scopes a token to the project from a Job in the owner's namespace,
 refuses a duplicate order of the same tuple, freezes the order by taking the
-role off the list, and deletes it after holding the user's deletion.
+role off the list, and requests assignment deletion while the application
+credential still holds the RoleAssignment. It also deletes the user order while
+the assignment references it, then removes the credential and waits for the
+assignment and user orders to disappear.
 `tests/e2e/c5c3/invalid-keystoneroleassignment-cr/` is the admission rejection
 corpus, run on the `e2e-operator (c5c3)` job.
 

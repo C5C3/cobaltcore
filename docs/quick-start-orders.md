@@ -299,24 +299,25 @@ kubectl logs -n workflow job/workflow-appcred-verify
 The Secret `workflow-appcred-credentials` carries `clouds.yaml`,
 `application_credential_id` and `application_credential_secret`, and the Job's
 token is scoped to `workflow-project`. The status reads generation 1, the next
-rotation three minutes after the credential was created, and an expiry five
-minutes after it: the interval plus the grace period. The copy
+rotation three minutes after the credential became Available, and an expiry
+five minutes after it: the interval plus the grace period. The copy
 `workflow-appcred-gen1` is the generation-1 document; Step 7 uses it to show
 the grace period. Go on to Step 7 at once: the first rotation is due three
-minutes after the credential was created.
+minutes after the credential became Available.
 
 ### Step 7: Watch the credential rotate {#cp-rotation}
 
-The operator creates generation 2 three minutes after generation 1 was created
-and switches the Secret once Keystone holds it. Generation 1 stays valid for
-two minutes more, the grace period, and is then deleted. A consumer that reads
-the Secret again within those two minutes never holds an invalid credential.
+The operator starts generation 2 when the three-minute interval elapses. Once
+Keystone reports it Available, status advances and the two-minute grace period
+starts. The Secret updates only after backup sync and may lag behind status.
+Generation 1 is deleted at the grace deadline even if the Secret still carries
+it, so use a grace period long enough for backup recovery and consumer reload.
 
 The three badges are the three steps
 [the guide lists](./guides/order-resources-from-a-controlplane.md#order-an-application-credential);
 the status fields on the strip are the ones the commands below print.
 
-![Rotation of an ordered credential as a time strip with two generations. Generation N is delivered from its mint. At the mint plus the interval the operator creates generation N+1 beside it, step 1, and the Secret still holds N. Once the backend holds N+1 the order switches to it, step 2: the status names N+1, the Secret is rewritten after the backup holds the new document, and the status names N as the previous credential. Both generations are valid until the grace period ends, step 3, when N is deleted. A credential created with the schedule on also expires in Keystone at its mint plus the interval plus the grace period, so one the operator fails to delete stops on its own. The schedule, a raised generation in the spec, an expired credential or a lost secret start a rotation; none starts while a grace period runs. The defaults are an interval of 720 hours and a grace period of 24 hours for the KeystoneApplicationCredential, where N+1 is a new credential of the same user, and for the RabbitMQVhost, where N+1 is a new broker user. Two kinds rotate differently: the KeystoneUser password rotates on the same default interval, replaces the password of the same user and has no grace period, so the old password stops when Keystone applies the new one, and the MariaDBDatabase credential follows the OpenBao lease on a cadence the order does not expose.](./diagrams/secrets-rotation-orders.svg)
+![Rotation of an ordered credential through three steps. Step 1: the operator creates generation N+1 while the Secret holds N. Step 2: when the backend reports N+1 Ready, status selects it as current and starts the grace period; the Secret updates only after backup sync and may lag. Step 3: when the grace deadline passes, N is deleted even if the Secret has not switched. A Keystone ApplicationCredential also expires at its mint time plus the interval plus grace period, which bounds credentials the operator fails to delete. Rotations start on schedule, a higher requested generation, an expired credential or a lost Secret, and do not start during a grace period. KeystoneApplicationCredential and RabbitMQVhost default to a 720-hour interval and 24-hour grace period; N+1 is a new credential for the same Keystone user or a new RabbitMQ user. KeystoneUser replaces the password of the same user without a grace period. MariaDBDatabase follows the OpenBao lease cadence.](./diagrams/secrets-rotation-orders.svg)
 
 Turn the schedule off as soon as generation 2 is there, so that no third
 rotation races the rest of this step. The grace period of generation 1 runs on
@@ -340,8 +341,8 @@ kubectl get applicationcredentials.openstack.k-orc.cloud -n openstack \
 ```
 
 The status names generation 2, the new id, the superseded id and the time the
-superseded one is deleted, two minutes after the switch, and the list shows two
-K-ORC credentials in `openstack`.
+superseded one is deleted, two minutes after status advances. The list shows
+two K-ORC credentials in `openstack`.
 
 If the status reads a generation above 2, or generation 2 with an empty
 `previousCredentialID`, the grace period of generation 1 has passed. If it

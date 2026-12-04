@@ -7,11 +7,12 @@ quadrant: operator
 
 The Barbican controller runs the shared table-driven pipeline
 (`internal/common/reconcile`) with twelve sub-reconcilers. Every step is
-instrumented under the `barbican_operator` metrics prefix, and the first step to
-return a non-zero result or an error short-circuits the chain. Conditions and
-the requeue are persisted on every exit path through the shared status skeleton,
-which also skips the write when a pass left status unchanged. A second
-reconciler in the same manager owns the attached
+instrumented under the `barbican_operator` metrics prefix. Sequential steps
+stop at the first non-zero result or error; the parallel group runs all members
+and returns the shortest requeue. For pipeline outcomes, the shared status
+skeleton aggregates conditions and writes status only when it changes. The
+controller returns the requeue result separately. A second reconciler in the
+same manager owns the attached
 [`BarbicanSecretStore`](./barbican-secret-store-crd.md) CRs.
 
 Two Prometheus vectors cover the pipeline
@@ -25,10 +26,11 @@ and the terminal `result`; `barbican_operator_db_sync_duration_seconds` and
 `namespace`; and `barbican_operator_secretstore_remints_total`, labelled by
 `store`, `namespace`, and a `trigger` of `proactive` (the operator refreshed the
 AppRole secret ID before its TTL lapsed) or `reactive` (the server had already
-rejected it). The split is what tells a healthy rotation schedule apart from one
-that keeps arriving too late. The Job series are dropped when a Barbican's
-finalizer completes; the re-mint series is keyed by the store CR, so the store
-controller drops it on the pass that observes that store's deletion.
+rejected it). The split shows whether the schedule refreshes credentials before
+they expire or only after the server rejects them. The Job series are dropped
+when a Barbican's finalizer completes. The secret-ID refresh series is keyed by
+the store CR, so the store controller drops it when a pass observes that store's
+deletion.
 
 ## Pipeline
 
@@ -37,14 +39,14 @@ controller drops it on the pass that observes that store's deletion.
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
 [Reconciliation Flow](../keystone/keystone-reconciler.md#reconciliation-flow)
-describes that pattern in full. The table lists what each step does.
+describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
-| DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
+| DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
-| Config | Renders `barbican.conf` and `barbican-api-paste.ini` (plus `policy.yaml` when applicable) into an immutable content-hashed Secret, prunes the history down to three, and records the `ExtraConfigHealthy` guard. On an invalid projection it re-renders nothing and returns the Secret name the live Deployment mounts. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
+| Config | Renders `barbican.conf` and `barbican-api-paste.ini` (plus `policy.yaml` when applicable) into an immutable content-hashed Secret, retains three historical copies, and records the `ExtraConfigHealthy` guard. On an invalid projection it re-renders nothing and returns the Secret name the live Deployment mounts. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | DBClean | Projects the `{name}-db-clean` CronJob against the rendered config and reports the newest terminal run it spawned; once that run completed, deletes the failed runs created before it, with background propagation | `DBCleanReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, promotes `installedRelease`, then runs the `{name}-db-index` Job that builds the list-query indexes | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 9311), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint`. It creates nothing while the projection is invalid | `DeploymentReady` |
@@ -187,24 +189,26 @@ What it renders into the one content-hashed config Secret:
 `approle_secret_id` is never rendered. The AppRole secret ID reaches the pods as
 the `OS_VAULT_PLUGIN__APPROLE_SECRET_ID` environment variable, sourced from the
 Secret the store itself owns, and its SHA-256 is stamped into a pod-template
-annotation so a re-mint rolls the Deployment. The rendered document is a Secret,
-but every API pod mounts it and the store controller reads it back to observe
-`ConfigProjected`, so the secret ID's only copy stays where the store keeps it.
+annotation so a refreshed secret ID rolls the Deployment. The rendered document
+is a Secret, but every API pod mounts it and the store controller reads it back
+to observe `ConfigProjected`, so the secret ID's only copy stays where the store
+keeps it.
 The role ID does travel in the file, which is why the config artefact is a
 Secret and not a ConfigMap.
 
 Three historical config Secrets are retained beside the current one, so a
 rollback has something to roll back to. An invalid projection re-renders nothing
 at all: the Config step returns the Secret name the live Deployment mounts, and
-the running pods keep the configuration they started with. Egress follows that
-same last-good record, not the projection this pass could build. The
-NetworkPolicy step widens its OpenBao host set from
-`status.projectedSecretStoreHosts`, because a dropped host means no OpenBao rule
-at all, and with `Egress` in `policyTypes` no rule is a deny. The record is
-written on the valid path alone: re-deriving the URL from the live store spec
-would let anyone able to write a store point `spec.openBao.server.url` at a
-server of their choosing, let the projection go invalid, and have that port land
-in a destination-unrestricted egress rule on API pods they cannot edit.
+the running pods keep the configuration they started with. The NetworkPolicy
+step also follows the last-good projection. When the current projection is
+invalid, it retains the hosts in `status.projectedSecretStoreHosts`. The
+controller writes that status field only after a valid projection. A dropped
+host has no matching OpenBao egress rule; with `Egress` in `policyTypes`, the
+policy denies traffic there unless another egress rule allows it. Deriving the
+host from the live store spec would let someone who can edit a store change
+`spec.openBao.server.url` and add a chosen destination to the API pods' egress
+rules. That could happen while the resulting projection is invalid, even
+though the user cannot edit the API pods.
 
 A store that drops out of `status.projectedSecretStores` raises the
 `SecretStoreDetached` Warning event on the pass that de-projects it, naming what
@@ -344,12 +348,12 @@ the rollout that follows.
 | 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
 | 30s | MariaDB and db-sync database wait, the finalizer hold while the MariaDB CRs tear down, and every other waiting or failure state of the store controller |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
-| 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID carries no TTL and has no re-mint timer to ride on |
+| 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID has no TTL and therefore no refresh timer |
 
-A managed store with a TTL requeues at its own proactive re-mint threshold, two
-thirds of the recorded lifetime, floored at the 30s retry cadence. That leaves a
-full third of the TTL as the margin in which a failing re-mint can be retried
-while the credential in the pods is still valid.
+A managed store with a TTL requeues at its proactive credential-refresh
+threshold, two thirds of the recorded lifetime, floored at the 30s retry
+cadence. That leaves a full third of the TTL in which a failed refresh can be
+retried while the credential in the pods is still valid.
 
 ## Rotation and deletion
 
@@ -412,7 +416,7 @@ attempts, so the operator never starts without the watch for a kind its
 cluster serves at that moment. That setup probe answers for CRs
 without a `spec.targetClusterRef`; a CR that names a target cluster has the
 kind probed against that cluster's RESTMapper on every pass, so the verdict
-follows the cluster its children land on. The CR's own status-only updates are
+follows the cluster hosting its children. The CR's own status-only updates are
 filtered out, so a status write does not re-wake the controller.
 
 Beyond the owned set it watches:
@@ -436,7 +440,7 @@ Beyond the owned set it watches:
   ESO flips the store's Ready condition. A Barbican that omits
   `spec.secretStoreRef` resolves to the shared cluster store, so the default
   fan-out is preserved while a Barbican pinned to a namespaced store is woken
-  only by its own. The `ClusterSecretStore` leg is not registered when the
+  only by its own. The `ClusterSecretStore` watch is not registered when the
   operator runs with `--namespace`.
 
 The store controller watches three objects of its own. The third is its

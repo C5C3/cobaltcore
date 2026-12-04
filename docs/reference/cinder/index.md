@@ -5,14 +5,14 @@ quadrant: operator
 
 # Cinder Operator
 
-The Cinder operator runs the OpenStack block-storage service: the API under
-uWSGI, the scheduler, one `cinder-volume` process per attached
-[`CinderBackend`](./cinder-backend-crd.md), and `cinder-backup` while a
-[`CinderBackupBackend`](./cinder-backup-backend-crd.md) is attached. All three
-kinds live in `cinder.openstack.c5c3.io/v1alpha1`. `Cinder` describes the
-service, and the two satellites describe storage: a volume backend and the one
-backup driver. The volume backend and the backup backend each ship the NFS and
-the RBD drivers.
+The Cinder operator runs the OpenStack block-storage service. The API and
+scheduler are rendered for each `Cinder`; a `cinder-volume` process is rendered
+for each projected [`CinderBackend`](./cinder-backend-crd.md), and the optional
+`cinder-backup` process is rendered when the single attached
+[`CinderBackupBackend`](./cinder-backup-backend-crd.md) is projected. All
+three kinds live in `cinder.openstack.c5c3.io/v1alpha1`. `Cinder` describes the
+service, and the two satellite kinds describe storage: volume backends and one
+backup target. Each satellite kind supports the NFS and RBD drivers.
 
 Storage attaches out-of-band, the inverted attachment
 [`GlanceBackend`](../glance/glance-backend-crd.md) established: the backend
@@ -21,25 +21,28 @@ CR.
 
 ## Processes
 
-Four long-running processes carry the service. The rendered `[DEFAULT] host` is
-the CR's name, and the three processes that hold a row in cinder's service
-registry key that row on an identity derived from it.
+The service has four long-running process types. The API and scheduler are core
+workloads; volume services are rendered per projected `CinderBackend`, and the
+backup service is rendered only when its single `CinderBackupBackend` is
+projected. The `[DEFAULT] host` is the `Cinder` name. The scheduler, each
+rendered volume service, and the optional backup service register rows under
+the identities shown below; the API registers no row.
 
 | Process | Workload | Identity | What it does |
 | --- | --- | --- | --- |
 | uWSGI on `cinder.wsgi.api` | the `{name}` Deployment | `{name}` (registers no row) | The block-storage API on port 8776 |
 | `cinder-scheduler` | the `{name}-scheduler` Deployment | `{name}-scheduler` | Picks a backend for every volume request the API accepts |
-| `cinder-volume` | one `{name}-volume-{backend}` Deployment per attached `CinderBackend` | `{name}@{backend}` | Creates and serves the volumes of its one backend |
-| `cinder-backup` | the `{name}-backup` Deployment | `{name}-backup` | Writes and restores volume backups |
+| `cinder-volume` | one `{name}-volume-{backend}` Deployment per projected `CinderBackend` | `{name}@{backend}` | Creates and serves the volumes of its one backend |
+| `cinder-backup` | the `{name}-backup` Deployment, only while the single attached `CinderBackupBackend` is projected | `{name}-backup` | Writes and restores volume backups |
 
 A volume backend's identity is what the volumes it holds are keyed by, so it is
 derived from the CR and never from a pod: a Deployment roll, a rescheduled pod
-and a replaced node all keep it. The three non-API processes serve no HTTP port.
-Their readiness probe is `cinder-amqp-ready`, which reports whether a process of
-the container holds a socket established to the broker port (see
+and a replaced node all keep it. Rendered non-API processes serve no HTTP port.
+Their readiness probe is `cinder-amqp-ready`, which reports whether a process
+in the container holds a socket established to the broker port (see
 [Container Images](../ci-cd/container-images.md#cinder)).
 
-The figure shows the four processes with what each mounts. A `cinder-volume`
+The figure shows the four process types and what each mounts. A `cinder-volume`
 holds the export of its one backend, and the backup pod holds every volume
 export beside its own target.
 
@@ -53,11 +56,12 @@ this operator implements, together with the choices the CRD carries.
 
 - The message bus is required. `spec.messaging` has no optional form: the API
   hands every volume request to the scheduler over the bus, the scheduler hands
-  it to a `cinder-volume`, and backup jobs travel the same way. The URL reaches
-  all four processes and every migration Job as the `OS_DEFAULT__TRANSPORT_URL`
-  environment override sourced from the derived `{name}-transport-url` Secret,
-  so the broker password stays out of the rendered configuration. Volume
-  lifecycle notifications are dropped at the source
+  it to a `cinder-volume`, and backup jobs travel the same way. Every rendered
+  process and every migration Job receives the URL as the
+  `OS_DEFAULT__TRANSPORT_URL` environment override sourced from the derived
+  `{name}-transport-url` Secret, so the broker password stays out of the
+  rendered configuration. Volume lifecycle notifications are dropped at the
+  source
   (`[oslo_messaging_notifications] driver = noop`), because nothing in this
   deployment consumes them.
 - No default backend. A volume type selects its backend by name, so the
@@ -65,17 +69,20 @@ this operator implements, together with the choices the CRD carries.
   than a violated invariant: `BackendsReady` is then True under the reason
   `NoBackends`. That is the one place the satellite shape departs from
   `GlanceBackend`, which elects exactly one default store.
-- One immutable Secret per backend. Each backend renders into its own
-  content-hashed `{name}-backend-{backend}-<hash>` Secret, which only that
-  backend's `cinder-volume` Deployment mounts, so attaching a second backend
-  leaves the first one's pods untouched.
+- One immutable Secret per backend. Each projected backend has its own
+  content-hashed `{name}-backend-{backend}-<hash>` Secret, with an NFS
+  `shares` file or RBD Ceph configuration and keyring alongside `backend.conf`
+  and `volume.conf`. Its `cinder-volume` Deployment
+  consumes that configuration; when the backup service is rendered, its pod
+  also mounts each projected RBD backend's keyring to read source volumes.
+  Attaching a second backend leaves the first one's pods untouched.
 - Inline CSI volumes for every share. A backend's export is mounted through an
   inline `nfs.csi.k8s.io` volume at `/var/lib/cinder/mnt/<md5 of server:path>`,
   the path os-brick's remotefs driver derives and cinder resolves every volume's
   provider location to. No PersistentVolume is bound and no cluster-scoped RBAC
   is needed, and a detaching backend leaves nothing to reclaim. The kind stack
-  has to enable the driver's inline mode, which the CI wiring of
-  [#988](https://github.com/C5C3/cobaltcore/issues/988) owns.
+  must enable the driver's inline mode; [#988](https://github.com/C5C3/cobaltcore/issues/988)
+  tracks the required CI configuration.
 - Detaching a backend runs a Job. A deleted `CinderBackend` is held by the
   `cinder.openstack.c5c3.io/service-remove` finalizer until its volume service
   is stopped and a `{name}-{backend}-service-remove` Job has run
@@ -95,12 +102,13 @@ this operator implements, together with the choices the CRD carries.
   `volume.conf.d`, the backup service reads `backup.conf.d`. oslo.config reads
   every file in a directory, so the split is what keeps one process from
   registering under another's identity.
-- A release bump rolls the processes in pipeline order: scheduler, volume,
-  backup, then API. After the contract phase the three non-API Deployments roll
-  once more, because the `cinder.c5c3.io/installed-release` pod annotation
-  changes with `status.installedRelease`. Each of them caches the RPC version
-  its peers announced at startup, and that cache pins the wire format for the
-  life of the process.
+- A release bump rolls the applicable Deployments in pipeline order: scheduler,
+  projected volume services, projected backup service, then API. After the
+  contract phase, each rendered non-API Deployment rolls once more because the
+  `cinder.c5c3.io/installed-release` pod annotation changes with
+  `status.installedRelease`. Each process caches the RPC version its peers
+  announced at startup, and that cache pins the wire format for the life of the
+  process.
 
 ## Owned resources
 
@@ -124,8 +132,8 @@ of the attached satellites:
 | Deployment | `{name}-volume-{backend}` | The `cinder-volume` of one attached backend |
 | Deployment | `{name}-backup` | `cinder-backup`, only while a backup backend is projected |
 | ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `cinder.conf` and `scheduler.conf`, plus `logging.ini` and `policy.yaml` when applicable; 3 historical retained |
-| Secret | `{name}-backend-{backend}-<hash>` | Immutable, content-addressed `backend.conf`, `shares` and `volume.conf` of one backend; 3 historical retained |
-| Secret | `{name}-backup-{backupBackend}-<hash>` | Immutable, content-addressed `backup.conf`; 3 historical retained |
+| Secret | `{name}-backend-{backend}-<hash>` | Immutable, content-addressed backend and volume configuration; NFS adds a `shares` file, while RBD adds Ceph configuration and a keyring; 3 historical retained |
+| Secret | `{name}-backup-{backupBackend}-<hash>` | Immutable, content-addressed `backup.conf`; RBD targets also carry Ceph configuration and a keyring; 3 historical retained |
 | Secret | `{name}-db-connection` | The derived pymysql DSN, consumed through `OS_DATABASE__CONNECTION` |
 | Secret | `{name}-transport-url` | The derived `rabbit://` URL, consumed through `OS_DEFAULT__TRANSPORT_URL` |
 | Job | `{name}-db-sync` | `cinder-manage db sync` |

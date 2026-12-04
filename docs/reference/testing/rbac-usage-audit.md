@@ -59,16 +59,19 @@ the number of events.
 
 The operator's identity is the ServiceAccount `<op>-operator` in `<op>-system`,
 which is what `hack/ci-deploy-operator.sh` installs. Each audit event of that
-user with an object reference becomes one triple: the API group, the resource
-(with `/<subresource>` when the request named one), and the verb. Discovery
-requests (`/api`, `/apis`) carry no object reference and are not counted.
+user with an object reference contributes a triple: the API group, the resource
+(with `/<subresource>` when the request named one), and the logged verb. The
+mappings below can add a `create` or `list` triple for the same event.
+Discovery requests (`/api`, `/apis`) carry no object reference and are not
+counted.
 
 The granted triples come from the `<op>-operator` ClusterRole in
 `operators/<op>/config/rbac/role.yaml`, plus the leases rule
 `hack/gen-helm-rbac-rules.py` appends for leader election. A `*` in a rule
 matches every value, as RBAC matches it.
 
-Three rules map events onto verbs the audit log does not name:
+The comparison applies two event mappings and one rule for an unexercised
+grant:
 
 - A `patch` or `update` answered with `201` created the object. The API server
   authorizes that creation as `create`, so the event uses `create` as well.
@@ -92,14 +95,16 @@ Three rules map events onto verbs the audit log does not name:
 
 | Section | Content | Expected |
 | --- | --- | --- |
-| `USED, NOT GRANTED` | triples the operator used that no rule of its ClusterRole covers, with the API server's authorization reason | empty |
+| `USED, NOT GRANTED` | triples the operator used that no rule of its ClusterRole covers, with the authorization reason when present | investigate other-binding grants, denials and unmapped requests |
 | `UNUSED` | per rule and per kind of it, the granted verbs no request used; a rule whose verbs are `*` reports nothing | what the audit trims or justifies |
 | `GET IMPLIED BY LIST` | the kinds whose unexercised `get` the second mapping rule keeps out of `UNUSED` | informational |
 
-A row under `USED, NOT GRANTED` is either a grant another binding supplies
-(barbican's `tokenrequest-rbac.yaml` Role, or a default ClusterRole the
-authorization reason names) or a request the mapping rules above do not cover
-yet. With `--json <file>` the script writes the same data as
+A row under `USED, NOT GRANTED` may be a grant another binding supplies
+(Barbican's `tokenrequest-rbac.yaml` Role, or a default ClusterRole the
+authorization reason names), an RBAC-denied request, or a request the mapping
+rules above do not cover yet. Check the event's authorization decision and
+reason in `audit.jsonl` to distinguish them. With `--json <file>`, the script
+writes the same data as
 `{"<op>": {"used", "unused", "used_not_granted", "get_implied_by_list", "events", "skipped_lines"}}`.
 
 | Exit code | Meaning |
@@ -116,8 +121,9 @@ and `e2e-controlplane` runs `hack/ci-rbac-usage-report.sh` under
 is no reason to fail correct code. It copies the audit log out of the
 control-plane node, keeps the operator's events, runs the diff, and prints a
 `::notice::` with the counts and a `::warning::` when a triple was used but not
-granted. A second warning appears when the log rotated ten times, because the
-oldest events, such as an informer's first `list`, may then be gone.
+granted. A second warning appears when all ten rotated files are present,
+because the oldest events, such as an informer's first `list`, may then be
+gone.
 
 | Job | `OPERATOR` | Artifact |
 | --- | --- | --- |

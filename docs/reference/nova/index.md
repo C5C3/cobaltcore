@@ -60,11 +60,12 @@ this operator implements, together with the choices the CRD carries.
   per-cell instance state. Each runs its own migrations, so a CR pointing both
   at one schema would install two migration histories into it: a CEL rule
   refuses it, and a second rule keeps the two on the same `credentialsMode`.
-- The cells are mapped by the `{name}-db-sync` Job, from templates rather than
-  from assembled URLs. `cell_v2 map_cell0` and `cell_v2 create_cell` are handed
-  `{scheme}://{username}:{password}@{hostname}:{port}/…` placeholders that nova
-  expands from the connection it already runs with, so the operator never
-  assembles a URL carrying a password. `create_cell` is guarded by an `awk`
+- The `{name}-db-sync` Job maps cells with database-connection and
+  transport-URL templates.
+  `cell_v2 map_cell0` and `cell_v2 create_cell` receive
+  `{scheme}://{username}:{password}@{hostname}:{port}/…` placeholders that Nova
+  expands from its existing connection. The operator never assembles a URL
+  carrying a password. `create_cell` is guarded by an `awk`
   over `cell_v2 list_cells` that looks for a cell named `cell1` or one mapped
   onto the cell schema: a second `create_cell` neither fails nor updates the
   existing row, it maps a second cell onto the same schema, and from then on an
@@ -87,12 +88,14 @@ this operator implements, together with the choices the CRD carries.
   the drain: the pool disables the node's service once, never migrates an
   instance and never enables a service, and deletes the service once Nova
   reports the host empty and the pod is gone.
-- The console proxy takes a hostname of its own. The console URL the API hands
-  a browser is `https://<host>/vnc_lite.html?path=%3Ftoken%3D<token>`, so the
-  page and the WebSocket that follows it both open on `/` with nothing but a
-  query string to tell them apart. A path prefix under the API's hostname
-  cannot separate them, which is why `spec.consoleProxy.gateway` is a third
-  gateway block instead of a path on the first.
+- The console proxy has its own gateway block. The URL the API hands a browser
+  is `https://<host>/vnc_lite.html?path=%3Ftoken%3D<token>`. The noVNC page is
+  served at `/vnc_lite.html`; its WebSocket opens at `/websockify`. The console
+  HTTPRoute uses `PathPrefix: /` to cover both endpoints; a narrower prefix
+  would miss one. The API route also defaults to `PathPrefix: /`; when both
+  routes use that root prefix, a separate hostname avoids competition. The
+  third gateway block, `spec.consoleProxy.gateway`, configures the console
+  route independently of the API route.
 - Instance lifecycle notifications are dropped at the source
   (`[oslo_messaging_notifications] driver = noop`) on the control plane and in
   the compute fragment alike, because nothing in this deployment consumes them.

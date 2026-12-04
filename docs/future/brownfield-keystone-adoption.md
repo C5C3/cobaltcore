@@ -40,9 +40,9 @@ database access — in particular the admin password, which the managed flow
 seeds via `keystone-manage bootstrap`. On a brownfield the admin password is
 supplied by the platform owner and rotated out-of-band.
 
-The actual takeover of MariaDB, messaging, and the Keystone deployment itself
-would then happen in later, individually reversible phases on the **same CR**.
-Those phases are still sketches.
+The takeover of MariaDB, messaging, and the Keystone deployment would be
+considered in later phases on the **same CR**. Those phases need their own
+migration and rollback designs and remain sketches.
 
 ## Baseline: what phase 1 built on
 
@@ -108,9 +108,10 @@ are closed by phase 1**:
 
 ## Phase model
 
-Each phase is a spec transition on the same `ControlPlane` CR, forward-only,
-and leaves the system in a supported steady state. A brownfield operator can
-stop at any phase indefinitely.
+Each phase is a forward-only spec transition on the same `ControlPlane` CR. The
+sketch proposes that an operator can stop at any phase and remain in a supported
+steady state; only phase 1 is implemented. Later transitions are blocked by
+current admission rules and need explicit migration gates.
 
 ![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and steady state are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
@@ -166,8 +167,16 @@ spec:
 
 `spec.infrastructure` became optional and is **forbidden** in External mode, as is
 `services.horizon`. `mode` transitions are rejected in **both** directions, so
-adoption is always a new CR — `External → Managed` is reserved for the phase-3
-takeover, and `Managed → External` has no meaning.
+adoption always uses a new CR. Admission currently rejects `External → Managed`;
+phase 3 proposes replacing that rejection with a gated takeover.
+`Managed → External` is not a supported mode transition: External means the
+identity endpoint lives outside the ControlPlane's managed Keystone child.
+There is a separate handoff case where an operator stops managing its Keystone
+but leaves it running. Today, unsetting `spec.services.keystone` preserves the
+previously projected child unless `c5c3.io/allow-keystone-deletion: "true"`
+opts into deleting it (see the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md)).
+Whether a future `Orphan` mode should formalize that handoff, including what
+happens when the ControlPlane is deleted, remains an open design question.
 
 The baseline analysis held up: the two heaviest sub-reconcilers (KORC,
 AdminCredential) needed almost no change, because their logic is
@@ -243,8 +252,10 @@ Two sub-steps, deliberately separated:
 
 ## Phase 3: Keystone service takeover
 
-Flipping `mode: External` back to `Managed` — the gated transition. The known
-hazards, all rooted in "the managed flow assumes a fresh database":
+The sketch proposes flipping `mode: External` back to `Managed` through a
+gated transition. The current webhook rejects that update; implementing this
+phase requires a new admission rule and takeover gate. The known hazards are
+rooted in the managed flow assuming a fresh database:
 
 - **Key material must be imported first.** Fernet keys and credential
   encryption keys from the existing installation must land in OpenBao *before*

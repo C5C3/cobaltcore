@@ -6,9 +6,9 @@ quadrant: infrastructure
 # Infrastructure E2E Deployment
 
 Reference documentation for the infrastructure E2E deployment automation.
-This feature provides shell-based orchestration to deploy the full infrastructure stack
-(cert-manager, OpenBao, ESO, MariaDB Operator, Memcached Operator, infrastructure CRs,
-ExternalSecrets) into a local kind cluster and validate it with Chainsaw E2E tests.
+The scripts deploy the infrastructure stack to a local kind cluster or, with
+`EXTERNAL_CLUSTER=true`, to the cluster selected by the current kubeconfig
+context. Chainsaw E2E tests validate the deployment.
 
 ## Architecture Overview
 
@@ -17,9 +17,9 @@ Four make targets drive the deployment:
 | Target | What it does |
 | --- | --- |
 | `make install-test-deps` | Installs chainsaw, kind and kubectl, and flux under `WITH_FLUX_CLI=true` |
-| `make deploy-infra` | Runs the 8-step deployment into the kind cluster |
+| `make deploy-infra` | Runs the 8-step deployment into kind or, with `EXTERNAL_CLUSTER=true`, the current kubeconfig cluster |
 | `make e2e` | Runs the Chainsaw E2E tests against the cluster |
-| `make teardown-infra` | Deletes the kind cluster |
+| `make teardown-infra` | Deletes the kind cluster or, with `EXTERNAL_CLUSTER=true`, removes the stack and keeps the cluster |
 
 A plain `make deploy-infra` on kind brings up three groups of the figure:
 GitOps, Secrets & PKI, and Infrastructure. The releases of all service
@@ -70,12 +70,13 @@ finalizer run while its controller still exists.
 
 Before the first delete the teardown unseals the shared OpenBao, the pod
 `openbao-0` in `shared-services`, when it is sealed. OpenBao seals itself on
-every restart of that pod, an OOM kill included, and only `make deploy-infra`
-unseals it. ESO finalizes the ControlPlane's backup PushSecrets and the tenant
-SecretStore through OpenBao, and step 1 deletes the ServiceAccount
-`eso-tenant-auth` that store logs in with together with the ControlPlane, so a
-sealed OpenBao would keep them, and the wait of step 2 would run out on them.
-The teardown sends the first threshold unseal keys of the Secret
+every restart of that pod, including an OOM kill. `make deploy-infra` unseals
+it during bootstrap; the external-cluster teardown also unseals it before
+deleting resources when needed. ESO finalizes the ControlPlane's backup
+PushSecrets and tenant SecretStore through OpenBao. Step 1 deletes the
+ControlPlane and the `eso-tenant-auth` ServiceAccount that the store uses to
+log in. A sealed OpenBao can block those finalizers and make the wait in step 2
+time out. The teardown sends the first threshold unseal keys of the Secret
 `openbao-init-keys`, which `make deploy-infra` writes at init, on stdin, so no
 key is an argument of `kubectl` or `bao`. Without the pod, and with an OpenBao
 that is unsealed or was never initialized, it does nothing. A pod or seal
@@ -213,16 +214,16 @@ before its delete. Then:
    `ControlPlane` in `openstack`, so the c5c3-operator reaps its children.
    Then every `OVNCentral` in
    `openstack`, when the `ovncentrals.ovn.openstack.c5c3.io` CRD exists: the
-   quick start's `controlplane-ovn` is referenced by the ControlPlane, not
-   owned by it, carries no finalizer, and its database pods would otherwise
-   hold their PVCs through step 4.
+   The ControlPlane references the quick start's `controlplane-ovn` without
+   owning it. The object has no finalizer, and its database pods would
+   otherwise hold their PVCs through step 4.
 2. The infrastructure overlay (`kubectl delete -k <overlay>/infrastructure`)
    and the opt-in `deploy/overlays/kind/messaging` overlay, while their operators run.
    The proving `OpenBaoCluster` `openbao-instance` is switched to
    `deletionPolicy: DeletePVCs` first. Under the default `Retain` the
    openbao-operator strips the owner references of the instance's unseal-key
    and root-token Secrets before it clears its finalizer, and it is allowed
-   neither: its admission policy denies the patch on the ESO-materialized
+   neither: its admission policy denies the patch on the ESO-created
    unseal key, and the tenant RBAC grants no read on the root token. The step
    ends with a wait, bounded by `TEARDOWN_TIMEOUT`, until no CR of the stack's
    namespaced CRDs in `openstack` is still being reaped, that is, carries a
@@ -237,7 +238,7 @@ before its delete. Then:
    and holds the namespace in `Terminating`. The base overlay's Gateway and
    the objects the deploy applies outside the overlays are nobody's children
    and are left to steps 3 and 7. One `kubectl get` reads every kind per pass,
-   and a read that fails counts as objects left, not as an empty namespace.
+   A failed read keeps the wait open instead of treating the namespace as empty.
 
    When the overlay has an `nfs/` kustomization (see
    [Lab NFS stack](infrastructure-manifests.md#lab-nfs-stack)), step 2 ends
@@ -487,10 +488,10 @@ and `WITH_NFS`.
      check of the release already holds Ready until the webhook admits a
      request. The dry-run is the script's own gate for an upgrade, which runs
      no hook, and for an overlay that turns the check off.
-   - Phase 2: `kubectl apply -f` of the four TLS prerequisites
+   - Phase 2: applies the four TLS prerequisites
      `cluster-issuer.yaml`, `openbao-ca-issuer.yaml`, `openbao-tls-cert.yaml`
-     and `db-ca-issuer.yaml` from `deploy/bases/infrastructure/`.
-     OpenBao and MariaDB cannot start without them.
+     and `db-ca-issuer.yaml` from `deploy/bases/infrastructure/`, which
+     OpenBao and MariaDB require before startup.
    - Phase 3: `prometheus-operator-crds`, `openbao`, `mariadb-operator-crds`,
      `mariadb-operator`, `external-secrets`, `memcached-operator`,
      `envoy-gateway`, `garage-operator` and `openbao-operator` are Ready
@@ -502,9 +503,12 @@ and `WITH_NFS`.
      RabbitMQ Cluster Operator arrives as a Flux Kustomization, which the
      HelmRelease wait cannot see. This wait fails the run on every cluster,
      because a ControlPlane projects a `RabbitmqCluster` for
-     `spec.infrastructure.messaging`. The script then requires every image in
-     `rabbitmq-system` to be pinned by digest. Under `WITH_PROMETHEUS=true` it
-     turns on the ServiceMonitor of the nine service operators.
+     `spec.infrastructure.messaging`. The script also waits for the
+     `messaging-topology-operator` Kustomization, which provides the Vhost,
+     User and Permission CRDs that RabbitMQVhost orders use. It then requires
+     every image in `rabbitmq-system` to be pinned by digest. Under
+     `WITH_PROMETHEUS=true` it turns on the ServiceMonitor of the nine service
+     operators.
 5. **Apply the infrastructure overlay**, `deploy/overlays/kind/infrastructure/` or
    `infrastructure/` of `EXTERNAL_OVERLAY`. The step starts with
    `wait_for_crds` (`POD_TIMEOUT`) on ten operator CRDs: `memcacheds`,
@@ -524,8 +528,8 @@ and `WITH_NFS`.
    `wait_for_gateway_programmed`, which polls `Programmed=True` on
    `Gateway/openstack-gw` (`HELMRELEASE_TIMEOUT`): the Gateway is programmed
    only once the `EnvoyProxy` of this overlay exists.
-6. **Wait for the OpenBao pods** to reach the phase `Running`
-   (`POD_TIMEOUT`). A sealed pod is not Ready yet.
+6. **Wait for OpenBao pods** to reach `Running` (`POD_TIMEOUT`); they become
+   Ready only after Step 7 initializes and unseals them.
 7. **Bootstrap OpenBao.** `openbao_init_unseal` initialises and unseals it.
    `openbao_bootstrap` then runs `setup-secret-engines.sh`, `setup-auth.sh`,
    `setup-policies.sh` and `write-bootstrap-secrets.sh` from
@@ -590,14 +594,14 @@ in five ways:
 
 ### Idempotent Re-runs
 
-Re-running `make deploy-infra` against an existing cluster converges rather than
-failing — each step detects the work it already completed and skips it:
+Re-running `make deploy-infra` against an existing cluster converges. Each
+step detects and skips work it already completed:
 
 - **Step 1** skips cluster creation when the kind cluster already exists.
 - The **containerd nofile cap** skips the write, the containerd restart, and the
   node-Ready wait only when the node's drop-in *and* the limit the running
   containerd reports both already match. Checking the drop-in alone would
-  permanently skip a node whose write landed but whose restart failed, leaving
+  permanently skip a node whose write was applied but whose restart failed, leaving
   containerd uncapped behind a clean-looking deploy.
 - **Gateway API CRDs** are skipped when all ten standard-channel CRDs are
   present (see the sequence above).
@@ -612,9 +616,8 @@ failing — each step detects the work it already completed and skips it:
   cleanup is `make teardown-infra`'s job.
 - `WITH_REGISTRY_CACHE` needs a cluster created with the flag; enabling it on a
   pre-existing cluster leaves the mirrors inert and prints a warning.
-- `WITH_CONTROLPLANE` on a provisioned standalone stack is a mode change (the
-  ControlPlane owns MariaDB/Memcached), not supported as a re-run — start from a
-  fresh cluster.
+- `WITH_CONTROLPLANE` changes ownership of MariaDB/Memcached on a provisioned
+  standalone stack. Start from a fresh cluster for this mode change.
 
 ## Kustomize Overlay Structure
 
@@ -623,8 +626,9 @@ and access chart directly. Older implementation directories and aliases are remo
 Kind and metal-stack are sibling overlays under `deploy/overlays/`. Both
 compose the shared development stages under `deploy/bases/devstack` and the
 shared addon bases; environment-specific gateways and storage stay in overlays. The figure
-shows these compositions and who applies each directory. Arrows describe
-`resources` imports, not readiness or reconciliation order. The table lists
+shows these compositions and who applies each directory. Arrows show which
+base imports each directory through `resources`; they say nothing about
+readiness or reconciliation order. The table lists
 every directory under `deploy/` that holds a `kustomization.yaml`, with the
 bases it lists under `resources`.
 
@@ -734,10 +738,10 @@ The patches lower requests and change no limit.
 
 The memory request takes the single database out of the BestEffort class, which
 the kernel OOM killer drains first when parallel e2e suites exhaust the memory
-of the kind node; every service workload already requests between 368Mi and
-2064Mi of memory, and no service container carries a default CPU limit. The CPU fields
-stay unset on purpose: a 500m request left pods Pending on the keystone leg
-(#970), and a limit would throttle the liveness probe the overlay relaxes.
+of the kind node. Every service workload already requests between 368Mi and
+2064Mi of memory, and no service container carries a default CPU limit. The CPU
+fields stay unset on purpose: a 500m request left pods Pending in the Keystone
+E2E job (#970), and a limit would throttle the liveness probe the overlay relaxes.
 
 **Memcached CR (`openstack-memcached`):**
 
@@ -896,11 +900,13 @@ The overlay is described in
 
 ## Environment Variables
 
-The deployment script supports configurable timeouts via environment variables:
+The script accepts these environment variables for deployment behavior and
+timeouts:
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `CLUSTER_NAME` | `cobaltcore` | Kind cluster name |
+| `KIND_HOST_PORT` | `443` | In kind mode, host port mapped to Gateway NodePort `31443`. Set a non-privileged port such as `8443` when the host cannot bind port 443 (for example, macOS Docker Desktop without `vmnetd`, rootless Docker, or Podman). Include the selected port in the OpenStack public endpoint URL. See the [Extended Quick Start](../../quick-start-extended.md) |
 | `FLUX_OPERATOR_VERSION` | _pinned in script_ | Tag of the flux-operator `install.yaml` release applied in Step 2; kept in sync by Renovate via a `customManager` on `hack/deploy-infra.sh` |
 | `HELMRELEASE_TIMEOUT` | `600` | Seconds to wait for HelmReleases Ready (also bounds the `wait_for_fluxinstance` poll in Step 2) |
 | `POD_TIMEOUT` | `300` | Seconds to wait for OpenBao pods Ready |
@@ -909,7 +915,7 @@ The deployment script supports configurable timeouts via environment variables:
 | `WEBHOOK_TIMEOUT` | `120` | Seconds to wait, after cert-manager is Ready, for its webhook to admit a server-side dry-run of the ClusterIssuer before the Phase-2 TLS prerequisites are applied. Also bounds the second probe, under `WITH_CONTROLPLANE=true`: the wait for the API server to admit or deny a server-side dry-run of the ControlPlane manifests. Under `WITH_CONTROLPLANE_CR=true` it probes the bundled CR before its apply; otherwise, on the `flux` path, it probes the render of the overlay's `controlplane/` directory, or the kind `controlplane/controlplane.yaml` together with the lab's OVNCentral, before the by-hand hint. A timeout stops the run and prints the `c5c3-operator` and `ovn-operator` HelmReleases, pods and pod logs |
 | `SKIP_KIND_CREATE` | `false` | Skip kind cluster creation (CI mode where cluster is pre-created) |
 | `KIND_CONFIG` | `hack/kind-config.yaml` | The kind config `render_kind_config` starts from. Set it to `hack/kind-config-multinode.yaml` (1 control-plane node + 2 workers) for suites that need more than one schedulable node. Both configs bind the same host ports, so two clusters created from them cannot coexist on one host. A custom config must keep its control-plane node at `nodes[0]`, which is the only node the `KIND_HOST_PORT` override rewrites. Read only on the run that creates the cluster: with `SKIP_KIND_CREATE=true` or an existing cluster of that name the value is ignored and the script warns |
-| `OPENBAO_NAMESPACE` | `shared-services` | OpenBao namespace (propagated to the bootstrap scripts, which resolve the same variable in `common.sh`). The generic `NAMESPACE` variable is deliberately ignored — chainsaw injects `NAMESPACE=<test namespace>` into e2e script steps |
+| `OPENBAO_NAMESPACE` | `shared-services` | OpenBao namespace (propagated to the bootstrap scripts, which resolve the same variable in `common.sh`). The script ignores the generic `NAMESPACE` variable because Chainsaw injects `NAMESPACE=<test namespace>` into E2E script steps |
 | `INSTALL_DIR` | `~/.local/bin` | Directory for `install-test-deps.sh` to install tools |
 | `WITH_CONTROLPLANE` | `false` | When `true`, the c5c3 `ControlPlane` provisions MariaDB/Memcached in managed mode: deploy-infra skips the shared MariaDB/Memcached CRs and seeds the per-CR OpenBao admin-password paths instead |
 | `CONTROLPLANE_OPERATORS` | `flux` | How the ControlPlane operator stack is provided (only when `WITH_CONTROLPLANE=true`). `flux` deploys the published c5c3-operator chart + K-ORC Flux source, un-suspends the keystone-, horizon-, glance-, placement-, barbican-, ovn-, neutron-, cinder- and nova-operator releases, and pins the self-built operators' `:latest` images to their current digests via `hack/refresh-operator-image-digests.sh` (per-operator image-digest ConfigMaps consumed via `valuesFrom`; re-run with `make refresh-operator-digests` after a merge). On this path the run fails when the `k-orc` Kustomization is not Ready within `HELMRELEASE_TIMEOUT`, because the c5c3-operator cannot start without the K-ORC CRDs; the error prints the state of the `k-orc` GitRepository and Kustomization. Once that Kustomization is Ready, the run resumes the `c5c3-operator` release. The run then waits for the ten operator HelmReleases (the nine service operators and `c5c3-operator`) to be Ready within `HELMRELEASE_TIMEOUT` and for one primary CRD per operator to be registered within `POD_TIMEOUT`, and fails when either is not; after that it waits up to `WEBHOOK_TIMEOUT` for the API server to admit a server-side dry-run of the ControlPlane manifests. The two waits, and the probe before the by-hand hint, are skipped under `INFRA_ONLY=true`, and preflight refuses `INFRA_ONLY=true` together with `WITH_CONTROLPLANE_CR=true`, because such a cluster runs no operator to admit the bundled CR. `.github/workflows/flux-path.yaml` runs this default every night against `main` ([Scheduled Flux path run](../testing/controlplane-e2e-tests.md#scheduled-flux-path-run)). `external` suspends the Flux stack and expects the operators to be deployed out of band (as the `e2e-controlplane` CI job does with local dev images + `hack/ci-deploy-korc.sh`) |
@@ -921,8 +927,8 @@ The deployment script supports configurable timeouts via environment variables:
 | `WITH_CEPH` | `false` | Under `EXTERNAL_CLUSTER=true` only: deploy the lab Ceph. Step 3 applies `<overlay>/ceph` (the Rook operator), Phase 3 waits for the HelmRelease `rook-ceph`, Step 5 waits for the Rook CRDs and applies `<overlay>/ceph/cluster` (the CephCluster, its pools and clients, the toolbox and the key hand-off), and after Step 8 the script waits for the Ceph (`CEPH_TIMEOUT`) and syncs the two client keys into `openstack` through OpenBao. Preflight refuses the flag in kind mode, and under `EXTERNAL_CLUSTER=true` for an overlay without both kustomizations. `make teardown-infra` removes the Ceph at the end of its step 2. The overlays are described in [Lab Ceph](infrastructure-manifests.md#lab-ceph) |
 | `WITH_DIZZY` | `false` | When `true`, stage dizzy's three Grafana dashboards into `deploy/bases/dizzy/dashboards/` with `hack/dizzy.sh stage-dashboards`, deploy the dizzy metrics stack (VictoriaMetrics and Grafana) in Step 3, append `dizzy-victoria-metrics` and `dizzy-grafana` to the Phase 3 HelmRelease wait, and log the Grafana URL `https://dizzy.127-0-0-1.nip.io` on the public port. A dashboard download that fails stops the run before the stack is applied. In kind mode it applies `deploy/overlays/kind/dizzy`, whose VictoriaMetrics keeps its metrics in an emptyDir and takes dizzy's OTLP export on NodePort 30428, which `hack/kind-config.yaml` maps to host port 8428; the script warns when the cluster predates that mapping. Under `EXTERNAL_CLUSTER=true` it applies `<overlay>/dizzy` instead, whose VictoriaMetrics keeps its metrics on a 10Gi claim on the cluster's default class behind a ClusterIP Service, calls no `docker port`, and the completion banner names the `kubectl port-forward` to VictoriaMetrics on local port 8428 through which `EXTERNAL_CLUSTER=true make dizzy-keystone` exports, beside Grafana on the Gateway port-forward. The overlays are described in [Infrastructure Manifests](infrastructure-manifests.md#dizzy-load-chaos-stack-development-opt-in) and [Lab dizzy stack](infrastructure-manifests.md#lab-dizzy-stack) |
 | `WITH_PROMETHEUS` | `false` | When `true`, stage the Keystone Operator dashboard into `deploy/bases/prometheus/keystone-operator.json`, deploy kube-prometheus-stack (the Prometheus Operator, Prometheus and Grafana) in `monitoring` in Step 3, append `kube-prometheus-stack` to the Phase 3 HelmRelease wait and raise that wait to at least 1200 seconds, and then set `monitoring.serviceMonitor.enabled=true` on the nine service-operator HelmReleases, waiting for each one that is not suspended. In kind mode it applies `deploy/overlays/kind/prometheus-managed`, which leaves Namespace ownership to the base and whose Prometheus keeps 6 hours of metrics in an emptyDir. Under `EXTERNAL_CLUSTER=true` it applies `<overlay>/prometheus` instead, and preflight refuses the flag for an overlay without `prometheus/kustomization.yaml`. The lab's overlay leaves the Namespace `monitoring` to the base, turns off the scrape jobs of etcd, the scheduler, the controller manager and kube-proxy, keeps 7 days on a 10Gi claim on the cluster's default class, loads every PrometheusRule, and adds the dashboard of openstack-hypervisor-operator. `make teardown-infra` deletes the release, the PVCs in `monitoring` and the Service and Endpoints `kube-system/kube-prometheus-stack-kubelet` in its step 3. The overlays are described in [Infrastructure Manifests](infrastructure-manifests.md#kube-prometheus-stack-development-opt-in) and [Lab Prometheus stack](infrastructure-manifests.md#lab-prometheus-stack) |
-| `WITH_MESSAGING` | `false` | When `true`, apply the `deploy/overlays/kind/messaging` overlay after Step 5 and wait for `rabbitmqcluster/shared-rabbitmq` in `openstack` to report `AllReplicasReady`. A timeout stops the run and prints the `kubectl describe` output for the broker plus the events of its server pod. The overlay is described in [Infrastructure Manifests](infrastructure-manifests.md#message-bus-development-opt-in). The `e2e-controlplane` job is the broker's second consumer after the cinder `e2e-operator` leg: the full-ControlPlane suite takes a vhost of its own through `tests/e2e/cinder/broker-vhost.sh` and hands the ControlPlane the transport URL of that vhost brownfield |
-| `WITH_REGISTRY_CACHE` | `false` | Local-dev only. When `true`, bring up one distribution-registry (`registry:2`) pull-through proxy per upstream registry (`docker.io`, `ghcr.io`, `registry.k8s.io`, `quay.io`, plus the vanity front `oci.external-secrets.io`) on the `kind` Docker network and wire every node's containerd at them via a `certs.d/<host>/hosts.toml` mirror, so unmodified image refs are served from a persistent local cache that survives `kind delete`. The proxy streams and caches inline (fast even on a cold pull). The containerd mirror patch is injected only into the deploy-time kind config, never the checked-in `hack/kind-config.yaml`, so CI is unaffected. Requires `yq`. See the [Extended Quick Start](../../quick-start-extended.md) |
+| `WITH_MESSAGING` | `false` | When `true`, apply the `deploy/overlays/kind/messaging` overlay after Step 5 and wait for `rabbitmqcluster/shared-rabbitmq` in `openstack` to report `AllReplicasReady`. A timeout stops the run and prints the `kubectl describe` output for the broker plus the events of its server pod. The overlay is described in [Infrastructure Manifests](infrastructure-manifests.md#message-bus-development-opt-in). The `e2e-controlplane` job also uses the broker after the Cinder E2E job: the full-ControlPlane suite creates its own vhost through `tests/e2e/cinder/broker-vhost.sh` and passes that vhost's transport URL to the ControlPlane |
+| `WITH_REGISTRY_CACHE` | `false` | Local-dev only. When `true`, bring up one distribution-registry (`registry:2`) pull-through proxy per upstream registry (`docker.io`, `ghcr.io`, `registry.k8s.io`, `quay.io`, plus the vanity front `oci.external-secrets.io`) on the `kind` Docker network and wire every node's containerd at them via a `certs.d/<host>/hosts.toml` mirror, so unmodified image refs are served from a persistent local cache that remains after `kind delete`. The proxy streams and caches inline (fast even on a cold pull). The containerd mirror patch is injected only into the deploy-time kind config, never the checked-in `hack/kind-config.yaml`, so CI is unaffected. Requires `yq`. See the [Extended Quick Start](../../quick-start-extended.md) |
 | `PURGE_REGISTRY_CACHE` | `false` | Consumed by `make teardown-infra`. When `true`, also remove the registry pull-through cache containers and their volumes (identified by the `cobaltcore.registry-cache=true` label). The default leaves them running so the warm cache is reused on the next deploy |
 | `EXTERNAL_CLUSTER` | `false` | When `true`, deploy onto the cluster the current kubeconfig context points at (the script never switches contexts) with the `EXTERNAL_OVERLAY` overlays in Steps 3 and 5. Docker and kind are not required. Preflight refuses the five kind-bound opt-ins `WITH_VPA`, `WITH_METRICS_SERVER`, `WITH_REGISTRY_CACHE`, `WITH_OVN_KERNEL_MODULES` and `WITH_FRR_K8S`; the messages for `WITH_VPA` and `WITH_METRICS_SERVER` name the opt-in fields under `spec.sizing` of the ControlPlane, since the platform already runs a VPA and serves the metrics API, and the message for `WITH_FRR_K8S` names the host FRR a metal-stack machine runs, which carries the fabric VRF instead. Preflight accepts `WITH_NFS=true` only when `<overlay>/nfs/kustomization.yaml` exists, `WITH_CHAOS_MESH=true` only when `<overlay>/chaos-mesh/kustomization.yaml` exists, `WITH_DIZZY=true` only when `<overlay>/dizzy/kustomization.yaml` exists, `WITH_PROMETHEUS=true` only when `<overlay>/prometheus/kustomization.yaml` exists and `WITH_CEPH=true`, which the kind mode refuses, only when both `<overlay>/ceph/kustomization.yaml` and `<overlay>/ceph/cluster/kustomization.yaml` exist, requires the context's API server to answer, and logs the context and the server URL. Step 1 creates no cluster; it checks for a default StorageClass, for the absence of a `node-local-dns` DaemonSet in `kube-system` and for a Ready node, and logs the class and the node names. Under `WITH_NFS=true` it also refuses a `CSIDriver/nfs.csi.k8s.io` whose `helm.toolkit.fluxcd.io` labels do not name the HelmRelease `kube-system/csi-driver-nfs`: the cluster then runs its own NFS CSI driver, which Step 3 would replace and the HelmRelease would adopt. For an overlay with `nfs/client-policy.yaml` it then reads the node network from `data.nodeNetwork` of the ConfigMap `kube-system/shoot-info`, logs it, and refuses a cluster where that value is missing or no IPv4 CIDR, or where a node has no IPv4 `InternalIP` inside it. Without `WITH_NFS=true`, when the ControlPlane of the overlay's `controlplane/` (see `EXTERNAL_OVERLAY`) has a Cinder backend on NFS, it refuses a cluster whose `CSIDriver/nfs.csi.k8s.io` is missing or does not list the `Ephemeral` lifecycle mode, and logs the driver's modes: the Cinder pods mount every export as an inline volume of that driver, and only `WITH_NFS=true` installs it. The nofile cap and the Keystone image preload are skipped. The Gateway is published as `EXTERNAL_LOADBALANCER` and `PUBLIC_SOURCE_RANGES` say; Step 5 issues its certificate from `<overlay>/infrastructure/gateway-certificate.yaml` for the suffix of its hostnames, the completion banner prints the Keystone and Horizon URLs and the command that saves the lab CA, and the bundled ControlPlane CR of `WITH_CONTROLPLANE_CR=true` gets its hostnames on that suffix. Also consumed by `make teardown-infra`. Any other value keeps the kind mode |
 | `EXTERNAL_LOADBALANCER` | `true` | Read under `EXTERNAL_CLUSTER=true` only. When `true`, the overlay's EnvoyProxy `envoy-public` keeps the Gateway's proxy Service of type `LoadBalancer`, and Step 5 waits up to `POD_TIMEOUT` seconds for the address the cluster's load balancer gives it; without one it exits 1 and names this variable. The Gateway's hostnames are then `<service>.<a-b-c-d>.nip.io` for that address, on port 443, and its certificate is issued for `*.<a-b-c-d>.nip.io`, first for `127-0-0-1.nip.io` while the address is not there yet. Any other value makes the Service a `ClusterIP` Service without `externalTrafficPolicy`, keeps the hostnames on `127-0-0-1.nip.io`, and the completion banner prints a port-forward on local port 443, which takes root. That value needs mikefarah/yq v4.40.1 or newer on `PATH`. See [Public Gateway](infrastructure-manifests.md#public-gateway) |
@@ -942,27 +948,42 @@ HELMRELEASE_TIMEOUT=600 make deploy-infra
 The `e2e-infra` job of `.github/workflows/ci.yaml` calls
 `.github/workflows/ci-e2e-infra.yaml`, which holds the steps below. It runs
 only on pull requests (`github.event_name == 'pull_request'`) and only when the
-`e2e-infra` path filter of the `changes` job matches. It depends only on
-`changes` — not on the `lint` or `test` jobs — so it starts as soon as the path
-filters are resolved.
+`e2e-infra` path filter of the `changes` job matches. Its only dependency is `changes`, so it starts
+after that job resolves the path filters.
 
 **Job steps:**
 
 1. Checkout repository (SHA-pinned `actions/checkout`)
 2. Setup Go (SHA-pinned `actions/setup-go` with `go-version-file: go.work`)
 3. Create kind cluster (`create-kind-cluster` composite action with `hack/kind-config.yaml`)
-4. Install Flux CLI (SHA-pinned `fluxcd/flux2/action`)
-5. Install test dependencies (`make install-test-deps`, adds `~/.local/bin` to `PATH`)
-6. Deploy infrastructure stack (`make deploy-infra` with `SKIP_KIND_CREATE=true`)
-7. Run Chainsaw E2E tests against `tests/e2e/infrastructure/`
-8. Re-run `make deploy-infra` with unchanged parameters (no `SKIP_KIND_CREATE`, exercises the script's existing-cluster detection)
-9. Re-run the full infrastructure suite (report `chainsaw-report-rerun`) to prove the healthy stack is left unchanged
-10. Re-run `make deploy-infra` with `WITH_METRICS_SERVER=true` and `WITH_NFS=true` (additive leg — the script's Phase 3 wait gates the new metrics-server and `csi-driver-nfs` HelmReleases on Ready, and its Step 3 rollout wait gates `Deployment/nfs-server`). Both opt-ins ride one convergence run: `make deploy-infra` re-applies every overlay and re-walks all eight steps, so a second additive leg would repeat the base install for one `kubectl apply -k deploy/overlays/kind/nfs`
-11. Assert the additive `WITH_NFS` opt-in landed (`kubectl get deployment nfs-server -n openstack` and `kubectl get helmrelease csi-driver-nfs -n kube-system`). nfs-health skips when the server is absent, so this is what turns a dropped `WITH_NFS: "true"` in step 10 into a red leg instead of a green one over an untested stack
-12. Run a scoped Chainsaw suite (report `chainsaw-report-additive`) over infra-stack-health, garage-health, flux-web-health, no-prometheus-when-disabled, openbao-instance, and nfs-health, skipping the metrics-server and NFS absence suites it would now rightly fail
-13. Dump diagnostic info on failure (`kubectl get`, `flux logs` for troubleshooting)
-14. Upload JUnit report as workflow artifact (SHA-pinned `actions/upload-artifact`, `if: always()`)
-15. Delete the kind cluster (`hack/ci-delete-kind-cluster.sh`, `if: always()`) — last, so step 13 still had a cluster to read, and a cluster that survives is a warning rather than a failed job
+4. Setup E2E infrastructure (`setup-e2e-infra` composite action): install Flux
+   CLI v2.9.6 for diagnostics and the pinned test dependencies, then run
+   `make deploy-infra` with `SKIP_KIND_CREATE=true`
+5. Run Chainsaw E2E tests against `tests/e2e/infrastructure/`
+6. Re-run `make deploy-infra` with unchanged parameters and without
+   `SKIP_KIND_CREATE`, exercising the script's existing-cluster detection
+7. Re-run the full infrastructure suite with report
+   `chainsaw-report-rerun`
+8. Re-run `make deploy-infra` with `WITH_METRICS_SERVER=true` and
+   `WITH_NFS=true`. Phase 3 waits for both HelmReleases to become Ready, and
+   Step 3 waits for `Deployment/nfs-server` to roll out. Both opt-ins share one
+   convergence run; a separate NFS-only run would repeat the base install just
+   to apply `deploy/overlays/kind/nfs` and add one release to the wait list.
+9. Assert the NFS opt-in with `kubectl get deployment nfs-server -n openstack`
+   and `kubectl get helmrelease csi-driver-nfs -n kube-system`. The
+   `nfs-health` suite skips when the server is absent, so these checks make a
+   missing `WITH_NFS=true` fail the job instead of leaving the stack untested.
+10. Run a scoped Chainsaw suite with report `chainsaw-report-additive` over
+    infra-stack-health, garage-health, flux-web-health, no-prometheus-when-disabled,
+    openbao-instance, and nfs-health. This excludes the metrics-server and NFS
+    absence suites, which would fail after enabling those components.
+11. Dump diagnostic info on failure (`kubectl get`, `flux logs`)
+12. Upload the JUnit report as a workflow artifact with
+    SHA-pinned `actions/upload-artifact` and `if: always()`
+13. Delete the kind cluster with `hack/ci-delete-kind-cluster.sh` and
+    `if: always()`. This runs last so step 11 can inspect the cluster after a
+    failure. A cluster left behind produces a warning; cleanup does not fail
+    the job.
 
 **Configuration:**
 
@@ -977,7 +998,7 @@ filters are resolved.
 
 **File:** `tests/e2e/infrastructure/infra-stack-health/chainsaw-test.yaml`
 
-The test asserts readiness of all deployed components:
+The test checks core infrastructure readiness and Flux bootstrap resources:
 
 | # | Assertion | Namespace | Resource |
 | --- | --- | --- | --- |
@@ -991,11 +1012,15 @@ The test asserts readiness of all deployed components:
 | 8 | Memcached CR Ready condition | `openstack` | `Memcached` |
 | 9 | ClusterSecretStore Valid condition | (cluster-scoped) | `ClusterSecretStore` |
 | 10 | ExternalSecrets SecretSynced | `openstack` | `ExternalSecret` (x3) |
+| 11 | FluxInstance `Ready` condition | `flux-system` | `FluxInstance` |
+| 12 | FluxReport with a non-empty distribution entitlement | `flux-system` | `FluxReport` |
+| 13 | Flux operator and four toolkit controller Deployments available | `flux-system` | `Deployment` (x5) |
 
 Assert timeout is ~5 minutes to account for operator startup time.
 
 The `e2e-infra` job auto-discovers every `chainsaw-test.yaml` under
-`tests/e2e/infrastructure/`, so sibling suites run in the same job with no CI wiring.
+`tests/e2e/infrastructure/`, so sibling suites join the job without separate
+workflow entries.
 
 **File:** `tests/e2e/infrastructure/garage-health/chainsaw-test.yaml`
 
@@ -1006,7 +1031,7 @@ Covers the Garage object store (the S3 backend for the Glance e2e suites):
 | 1 | garage-operator Deployment ready + HelmRelease Ready | `garage-system` | `Deployment`, `HelmRelease` |
 | 2 | Credential ExternalSecrets SecretSynced: `garage-admin-token` and `garage-s3-credentials` beside the CRs, plus the retained `garage-s3-credentials` copy the Glance consumers read | `shared-services`, `openstack` | `ExternalSecret` (x3) |
 | 3 | GarageCluster `Running`; GarageBucket / GarageKey `Ready` | `shared-services` | `GarageCluster`, `GarageBucket`, `GarageKey` |
-| 4 | S3 put + list with the imported key over path-style HTTP; the probe pod stays in `openstack` and reaches Garage through `garage.shared-services.svc.cluster.local` | `openstack` | `script` (throwaway `aws-cli` pod) |
+| 4 | The two S3 credential Secret copies match; then put + list with the imported key over path-style HTTP. The probe pod stays in `openstack` and reaches Garage through `garage.shared-services.svc.cluster.local` | `openstack` | `script` (throwaway `aws-cli` pod) |
 
 **File:** `tests/e2e/infrastructure/nfs-health/chainsaw-test.yaml`
 
@@ -1014,7 +1039,7 @@ Covers the NFS stack behind `WITH_NFS`, from the kind overlay or from the
 metal-stack lab's `nfs/` (see
 [Lab NFS stack](infrastructure-manifests.md#lab-nfs-stack)); against the lab it
 runs by hand. It skips with a `SKIP:` line when `Deployment/nfs-server` is
-absent, so the default legs pass, and it runs
+absent, so the default CI runs pass, and it runs
 as one `script` step because chainsaw has no step-level skip:
 
 | # | Assertion | Namespace | Resource |
@@ -1030,7 +1055,7 @@ as one `script` step because chainsaw has no step-level skip:
 
 Pins the default posture: a cluster deployed without `WITH_NFS` carries none of
 the four resources. It mirrors `no-metrics-server-when-disabled`, and the
-additive `WITH_NFS=true` CI leg excludes it because this suite would then
+additive `WITH_NFS=true` CI run excludes it because this suite would then
 rightly fail. Every lookup runs through one helper that separates a genuine
 absence (`--ignore-not-found`, or a missing CRD on a bare kind cluster) from a
 failed lookup, so a transient API error stops the suite instead of passing as
@@ -1073,10 +1098,11 @@ Covers the openbao-operator and the proving `OpenBaoCluster` instance:
 ## Pinned Tool Versions
 
 `hack/install-test-deps.sh` installs these pinned versions with SHA256 checksum
-verification.  For flux, kind, and kubectl, SHA256 hashes are pinned as constants
-in the script (per-platform).  For chainsaw, checksums are fetched from upstream
-until pinned hashes are available.  To update hashes after a version bump, download
-the new release artifacts, compute `sha256sum`, and replace the values in the script.
+verification. For flux, kind, and kubectl, SHA256 hashes are pinned as constants
+in the script (per-platform). For chainsaw, checksums are fetched from upstream
+until pinned hashes are available. To update hashes after a version bump,
+download the new release artifacts, compute SHA256 with `sha256sum` or
+`shasum -a 256` on macOS, and replace the values in the script.
 
 | Tool | Version | SHA256 Pinning |
 | --- | --- | --- |
@@ -1084,6 +1110,10 @@ the new release artifacts, compute `sha256sum`, and replace the values in the sc
 | flux | 2.9.5 | pinned |
 | kind | v0.33.0 | pinned |
 | kubectl | v1.37.0 | pinned |
+
+Flux is optional in `hack/install-test-deps.sh` and installs at v2.9.5 when
+`WITH_FLUX_CLI=true`. The CI composite action installs v2.9.6 separately for
+`flux logs`.
 
 ## Quick Start
 

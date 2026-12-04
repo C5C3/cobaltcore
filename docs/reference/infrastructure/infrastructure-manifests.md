@@ -34,8 +34,9 @@ deploy/
   examples/                    compositions to copy
 ```
 
-The proving `OpenBaoCluster` belongs to the shared development base, not the
-reusable reference-infrastructure stage. It lives at `deploy/bases/devstack/infrastructure/openbao-instance.yaml` — see
+The proving `OpenBaoCluster` belongs to the shared development base. The
+reusable reference-infrastructure stage does not include it. It lives at
+`deploy/bases/devstack/infrastructure/openbao-instance.yaml` — see
 [OpenBao Proving Instance](#openbao-proving-instance).
 
 All YAML files carry the SPDX Apache-2.0 license header (3 lines: copyright, blank
@@ -72,9 +73,9 @@ created.
 | `orc-system` | K-ORC (OpenStack Resource Controller) and its installer resources |
 | `rabbitmq-system` | RabbitMQ Cluster Operator and RabbitMQ Messaging Topology Operator controllers and their webhook certificates. A `RabbitmqCluster` a ControlPlane declares, and the `Vhost`, `User` and `Permission` CRs of a `RabbitMQVhost` order, live in that ControlPlane's own namespace, not here |
 
-`shared-services` is a trust zone, not just a placement bucket. It holds the
-credentials that unlock every other secret in the stack — `openbao-init-keys` (the root
-token and all Shamir unseal key shares, in plaintext), `openbao-tls`, and
+`shared-services` is a trust zone because it holds the credentials that unlock
+every other secret in the stack — `openbao-init-keys` (the root token and all
+Shamir unseal key shares, in plaintext), `openbao-tls`, and
 `eso-openbao-client-tls` — and it is on the `openbao-cluster-store` allow-list. Read
 access to Secrets in this namespace, whether through RBAC or through an `ExternalSecret`
 created there, is therefore equivalent to read access to the whole store. Garage is the
@@ -119,9 +120,9 @@ retired instance forever and expires never. Keep it where you keep a root creden
 outside the working tree, so a routine `git add -A` cannot stage it — and delete it once
 the secrets it protects have been re-applied at the source.
 
-Then delete both explicitly. The `openstack` namespace also holds the MariaDB volume
-carrying the Keystone database, so scope the PVC listing to Garage rather than deleting
-from an unfiltered one:
+Then delete both explicitly. The `openstack` namespace also holds the MariaDB
+volume carrying the Keystone database, so limit the PVC listing to Garage to
+avoid deleting MariaDB storage:
 
 ```bash
 kubectl delete namespace openbao-system
@@ -133,8 +134,8 @@ Re-bootstrapping OpenBao afterwards re-seeds `bootstrap/*` from scratch, so any 
 that was rotated in the old instance has to be re-applied at the source. To read those
 secrets out of the old instance before it goes away, run
 `ALLOW_PRE_RELOCATION=true make deploy-infra` instead: the guard downgrades to a warning
-and both stacks run side by side for a migration window. That defers the split-brain
-rather than resolving it — delete the retired stack once the new one serves.
+and both stacks run side by side for a migration window. Delete the retired
+stack once the new one serves to end that overlap.
 
 ## FluxInstance
 
@@ -193,7 +194,7 @@ namespace, and poll at `interval: 1h`.
 | `sources/prometheus-community.yaml` | `prometheus-community` | `oci://ghcr.io/prometheus-community/charts` | OCI |
 | `sources/garage-operator.yaml` | `garage-operator` | `oci://ghcr.io/rajsinghtech/charts` | OCI |
 
-**The openbao-operator chart is sourced from an OCIRepository, not a HelmRepository.**
+**The openbao-operator chart uses an OCIRepository.**
 `sources/openbao-operator.yaml` addresses the chart artifact directly
 (`oci://ghcr.io/kubebao/charts/openbao-operator`) and pins `spec.ref.digest` next to
 `spec.ref.tag`. A HelmRepository can only carry a chart *version*, and on a mutable OCI
@@ -202,7 +203,7 @@ the resulting artifact digest, so a re-pushed tag upgrades the release with no G
 and no reviewer. See [OpenBao Operator](#openbao-operator) for why that matters for this
 particular chart.
 
-**K-ORC is sourced from Git, not Helm.** K-ORC publishes no Helm chart (its
+**K-ORC uses a GitRepository because it publishes no Helm chart** (its
 `github.io` page serves no Helm index), so `sources/k-orc.yaml` is a `GitRepository`
 — still `source.toolkit.fluxcd.io/v1`, in `flux-system`, polling at `interval: 1h`
 — pinned by `ref.commit` to an upstream `main` commit. No released K-ORC ships the
@@ -215,7 +216,7 @@ carries a symlink to a non-empty directory that the pin lacks. A sparse checkout
 from an empty worktree, so paths outside `config` are never removed.
 `tests/unit/deploy/korc_flux_source.bats` checks that the list covers the path the
 Kustomization builds.
-It is applied by a Flux `Kustomization`, not a HelmRelease; see
+It is applied by a Flux `Kustomization`; see
 [K-ORC (OpenStack Resource Controller)](#k-orc-openstack-resource-controller).
 
 **The RabbitMQ Cluster Operator is sourced from Git too.** Upstream publishes no
@@ -298,9 +299,9 @@ layers.
 | `barbican-operator` | `cert-manager`, `mariadb-operator`, `memcached-operator`, `external-secrets`, `keystone-operator`, `openbao-operator` |
 | `neutron-operator` | `cert-manager`, `mariadb-operator`, `memcached-operator`, `external-secrets`, `keystone-operator`, `ovn-operator` |
 
-K-ORC is **not** in the table and has no solid arrow: it is applied by a Flux
-`Kustomization`, not a HelmRelease, and a HelmRelease `dependsOn` can only
-reference other HelmReleases. The
+K-ORC is absent from the table and has no solid arrow because it is applied by
+a Flux `Kustomization`. A HelmRelease `dependsOn` can reference only other
+HelmReleases. The
 c5c3-operator therefore does **not** `dependsOn` K-ORC even though K-ORC is a **hard
 dependency**: `SetupWithManager` `Owns` the K-ORC kinds, so the manager only starts
 once those CRDs are installed (until then the pod restarts), and converges once they
@@ -312,7 +313,7 @@ change. At the 5m default wait, `30` attempts are ~2.5h of installing. It stays
 bounded on purpose — `-1` would never set `Stalled` on a permanently broken
 install, and each remediation uninstalls the release, so an unbounded budget keeps
 reopening a window in which the templated webhook configurations are gone while
-the CRDs under `crds/` survive. Its `spec.upgrade.remediation.retries` stays at
+the CRDs under `crds/` remain installed. Its `spec.upgrade.remediation.retries` stays at
 `3`, where remediation rolls back to the running operator.
 
 The `rabbitmq-cluster-operator` Kustomization is outside the graph for the same
@@ -512,8 +513,8 @@ The figure shows both stores and the paths that run through them.
 | Source | `c5c3-charts` HelmRepository (shared OCI registry) |
 | Dependencies | `cert-manager` in `cert-manager` namespace, `prometheus-operator-crds` in `monitoring` namespace |
 
-**Source reference:** The Memcached Operator chart is published to the shared `c5c3-charts`
-OCI registry (`oci://ghcr.io/c5c3/charts`), not a dedicated HelmRepository. The
+**Source reference:** The Memcached Operator chart is published to the shared
+`c5c3-charts` OCI registry (`oci://ghcr.io/c5c3/charts`). The
 `sourceRef.name` is `c5c3-charts`, matching the OCI HelmRepository in `sources/`.
 
 **Helm values:**
@@ -547,7 +548,7 @@ are on by default — hence the `dependsOn: cert-manager` edge.
 
 **Accepted risk (decided 2026-07-15):** garage-operator is a young, single-maintainer,
 pre-1.0 (v0.6.x) project. It is accepted for **test infrastructure only** — never a
-production dependency of the operators — and the consuming surface is deliberately thin
+production dependency of the operators — and the consuming surface is small
 (four instance CRs plus three ExternalSecrets), so a later provider swap stays local to
 this layer.
 
@@ -629,9 +630,9 @@ and the operator holds cluster-wide RBAC over the namespace that stores the inst
 key. Two weaker pins were rejected. The
 `>=x <1.0.0` range garage-operator uses would install every future 0.x release of an
 individual-owned GHCR namespace within the 30-minute reconcile interval. An exact chart
-version on a HelmRepository is not enough either: `0.5.3` is a mutable OCI tag, Flux
-tracks the resolved artifact digest rather than the tag string, and re-pushing that tag
-with different bytes would upgrade the release on its own — no Git change, no reviewer.
+version on a HelmRepository is not sufficient. `0.5.3` is a mutable OCI tag,
+and Flux tracks the resolved artifact digest. If someone re-pushes that tag
+with different bytes, Flux upgrades the release without a Git change or review.
 Pinning `spec.ref.digest` on the OCIRepository is what makes every change to what runs
 here a reviewed commit.
 
@@ -667,8 +668,8 @@ c5c3-operator rolled back to a build whose `defaultOpenBaoVersion` is 2.6.2, by 
 by the upgrade remediation of the `c5c3-operator` HelmRelease, projects 2.6.2 onto every
 dedicated instance that already runs 2.7.2. Those instances keep running 2.7.2, and the
 openbao-operator reconciles nothing else of their workload until a c5c3-operator that
-projects 2.7.2 or newer runs again. The way back from such a rollback is a forward fix
-of the c5c3-operator, not a lower `spec.version`.
+projects 2.7.2 or newer runs again. Recover from this rollback with a forward
+fix to the c5c3-operator; lowering `spec.version` cannot restore the workload.
 
 ### OpenBao
 
@@ -770,7 +771,7 @@ The release carries an optional `valuesFrom` reference to a
 ConfigMap at deploy time on the `WITH_CONTROLPLANE=true` flux path, pinning
 the mutable `latest` tag to the digest current at deploy so a freshly merged
 operator image actually rolls out. When the ConfigMap is absent — the default
-Quick Start and CI paths — the release renders tag-only, exactly as before.
+Quick Start and CI paths — the release renders tag-only, as before.
 Flux merges `valuesFrom` first and `spec.values` on top per-key, so
 `image.tag` and `image.digest` coexist.
 
@@ -813,8 +814,8 @@ a `branch-main` digest when the tag moves to the next build, and a `commit-*`
 tag expires 28 days after its push. The pinned digest is therefore the index
 of the commit tag: Renovate's `korc-commit-image` datasource resolves it from
 quay's tag list. Renovate updates must keep merging within those 28 days;
-fixed digests provide reproducibility while retained, not permanent artifact
-storage.
+fixed digests provide reproducibility only while the registry retains the
+artifact.
 
 The short, stable name `k-orc` (not the upstream `openstack-resource-controller`) keeps
 diagnostics and cross-references terse.
@@ -853,15 +854,15 @@ kubectl patch deployment orc-controller-manager -n orc-system --type=json \
   -p '[{"op":"remove","path":"/spec/template/metadata/annotations/c5c3.io~1korc-catalog-epoch-<hash>"}]'
 ```
 
-The upstream installer has no global-cloud-config knob (the previous HelmRelease set
+The upstream installer has no global-cloud-config setting (the previous HelmRelease set
 `globalCloudConfig.secretName`). That is not on the credential critical path: K-ORC
 authenticates **per resource** via each CR's `CloudCredentialsRef`, resolved in the
-CR's own (control-plane) namespace, so the credential chain below materialises a
+CR's own (control-plane) namespace, so the credential chain below creates a
 co-located `k-orc-clouds-yaml` copy there via the per-ControlPlane ExternalSecret the
 c5c3-operator creates and owns (`reconcileKORC`). K-ORC therefore needs no global
 default `clouds.yaml` mount, so there is no longer an `orc-system` copy — the static
 manifest that previously declared it has been removed. The `orc-system` Namespace
-itself remains because the K-ORC installer's own resources land there. See
+itself remains because the K-ORC installer's own resources are installed there. See
 [Admin Credential Chain](#admin-credential-chain) below.
 
 **Watch scope.** The one K-ORC instance in `orc-system` watches every namespace.
@@ -876,14 +877,15 @@ every ControlPlane on the cluster: each CR authenticates through the Secret its
 `cloudCredentialsRef` names in its own namespace, so two ControlPlanes in two
 namespaces never share credentials. The `multi-controlplane` suite under
 `tests/e2e/c5c3/` asserts that against a live stack: the e2e-controlplane job
-runs it with the presence guard set to fail, while the c5c3 e2e-operator leg
+runs it with the presence guard set to fail, while the c5c3 e2e-operator job
 carries no keystone-operator, so the suite skips there. K-ORC caches one
 authenticated client per distinct
 cloud configuration, `--scope-cache-max-size` entries (upstream default 10),
 and a ControlPlane uses about three (the admin password cloud, the admin
-application credential, and a short-lived mint cloud per order). Past the cap the
+application credential, and a short-lived cloud configuration used to create
+each order's credentials). Past the cap the
 oldest client is evicted and re-authenticated on its next use, which costs a
-Keystone login, not correctness; a cluster hosting several ControlPlanes can
+Keystone login but does not affect correctness; a cluster hosting several ControlPlanes can
 raise the cap with a `spec.patches` entry on the `k-orc` Kustomization.
 
 ### RabbitMQ Cluster Operator
@@ -1251,13 +1253,13 @@ The root password is sourced from a Kubernetes Secret (`mariadb-root-password`, 
 `password`). The production stack ships **no** `ExternalSecret` for it — a production Flux
 MariaDB baseline is expected to provide the `mariadb-root-password` Secret itself. On
 both development environments, a shared devstack shim
-(`deploy/bases/devstack/infrastructure/mariadb-root-password-externalsecret.yaml`) materialises it
+(`deploy/bases/devstack/infrastructure/mariadb-root-password-externalsecret.yaml`) creates it
 from the OpenBao path `infrastructure/mariadb` so the single-node Quick Start stays
 self-contained.
 
 > **Non-Goal — operator-owned root credential.** Unlike the Keystone admin password
 > (which the c5c3-operator now projects per ControlPlane as a dedicated
-> `ExternalSecret`), the MariaDB **root** password is deliberately **not**
+> `ExternalSecret`), the MariaDB **root** password is **not**
 > operator-owned. Provisioning it is left to the MariaDB baseline — the development shim above,
 > or a production Flux baseline — keeping the operator off the database superuser
 > credential path.
@@ -1410,16 +1412,16 @@ namespace gets its own ExternalSecret on the same OpenBao path.
    `bootstrap/openstack/garage/admin-token` and a `GK`-prefixed S3 access/secret pair at
    `bootstrap/openstack/garage/s3-credentials` (see the
    [OpenBao bootstrap reference](./openbao-bootstrap.md#write-bootstrap-secrets-sh)). The
-   `openstack` segment names the consuming tenant, not the namespace Garage runs in.
+   The `openstack` segment identifies the consuming tenant; Garage runs in
+   `shared-services`.
 2. Shared development ExternalSecrets
    (`deploy/bases/devstack/infrastructure/garage-{admin-token,s3-credentials}-externalsecret.yaml`)
-   materialize them through the shared `openbao-cluster-store`: `garage-admin-token` and
+   create them through the shared `openbao-cluster-store`: `garage-admin-token` and
    one `garage-s3-credentials` copy into `shared-services`, beside the CRs that read them,
    and a second `garage-s3-credentials` copy into `openstack`.
 3. The `GarageCluster` reads the admin token via `spec.admin.adminTokenSecretRef`; the
-   `GarageKey` **imports** the pre-existing S3 pair via `spec.importKey.secretRef` (rather
-   than the operator minting a fresh key), so the key material never diverges from
-   OpenBao. A `GlanceBackend` resolves its `credentialsSecretRef` in the Glance service's
+   `GarageKey` **imports** the pre-existing S3 pair via `spec.importKey.secretRef`.
+   This keeps the key material aligned with OpenBao. A `GlanceBackend` resolves its `credentialsSecretRef` in the Glance service's
    own namespace, which is what the `openstack` copy serves.
 
 ### OpenBao Proving Instance
@@ -1485,8 +1487,8 @@ service and its operator log in with.
 `Development` profile is what keeps the instance on a single node — one replica, so no
 PodDisruptionBudget and no anti-affinity — and the static seal keeps its key material in
 a Secret in the shared `openstack` namespace. `Hardened`, the profile that forces an
-external-KMS unseal and three replicas, is the production control, and this instance
-deliberately opts out of it to exercise the static-seal path. Shipping that from
+external-KMS unseal and three replicas, is the production control. This instance
+uses `Development` to exercise the static-seal path. Shipping that from
 `deploy/bases/infrastructure/` would put it, a cluster-scoped RBAC binding, and a
 self-initialized AppRole with no consumer into every production deployment. Both kind and metal-stack select the shared devstack instance. The reusable
 operator stage ships only the [openbao-operator](#openbao-operator) controller. The dedicated
@@ -1498,7 +1500,7 @@ asserts both directions of that split.
 
 **Two Certificates, one trust domain.** The operator's External TLS contract reads two
 fixed-name Secrets, `<cluster>-tls-server` and `<cluster>-tls-ca`. cert-manager has no
-primitive that materializes a CA-only Secret in another namespace, so
+primitive that creates a CA-only Secret in another namespace, so
 `openbao-instance-tls-ca` is a minimal Certificate that exists for one reason: every
 Secret issued by a CA-type ClusterIssuer carries the trust-domain CA in `ca.crt`. Its
 leaf keypair goes unused. Both Certificates are issued by `openbao-ca-issuer`, the same
@@ -1513,8 +1515,8 @@ Because `openbao-ca-issuer` is also what the management OpenBao trusts as
 cert-manager emits no EKU at all, and a certificate without an EKU passes client-auth
 verification — these Secrets live in the shared workload namespace, so they would be
 ready-made client identities for that mTLS gate. For the same reason the server
-certificate carries no loopback IP SAN: such a SAN authenticates whatever listens on
-localhost rather than this instance. In-pod clients connect over the loopback address and
+certificate carries no loopback IP SAN: such a SAN authenticates any listener on
+localhost and does not identify this instance. In-pod clients connect over the loopback address and
 verify against the operator's own SAN by passing `VAULT_TLS_SERVER_NAME`.
 
 **TokenReview authority.** OpenBao validates a Kubernetes-auth login by issuing a
@@ -1534,16 +1536,16 @@ reason the instance stays out of the production overlay.
    `write_secret_if_missing` guard.
 2. The ExternalSecret
    `deploy/bases/devstack/infrastructure/openbao-instance-unseal-key-externalsecret.yaml` reads that
-   path through the shared `openbao-cluster-store` and materializes the Secret
+   path through the shared `openbao-cluster-store` and creates the Secret
    `openbao-instance-unseal-key` in `openstack`. It is `refreshPolicy: CreatedOnce`: the
-   Secret is materialized once and never converged again. Its target is
+   Secret is created once and never converged again. Its target is
    `creationPolicy: Orphan`, which leaves the Secret's single controller `ownerReference`
    slot free for step 4.
 3. The CR is applied with `spec.paused: true`. The operator blind-creates the same
    fixed-name Secret with a random key on its first reconcile and adopts a pre-existing
    one only against an ownership proof, so it must not run first.
-4. `hack/deploy-infra.sh` syncs the ExternalSecret, patches a controller `ownerReference`
-   to the CR onto the materialized Secret, un-pauses the CR, and later waits for condition
+4.    `hack/deploy-infra.sh` syncs the ExternalSecret, patches a controller `ownerReference`
+   to the CR onto the created Secret, un-pauses the CR, and later waits for condition
    `Available`. The operator accepts either that reference or its
    `openbao.org/owner-uid` annotation as proof, but the
    `openbao-lock-managed-resource-mutations` ValidatingAdmissionPolicy the operator chart
@@ -1552,18 +1554,17 @@ reason the instance stays out of the production overlay.
 5. The operator adopts the Secret and mounts the key at `/etc/bao/unseal`, where the
    static seal reads it on every start. Nothing ever sends an unseal command.
 
-The key is never rotated, and both ends enforce that rather than assume it: a static seal
+The key is never rotated, and both ends enforce this: a static seal
 whose key material changes seals the instance permanently, with no path back to the
 stored data. `write_secret_if_missing` keeps the seed side from re-generating it, and
-`refreshPolicy: CreatedOnce` keeps the consuming side from re-materializing a changed
+`refreshPolicy: CreatedOnce` keeps the consuming side from recreating a changed
 seed — the case that arises when the management OpenBao loses its raft PVC and is
-re-seeded while the instance's own PVC survives. No PushSecret targets the path.
+re-seeded while the instance's own PVC remains. No PushSecret targets the path.
 
 > **Accepted risk (openbao-operator upstream).** The operator's adoption guard is metadata
-> carrying the CR's UID, and that UID is readable by any principal with
-> `get openbaocluster`. It is an ownership marker, not an ownership proof: anyone able to
-> create Secrets in the namespace before the instance first initializes can plant a seal
-> key of their choosing. Accepted because this instance is CI/dev-only; a production
+> carrying the CR's UID, which any principal with `get openbaocluster` can read.
+> Anyone able to create Secrets in the namespace before the instance first initializes
+> can plant a seal key of their choosing. Accepted because this instance is CI/dev-only; a production
 > instance must not depend on that guard.
 
 **API-server egress.** The operator wraps the instance pods in a deny-by-default
@@ -1575,8 +1576,8 @@ auto-join times out, self-init cannot complete, and the partial raft state wedge
 later initialization attempt, recoverable only by deleting the CR together with its PVC.
 
 `spec.network.apiServerEndpointIPs` closes that gap with one egress rule per address on
-port 6443. The manifest sets no value, because a kind node address does not survive a
-cluster re-creation. `hack/deploy-infra.sh` reads the addresses from the EndpointSlice
+port 6443. The manifest sets no value because a kind node address changes when a
+cluster is recreated. `hack/deploy-infra.sh` reads the addresses from the EndpointSlice
 `kubernetes` in `default`, which kube-apiserver maintains itself, and applies them in the
 same patch that un-pauses the CR, so the operator's first reconcile already renders the
 rules. Resolving no address aborts the deploy. The operator reports its own verdict on the
@@ -1606,14 +1607,14 @@ configuration:
 No policy grants `delete` on `barbican/metadata/*`. In KV v2 that verb permanently
 destroys every version of a secret and its metadata, which is the only in-store recovery
 mechanism tenant key material has; castellan's Vault key manager deletes through
-`barbican/data/*`, where the delete is a recoverable soft delete. `secret_id_ttl` is 30
-days rather than a year for a related reason: an AppRole secret ID carries no use count
-and no CIDR bound, so its TTL is the only thing that bounds a leaked one.
+`barbican/data/*`, where the delete is a recoverable soft delete. `secret_id_ttl` is
+30 days: an AppRole secret ID carries no use count or CIDR bound, so its TTL limits
+the exposure of a leaked ID.
 
 The Kubernetes-auth role is audience-bound. Without `audience`, the role accepts any
 default-audience token of that ServiceAccount, including one auto-mounted into an
-unrelated pod; bound to `openbao-instance`, only a token minted deliberately for this
-instance logs in (`kubectl create token --audience=openbao-instance`). The ServiceAccount
+unrelated pod. The `openbao-instance` audience admits only a token explicitly created for
+this instance (`kubectl create token --audience=openbao-instance`). The ServiceAccount
 itself sets `automountServiceAccountToken: false`, since every consumer mints explicitly.
 
 > **Self-init is one-shot.** Changing the request list on a running instance changes
@@ -1623,9 +1624,9 @@ itself sets `automountServiceAccountToken: false`, since every consumer mints ex
 > instead. Because that failure is silent — the CR reconciles, `Available` stays `True`,
 > and the new request is simply never applied —
 > [`tests/unit/deploy/openbao_instance_overlay.bats`](https://github.com/c5c3/cobaltcore/blob/main/tests/unit/deploy/openbao_instance_overlay.bats)
-> pins the request names, so an edit cannot land without confronting it.
+> pins the request names, so any request-name change also requires a test update.
 
-**Shared names with the brownfield leg.** The mount, policy, and role names (`barbican/`,
+**Shared names with the brownfield deployment.** The mount, policy, and role names (`barbican/`,
 `barbican-secretstore`, `barbican`) match the ones the bootstrap scripts provision on the
 shared management OpenBao (`enable_barbican_kv` in `setup-secret-engines.sh`,
 `deploy/bases/shared-openbao/policies/barbican-secretstore.hcl`, and the `barbican` AppRole role in
@@ -1638,7 +1639,7 @@ therefore differs only in which instance it points at.
 locks the whole path: the operator Deployment and its HelmRelease, the quota and
 LimitRange the provisioner wrote into `openstack` for the tenant, the unseal-key
 ExternalSecret reporting `SecretSynced` **and** the instance's `ownerReference` adoption of
-the Secret it materialized, the CR reporting `Available`, a Kubernetes-auth login that reads
+the Secret it created, the CR reporting `Available`, a Kubernetes-auth login that reads
 the AppRole role ID and mints a secret ID, a rejected login with a wrong secret ID, and a
 KV v2 round-trip on `barbican/`. The last step triggers a rolling restart through
 `spec.runtime.restartAt` on the CR and waits for the replacement pod to come back unsealed.
@@ -1649,9 +1650,9 @@ the static seal.
 
 ### Admin Credential Chain
 
-The c5c3-operator mints a single restricted admin Application Credential per cluster and
-mirrors it to OpenBao, from where the External Secrets Operator materialises it as the
-`clouds.yaml` Secret that K-ORC authenticates with. The chain materialises the
+The c5c3-operator creates a single restricted admin Application Credential per cluster and
+mirrors it to OpenBao, from where the External Secrets Operator creates the
+`clouds.yaml` Secret that K-ORC authenticates with. The chain creates the
 Kubernetes Secret `k-orc-clouds-yaml` via a single `ExternalSecret`, created per
 ControlPlane by the operator.
 
@@ -1777,10 +1778,11 @@ operator CRDs to be installed first. This kustomization must be applied after th
 kustomization and after operators have finished installing their CRDs.
 
 **Resource count:** three instance manifests plus the `../tls` and
-`../eso-store` kustomizations, producing 17
+`../eso-store` kustomizations, producing 18
 Kubernetes resources (the `db-ca-issuer.yaml`, `ovn-ca-issuer.yaml`, and
 `openbao-ca-issuer.yaml` manifests declare two resources each: a CA Certificate and the
-CA-type ClusterIssuer that signs from it; `garage.yaml` declares four;
+CA-type ClusterIssuer that signs from it; `mariadb.yaml` declares a MariaDB
+and a MaxScale; `garage.yaml` declares four;
 `openbao-client-tls-cert.yaml` declares two).
 
 | Category | Count | Resources |
@@ -1788,7 +1790,7 @@ CA-type ClusterIssuer that signs from it; `garage.yaml` declares four;
 | ClusterIssuer | 4 | `selfsigned-cluster-issuer`, `openstack-db-ca-issuer`, `openstack-ovn-ca-issuer`, `openbao-ca-issuer` (all require cert-manager CRDs) |
 | Certificate (CA keypairs) | 3 | `openstack-db-ca`, `openstack-ovn-ca`, `openbao-ca` — all three CA keypair Secrets in the `cert-manager` namespace, signed by `selfsigned-cluster-issuer` |
 | Certificate (OpenBao TLS) | 3 | `openbao-tls`, `openbao-client-tls`, `eso-openbao-client-tls` in `shared-services` |
-| MariaDB | 1 | `openstack-db` (requires mariadb-operator CRDs; TLS enabled per [MariaDB Galera Cluster](#mariadb-galera-cluster)) |
+| MariaDB / MaxScale | 2 | `openstack-db`, `openstack-db-maxscale` (require mariadb-operator CRDs; TLS enabled per [MariaDB Galera Cluster](#mariadb-galera-cluster)) |
 | Memcached | 1 | `openstack-memcached` (requires memcached-operator CRDs) |
 | GarageCluster / GarageBucket / GarageKey | 4 | `garage`, `glance-images`, `glance-images-2`, `glance-s3` (require garage-operator CRDs; see [Garage Object Store](#garage-object-store)) |
 | ClusterSecretStore | 1 | `openbao-cluster-store`, from `deploy/bases/eso-store/` |
@@ -1843,7 +1845,7 @@ This applies the CRD-dependent resources: the `selfsigned-cluster-issuer`
 ClusterIssuer, the `openstack-db-ca-issuer` ClusterIssuer plus its backing CA
 `Certificate`, the `openstack-ovn-ca-issuer` ClusterIssuer plus its backing CA
 `Certificate`, the `openbao-ca-issuer` ClusterIssuer plus
-its backing CA `Certificate`, the MariaDB Galera cluster, the
+its backing CA `Certificate`, the MariaDB Galera and MaxScale CRs, the
 Memcached cluster, and the Garage object store (`GarageCluster` / `GarageBucket` /
 `GarageKey`). These resources require CRDs that are installed
 by the operator HelmReleases in step 1. If CRDs are not yet available, the apply will
@@ -2178,7 +2180,7 @@ the same `packageRules` as `hack/deploy-infra.sh` — major upgrades are
 disabled, minor/patch upgrades auto-merge after a three-day `minimumReleaseAge`
 cooldown.
 
-**Production opt-out.** `deploy/bases/operators/kustomization.yaml` deliberately
+**Production opt-out.** `deploy/bases/operators/kustomization.yaml`
 does **not** list `deploy/bases/devstack/base/flux-web.yaml`. The flux-operator Web UI
 ships without token authentication, without TLS termination, and without an
 Ingress story — it is safe as a localhost port-forward demo on a single-node
@@ -2292,7 +2294,7 @@ Namespace. Both roots use the same chart settings:
 | Source | `prometheus-community` HelmRepository (reused from `deploy/bases/operators/sources/`) |
 | Dependencies | `cert-manager` in `cert-manager` namespace |
 
-**Kind-tuned values** (deliberately too lean for a real workload — they exist
+**Kind-tuned values** (too small for a real workload; they exist
 so the stack fits in a single-node kind cluster alongside Flux, the operators,
 and the OpenStack control plane):
 
@@ -2336,7 +2338,7 @@ make stage-prometheus-dashboard
 ```
 
 The target performs the same `cp -f` that `hack/deploy-infra.sh` runs at
-deploy time, so local renders match CI exactly. `make deploy-infra`
+deploy time, so local renders match CI. `make deploy-infra`
 re-runs the copy on every invocation, so explicit staging is not needed
 when going through the full deploy path.
 

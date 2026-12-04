@@ -10,7 +10,11 @@ Definition. A KeystoneCatalogEntry orders one entry in the Keystone catalog
 from a namespace that a [ControlPlane](./controlplane-crd.md) assigns to a
 service owner: a service row of a type and a name, and at most one endpoint row
 per interface, registered in the ControlPlane's region. The c5c3-operator
-registers the rows through K-ORC and reports their ids in status.
+registers the rows through [K-ORC (the upstream OpenStack Resource
+Controller)](https://k-orc.cloud/) and reports their ids in status.
+
+The order, its status and finalizer live in the assigned namespace on the
+assigned cluster.
 
 A catalog row is visible to every cloud user, so the namespace's
 [`spec.namespaceAssignments`](./controlplane-crd.md#namespaceassignmentspec)
@@ -83,10 +87,10 @@ spec:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose catalog the entry is registered in. Both halves are immutable. |
+| `controlPlaneRef` | `ControlPlaneRefSpec` | Yes | — | The ControlPlane whose catalog the entry is registered in. `name` is required (`MinLength=1`). `namespace` is optional and, when set, is a DNS-1123 label (`MaxLength=63`); empty means the order's namespace. Both halves are immutable. |
 | `serviceType` | `string` | Yes | — | The OpenStack service type, a DNS-1123 label (`MaxLength=63`). `identity` is rejected; every other type, the built-in ones included, is admitted. **Immutable**. |
-| `serviceName` | `string` | No | `metadata.name` | The catalog service name (`MinLength=1`, `MaxLength=255`, no comma, mirroring K-ORC's `OpenStackName`). **Immutable**: a rule on the whole object compares the effective name. |
-| `endpoints` | [`[]KeystoneServiceEndpointSpec`](./keystoneservice-crd.md) | No | — | At most one endpoint row per `interface` (`public`, `internal`, `admin`), each with an `http`/`https` `url` of at most 1024 bytes. The list may change after creation. Without it the entry registers the service row alone. |
+| `serviceName` | `string` | No | `metadata.name` (resolved by the reconciler) | The catalog service name (`MinLength=1`, `MaxLength=255`, no comma, mirroring K-ORC's `OpenStackName`). **Immutable**: a rule on the whole object compares the effective name. |
+| `endpoints` | [`[]KeystoneServiceEndpointSpec`](./keystoneservice-crd.md#keystoneserviceendpointspec) | No | — | At most one endpoint row per `interface` (`public`, `internal`, `admin`); each row requires an interface and an `http`/`https` `url` of at most 1024 characters. The list may change after creation. Without it the entry registers the service row alone. |
 
 The endpoint type is KeystoneService's own, so the two kinds admit the same
 endpoint rows.
@@ -112,12 +116,13 @@ The flag binds orders only. The catalog block of a
 Without an entry `CatalogReady` reads `NamespaceNotAssigned`, and without the
 flag `CatalogNotAllowed`. Either freezes the order: nothing is registered,
 repaired or swept, and the rows it already has stay. An order its entry never
-admitted carries no finalizer. Deleting the order is what removes the rows.
+admitted has no finalizer and has registered no rows. Deleting an order that
+was admitted removes its rows even if consent has since been withdrawn.
 
 `identity` is the one reserved type. A row of any other type and the same name
 that the order did not create is refused with `ServiceCollision`, never taken
-over. Keystone-to-Keystone federation registers a remote Keystone under
-`OS-FEDERATION`, not as a second `identity` row.
+over. Keystone-to-Keystone federation uses Keystone's `OS-FEDERATION` API
+path, not a second `identity` catalog row.
 
 ## Status
 
@@ -209,10 +214,12 @@ way.
 ## Chainsaw E2E Tests
 
 `tests/e2e/c5c3/keystone-user/` runs on the `e2e-controlplane` job. It orders
-`workflow-dns` before the flag is set and reads `CatalogNotAllowed`, sets it,
-reads the public URL out of the catalog from a Job in the owner's namespace,
-refuses a second entry of the same row with `ServiceCollision`, freezes the
-order by clearing the flag, and deletes it down to its K-ORC children.
+`workflow-dns` before consent and reads `CatalogNotAllowed`, sets
+`allowCatalogEntries`, checks the service and two endpoint IDs, and reads the
+`dns` catalog entry from a Job in the owner's namespace. It refuses a second
+entry for the same row with `ServiceCollision`, verifies that clearing the flag
+freezes the existing entry and restoring it resumes reconciliation, then deletes
+the entry and checks that its Service, Endpoints and Region import are gone.
 `tests/e2e/c5c3/invalid-keystonecatalogentry-cr/` is the admission rejection
 corpus, run on the `e2e-operator (c5c3)` job.
 

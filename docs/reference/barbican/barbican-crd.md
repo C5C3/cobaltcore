@@ -260,8 +260,8 @@ suspended. A failed run that is the newest finished run is never deleted.
 ### Defaulting and validation
 
 The mutating webhook applies the shared `DeploymentSpec` default (replicas 3),
-materializes the `dogpile.cache.pymemcache` cache backend and the `LoggingSpec`
-baseline, fills the `ServiceUserSpec` identity defaults (`barbican` / `service`
+sets the `dogpile.cache.pymemcache` cache backend and fills in the `LoggingSpec`
+defaults and the `ServiceUserSpec` identity fields (`barbican` / `service`
 / `Default` / `Default`, `secretRef.key` → `password`), and, only when
 `spec.apiServer.uwsgi` is present, the uWSGI sub-field defaults (`processes` 2,
 `threads` 1, `httpKeepAlive` true). `spec.dbClean` is left untouched, for the
@@ -338,8 +338,8 @@ Every other owned key is honored and reported. The registry covers `[DEFAULT]`
 `keystoneauth.Section` renders, the `[secretstore]` registry pair, the
 `[vault_plugin]` options derived from the attached store, `[queue] enable`, and
 `[oslo_policy]` (`enforce_new_defaults`, `policy_file`).
-Conditionally rendered keys are registered unconditionally: the registry
-records that a key is not the user's to set, not that it is currently rendered.
+The registry includes conditionally rendered keys even when the renderer omits
+them.
 `[database] connection_parameters` is not in the registry and stays the user's.
 While `spec.extraConfig.database` carries no `connection_parameters` key, the
 API container carries `OS_DATABASE__CONNECTION_PARAMETERS` with the literal
@@ -447,8 +447,7 @@ The content-addressed and derived resources are the exceptions:
 | DB-index Job | `{name}-db-index` | Inline SQLAlchemy script that builds the `c5c3_<table>_project_id_deleted_created_at` indexes. The plain form holds for every admissible name; an inherited name that would push it past 63 characters collapses onto a hash |
 | DB-clean CronJob | `{name}-db-clean` | `barbican-manage db clean`, projected on every Barbican. The plain form holds for every admissible name; an over-long inherited name collapses onto a hash |
 
-The AppRole credentials Secret of a managed store is named after the store, not
-after the Barbican: see
+The managed store's name determines its AppRole credentials Secret's name; see
 [Retained Artefacts](./barbican-secret-store-crd.md#retained-artefacts).
 
 ## Example

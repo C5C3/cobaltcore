@@ -9,16 +9,16 @@ Reference documentation for the KeystoneIdentityBackend Custom Resource
 Definition. One CR attaches to a [Keystone](./keystone-crd.md) CR via
 `spec.keystoneRef` and describes one external identity backend:
 
-- **`type: LDAP`** — an LDAP/AD-backed domain: connection and bind
+- **`type: LDAP`**: an LDAP/AD-backed domain with connection and bind
   credentials, the user/group tree layout and attribute mapping, read-only
   mode, TLS, and an `extraOptions` escape hatch.
-- **`type: OIDC`** — an OpenID Connect federation backend: the issuer and
+- **`type: OIDC`**: an OpenID Connect federation backend with the issuer and
   discovery shape, the relying-party client, typed keystone mapping rules,
   and declarative target groups with role assignments. The controller
   provisions the keystone federation API objects (identity provider,
   mapping, protocol) and the keystone-side projection renders the
   `mod_auth_openidc` reverse-proxy sidecar configuration.
-- **`type: SAML`** — a SAML 2.0 federation backend: the IdP entityID and
+- **`type: SAML`**: a SAML 2.0 federation backend with the IdP entityID and
   metadata (inline, by SecretRef, or by URL), an operator-generated or
   operator-consumed service-provider keypair, and the same typed mapping
   rules and declarative groups as OIDC. It reuses the same federation
@@ -173,9 +173,9 @@ status:
 | `ldap` | [`LDAPBackendSpec`](#ldapbackendspec) | When `type: LDAP` | — | LDAP/AD connection, tree layout, and attribute mapping. The union rule (`(self.type == 'LDAP') == has(self.ldap)`) enforces exactly one backend block matching `spec.type` at the schema layer. |
 | `oidc` | [`OIDCBackendSpec`](#oidcbackendspec) | When `type: OIDC` | — | OpenID Connect federation configuration. The mirror union rule (`(self.type == 'OIDC') == has(self.oidc)`) applies. |
 | `saml` | [`SAMLBackendSpec`](#samlbackendspec) | When `type: SAML` | — | SAML 2.0 federation configuration. The mirror union rule (`(self.type == 'SAML') == has(self.saml)`) applies. |
-| `mappings` | [`[]MappingRuleSpec`](#mappingrulespec) | No (federation only) | — | Keystone federation mapping rules applied to the backend's protocol; type-gated to federation backends (`OIDC` or `SAML`) at the schema layer. Federation cannot provision its protocol without at least one rule (keystone rejects rule-less mappings) — an empty list parks the backend at `MappingsReady=False/NoMappingRules`. Max 32 rules. |
+| `mappings` | [`[]MappingRuleSpec`](#mappingrulespec) | No (federation only) | — | Keystone federation mapping rules applied to the backend's protocol; type-gated to federation backends (`OIDC` or `SAML`) at the schema layer. Federation cannot provision its protocol without at least one rule (keystone rejects rule-less mappings). An empty list leaves the backend at `MappingsReady=False/NoMappingRules`. Max 32 rules. |
 | `groups` | [`[]FederationGroupSpec`](#federationgroupspec) | No (federation only) | — | Declarative local groups (in this backend's domain) the mapping rules target, plus their role assignments; type-gated to federation backends. Max 32. |
-| `extraOptions` | `map[string]string` | No (LDAP only) | — | Free-form `[ldap]` section options not covered by typed fields, keyed by bare option name (e.g. `page_size`); type-gated to `LDAP`. See the [denylist](#extraoptions-denylist). |
+| `extraOptions` | `map[string]string` | No (LDAP only) | — | Free-form `[ldap]` section options not covered by typed fields, keyed by bare option name (e.g. `page_size`); type-gated to `LDAP`. Maximum 32 entries; keys may contain up to 256 characters and values up to 1024. See the [denylist](#extraoptions-denylist). |
 
 ### KeystoneRefSpec
 
@@ -190,17 +190,17 @@ status:
 | `name` | `string` | Yes | — | Keystone domain name (1–64 chars, pattern `^[A-Za-z0-9][A-Za-z0-9_.-]*$` — the grammar shared by Secret data keys and keystone's `keystone.<name>.conf` domain-config file naming). **Immutable.** `default` (any case) is rejected: the Default domain hosts the SQL-backed service users and the bootstrap admin and must never be backed by an external directory. Domain names must additionally be unique (case-insensitively) per referenced Keystone — webhook-enforced. |
 | `mode` | `Manage` \| `Adopt` | No | `Manage` | `Manage`: the controller creates the domain (and reconciles description/enabled drift on its own domain). `Adopt`: the controller resolves a pre-existing domain by name and **never mutates it**. **Immutable.** |
 | `deletionPolicy` | `Retain` \| `Delete` | No | `Retain` | What happens to a **managed** domain when this CR is deleted: `Retain` leaves it in place, `Delete` disables it and then deletes it (keystone forbids deleting an enabled domain). Adopted domains are always retained regardless of this field. Mutable, so operators decide at teardown time. |
-| `description` | `string` | No | — | Projected onto the domain in `Manage` mode. |
+| `description` | `string` | No | — | Projected onto the domain in `Manage` mode (maximum 1024 characters). |
 
 ### LDAPBackendSpec
 
 Only user-set optional fields are rendered into the per-domain config, so
-upstream keystone defaults apply for everything left unset — with one
+upstream keystone defaults apply for everything left unset. One
 deliberate exception: unless `extraOptions` carries any `user_enabled_*` key,
 the projection renders `user_enabled_invert = true` and
 `user_enabled_default = false`, which makes every user read as enabled.
-Directories without an "enabled" concept (plain `inetOrgPerson` /
-`posixAccount` trees — no standard LDAP attribute exists for it) otherwise
+Plain `inetOrgPerson` / `posixAccount` trees have no standard LDAP attribute
+for an "enabled" concept. Such directories otherwise
 yield user models without the `enabled` key, and keystone's response-schema
 validation rejects its own reply with HTTP 400 (`'enabled' is a required
 property`) on every user listing. Deployments whose directory does model
@@ -262,7 +262,7 @@ either metadata-driven (`providerMetadataURL`, defaulted to
 explicit (`endpoints`); the two shapes are mutually exclusive (CEL rule plus
 webhook defense-in-depth). The operator fetches the discovery document at
 reconcile time and pre-provisions it into the sidecar's read-only
-`OIDCMetadataDir` — the module cannot self-cache there. The fetch client is
+`OIDCMetadataDir`. The module cannot self-cache there. The fetch client is
 SSRF-guarded: it refuses non-public metadata addresses unless the operator
 deployment allowlists them via `--federation-metadata-allow-cidrs`
 (operator-level configuration, never a CR field), so discovery against a
@@ -271,7 +271,7 @@ trusted in-cluster IdP is opt-in and cannot be widened from this CR.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `issuer` | `string` | Yes | — | The OIDC issuer URL exactly as the IdP asserts it (the `iss` claim); pattern `^https?://`. Registered as the keystone identity provider's remote ID and encoded (scheme-stripped, URL-escaped) into the metadata file basenames. |
-| `providerMetadataURL` | `string` | No | derived from `issuer` | The OIDC discovery document URL; pattern `^https?://`. Mutually exclusive with `endpoints`. A fetch failure or a document whose `issuer` mismatches the spec parks the backend pending with a Warning event. Non-public metadata addresses are refused unless the operator deployment allowlists them via `--federation-metadata-allow-cidrs` (operator configuration, not a CR field); use explicit `endpoints` otherwise. |
+| `providerMetadataURL` | `string` | No | derived from `issuer` when `endpoints` is unset | The OIDC discovery document URL; pattern `^https?://`. Mutually exclusive with `endpoints`. On fetch failure or issuer mismatch, the controller uses matching last-known-good metadata when available and emits a `FederationMetadataStale` Warning event. Without a matching cached document, it skips the backend and emits an `IdentityBackendSkipped` Warning event. Non-public metadata addresses are refused unless the operator deployment allowlists them via `--federation-metadata-allow-cidrs` (operator configuration, not a CR field); use explicit `endpoints` otherwise. |
 | `endpoints` | [`OIDCEndpointsSpec`](#oidcendpointsspec) | No | — | Explicit provider endpoints for air-gapped operators or IdPs unreachable from the operator pod. |
 | `clientID` | `string` | Yes | — | The relying-party client ID registered at the IdP. |
 | `clientSecretRef` | `SecretRefSpec` | Yes | — | Secret holding the relying-party client secret under the **fixed data key** `clientSecret`. The `key` field must stay empty (webhook-enforced), mirroring the LDAP bind Secret contract. |
@@ -335,9 +335,9 @@ defense-in-depth).
 
 ### MappingRuleSpec
 
-One keystone federation mapping rule: remote assertion matchers plus the
-local objects they map to. The typed shape mirrors keystone's mapping-rule
-JSON one-to-one — the rule grammar is closed, so no free-form escape hatch
+One keystone federation mapping rule contains remote assertion matchers and
+the local objects they map to. The typed shape mirrors keystone's mapping-rule
+JSON one-to-one. The rule grammar is closed, so no free-form escape hatch
 exists. The camelCase field names map to the snake_case JSON keys:
 
 | CRD field | Keystone mapping JSON key |
@@ -366,10 +366,10 @@ exists. The camelCase field names map to the snake_case JSON keys:
 
 ### FederationGroupSpec
 
-Declares one local keystone group (created if missing in the backend's
-domain, never mutated afterwards — keystone cascades group deletion with the
-domain per the deletion policy) plus the role assignments granting its
-members access.
+Declares one local keystone group in the backend's domain and the role
+assignments granting its members access. The controller creates a missing
+group but does not mutate an existing one. Keystone cascades group deletion
+with its domain according to the deletion policy.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -460,20 +460,20 @@ not answer.
 
 Once `DomainReady`, `FederationObjectsReady`, or `MappingsReady` has reached
 True, the transient-observation reasons (`WaitingForKeystoneAPI`,
-`AdminSecretUnavailable`, `IdentityAPIError`) never demote it back to False:
-they report a failed observation — the API or a credential was temporarily
-unreachable — not a de-provisioning. This matters on every OIDC attach, where
-projecting the sidecar rolls the Keystone Deployment and briefly takes the
-API offline: demoting `DomainReady` in that window would de-project the
-backend and re-trigger the same rollout in a loop. Transient failures surface
-as Events and reconcile retries; only authoritative findings (domain gone,
-foreign same-named domain, missing mapping rules, unresolvable role/project)
-flip a provisioned condition back to False.
+`AdminSecretUnavailable`, `IdentityAPIError`) never demote it back to False.
+They report that the controller could not observe the backend because the API
+or a credential was temporarily unavailable. This matters on every OIDC
+attach: projecting the sidecar rolls the Keystone Deployment and briefly
+takes the API offline. Demoting `DomainReady` in that window would de-project
+the backend and re-trigger the same rollout in a loop. Transient failures
+surface as Events and reconcile retries; only authoritative findings (domain
+gone, foreign same-named domain, missing mapping rules, unresolvable
+role/project) flip a provisioned condition back to False.
 
-`WaitingForRollout` is deliberately not on that transient list: a pending
+`WaitingForRollout` is not on that transient list. A pending
 rollout demotes `ConfigProjected`, and with it the aggregate `Ready`. The
 aggregate therefore only turns True once every replica of the Keystone
-Deployment runs this backend's projected config — a consumer gating on
+Deployment runs this backend's projected config. A consumer gating on
 `Ready` (the ControlPlane websso projection, for example) never observes a
 backend whose config only the pod template carries.
 
@@ -488,10 +488,10 @@ finalizer:
    the whole sidecar) and rolls the Deployment; the finalizer waits for this so
    keystone never runs with config pointing at a dead domain.
 2. **Federation-object teardown (OIDC and SAML).** The protocol, mapping, and
-   identity provider are removed in reverse dependency order —
-   unconditionally, regardless of the domain deletion policy — tolerating
-   objects already gone. Declarative groups follow the domain (keystone
-   cascades domain contents).
+   identity provider are removed in reverse dependency order, regardless of
+   the domain deletion policy. Teardown tolerates objects already gone.
+   Declarative groups follow the domain because keystone cascades domain
+   contents.
 3. **Deletion policy.** Only for `mode: Manage` + `deletionPolicy: Delete`
    with a recorded `status.domainID`: the domain is disabled and then deleted
    (keystone forbids deleting an enabled domain). `Retain` (the default) and
@@ -511,7 +511,8 @@ Schema-layer rules (CEL / kubebuilder markers, enforced by the API server
 even when the webhook is down): keystoneRef / type / domain.name /
 domain.mode transition rules, the type-vs-ldap, type-vs-oidc, and
 type-vs-saml unions, the type-gating of `mappings`/`groups` (federation) and
-`extraOptions` (LDAP), the Default-domain rejection, the URL scheme patterns,
+`extraOptions` (LDAP), its maximum entry count and key/value lengths, the
+Default-domain rejection, the URL scheme patterns,
 the providerMetadataURL-vs-endpoints exclusivity, the SAML metadata
 exactly-one-source rule, the project-vs-domain exclusivity on role
 assignments, and the domain-name / identity-provider-name / forwardAttributes
@@ -523,14 +524,14 @@ direct-reader List that skips Terminating siblings), the fixed data-key
 contract on the bind/CA Secret references, the
 [`extraOptions` denylist](#extraoptions-denylist), and an INI-injection guard
 that rejects a newline or carriage-return in any rendered value (every typed
-`ldap` field and every `extraOptions` value) — such a character would inject
-arbitrary `[ldap]` lines through the verbatim config render, defeating the
+`ldap` field and every `extraOptions` value). Such a character could inject
+arbitrary `[ldap]` lines through the verbatim config render, bypassing the
 `readOnly` forcing and the denylist. The projection re-validates the fully
 assembled `[ldap]` values as the last line of defense: it is the only gate
 that sees the Secret-sourced bind username/password and the only gate that
 still runs when a CR bypassed admission, and it skips (with a Warning event)
-any backend whose value carries a control character rather than emitting a
-corrupted config.
+any backend whose value carries a control character, preventing it from
+emitting a corrupted config.
 
 OIDC-specific webhook rules: the fixed `clientSecret` data-key contract on
 `clientSecretRef`, per-rule mapping completeness (at least one local and one
@@ -558,18 +559,18 @@ IdP-metadata entityID as the last line of defense.
 ## Chainsaw E2E Tests
 
 The rejection corpus lives in `tests/e2e/keystone/invalid-identitybackend-cr/`
-(generated from `_generate.py`, guarded by `make verify-invalid-cr-fixtures`);
-the end-to-end LDAP flow — in-suite OpenLDAP fixture, domain provisioning,
-projection, token issuance for an LDAP user, and clean detach — lives in
-`tests/e2e/keystone/ldap-domain-backend/`. The OIDC federation flow —
-in-suite two-realm Keycloak fixture, federation-object provisioning, the
-sidecar rollout, the bearer/CLI and browser websso flows, the multi-realm
-proof, and clean detach — lives in `tests/e2e/keystone/oidc-federation/`;
-chaos coverage (sidecar container-kill, IdP outage) lives in
-`tests/e2e-chaos/keystone-federation/`. The SAML federation flow — in-suite
-Keycloak SAML realm, federation-object provisioning, the mellon sidecar
-rollout, the SP-metadata export, OIDC/SAML coexistence, and clean detach —
-lives in `tests/e2e/keystone/saml-federation/`. See
+(generated from `_generate.py`, guarded by `make verify-invalid-cr-fixtures`).
+The end-to-end LDAP flow uses an in-suite OpenLDAP fixture and covers domain
+provisioning, projection, token issuance for an LDAP user, and teardown. It
+lives in `tests/e2e/keystone/ldap-domain-backend/`. The OIDC federation flow
+uses an in-suite two-realm Keycloak fixture and covers federation-object
+provisioning, the sidecar rollout, bearer/CLI and browser websso flows, and
+the multi-realm proof. It lives in `tests/e2e/keystone/oidc-federation/`.
+Chaos coverage (sidecar container-kill, IdP outage) lives in
+`tests/e2e-chaos/keystone-federation/`. The SAML federation flow uses an in-suite Keycloak SAML realm and covers
+federation-object provisioning, the mellon sidecar rollout, SP-metadata
+export, OIDC/SAML coexistence, and teardown. It lives in
+`tests/e2e/keystone/saml-federation/`. See
 [Keystone E2E Test Suites](../testing/keystone-e2e-tests.md).
 
 On a failed step, each catch block of the three suites runs

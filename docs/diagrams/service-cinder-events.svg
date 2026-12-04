@@ -83,7 +83,7 @@
 <text x="550" y="923.2" font-size="20" font-weight="700" fill="#2B3440">UpgradeCheckCompleted</text>
 <rect x="450" y="934" width="98" height="28" rx="25" fill="#2B3440"/>
 <text x="499" y="954.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="562" y="955.2" font-size="20" font-weight="700" fill="#2B3440">UpgradeCheckWarnings</text>
+<text x="562" y="955.2" font-size="18" font-weight="700" fill="#2B3440">UpgradeCheckWarnings / UpgradeCheckEventEmissionDeferred</text>
 <polyline points="160,980 188,980" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="987.2" font-size="20" font-weight="400" fill="#2B3440">release upgrade</text>
 <rect x="450" y="966" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
@@ -167,5 +167,5 @@
 <polyline points="160,1918 160,1952" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="90,1852 90,1894" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="40" y="2027.2" font-size="20" font-weight="400" fill="#55606E">A filled chip is a Warning event, an outline chip a Normal event. A line with two chips emits one or the other.</text>
-<text x="40" y="2053.2" font-size="20" font-weight="400" fill="#55606E">Every reason is described in the Event Reasons Reference of the page.</text>
+<text x="40" y="2053.2" font-size="20" font-weight="400" fill="#55606E">Suspend-gate events are listed in the Event Reasons Reference.</text>
 </svg>
