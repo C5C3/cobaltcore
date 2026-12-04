@@ -180,7 +180,7 @@ resolve_image() {
     exit 2
   fi
   local image
-  image="$(grep -oE 'image: [^ ]+' "${manifest}" | head -n 1 | cut -d' ' -f2)"
+  image="$(grep -oE 'image: [^ ]+' "${manifest}" | sed -n 1p | cut -d' ' -f2)"
   if [[ -z "${image}" ]]; then
     log "ERROR: NODE_PORTS_IMAGE is unset and deploy/overlays/metal-stack/probe/node-probe.yaml names no image." >&2
     exit 2

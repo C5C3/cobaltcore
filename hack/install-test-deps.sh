@@ -135,7 +135,7 @@ install_chainsaw() {
 
   if [[ -x "${target}" ]]; then
     local got
-    got="$("${target}" version 2>/dev/null | grep -oE 'v[0-9.]+' | head -1)" || true
+    got="$("${target}" version 2>/dev/null | grep -oE 'v[0-9.]+' | sed -n 1p)" || true
     if [[ "${got}" == "${want}" ]]; then
       log "chainsaw ${want} already installed — skipping."
       return
@@ -174,7 +174,7 @@ install_flux() {
 
   if [[ -x "${target}" ]]; then
     local got
-    got="$("${target}" version --client 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" || true
+    got="$("${target}" version --client 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)" || true
     if [[ "${got}" == "${want}" ]]; then
       log "flux ${want} already installed — skipping."
       return
@@ -212,7 +212,7 @@ install_kind() {
 
   if [[ -x "${target}" ]]; then
     local got
-    got="$("${target}" version 2>/dev/null | grep -oE 'v[0-9.]+' | head -1)" || true
+    got="$("${target}" version 2>/dev/null | grep -oE 'v[0-9.]+' | sed -n 1p)" || true
     if [[ "${got}" == "${want}" ]]; then
       log "kind ${want} already installed — skipping."
       return
@@ -249,7 +249,7 @@ install_kubectl() {
 
   if [[ -x "${target}" ]]; then
     local got
-    got="$("${target}" version --client 2>/dev/null | grep -oE 'v[0-9.]+' | head -1)" || true
+    got="$("${target}" version --client 2>/dev/null | grep -oE 'v[0-9.]+' | sed -n 1p)" || true
     if [[ "${got}" == "${want}" ]]; then
       log "kubectl ${want} already installed — skipping."
       return

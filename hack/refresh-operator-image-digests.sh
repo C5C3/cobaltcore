@@ -163,7 +163,7 @@ resolve_image_digest_via_curl() {
   # If 401, try with bearer token
   if [[ "$http_code" == "401" ]]; then
     local auth_header service scope realm token
-    auth_header=$(grep -i "WWW-Authenticate:" "$tmp_headers" | head -1 | sed 's/.*: //')
+    auth_header=$(grep -i "WWW-Authenticate:" "$tmp_headers" | sed -n 1p | sed 's/.*: //')
 
     if [[ "$auth_header" == *"Bearer"* ]]; then
       realm=$(echo "$auth_header" | grep -o 'realm="[^"]*"' | cut -d'"' -f2)

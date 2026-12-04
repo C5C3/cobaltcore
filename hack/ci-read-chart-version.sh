@@ -23,4 +23,4 @@ if [[ $# -ne 1 ]]; then
   exit 1
 fi
 
-grep -E '^version:' "$1" 2>/dev/null | head -1 | awk '{print $2}' | tr -d "\"'" || true
+grep -E '^version:' "$1" 2>/dev/null | sed -n 1p | awk '{print $2}' | tr -d "\"'" || true

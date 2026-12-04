@@ -512,7 +512,7 @@ if [ "$status" -ne 0 ]; then
   # to its TAP line, which the list leaves out.
   failed="$(sed -n '/^not ok [0-9][0-9]* /{s///;s/ # in [0-9][0-9]* ms$//;p;}' "$log" "$log.err")"
   if [ -n "$failed" ]; then
-    total="$(sed -n 's/^1\.\.\([0-9][0-9]*\)$/\1/p' "$log" "$log.err" | head -n 1)"
+    total="$(sed -n 's/^1\.\.\([0-9][0-9]*\)$/\1/p' "$log" "$log.err" | sed -n 1p)"
     count="$(printf '%s\n' "$failed" | wc -l | tr -d ' ')"
     {
       echo "test-shell: $count of $total tests failed:"

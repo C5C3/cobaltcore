@@ -647,9 +647,9 @@ probes_ok() {
   lc_sleep "$LC_PROBE_WINDOW"
   after=$(console_log) || return 1
   [ "$(last_probe net <<<"${after}")" != "$(last_probe net <<<"${before}")" ] &&
-    last_probe net <<<"${after}" | grep -q ' ok$' &&
+    last_probe net <<<"${after}" | grep ' ok$' >/dev/null &&
     [ "$(last_probe disk <<<"${after}")" != "$(last_probe disk <<<"${before}")" ] &&
-    last_probe disk <<<"${after}" | grep -q ' ok [0-9]*$'
+    last_probe disk <<<"${after}" | grep ' ok [0-9]*$' >/dev/null
 }
 
 # wait_replaced <selector> <uids> <node|any> — Up to LC_WAIT_REPLACED seconds
@@ -663,7 +663,7 @@ wait_replaced() {
     else
       uids=$(kubectl get pod -n "$NAMESPACE" -l "$1" -o jsonpath='{.items[*].metadata.uid}')
     fi
-    if [ -n "${uids}" ] && ! echo " ${uids} " | grep -q " $2 "; then
+    if [ -n "${uids}" ] && ! grep -q " $2 " <<<" ${uids} "; then
       kubectl wait pod -n "$NAMESPACE" -l "$1" --for=condition=Ready --timeout="${LC_WAIT_READY}s" >/dev/null && return 0
       break
     fi
@@ -754,7 +754,7 @@ lc_boot() {
   end=$((SECONDS + LC_WAIT_PROBES))
   while [[ "$SECONDS" -lt "$end" ]]; do
     log="$(console_log || true)"
-    if last_probe net <<<"$log" | grep -q ' ok$' && last_probe disk <<<"$log" | grep -q ' ok [0-9]*$'; then
+    if last_probe net <<<"$log" | grep ' ok$' >/dev/null && last_probe disk <<<"$log" | grep ' ok [0-9]*$' >/dev/null; then
       lc_log "faults: both guest probes write ok"
       return 0
     fi
@@ -898,8 +898,8 @@ lc_fault_row() {
   state >"${d}/${f}.state" 2>&1 || true
   os console log show "$LC_PROBE" 2>/dev/null | tr -d '\r' | grep 'lab-probe ' >"${d}/${f}.console" || true
   read -r lost ngap errs dgap <<<"$(lc_console_stats "${d}/${f}.console" "$3" "$to")"
-  qemu_before="$(sed -n 's/^qemu=\([0-9]*\).*/\1/p' "${d}/${f}.before" | head -n 1)"
-  qemu_after="$(sed -n 's/^qemu=\([0-9]*\).*/\1/p' "${d}/${f}.after" | head -n 1)"
+  qemu_before="$(sed -n 's/^qemu=\([0-9]*\).*/\1/p' "${d}/${f}.before" | sed -n 1p)"
+  qemu_after="$(sed -n 's/^qemu=\([0-9]*\).*/\1/p' "${d}/${f}.after" | sed -n 1p)"
   host="$(field os server show "$LC_PROBE" -c status -f value)"
   if [[ -n "$qemu_before" && "$qemu_before" == "$qemu_after" ]]; then
     qemu="${host}; QEMU PID ${qemu_before} kept"
@@ -997,7 +997,7 @@ lc_cmd_faults() {
   local volume_id
   volume_id="$(os volume show "$LC_VOLUME" -c id -f value)"
   counter="$(kubectl exec -n "$NAMESPACE" deployment/controlplane-cinder-volume-nfs1 -- sh -c \
-    "f=\$(ls /var/lib/cinder/mnt/*/volume-${volume_id}); dd if=\"\$f\" bs=512 skip=8 count=1 2>/dev/null | head -c 16" 2>&1 | tr -d '\0' || true)"
+    "f=\$(ls /var/lib/cinder/mnt/*/volume-${volume_id}); dd if=\"\$f\" bs=16 skip=256 count=1 2>/dev/null" 2>&1 | tr -d '\0' || true)"
   printf 'last ok line: %s\nvolume file: %s\n' "$last" "$counter" >"${d}/counter"
   local n="${last##* }" m="${counter#probe-}"
   if [[ "$last" == *" ok "* && "$m" =~ ^[0-9]+$ && ( "$m" == "$n" || "$m" == "$((n + 1))" ) ]]; then
@@ -1096,7 +1096,7 @@ lc_cmd_record() {
   date="${run:0:4}-${run:4:2}-${run:6:2}"
   commit="$(git -C "$LC_REPO_ROOT" rev-parse --short=9 HEAD 2>/dev/null || echo unknown)"
   shoot="$(cat "${LC_DIR}/shoot" 2>/dev/null || echo unknown)"
-  chart="$(sed -n 's/^chart //p' "${LC_DIR}/proving/step1.log" 2>/dev/null | head -n 1)"
+  chart="$(sed -n 's/^chart //p' "${LC_DIR}/proving/step1.log" 2>/dev/null | sed -n 1p)"
   nodes="$(awk 'NF == 3 || NF > 3 { if ($2 ~ /^v[0-9]/) { n++; v = $2 } } END { if (n) printf "%d workers on Kubernetes %s", n, v }' "${LC_DIR}/proving/step1.log" 2>/dev/null)"
   hand="none"
   [[ -s "${LC_DIR}/hand-actions.txt" ]] && hand="$(paste -sd ';' "${LC_DIR}/hand-actions.txt" | sed 's/;/; /g')"

@@ -377,6 +377,7 @@ soak_start() {
   # Secret's name changes.
   if [[ -z "$(kubectl get secret "${SOAK_PASSWORD_SECRET}" -n "${DIZZY_CP_NAMESPACE}" --ignore-not-found -o name)" ]]; then
     local password
+    # early-exit reader: the writer never ends
     password="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 32)" || true
     if [[ ${#password} -ne 32 ]]; then
       soak_fail "cannot generate the password of the soak's user"

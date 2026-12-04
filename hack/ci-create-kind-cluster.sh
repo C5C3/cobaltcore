@@ -127,7 +127,7 @@ dump_failure_diagnostics() {
 # show the nodes it came up with.
 # ---------------------------------------------------------------------------
 verify_cluster() {
-  if ! "${KIND_BIN}" get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+  if ! "${KIND_BIN}" get clusters 2>/dev/null | grep -x "${CLUSTER_NAME}" >/dev/null; then
     echo "::error::'kind create cluster' reported success but kind does not list a cluster named '${CLUSTER_NAME}'." >&2
     return 1
   fi

@@ -1600,7 +1600,7 @@ install_gateway_api_crds() {
     # of the pair sorts first, so the live bundle is newer exactly when the pin
     # comes first.
     local gwapi_older
-    gwapi_older="$(printf '%s\n%s\n' "${live_bundle_version}" "${GATEWAY_API_VERSION}" | sort -V | head -n1)"
+    gwapi_older="$(printf '%s\n%s\n' "${live_bundle_version}" "${GATEWAY_API_VERSION}" | sort -V | sed -n 1p)"
     if [[ "${gwapi_older}" == "${GATEWAY_API_VERSION}" ]]; then
       log "Gateway API CRDs already present (live bundle ${live_bundle_version}); skipping install — the live bundle is NEWER than the requested ${GATEWAY_API_VERSION}."
       log "  WARNING: this step never downgrades. Applying the older ${GATEWAY_API_VERSION} schema"
@@ -3588,7 +3588,7 @@ main() {
     log "=== Step 1/8: Create kind cluster ==="
     warn_unused_kind_config "the cluster is pre-created (SKIP_KIND_CREATE=true)"
     log "SKIP_KIND_CREATE=true — assuming kind cluster '${CLUSTER_NAME}' already exists (CI mode)."
-  elif kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+  elif kind get clusters 2>/dev/null | grep -x "${CLUSTER_NAME}" >/dev/null; then
     log "=== Step 1/8: Create kind cluster ==="
     warn_unused_kind_config "kind cluster '${CLUSTER_NAME}' already exists"
     log "Kind cluster '${CLUSTER_NAME}' already exists — skipping creation."
