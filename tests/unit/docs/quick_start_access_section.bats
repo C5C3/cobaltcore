@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,41 +20,35 @@
 #   5. The `### Fallback: kubectl port-forward` subsection exists and
 #      contains the port-forward command.
 #
-# Usage: bash tests/unit/docs/quick_start_access_section_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_access_section.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 QUICK_START="$PROJECT_ROOT/docs/quick-start-extended.md"
 
 # --- Locate the line numbers of the three anchor headings ---
-if [[ ! -f "$QUICK_START" ]]; then
-  echo "FAIL: $QUICK_START does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$QUICK_START" ]] || fail "$QUICK_START does not exist"
 
-access_line="$( { grep -n '^## Access Keystone from your local machine$' "$QUICK_START" || true; } | head -n1 | cut -d: -f1)"
-fallback_line="$( { grep -n '^### Fallback: ' "$QUICK_START" || true; } | head -n1 | cut -d: -f1)"
-accept_line="$( { grep -n '^### Accept the self-signed certificate$' "$QUICK_START" || true; } | head -n1 | cut -d: -f1)"
+  access_line="$( { grep -n '^## Access Keystone from your local machine$' "$QUICK_START" || true; } | sed -n 1p | cut -d: -f1)"
+  export access_line
+  fallback_line="$( { grep -n '^### Fallback: ' "$QUICK_START" || true; } | sed -n 1p | cut -d: -f1)"
+  export fallback_line
+  accept_line="$( { grep -n '^### Accept the self-signed certificate$' "$QUICK_START" || true; } | sed -n 1p | cut -d: -f1)"
+  export accept_line
+}
+
+setup() {
+  set -o pipefail
+}
 
 # --- Test 1: primary section heading exists ---
 test_primary_section_heading() {
   echo "Test: '## Access Keystone from your local machine' heading exists"
   if [[ -n "$access_line" ]]; then
-    echo "  PASS: found at line $access_line"
-    PASS=$((PASS + 1))
+    check_passed "found at line $access_line"
   else
-    echo "  FAIL: '## Access Keystone from your local machine' heading not found"
-    FAIL=$((FAIL + 1))
+    fail "'## Access Keystone from your local machine' heading not found"
   fi
 }
 
@@ -63,27 +57,21 @@ test_no_portforward_before_fallback() {
   echo "Test: no 'kubectl port-forward svc/keystone' appears in the primary section"
 
   if [[ -z "$access_line" || -z "$fallback_line" ]]; then
-    echo "  FAIL: missing anchor heading(s); cannot perform range check"
     echo "    access heading line: '${access_line:-<none>}' fallback heading line: '${fallback_line:-<none>}'"
-    FAIL=$((FAIL + 1))
-    return
+    fail "missing anchor heading(s); cannot perform range check"
   fi
 
   if (( access_line >= fallback_line )); then
-    echo "  FAIL: Fallback heading (line $fallback_line) must appear AFTER the primary heading (line $access_line)"
-    FAIL=$((FAIL + 1))
-    return
+    fail "Fallback heading (line $fallback_line) must appear AFTER the primary heading (line $access_line)"
   fi
 
   local window
   window="$(sed -n "${access_line},$((fallback_line - 1))p" "$QUICK_START")"
 
   if grep -q 'kubectl port-forward svc/keystone' <<<"$window"; then
-    echo "  FAIL: 'kubectl port-forward svc/keystone' found in the primary section (should be in Fallback only)"
-    FAIL=$((FAIL + 1))
+    fail "'kubectl port-forward svc/keystone' found in the primary section (should be in Fallback only)"
   else
-    echo "  PASS: primary section does not use 'kubectl port-forward svc/keystone'"
-    PASS=$((PASS + 1))
+    check_passed "primary section does not use 'kubectl port-forward svc/keystone'"
   fi
 }
 
@@ -92,20 +80,16 @@ test_nip_io_explainer_present() {
   echo "Test: nip.io explainer paragraph appears inside the primary section"
 
   if [[ -z "$access_line" || -z "$fallback_line" ]]; then
-    echo "  FAIL: missing anchor heading(s); cannot perform range check"
-    FAIL=$((FAIL + 1))
-    return
+    fail "missing anchor heading(s); cannot perform range check"
   fi
 
   local window
   window="$(sed -n "${access_line},$((fallback_line - 1))p" "$QUICK_START")"
 
   if grep -q 'nip.io' <<<"$window"; then
-    echo "  PASS: primary section mentions nip.io"
-    PASS=$((PASS + 1))
+    check_passed "primary section mentions nip.io"
   else
-    echo "  FAIL: primary section does not mention nip.io"
-    FAIL=$((FAIL + 1))
+    fail "primary section does not mention nip.io"
   fi
 }
 
@@ -113,11 +97,9 @@ test_nip_io_explainer_present() {
 test_accept_self_signed_subsection() {
   echo "Test: '### Accept the self-signed certificate' subsection exists"
   if [[ -n "$accept_line" ]]; then
-    echo "  PASS: found at line $accept_line"
-    PASS=$((PASS + 1))
+    check_passed "found at line $accept_line"
   else
-    echo "  FAIL: '### Accept the self-signed certificate' heading not found"
-    FAIL=$((FAIL + 1))
+    fail "'### Accept the self-signed certificate' heading not found"
   fi
 }
 
@@ -126,33 +108,24 @@ test_fallback_contains_portforward() {
   echo "Test: Fallback subsection contains kubectl port-forward svc/keystone"
 
   if [[ -z "$fallback_line" ]]; then
-    echo "  FAIL: Fallback heading not found"
-    FAIL=$((FAIL + 1))
-    return
+    fail "Fallback heading not found"
   fi
 
   local fallback_tail
   fallback_tail="$(tail -n +"$fallback_line" "$QUICK_START")"
 
   if grep -q 'kubectl port-forward svc/keystone' <<<"$fallback_tail"; then
-    echo "  PASS: Fallback section contains the port-forward command"
-    PASS=$((PASS + 1))
+    check_passed "Fallback section contains the port-forward command"
   else
-    echo "  FAIL: Fallback section does not contain 'kubectl port-forward svc/keystone'"
-    FAIL=$((FAIL + 1))
+    fail "Fallback section does not contain 'kubectl port-forward svc/keystone'"
   fi
 }
 
-# --- Run ---
-test_primary_section_heading
-test_no_portforward_before_fallback
-test_nip_io_explainer_present
-test_accept_self_signed_subsection
-test_fallback_contains_portforward
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+# The functions stay, with the echo of their name, and are registered one by
+# one: as @test blocks, git would no longer see this file as a rename of its
+# old script (below 50 percent similarity).
+bats_test_function --description "'## Access Keystone from your local machine' heading exists" -- test_primary_section_heading
+bats_test_function --description "no 'kubectl port-forward svc/keystone' appears in the primary section" -- test_no_portforward_before_fallback
+bats_test_function --description "nip.io explainer paragraph appears inside the primary section" -- test_nip_io_explainer_present
+bats_test_function --description "'### Accept the self-signed certificate' subsection exists" -- test_accept_self_signed_subsection
+bats_test_function --description "Fallback subsection contains kubectl port-forward svc/keystone" -- test_fallback_contains_portforward

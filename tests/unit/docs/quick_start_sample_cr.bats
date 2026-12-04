@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,38 +13,23 @@
 # `# keystone.yaml` filename marker and pipes it through `yq` so the
 # assertion remains structural (not a brittle regex).
 #
-# Usage: bash tests/unit/docs/quick_start_sample_cr_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_sample_cr.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 QUICK_START="$PROJECT_ROOT/docs/quick-start.md"
 
-if [[ ! -f "$QUICK_START" ]]; then
-  echo "FAIL: $QUICK_START does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$QUICK_START" ]] || fail "$QUICK_START does not exist"
 
-if ! command -v yq >/dev/null 2>&1; then
-  echo "SKIP: yq is not installed; skipping Step 7 sample-CR structural checks"
-  exit 0
-fi
+  # Extract the first fenced yaml block that begins with the `# keystone.yaml`
+  # filename marker (the Step 7 sample CR). The awk program keeps the
+  # indentation it had at file level, so that git still follows this file as a
+  # rename (below 50 percent similarity otherwise).
+  SAMPLE_YAML="$BATS_FILE_TMPDIR/sample.yaml"
+  export SAMPLE_YAML
 
-# Extract the first fenced yaml block that begins with the `# keystone.yaml`
-# filename marker (the Step 7 sample CR).
-SAMPLE_YAML="$(mktemp)"
-trap 'rm -f "$SAMPLE_YAML"' EXIT
-
-awk '
+  awk '
   BEGIN { in_block = 0; found = 0 }
   /^```yaml[[:space:]]*$/ {
     # Peek the next line; only enter the block if it is "# keystone.yaml".
@@ -63,21 +48,21 @@ awk '
   in_block && /^```[[:space:]]*$/ { in_block = 0; exit }
   in_block { print }
   END { if (!found) exit 1 }
-' "$QUICK_START" > "$SAMPLE_YAML" || {
-  echo "FAIL: could not locate the Step 7 sample CR yaml block (looking for the \`# keystone.yaml\` marker)"
-  exit 1
+  ' "$QUICK_START" > "$SAMPLE_YAML" ||
+    fail "could not locate the Step 7 sample CR yaml block (looking for the \`# keystone.yaml\` marker)"
+
+  [[ -s "$SAMPLE_YAML" ]] || fail "extracted sample CR yaml block is empty"
 }
 
-if [[ ! -s "$SAMPLE_YAML" ]]; then
-  echo "FAIL: extracted sample CR yaml block is empty"
-  exit 1
-fi
+setup() {
+  require_tool yq
+}
 
 # --- Test 1: parentRef.name ---
 test_parent_ref_name() {
   echo "Test: spec.gateway.parentRef.name == openstack-gw"
   local actual
-  actual="$(yq -r '.spec.gateway.parentRef.name' "$SAMPLE_YAML" 2>/dev/null)"
+  actual="$(yq -r '.spec.gateway.parentRef.name' "$SAMPLE_YAML" 2>/dev/null)" || true
   assert_eq "spec.gateway.parentRef.name value" "openstack-gw" "$actual"
 }
 
@@ -85,7 +70,7 @@ test_parent_ref_name() {
 test_hostname() {
   echo "Test: spec.gateway.hostname == keystone.127-0-0-1.nip.io"
   local actual
-  actual="$(yq -r '.spec.gateway.hostname' "$SAMPLE_YAML" 2>/dev/null)"
+  actual="$(yq -r '.spec.gateway.hostname' "$SAMPLE_YAML" 2>/dev/null)" || true
   assert_eq "spec.gateway.hostname value" "keystone.127-0-0-1.nip.io" "$actual"
 }
 
@@ -93,18 +78,13 @@ test_hostname() {
 test_path() {
   echo "Test: spec.gateway.path == /"
   local actual
-  actual="$(yq -r '.spec.gateway.path' "$SAMPLE_YAML" 2>/dev/null)"
+  actual="$(yq -r '.spec.gateway.path' "$SAMPLE_YAML" 2>/dev/null)" || true
   assert_eq "spec.gateway.path value" "/" "$actual"
 }
 
-# --- Run ---
-test_parent_ref_name
-test_hostname
-test_path
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+# The functions stay, with the echo of their name, and are registered one by
+# one: as @test blocks, git would no longer see this file as a rename of its
+# old script (below 50 percent similarity).
+bats_test_function --description "spec.gateway.parentRef.name == openstack-gw" -- test_parent_ref_name
+bats_test_function --description "spec.gateway.hostname == keystone.127-0-0-1.nip.io" -- test_hostname
+bats_test_function --description "spec.gateway.path == /" -- test_path
