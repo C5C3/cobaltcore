@@ -40,11 +40,11 @@ Nine suites run a Nova with nothing beside it but the broker: `scale`,
 and `gateway-quick-start-smoke`. `SecretsReady` reads Secrets, the API and metadata
 probes GET the API root, and the scheduler and conductor probes read the broker
 socket, so the CR reaches `Ready=True/AllReady` with no Keystone, Placement,
-Neutron or Glance in the cluster. The CRD requires both `spec.keystoneEndpoint` and `spec.serviceUser`, so these
-fixtures set the endpoint to a convention URL nothing serves and point the
-service user at the kind-only
-`keystone-admin` Secret from `deploy/overlays/kind/infrastructure`. Nothing validates
-that password here.
+Neutron or Glance in the cluster. The CRD requires both
+`spec.keystoneEndpoint` and `spec.serviceUser`, so these fixtures set the
+endpoint to a convention URL nothing serves and point the service user at the
+kind-only `keystone-admin` Secret from
+`deploy/overlays/kind/infrastructure`. Nothing validates that password here.
 
 `remote-compute-contract` runs lighter still, with no broker either. It asserts
 the two compute contracts the ComputeConfig step publishes, and that step runs
