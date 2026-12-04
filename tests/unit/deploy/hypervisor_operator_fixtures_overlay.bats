@@ -129,9 +129,7 @@ rendered_value() {
   local account user
   account="$(sed -n 's/^const NovaHypervisorOperatorAccountName = "\(.*\)"$/\1/p' "$WEBHOOK_SOURCE")"
   user="$(printf '%s\n' "$rendered" | rendered_value 'select(.kind == "User") | .spec.import.filter.name')"
-  if [[ -n "$account" && "$user" == "$account" ]]; then
-    check_passed "the User import names the ControlPlane's account ($account)"
-  else
+  if ! [[ -n "$account" && "$user" == "$account" ]]; then
     fail "the User import names '$user'; controlplane_webhook.go provisions '$account'"
   fi
 }

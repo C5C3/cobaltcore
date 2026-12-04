@@ -204,9 +204,7 @@ assert_renders_no_nfs() {
   # Renovate bumps the pin (see the csi-driver-nfs chart flux manager rules).
   local version
   version="$(render_value "$rendered" "$release | .spec.chart.spec.version")"
-  if grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
-    check_passed "chart version '$version' is an exact pin"
-  else
+  if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
     fail "chart version '$version' is not an exact x.y.z pin"
   fi
 
@@ -273,9 +271,7 @@ assert_renders_no_nfs() {
     'Squash = No_Root_Squash;' 'Attr_Expiration_Time = 0;' 'Dir_Chunk = 0;' 'FSAL { Name = VFS; }' \
     'COMPONENTS { FSAL = INFO; }' \
     'exec ganesha.nfsd -F -L /dev/stdout -f /tmp/ganesha.conf -p /tmp/ganesha.pid'; do
-    if grep -qxF -- "$line" <<<"$script"; then
-      check_passed "the server script holds the line '$line'"
-    else
+    if ! grep -qxF -- "$line" <<<"$script"; then
       soft fail "the server script lacks the line '$line'"
     fi
   done
@@ -318,9 +314,7 @@ assert_renders_no_nfs() {
   init_image="$(render_value "$rendered" "$init | .image")"
   assert_not_empty "the server container declares an image" "$server_image"
   assert_eq "the init container reuses the server image" "$server_image" "$init_image"
-  if grep -qE "$SERVER_IMAGE_PATTERN" <<<"$server_image"; then
-    check_passed "the server image is a digest-pinned nfs-ganesha tag"
-  else
+  if ! grep -qE "$SERVER_IMAGE_PATTERN" <<<"$server_image"; then
     fail "the server image '$server_image' is not a digest-pinned nfs-ganesha tag"
   fi
 

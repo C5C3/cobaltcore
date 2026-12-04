@@ -100,9 +100,7 @@ TAG_RE='^v?[0-9][0-9.]*@sha256:[0-9a-f]{64}$'
 
   local tag
   for tag in "$(q "$rel | .spec.values.frrk8s.image.tag")" "$(q "$rel | .spec.values.frrk8s.frr.image.tag")"; do
-    if grep -qE "$TAG_RE" <<<"$tag"; then
-      check_passed "image tag '$tag' is <version>@sha256:<64 hex>"
-    else
+    if ! grep -qE "$TAG_RE" <<<"$tag"; then
       soft fail "image tag '$tag' is not <version>@sha256:<64 hex>"
     fi
   done
@@ -124,8 +122,6 @@ TAG_RE='^v?[0-9][0-9.]*@sha256:[0-9a-f]{64}$'
     "10.6.2@sha256:89e5e1ec" ""; do
     if grep -qE "$TAG_RE" <<<"$bad"; then
       soft fail "the tag check accepts '$bad'"
-    else
-      check_passed "the tag check rejects '$bad'"
     fi
   done
 }

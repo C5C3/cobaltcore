@@ -61,15 +61,11 @@ KIND_CHAOS_RELEASE="$PROJECT_ROOT/deploy/bases/chaos-mesh/release.yaml"
 #             so the overlay is self-contained — kustomize build does not need
 #             --load-restrictor=LoadRestrictionsNone (/) ---
 @test "chaos-mesh source/release files live inside the opt-in shared base" {
-  if [[ -f "$KIND_CHAOS_SOURCE" ]]; then
-    check_passed "$KIND_CHAOS_SOURCE exists"
-  else
+  if ! [[ -f "$KIND_CHAOS_SOURCE" ]]; then
     fail "$KIND_CHAOS_SOURCE missing — overlay must be self-contained"
   fi
 
-  if [[ -f "$KIND_CHAOS_RELEASE" ]]; then
-    check_passed "$KIND_CHAOS_RELEASE exists"
-  else
+  if ! [[ -f "$KIND_CHAOS_RELEASE" ]]; then
     fail "$KIND_CHAOS_RELEASE missing — overlay must be self-contained"
   fi
 
@@ -81,14 +77,10 @@ KIND_CHAOS_RELEASE="$PROJECT_ROOT/deploy/bases/chaos-mesh/release.yaml"
   # be to support a parent-directory reference that no longer exists.
   if [[ -f "$FLUX_SYSTEM_CHAOS_SOURCE" ]]; then
     fail "$FLUX_SYSTEM_CHAOS_SOURCE still exists — should have been moved into the overlay"
-  else
-    check_passed "$FLUX_SYSTEM_CHAOS_SOURCE no longer present (relocated)"
   fi
 
   if [[ -f "$FLUX_SYSTEM_CHAOS_RELEASE" ]]; then
     fail "$FLUX_SYSTEM_CHAOS_RELEASE still exists — should have been moved into the overlay"
-  else
-    check_passed "$FLUX_SYSTEM_CHAOS_RELEASE no longer present (relocated)"
   fi
 }
 

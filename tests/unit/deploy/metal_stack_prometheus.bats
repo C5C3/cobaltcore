@@ -180,9 +180,7 @@ render_both() {
   local lab kind_doc
   lab="$(doc "$RENDERED" HelmRelease kube-prometheus-stack | yq -N -o json -I0 "$WITHOUT_LAB_VALUES" -)"
   kind_doc="$(doc "$KIND_RENDERED" HelmRelease kube-prometheus-stack | yq -N -o json -I0 "$WITHOUT_LAB_VALUES" -)"
-  if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-    check_passed "every other value of the HelmRelease is the kind render's"
-  else
+  if ! [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
     diff <(yq -P <<<"$kind_doc") <(yq -P <<<"$lab") | head -20
     fail "the HelmRelease differs from the kind render's beyond the lab values, or is missing"
   fi
@@ -194,9 +192,7 @@ render_both() {
 
   lab="$(doc "$RENDERED" ConfigMap keystone-operator-dashboard)"
   kind_doc="$(doc "$KIND_RENDERED" ConfigMap keystone-operator-dashboard)"
-  if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-    check_passed "ConfigMap keystone-operator-dashboard is identical to the kind render's"
-  else
+  if ! [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
     fail "ConfigMap keystone-operator-dashboard differs from the kind render's, or is missing"
   fi
 }

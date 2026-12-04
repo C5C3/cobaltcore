@@ -127,7 +127,6 @@ setup() {
   if [[ ! "$value" =~ $semver_re ]]; then
     fail "FLUX_OPERATOR_VERSION value '$value' does not match $semver_re"
   fi
-  check_passed "hack/deploy-infra.sh declares FLUX_OPERATOR_VERSION as a vMAJOR.MINOR.PATCH tag"
 
   # v<major>.<minor>.<patch> pins the operator; the chart range floats the patch.
   local expected_range
@@ -203,9 +202,7 @@ setup() {
     fail "could not locate both - headlamp.yaml and - flux-web.yaml in resources list"
   fi
 
-  if (( flux_web_line > headlamp_line )); then
-    check_passed "flux-web.yaml (line $flux_web_line) is listed after headlamp.yaml (line $headlamp_line)"
-  else
+  if ! (( flux_web_line > headlamp_line )); then
     fail "flux-web.yaml (line $flux_web_line) must be listed after headlamp.yaml (line $headlamp_line)"
   fi
 }
