@@ -883,6 +883,12 @@ A successful upgrade shows exactly one row per kind, all named `<cr-name>`
 (without the `-api` suffix). Any row still ending in `-api` indicates a
 missed delete — re-run the corresponding `kubectl delete` above.
 
+::: warning Legacy resources are not cleaned up automatically
+A cleanup reconciler handles remote children, but it does not remove legacy
+`<cr-name>-api` resources. The operator will not delete these leftovers on
+later reconciles; use the manual cleanup commands above.
+:::
+
 ---
 
 ## Limitations
