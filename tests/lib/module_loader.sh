@@ -24,9 +24,7 @@ host_prepare_image() {
 # assert_same_nonempty <description> <value> <reference value>
 # An empty string on either side fails: two empty images are not one image.
 assert_same_nonempty() {
-  if [[ -n "$2" && -n "$3" && "$2" == "$3" ]]; then
-    check_passed "$1"
-  else
+  if ! [[ -n "$2" && -n "$3" && "$2" == "$3" ]]; then
     fail "$1 (got '$2', want '$3')"
   fi
 }

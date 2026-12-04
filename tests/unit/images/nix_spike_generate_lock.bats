@@ -236,15 +236,11 @@ EOF
     sources="$LOCKS/$svc/sources.json"
 
     ref=$(jq -r '.ref' "$sources")
-    if [[ "$ref" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-      check_passed "$svc ref is a release tag"
-    else
+    if ! [[ "$ref" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
       echo "$svc ref is not a release tag: $ref"
       soft fail "$svc ref is a release tag"
     fi
-    if [[ "$(jq -r '.rev' "$sources")" =~ ^[0-9a-f]{40}$ ]]; then
-      check_passed "$svc rev is a full commit id"
-    else
+    if ! [[ "$(jq -r '.rev' "$sources")" =~ ^[0-9a-f]{40}$ ]]; then
       echo "$svc rev is not a 40-character commit id: $(jq -r '.rev' "$sources")"
       soft fail "$svc rev is a full commit id"
     fi

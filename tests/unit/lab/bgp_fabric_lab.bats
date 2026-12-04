@@ -97,9 +97,7 @@ permits() {
   local src count=0
   while IFS= read -r src; do
     count=$((count + 1))
-    if [[ -f "$LAB_DIR/$src" ]]; then
-      check_passed "bind source $src exists"
-    else
+    if ! [[ -f "$LAB_DIR/$src" ]]; then
       echo "bind source $src does not exist under tests/lab/bgp-fabric/"
       soft fail "bind source $src exists"
     fi
@@ -135,9 +133,7 @@ permits() {
   assert_eq "two of them are node links" "2" "$(grep -c '^    - endpoints: \["node1:' "$TOPOLOGY" || true)"
 
   off="$(links_off_mtu "$TOPOLOGY")"
-  if [[ -z "$off" ]]; then
-    check_passed "every link carries the mtu of its kind"
-  else
+  if [[ -n "$off" ]]; then
     echo "links at the wrong mtu:"
     printf '    %s\n' "$off"
     fail "every link carries the mtu of its kind"
@@ -211,9 +207,7 @@ permits() {
   local n setup last
   for n in $NODES; do
     setup="$LAB_DIR/$n/setup.sh"
-    if [[ -x "$setup" ]]; then
-      check_passed "$n/setup.sh is executable"
-    else
+    if ! [[ -x "$setup" ]]; then
       echo "$n/setup.sh is not executable, so its box cannot start"
       soft fail "$n/setup.sh is executable"
     fi
@@ -230,9 +224,7 @@ permits() {
   assert_eq "the first command of run.sh is set -euo pipefail" "set -euo pipefail" "$first"
   assert_file_matches "CLAB_IMAGE_DEFAULT pins ghcr.io/srl-labs/clab by digest" "$RUNNER" \
     '^CLAB_IMAGE_DEFAULT="ghcr\.io/srl-labs/clab:[^@"]*@sha256:[a-f0-9]\{64\}"$'
-  if [[ -x "$RUNNER" ]]; then
-    check_passed "run.sh is executable"
-  else
+  if ! [[ -x "$RUNNER" ]]; then
     echo "run.sh is not executable"
     fail "run.sh is executable"
   fi
