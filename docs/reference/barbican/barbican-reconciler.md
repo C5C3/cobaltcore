@@ -200,12 +200,15 @@ Three historical config Secrets are retained beside the current one, so a
 rollback has something to roll back to. An invalid projection re-renders nothing
 at all: the Config step returns the Secret name the live Deployment mounts, and
 the running pods keep the configuration they started with. The NetworkPolicy
-step uses `status.projectedSecretStoreHosts` from the last-good configuration for
-its OpenBao host set. A dropped host means no OpenBao rule at all, and with
-`Egress` in `policyTypes` no rule is a deny. That record is written only on the
-valid path. Re-deriving the URL from the live store spec would let anyone who can
-edit a store point `spec.openBao.server.url` at a chosen server, invalidate the
-projection, and add that port to an egress rule for API pods they cannot edit.
+step also follows the last-good projection. When the current projection is
+invalid, it retains the hosts in `status.projectedSecretStoreHosts`. The
+controller writes that status field only after a valid projection. A dropped
+host has no matching OpenBao egress rule; with `Egress` in `policyTypes`, the
+policy denies traffic there unless another egress rule allows it. Deriving the
+host from the live store spec would let someone who can edit a store change
+`spec.openBao.server.url` and add a chosen destination to the API pods' egress
+rules. That could happen while the resulting projection is invalid, even
+though the user cannot edit the API pods.
 
 A store that drops out of `status.projectedSecretStores` raises the
 `SecretStoreDetached` Warning event on the pass that de-projects it, naming what
