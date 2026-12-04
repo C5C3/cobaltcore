@@ -216,13 +216,9 @@ undeclared_matrix_vars() {
   # An empty set would let every test below pass on nothing.
   if [ "${#ACTION_FILES[@]}" -eq 0 ]; then
     fail "no .github/actions/**/action.y[a]ml found"
-  else
-    check_passed "${#ACTION_FILES[@]} composite actions found"
   fi
   if [ "${#WORKFLOW_FILES[@]}" -eq 0 ]; then
     fail "no .github/workflows/*.y[a]ml found"
-  else
-    check_passed "${#WORKFLOW_FILES[@]} workflows found"
   fi
 }
 
@@ -261,11 +257,9 @@ undeclared_matrix_vars() {
 }
 
 @test "every external uses: reference is pinned to a SHA or a digest" {
-  local f line n value external misses
+  local f line n value
   for f in ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} \
     ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}; do
-    external=0
-    misses=0
     while IFS= read -r line; do
       [[ "$line" =~ ^([0-9]+):[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*(.*)$ ]] ||
         continue
@@ -274,7 +268,6 @@ undeclared_matrix_vars() {
       case "$value" in
         ./*) continue ;;
       esac
-      external=$((external + 1))
       if [[ "$value" =~ @[a-f0-9]{40}\ \#\ v ]]; then
         continue
       fi
@@ -282,15 +275,7 @@ undeclared_matrix_vars() {
         continue
       fi
       soft fail "$(rel "$f"):$n is not SHA-pinned: $value"
-      misses=$((misses + 1))
     done <<<"$(grep -nE '^[[:space:]]*(- )?uses:[[:space:]]' "$f")"
-
-    if [ "$external" -eq 0 ]; then
-      # A file without external uses: references has nothing to pin.
-      continue
-    elif [ "$misses" -eq 0 ]; then
-      check_passed "$(rel "$f"): $external external uses: references are SHA-pinned"
-    fi
   done
 }
 

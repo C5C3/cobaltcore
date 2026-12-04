@@ -197,9 +197,7 @@ compare_runs_last() {
             tee -a _output/perf/summary.md || rc=\$?"
   assert_contains "and the step exits with the comparison's status" "$step" 'exit "${rc}"'
 
-  if compare_runs_last "$WORKFLOW"; then
-    check_passed "the comparison comes after both measurements"
-  else
+  if ! compare_runs_last "$WORKFLOW"; then
     fail "the comparison does not come after both measurements"
   fi
 
@@ -257,15 +255,11 @@ compare_runs_last() {
     "$TOKEN_STEP" "$(step_names "$copy" | grep -A1 -xF "$RECONCILE_STEP" | tail -1)"
   if compare_runs_last "$copy"; then
     fail "the order check passes on a copy that compares before measuring"
-  else
-    check_passed "the order check fails on the copy"
   fi
 
   grep -vF -- "- name: ${COMPARE_STEP}" "$WORKFLOW" >"$TMP_DIR/no-compare.yaml"
   if compare_runs_last "$TMP_DIR/no-compare.yaml"; then
     fail "the order check passes on a copy without a comparison step"
-  else
-    check_passed "the order check fails on a copy without a comparison step"
   fi
 }
 

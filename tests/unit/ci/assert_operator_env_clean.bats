@@ -201,9 +201,7 @@ test_two_runs_use_two_container_names() {
   second="$(cat "$STUB_DIR/state/container")"
   assert_starts_with "the first name is env-scan-" "$first" "env-scan-"
   assert_starts_with "the second name is env-scan-" "$second" "env-scan-"
-  if [ "$first" != "$second" ]; then
-    check_passed "the names differ ($first, $second)"
-  else
+  if [ "$first" = "$second" ]; then
     fail "both runs named the container $first"
   fi
 }
@@ -514,9 +512,7 @@ test_bad_settings_exit_2() {
 bats_test_function --description "a timeout that is not a whole number or a broken regex exits 2" -- test_bad_settings_exit_2
 
 test_the_script_parses() {
-  if bash -n "$SCRIPT"; then
-    check_passed "bash -n accepts the script"
-  else
+  if ! bash -n "$SCRIPT"; then
     fail "bash -n rejects the script"
   fi
   assert_file_contains_fixed "it carries the license header" "$SCRIPT" \

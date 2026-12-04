@@ -53,9 +53,7 @@ assert_lists_entry() {
   local description="$1" block="$2" entry="$3"
   local boundary='[^A-Za-z0-9_./-]'
 
-  if grep -qE "(^|${boundary})${entry}(${boundary}|\$)" <<<"$block"; then
-    check_passed "$description"
-  else
+  if ! grep -qE "(^|${boundary})${entry}(${boundary}|\$)" <<<"$block"; then
     echo "    expected a list entry matching: $entry"
     printf '%s\n' "$block" | sed 's/^/    /'
     fail "$description"
@@ -79,8 +77,6 @@ assert_lists_entry() {
   if grep -qE '^    if:' <<<"$block"; then
     printf '%s\n' "$block" | grep -E '^    if:' | sed 's/^/    /'
     fail "test-shell carries a job-level if: — it must run on push to main and v* tags too"
-  else
-    check_passed "test-shell carries no job-level if:"
   fi
 }
 
@@ -101,7 +97,5 @@ assert_lists_entry() {
   if grep -qE '^ *paths(-ignore)?:' <<<"$block"; then
     printf '%s\n' "$block" | grep -E '^ *paths(-ignore)?:' | sed 's/^/    /'
     fail "on.push carries a paths filter — it can skip test-shell on a push to main"
-  else
-    check_passed "on.push carries no paths filter"
   fi
 }

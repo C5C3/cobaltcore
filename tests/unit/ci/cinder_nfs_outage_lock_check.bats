@@ -132,9 +132,7 @@ probe_lines() {
   local back lock
   back="$(script_index 4 'OK: the NFS server is back')"
   lock="$(script_index 4 'LOCK-KEPT-OK')"
-  if [[ "$back" =~ ^[0-9]+$ && "$lock" =~ ^[0-9]+$ && "$lock" -eq $((back + 1)) ]]; then
-    check_passed "the lock check is the step 5 script right after the one that brings the server back"
-  else
+  if ! [[ "$back" =~ ^[0-9]+$ && "$lock" =~ ^[0-9]+$ && "$lock" -eq $((back + 1)) ]]; then
     fail "the lock check sits at '$lock' in step 5, the server's return at '$back'"
   fi
 }

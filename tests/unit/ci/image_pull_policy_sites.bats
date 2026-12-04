@@ -93,9 +93,7 @@ scanned_files() {
   assert_gte "the scan finds Image: fields" "$sites" 1
 
   found="$(scanned_files | (cd "$PROJECT_ROOT" && offending_sites))"
-  if [[ -z "$found" ]]; then
-    check_passed "all ${sites} Image: fields carry an ImagePullPolicy:"
-  else
+  if [[ -n "$found" ]]; then
     while IFS= read -r line; do
       echo "    $line"
     done <<<"$found"

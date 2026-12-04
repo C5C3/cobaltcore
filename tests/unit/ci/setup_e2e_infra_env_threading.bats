@@ -79,13 +79,10 @@ setup_step_keys() {
 
     keys=$(setup_step_keys "$step")
     if [ -z "$keys" ]; then
-      check_passed "$job sets no key, so every flag keeps its deploy-infra.sh default"
       continue
     fi
     for key in $keys; do
-      if grep -qx -- "$key" <<<"$threaded"; then
-        check_passed "$job sets $key and setup-e2e-infra threads it"
-      else
+      if ! grep -qx -- "$key" <<<"$threaded"; then
         soft fail "$job sets $key but setup-e2e-infra does not thread it"
       fi
     done

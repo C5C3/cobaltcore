@@ -51,9 +51,7 @@ assert_step_before() {
   local first second
   first="$(step_line "$1" "$2")"
   second="$(step_line "$1" "$3")"
-  if [ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]; then
-    check_passed "$1: '$3' runs after '$2'"
-  else
+  if ! { [ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]; }; then
     fail "$1: '$3' runs after '$2' (lines: '${first}' and '${second}')"
   fi
 }
@@ -165,9 +163,7 @@ uncommented() {
 
   assert_file_contains_fixed "hack/ci-cosign-sign.sh exists" \
     "$PROJECT_ROOT/hack/ci-cosign-sign.sh" "set -euo pipefail"
-  if [ -x "$PROJECT_ROOT/hack/ci-cosign-sign.sh" ]; then
-    check_passed "hack/ci-cosign-sign.sh is executable, as the sign steps run it directly"
-  else
+  if ! [ -x "$PROJECT_ROOT/hack/ci-cosign-sign.sh" ]; then
     fail "hack/ci-cosign-sign.sh is not executable, and the sign steps run it directly"
   fi
 }
