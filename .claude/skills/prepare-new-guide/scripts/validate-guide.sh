@@ -5,7 +5,7 @@
 #
 # validate-guide.sh — mechanical guide-convention checks for docs/guides/.
 # Verifies the conventions from docs/contributing/guide-conventions.md that
-# the docs gate (tests/unit/docs/guide_devstack_and_tested_by_test.sh) does
+# the docs gate (tests/unit/docs/guide_devstack_and_tested_by.bats) does
 # not cover:
 #   V1  no banned placeholder name ('keystone-default') — the general
 #       "example names no tutorial produces" judgment is prose-level and
@@ -39,7 +39,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-GATE="tests/unit/docs/guide_devstack_and_tested_by_test.sh"
+GATE="tests/unit/docs/guide_devstack_and_tested_by.bats"
 
 FULL=0
 FILES=()
@@ -196,7 +196,9 @@ done
 if [[ "${FULL}" -eq 1 ]]; then
   echo
   echo "== authoritative gate: ${GATE} =="
-  if bash "${REPO_ROOT}/${GATE}"; then
+  if [[ ! -x "${REPO_ROOT}/bin/bats" ]]; then
+    fail "authoritative gate not run: bin/bats is missing (run make install-bats)"
+  elif "${REPO_ROOT}/bin/bats" "${REPO_ROOT}/${GATE}"; then
     pass "authoritative gate green"
   else
     fail "authoritative gate red — trust its verdict over this script's"

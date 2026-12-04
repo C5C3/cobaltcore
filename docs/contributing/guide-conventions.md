@@ -124,7 +124,7 @@ one line per suite:
 chainsaw test --test-dir tests/e2e/keystone/<suite>
 ```
 
-`tests/unit/docs/guide_devstack_and_tested_by_test.sh` enforces this per guide:
+`tests/unit/docs/guide_devstack_and_tested_by.bats` enforces this per guide:
 the `## Tested by` section must exist, and every path it names with
 `chainsaw test --test-dir` must resolve to a real `chainsaw-test.yaml`.
 

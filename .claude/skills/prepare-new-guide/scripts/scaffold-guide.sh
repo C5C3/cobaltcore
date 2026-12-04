@@ -12,7 +12,7 @@
 # and completion pointer), the section structure, and the terminal
 # "## Tested by" section. Until the tested-by suite path resolves to a real
 # chainsaw-test.yaml the skeleton fails
-# tests/unit/docs/guide_devstack_and_tested_by_test.sh — that is intended.
+# tests/unit/docs/guide_devstack_and_tested_by.bats — that is intended.
 #
 # NOTE: bring-up commands, completion pointers, and name sets MUST stay in
 # sync with the devstack table in docs/contributing/guide-conventions.md —

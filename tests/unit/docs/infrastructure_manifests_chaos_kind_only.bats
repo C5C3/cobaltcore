@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -15,26 +15,15 @@
 #
 #
 #
-# Usage: bash tests/unit/docs/infrastructure_manifests_chaos_kind_only_test.sh
+# Usage: bin/bats tests/unit/docs/infrastructure_manifests_chaos_kind_only.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 DOC="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md"
 
-if [[ ! -f "$DOC" ]]; then
-  echo "FAIL: $DOC does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$DOC" ]] || fail "$DOC does not exist"
+}
 
 # Extract the section between `## Namespaces` and the next `## ` heading.
 extract_namespaces_section() {
@@ -68,80 +57,60 @@ extract_kind_overlay_section() {
 }
 
 # --- Test 1: Namespaces table has no chaos-mesh row ---
-test_namespaces_table_has_no_chaos_mesh_row() {
-  echo "Test: Namespaces table no longer lists chaos-mesh as an always-on namespace"
-
+@test "Namespaces table no longer lists chaos-mesh as an always-on namespace" {
   local namespaces_section
   namespaces_section="$(extract_namespaces_section)"
 
   if [[ -z "$namespaces_section" ]]; then
-    echo "  FAIL: '## Namespaces' section not found"
-    FAIL=$((FAIL + 1))
-    return
+    fail "'## Namespaces' section not found"
   fi
 
   # A namespace row uses the form `| `chaos-mesh` | <description> |`. We
   # anchor on the leading backticked name in the first column so prose
   # mentions of chaos-mesh in the surrounding paragraphs do not match.
   if grep -qE '^\|[[:space:]]*`chaos-mesh`' <<<"$namespaces_section"; then
-    echo "  FAIL: Namespaces table still has a chaos-mesh row"
-    FAIL=$((FAIL + 1))
+    fail "Namespaces table still has a chaos-mesh row"
   else
-    echo "  PASS: Namespaces table has no chaos-mesh row"
-    PASS=$((PASS + 1))
+    check_passed "Namespaces table has no chaos-mesh row"
   fi
 }
 
 # --- Test 2: Cross-reference table has no chaos-mesh row ---
-test_cross_reference_table_has_no_chaos_mesh_row() {
-  echo "Test: HelmRelease–HelmRepository cross-reference table has no chaos-mesh row"
-
+@test "HelmRelease–HelmRepository cross-reference table has no chaos-mesh row" {
   local xref_section
   xref_section="$(extract_cross_reference_section)"
 
   if [[ -z "$xref_section" ]]; then
-    echo "  FAIL: 'HelmRelease–HelmRepository Cross-Reference' section not found"
-    FAIL=$((FAIL + 1))
-    return
+    fail "'HelmRelease–HelmRepository Cross-Reference' section not found"
   fi
 
   # First column is the HelmRelease name in backticks. Prose mentions of
   # chaos-mesh outside table rows do not satisfy this regex.
   if grep -qE '^\|[[:space:]]*`chaos-mesh`' <<<"$xref_section"; then
-    echo "  FAIL: Cross-reference table still has a chaos-mesh row"
-    FAIL=$((FAIL + 1))
+    fail "Cross-reference table still has a chaos-mesh row"
   else
-    echo "  PASS: Cross-reference table has no chaos-mesh row"
-    PASS=$((PASS + 1))
+    check_passed "Cross-reference table has no chaos-mesh row"
   fi
 }
 
 # --- Test 3: Kind-only opt-in subsection exists ---
-test_kind_only_subsection_present() {
-  echo "Test: '### Chaos Mesh (development opt-in)' subsection exists in 'Kind Overlay Demo Addons'"
-
+@test "'### Chaos Mesh (development opt-in)' subsection exists in 'Kind Overlay Demo Addons'" {
   local kind_section
   kind_section="$(extract_kind_overlay_section)"
 
   if [[ -z "$kind_section" ]]; then
-    echo "  FAIL: '## Kind Overlay Demo Addons' section not found"
-    FAIL=$((FAIL + 1))
-    return
+    fail "'## Kind Overlay Demo Addons' section not found"
   fi
 
   if grep -qE '^### Chaos Mesh \(development opt-in\)' <<<"$kind_section"; then
-    echo "  PASS: '### Chaos Mesh (development opt-in)' subsection found"
-    PASS=$((PASS + 1))
+    check_passed "'### Chaos Mesh (development opt-in)' subsection found"
   else
-    echo "  FAIL: '### Chaos Mesh (development opt-in)' subsection missing"
-    FAIL=$((FAIL + 1))
+    fail "'### Chaos Mesh (development opt-in)' subsection missing"
   fi
 }
 
 # --- Test 4: Subsection points at deploy/overlays/kind/chaos-mesh/kustomization.yaml ---
-test_kind_only_subsection_points_at_overlay_file() {
-  echo "Test: Kind-only subsection 'File:' line points at deploy/overlays/kind/chaos-mesh/kustomization.yaml"
-
+@test "Kind-only subsection 'File:' line points at deploy/overlays/kind/chaos-mesh/kustomization.yaml" {
   local subsection
   subsection="$(awk '
     /^### Chaos Mesh \(development opt-in\)/ { in_block = 1 }
@@ -151,9 +120,7 @@ test_kind_only_subsection_points_at_overlay_file() {
   ' "$DOC")"
 
   if [[ -z "$subsection" ]]; then
-    echo "  FAIL: Kind-only Chaos Mesh subsection not found — cannot check file pointer"
-    FAIL=$((FAIL + 1))
-    return
+    fail "Kind-only Chaos Mesh subsection not found — cannot check file pointer"
   fi
 
   assert_contains \
@@ -167,34 +134,16 @@ test_kind_only_subsection_points_at_overlay_file() {
   # overlay, which the subsection prose can mention, but the **File:**
   # marker should point at the new overlay-root kustomization.
   if grep -qE '^\*\*File:\*\*[[:space:]]+`deploy/bases/operators/releases/chaos-mesh\.yaml`' <<<"$subsection"; then
-    echo "  FAIL: subsection 'File:' marker still points at the legacy production-base release path"
-    FAIL=$((FAIL + 1))
+    fail "subsection 'File:' marker still points at the legacy production-base release path"
   else
-    echo "  PASS: subsection 'File:' marker no longer pins to the legacy production-base release path"
-    PASS=$((PASS + 1))
+    check_passed "subsection 'File:' marker no longer pins to the legacy production-base release path"
   fi
 }
 
 # --- Test 5: Subsection documents WITH_CHAOS_MESH opt-in flag ---
-test_kind_only_subsection_documents_optin_flag() {
-  echo "Test: Kind-only subsection documents 'WITH_CHAOS_MESH=true make deploy-infra'"
-
-  assert_file_contains \
+@test "Kind-only subsection documents 'WITH_CHAOS_MESH=true make deploy-infra'" {
+  assert_file_matches \
     "infrastructure-manifests.md cites WITH_CHAOS_MESH=true make deploy-infra" \
     "$DOC" \
     'WITH_CHAOS_MESH=true make deploy-infra'
 }
-
-# --- Run ---
-test_namespaces_table_has_no_chaos_mesh_row
-test_cross_reference_table_has_no_chaos_mesh_row
-test_kind_only_subsection_present
-test_kind_only_subsection_points_at_overlay_file
-test_kind_only_subsection_documents_optin_flag
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

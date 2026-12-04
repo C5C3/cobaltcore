@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,32 +25,16 @@
 # This check is purely structural (headings, containers, paths) — it makes no
 # assertions on the guides' prose.
 #
-# Usage: bash tests/unit/docs/guide_devstack_and_tested_by_test.sh
+# Each guide is one test, named by its path, so a contributor runs the test of
+# the guide they changed with --filter.
+#
+# Usage: bin/bats tests/unit/docs/guide_devstack_and_tested_by.bats
+#   GUIDES_DIR=<dir> overrides the directory of the guides.
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
-
-GUIDES_DIR="$PROJECT_ROOT/docs/guides"
-
-# Body of the "## <title>" section: lines after the heading up to (but not
-# including) the next level-2 heading or EOF.
-section_body() {
-  local file="$1" heading="$2"
-  awk -v h="^## ${heading}[[:space:]]*\$" '
-    $0 ~ h { f = 1; next }
-    f && /^## / { exit }
-    f { print }
-  ' "$file"
-}
+GUIDES_DIR="${GUIDES_DIR:-$PROJECT_ROOT/docs/guides}"
 
 # Body of the first "::: info Devstack" container, including the opening and
 # closing fence lines, up to the first line that is exactly ":::".
@@ -71,24 +55,18 @@ check_guide() {
 
   # (a) Prerequisites heading.
   if ! grep -qE '^## Prerequisites[[:space:]]*$' "$file"; then
-    echo "  FAIL: $name has no '## Prerequisites' heading"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$name has no '## Prerequisites' heading"
   fi
-  echo "  PASS: $name has a '## Prerequisites' heading"
-  PASS=$((PASS + 1))
+  check_passed "$name has a '## Prerequisites' heading"
 
   local prereq devstack
   prereq="$(section_body "$file" "Prerequisites")"
 
   # (b) Devstack container inside Prerequisites.
   if [[ "$prereq" != *"::: info Devstack"* ]]; then
-    echo "  FAIL: $name Prerequisites section has no '::: info Devstack' container"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$name Prerequisites section has no '::: info Devstack' container"
   fi
-  echo "  PASS: $name Prerequisites has a '::: info Devstack' container"
-  PASS=$((PASS + 1))
+  check_passed "$name Prerequisites has a '::: info Devstack' container"
 
   devstack="$(devstack_container "$file")"
 
@@ -102,17 +80,14 @@ check_guide() {
 
   # (c2) At least one bash bring-up fence in the devstack container.
   local bash_count
-  bash_count="$(printf '%s\n' "$devstack" | grep -cE '^```bash')"
+  bash_count="$(printf '%s\n' "$devstack" | grep -cE '^```bash' || true)"
   assert_gte "$name devstack holds a bash bring-up fence" "$bash_count" "1"
 
   # (d) Tested by heading.
   if ! grep -qE '^## Tested by[[:space:]]*$' "$file"; then
-    echo "  FAIL: $name has no '## Tested by' heading"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$name has no '## Tested by' heading"
   fi
-  echo "  PASS: $name has a '## Tested by' heading"
-  PASS=$((PASS + 1))
+  check_passed "$name has a '## Tested by' heading"
 
   # (e) Tested by names at least one resolvable suite.
   local tested paths
@@ -121,18 +96,15 @@ check_guide() {
     | grep -oE 'chainsaw test --test-dir tests/[^ )]+' \
     | awk '{print $4}' | sed 's:/*$::')"
   if [[ -z "$paths" ]]; then
-    echo "  FAIL: $name '## Tested by' has no 'chainsaw test --test-dir tests/...' invocation"
-    FAIL=$((FAIL + 1))
+    fail "$name '## Tested by' has no 'chainsaw test --test-dir tests/...' invocation"
   else
     local p
     while IFS= read -r p; do
       [[ -z "$p" ]] && continue
       if [[ -f "$PROJECT_ROOT/$p/chainsaw-test.yaml" ]]; then
-        echo "  PASS: $name tested-by suite $p resolves"
-        PASS=$((PASS + 1))
+        check_passed "$name tested-by suite $p resolves"
       else
-        echo "  FAIL: $name tested-by suite $p has no chainsaw-test.yaml"
-        FAIL=$((FAIL + 1))
+        soft fail "$name tested-by suite $p has no chainsaw-test.yaml"
       fi
     done <<< "$paths"
   fi
@@ -144,49 +116,42 @@ check_guide() {
     spec="${spec#<<< }"
     importfile="$(realpath -m --relative-to="$PROJECT_ROOT" "$(dirname "$file")/${spec%%#*}")"
     if [[ ! -f "$PROJECT_ROOT/$importfile" ]]; then
-      echo "  FAIL: $name code-import target $importfile does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$name code-import target $importfile does not exist"
       continue
     fi
     if [[ "$spec" == *"#"* ]]; then
       region="${spec#*#}"
       if grep -qE "^# region ${region}\$" "$PROJECT_ROOT/$importfile" \
         && grep -qE "^# endregion ${region}\$" "$PROJECT_ROOT/$importfile"; then
-        echo "  PASS: $name code-import $importfile#$region resolves with balanced markers"
-        PASS=$((PASS + 1))
+        check_passed "$name code-import $importfile#$region resolves with balanced markers"
       else
-        echo "  FAIL: $name code-import $importfile#$region is missing '# region'/'# endregion $region' markers"
-        FAIL=$((FAIL + 1))
+        soft fail "$name code-import $importfile#$region is missing '# region'/'# endregion $region' markers"
       fi
     else
-      echo "  PASS: $name code-import $importfile resolves (whole file)"
-      PASS=$((PASS + 1))
+      check_passed "$name code-import $importfile resolves (whole file)"
     fi
   done < <(grep -E '^<<< ' "$file")
 }
 
-# --- Run ---
-if [[ ! -d "$GUIDES_DIR" ]]; then
-  echo "FAIL: guides directory $GUIDES_DIR does not exist"
-  exit 1
-fi
+# guides_present: the one test when there is no guide to register, which
+# fails, since a file without a test would pass.
+guides_present() {
+  [[ -d "$GUIDES_DIR" ]] || fail "guides directory $GUIDES_DIR does not exist"
+  fail "no guides found under $GUIDES_DIR"
+}
 
-shopt -s nullglob
-guide_files=("$GUIDES_DIR"/*.md "$GUIDES_DIR"/*/*.md)
-shopt -u nullglob
+# --- Run ---
+guide_files=()
+if [[ -d "$GUIDES_DIR" ]]; then
+  shopt -s nullglob
+  guide_files=("$GUIDES_DIR"/*.md "$GUIDES_DIR"/*/*.md)
+  shopt -u nullglob
+fi
 
 if [[ "${#guide_files[@]}" -eq 0 ]]; then
-  echo "FAIL: no guides found under $GUIDES_DIR"
-  exit 1
+  bats_test_function --description "docs/guides holds the guides" -- guides_present
+else
+  for guide in "${guide_files[@]}"; do
+    bats_test_function --description "${guide#"$PROJECT_ROOT"/}" -- check_guide "$guide"
+  done
 fi
-
-for guide in "${guide_files[@]}"; do
-  check_guide "$guide"
-done
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

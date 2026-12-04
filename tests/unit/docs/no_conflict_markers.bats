@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -10,27 +10,17 @@
 #
 # DOCS_DIR overrides the scanned tree.
 #
-# Usage: bash tests/unit/docs/no_conflict_markers_test.sh
+# Usage: bin/bats tests/unit/docs/no_conflict_markers.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
+load '../../lib/bats/common'
 
 DOCS_DIR="${DOCS_DIR:-$PROJECT_ROOT/docs}"
 
-if [[ ! -d "$DOCS_DIR" ]]; then
-  echo "FAIL: $DOCS_DIR does not exist"
-  exit 1
-fi
-if [[ -z "$(find "$DOCS_DIR" -path "$DOCS_DIR/.vitepress" -prune -o -type f -name '*.md' -print -quit)" ]]; then
-  echo "FAIL: no markdown files found under $DOCS_DIR"
-  exit 1
-fi
+setup_file() {
+  [[ -d "$DOCS_DIR" ]] || fail "$DOCS_DIR does not exist"
+  [[ -n "$(find "$DOCS_DIR" -path "$DOCS_DIR/.vitepress" -prune -o -type f -name '*.md' -print -quit)" ]] ||
+    fail "no markdown files found under $DOCS_DIR"
+}
 
 # --- Test 1: no conflict markers under DOCS_DIR ---
 test_no_conflict_markers() {
@@ -39,23 +29,17 @@ test_no_conflict_markers() {
   hits="$(find "$DOCS_DIR" -path "$DOCS_DIR/.vitepress" -prune -o -type f -name '*.md' \
     -exec grep -HnE '^(<{7}|>{7}) ' {} + || true)"
   if [[ -z "$hits" ]]; then
-    echo "  PASS: no conflict markers"
-    PASS=$((PASS + 1))
+    check_passed "no conflict markers"
     return
   fi
   while IFS= read -r hit; do
     file="${hit%%:*}"
     rest="${hit#*:}"
-    echo "  FAIL: conflict marker in ${file#"$DOCS_DIR"/}:${rest%%:*}"
-    FAIL=$((FAIL + 1))
+    soft fail "conflict marker in ${file#"$DOCS_DIR"/}:${rest%%:*}"
   done <<<"$hits"
 }
 
-test_no_conflict_markers
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+# The function stays, with the echo of its name, and is registered: as an
+# @test block, git would no longer see this file as a rename of its old
+# script (below 50 percent similarity).
+bats_test_function --description "no Markdown page under docs holds a conflict marker" -- test_no_conflict_markers
