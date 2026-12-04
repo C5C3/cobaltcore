@@ -108,11 +108,10 @@ are closed by phase 1**:
 
 ## Phase model
 
-The sketch models each phase as a forward-only spec transition on the same
-`ControlPlane` CR. Later transitions are not implemented; some are blocked by
-current admission rules and would need explicit migration gates. The proposed
-steady states are designed to be supportable, but only phase 1 is available
-today.
+Each phase is a forward-only spec transition on the same `ControlPlane` CR. The
+sketch proposes that an operator can stop at any phase and remain in a supported
+steady state; only phase 1 is implemented. Later transitions are blocked by
+current admission rules and need explicit migration gates.
 
 ![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and steady state are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
@@ -170,7 +169,14 @@ spec:
 `services.horizon`. `mode` transitions are rejected in **both** directions, so
 adoption always uses a new CR. Admission currently rejects `External → Managed`;
 phase 3 proposes replacing that rejection with a gated takeover.
-`Managed → External` has no meaning.
+`Managed → External` is not a supported mode transition: External means the
+identity endpoint lives outside the ControlPlane's managed Keystone child.
+There is a separate handoff case where an operator stops managing its Keystone
+but leaves it running. Today, unsetting `spec.services.keystone` preserves the
+previously projected child unless `c5c3.io/allow-keystone-deletion: "true"`
+opts into deleting it (see the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md)).
+Whether a future `Orphan` mode should formalize that handoff, including what
+happens when the ControlPlane is deleted, remains an open design question.
 
 The baseline analysis held up: the two heaviest sub-reconcilers (KORC,
 AdminCredential) needed almost no change, because their logic is
