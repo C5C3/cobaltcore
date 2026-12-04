@@ -57,6 +57,9 @@ resolve_flag() {
 #   inspect -f …    → prints $DOCKER_RUNNING (default false = recreate)
 #   exec … grep … config.toml → $NODE_CONFIG_PATH_EXISTS (default 0 = present,
 #     so the config_path probe stays quiet unless a test opts into the warning)
+#   exec … du -sh /var/lib/registry → prints "$DOCKER_DU_SIZE<TAB>/var/lib/registry"
+#     (default 3.1G); exits 1 under DOCKER_DU_FAILS=1, prints nothing under
+#     DOCKER_DU_EMPTY=1
 #   everything else → 0
 # kind prints $KIND_NODES for `kind get nodes`.
 make_docker_stub() {
@@ -75,6 +78,12 @@ case "${1:-}" in
     for arg in "$@"; do
       if [ "$arg" = "/etc/containerd/config.toml" ]; then
         exit "${NODE_CONFIG_PATH_EXISTS:-0}"
+      fi
+      if [ "$arg" = "du" ]; then
+        [ "${DOCKER_DU_FAILS:-0}" = 0 ] || exit 1
+        [ "${DOCKER_DU_EMPTY:-0}" = 0 ] || exit 0
+        printf '%s\t/var/lib/registry\n' "${DOCKER_DU_SIZE:-3.1G}"
+        exit 0
       fi
     done
     exit 0 ;;
@@ -163,13 +172,14 @@ STUB
 @test "start_registry_cache creates one registry proxy per upstream on the kind network" {
   make_docker_stub
 
-  (
+  local output
+  output="$(
     PATH="$STUB_DIR/bin:$PATH"; export PATH
     export DOCKER_RUNNING="false"           # nothing running → create all
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
-    WITH_REGISTRY_CACHE=true start_registry_cache
-  ) >/dev/null 2>&1
+    WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+  )"
 
   local log
   log="$(stub_calls)"
@@ -203,6 +213,12 @@ STUB
 
   # Persistent volumes are created with the same label so teardown can find them.
   assert_contains "a labelled volume is created" "$log" "docker volume create --label cobaltcore.registry-cache=true registry-cache-ghcr-data"
+
+  # The log line of a started proxy says how much its volume holds.
+  assert_contains "a started proxy logs the size du reads from its volume" \
+    "$output" "  registry-cache-ghcr: started (ghcr.io → https://ghcr.io), 3.1G cached."
+  assert_contains "du reads the registry storage of the proxy" \
+    "$log" "docker exec registry-cache-ghcr du -sh /var/lib/registry"
 }
 
 # ---------------------------------------------------------------------------
@@ -211,13 +227,15 @@ STUB
 @test "start_registry_cache does not recreate an already-running proxy" {
   make_docker_stub
 
-  (
+  local output
+  output="$(
     PATH="$STUB_DIR/bin:$PATH"; export PATH
-    export DOCKER_RUNNING="true"            # all four already running
+    export DOCKER_RUNNING="true"            # all five already running
+    export DOCKER_DU_SIZE="812M"
     # shellcheck source=/dev/null
     source "$DEPLOY_INFRA_SH"
-    WITH_REGISTRY_CACHE=true start_registry_cache
-  ) >/dev/null 2>&1
+    WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+  )"
 
   local runs
   runs="$(grep -c 'docker run -d' "$STUB_DIR/calls.log" || true)"
@@ -225,6 +243,64 @@ STUB
   # Idempotent path re-attaches to the network instead.
   assert_file_matches "running proxies are (re)connected to the kind network" \
     "$STUB_DIR/calls.log" "docker network connect kind registry-cache-dockerio"
+  # A warm runner shows as `already running` with what the volume holds.
+  assert_contains "a running proxy logs the size du reads from its volume" \
+    "$output" "  registry-cache-ghcr: already running (ghcr.io → https://ghcr.io), 812M cached."
+}
+
+# ---------------------------------------------------------------------------
+# Test 5b: a size that cannot be read never fails the deploy
+# ---------------------------------------------------------------------------
+@test "start_registry_cache logs size unknown and returns 0 when du cannot answer" {
+  make_docker_stub
+
+  local output rc=0 mode
+  for mode in DOCKER_DU_FAILS DOCKER_DU_EMPTY; do
+    stub_calls_clear
+    rc=0
+    output="$(
+      PATH="$STUB_DIR/bin:$PATH"; export PATH
+      export DOCKER_RUNNING="true" "$mode=1"
+      # shellcheck source=/dev/null
+      source "$DEPLOY_INFRA_SH"
+      WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+    )" || rc=$?
+
+    assert_eq "$mode: start_registry_cache returns 0" "0" "$rc"
+    assert_contains "$mode: the running proxy logs size unknown" \
+      "$output" "  registry-cache-ghcr: already running (ghcr.io → https://ghcr.io), size unknown."
+    assert_eq "$mode: every proxy logs size unknown" "5" \
+      "$(grep -c ', size unknown\.$' <<<"$output" | tr -d ' ')"
+
+    # The `|| rc=$?` above turns errexit off inside the substitution, so call
+    # the helper in a shell of its own as well, under the `set -e` the sourced
+    # script sets: a non-zero return would end it before the echo.
+    rc=0
+    output="$(
+      PATH="$STUB_DIR/bin:$PATH"; export PATH
+      export DOCKER_RUNNING="true" "$mode=1"
+      bash -c 'source "$1"; registry_cache_size registry-cache-ghcr; echo returned' \
+        _ "$DEPLOY_INFRA_SH" 2>&1
+    )" || rc=$?
+    assert_eq "$mode: registry_cache_size under set -e exits 0" "0" "$rc"
+    assert_eq "$mode: registry_cache_size echoes size unknown and returns" \
+      "size unknown
+returned" "$output"
+  done
+
+  # A proxy started on this run takes the same path.
+  stub_calls_clear
+  rc=0
+  output="$(
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
+    export DOCKER_RUNNING="false" DOCKER_DU_FAILS=1
+    # shellcheck source=/dev/null
+    source "$DEPLOY_INFRA_SH"
+    WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+  )" || rc=$?
+  assert_eq "a started proxy without a size returns 0" "0" "$rc"
+  assert_contains "a started proxy logs size unknown" \
+    "$output" "  registry-cache-ghcr: started (ghcr.io → https://ghcr.io), size unknown."
 }
 
 # ---------------------------------------------------------------------------
