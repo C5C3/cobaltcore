@@ -224,9 +224,7 @@ names_no_version() {
   assert_eq "one container, runner" "runner" "$(job_value "[$pod.containers[].name] | join(\" \")")"
   local image
   image="$(job_value "$pod.containers[0].image")"
-  if [[ "$image" =~ $RUNNER_IMAGE_PATTERN ]]; then
-    check_passed "the runner image is pinned by tag and digest ($image)"
-  else
+  if ! [[ "$image" =~ $RUNNER_IMAGE_PATTERN ]]; then
     fail "the runner image '$image' does not match $RUNNER_IMAGE_PATTERN"
   fi
   assert_eq "it runs the runner script with bash" "bash /runner/dizzy-soak-runner.sh" \
@@ -262,9 +260,7 @@ names_no_version() {
   assert_eq "reports is the claim dizzy-soak-reports" "dizzy-soak-reports" \
     "$(job_value "$pod.volumes[] | select(.name == \"reports\") | .persistentVolumeClaim.claimName")"
 
-  if names_no_version "$JOB"; then
-    check_passed "job.yaml names $DIZZY_IMAGE once and no version number"
-  else
+  if ! names_no_version "$JOB"; then
     fail "job.yaml names a version number or $DIZZY_IMAGE other than once"
   fi
 
@@ -273,8 +269,6 @@ names_no_version() {
   sed 's#dizzy:DIZZY_VERSION#dizzy:v0.3.0#' "$JOB" >"$tmp"
   if names_no_version "$tmp"; then
     fail "a job.yaml naming ghcr.io/b42labs/dizzy:v0.3.0 passes the version guard"
-  else
-    check_passed "a job.yaml naming a dizzy version fails the version guard"
   fi
 
   assert_eq "the kustomization does not list job.yaml" "" \

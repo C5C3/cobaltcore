@@ -311,11 +311,9 @@ test_libvirt_daemonset() {
   docker_keeper="$(sed -n 's/^ *r"^\(.*ubuntu.*-r\[0-9\]+\)\$",$/\1/p' "$PROJECT_ROOT/hack/ghcr-prune-stale-versions.py")"
   pinned="^ghcr\\.io/c5c3/libvirt:(${shape}-r[0-9]+|${docker_keeper})@sha256:[0-9a-f]{64}\$"
   images="$(containers '.image')"
-  if [[ -n "$shape" && -n "$docker_keeper" && "$(sed -n 1p <<<"$images")" =~ $pinned &&
+  if ! [[ -n "$shape" && -n "$docker_keeper" && "$(sed -n 1p <<<"$images")" =~ $pinned &&
     "$(grep -c . <<<"$images")" -eq 3 &&
     "$(sort -u <<<"$images" | grep -c .)" -eq 1 ]]; then
-    check_passed "all three containers run one ghcr.io/c5c3/libvirt:<keeper tag>@sha256:<digest>"
-  else
     sed 's/^/    /' <<<"$images"
     fail "the containers do not run one image matching '$pinned'"
   fi
@@ -719,9 +717,7 @@ chart_lockstep() {
     fail "hack/${resolver##*/} printed no pinned commit"
   fi
   tag="$(chart_ref "$chart" tag)"
-  if [[ "$tag" == *"_sha-${sha:0:7}" ]]; then
-    check_passed "$short chart ref $tag matches the pinned commit $sha"
-  else
+  if ! [[ "$tag" == *"_sha-${sha:0:7}" ]]; then
     fail "$short chart ref ${tag:-<none>} does not match the pinned commit $sha"
   fi
 }
@@ -738,9 +734,7 @@ test_scripts_lint() {
   local tmp="$BATS_TEST_TMPDIR" key out
   for key in host-prepare.sh libvirtd.sh ceph-secret.sh; do
     conf_lines "$key" >"$tmp/$key"
-    if out="$(bash -n "$tmp/$key" 2>&1)"; then
-      check_passed "${key} parses"
-    else
+    if ! out="$(bash -n "$tmp/$key" 2>&1)"; then
       echo "$out" | head -20
       soft fail "${key} does not parse"
     fi
@@ -748,9 +742,7 @@ test_scripts_lint() {
 
   require_tool shellcheck
   for key in host-prepare.sh libvirtd.sh ceph-secret.sh; do
-    if out="$(shellcheck --severity=warning "$tmp/$key" 2>&1)"; then
-      check_passed "shellcheck reports no warnings in ${key}"
-    else
+    if ! out="$(shellcheck --severity=warning "$tmp/$key" 2>&1)"; then
       echo "$out" | head -20
       soft fail "shellcheck reported findings in ${key}"
     fi
@@ -1220,8 +1212,6 @@ test_migration_port_reservation() {
   assert_eq "a missing sysctl file ends the script with cat's status" "1" "$status"
   if [[ -e "$tmp/missing/sys" ]]; then
     fail "a missing sysctl file is not created"
-  else
-    check_passed "a missing sysctl file is not created"
   fi
 }
 

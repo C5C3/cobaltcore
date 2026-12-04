@@ -181,9 +181,7 @@ render_both() {
     if [[ "$kind" == HTTPRoute ]]; then
       kind_doc="$(printf '%s\n' "$kind_doc" | yq -N 'del(.spec.parentRefs[0].sectionName)' -)"
     fi
-    if [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
-      check_passed "$object is identical to the kind render's"
-    else
+    if ! [[ -n "$lab" && "$lab" == "$kind_doc" ]]; then
       diff <(printf '%s\n' "$kind_doc") <(printf '%s\n' "$lab") | head -20
       soft fail "$object differs from the kind render's, or is missing"
     fi

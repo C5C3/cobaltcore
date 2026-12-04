@@ -176,9 +176,7 @@ policy_path_line() {
     prefix="$(policy_path_line "$policy" \
       | sed -n 's|^path "database/mariadb/creds/\(.*\)-{{.*|\1|p')"
     soft assert_not_empty "$(basename "$policy") carries a creds-path prefix" "$prefix"
-    if grep -qx "$prefix" <<<"$roles"; then
-      check_passed "SERVICE_TENANTS ships a '$prefix' row"
-    else
+    if ! grep -qx "$prefix" <<<"$roles"; then
       soft fail "SERVICE_TENANTS ships no '$prefix' row, so $(basename "$policy") grants a path the engine never provisions"
     fi
   done

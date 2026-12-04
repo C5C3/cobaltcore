@@ -128,9 +128,7 @@ count_metrics_server_resources() {
 
   # The version range must be pinned within major 3 so in-range updates need
   # no Renovate pin (mirrors the chaos-mesh / kube-prometheus-stack posture).
-  if grep -qE '>=3\.[0-9]+\.[0-9]+ <4\.0\.0' <<<"$version"; then
-    check_passed "chart version range '$version' stays within major 3"
-  else
+  if ! grep -qE '>=3\.[0-9]+\.[0-9]+ <4\.0\.0' <<<"$version"; then
     fail "chart version range '$version' is not a '>=3.x.y <4.0.0' single-major range"
   fi
 }

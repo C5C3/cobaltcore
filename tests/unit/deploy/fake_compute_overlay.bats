@@ -101,9 +101,7 @@ count_fake_compute_objects() {
 
 # --- Test 3: the e2e fixture the overlay mirrors exists ---
 @test "the e2e fixture the overlay mirrors exists" {
-  if [[ -f "$FAKE_COMPUTE_FIXTURE" ]]; then
-    check_passed "$FAKE_COMPUTE_FIXTURE exists"
-  else
+  if ! [[ -f "$FAKE_COMPUTE_FIXTURE" ]]; then
     fail "$FAKE_COMPUTE_FIXTURE does not exist; the overlay mirrors it"
   fi
 }
@@ -136,9 +134,7 @@ count_fake_compute_objects() {
       differing="${differing} ${i}"
     fi
   done
-  if [[ -z "$differing" ]]; then
-    check_passed "every overlay document equals its renamed fixture document"
-  else
+  if [[ -n "$differing" ]]; then
     fail "overlay documents differ from the renamed fixture at position(s):${differing}"
   fi
 }
@@ -154,9 +150,7 @@ count_fake_compute_objects() {
   names="$(yq -N -r '.. | select(tag == "!!map" and has("secretKeyRef")) | .secretKeyRef.name' "$OVERLAY_MANIFEST")"
   total="$(printf '%s\n' "$names" | grep -c . || true)"
   foreign="$(printf '%s\n' "$names" | grep -v -x -F -- "$CONTRACT_SECRET" | grep -c . || true)"
-  if [[ "$total" -ge "$MIN_CONTRACT_SECRET_REFS" && "$foreign" -eq 0 ]]; then
-    check_passed "all $total secretKeyRef names are $CONTRACT_SECRET"
-  else
+  if ! [[ "$total" -ge "$MIN_CONTRACT_SECRET_REFS" && "$foreign" -eq 0 ]]; then
     printf '%s\n' "$names" | sed 's/^/    /'
     fail "want at least $MIN_CONTRACT_SECRET_REFS secretKeyRef names, all $CONTRACT_SECRET; got $total, $foreign foreign"
   fi

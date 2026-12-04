@@ -140,9 +140,7 @@ op_value() {
   for pair in "OVERLAY $OVERLAY_DIR" "INFRA_OVERLAY $INFRA_OVERLAY_DIR" "BASE $BASE_DIR" \
     "INFRA_BASE $INFRA_BASE_DIR"; do
     read -r name dir <<<"$pair"
-    if built "$name"; then
-      check_passed "kustomize build $dir"
-    else
+    if ! built "$name"; then
       sed 's/^/    /' "$BATS_FILE_TMPDIR/$name.err"
       soft fail "kustomize build $dir failed"
     fi
@@ -418,7 +416,6 @@ op_value() {
     sed 's/^/    /' "$err_file"
     fail "helm template rejects the example's values"
   fi
-  check_passed "helm template renders the chart with the example's values"
 
   deploy="$(printf '%s\n' "$rendered" | yq 'select(.kind == "Deployment")')"
   assert_eq "the Deployment's replicas" \

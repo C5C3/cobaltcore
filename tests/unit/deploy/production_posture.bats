@@ -84,6 +84,4 @@ preflight() {
     printf '%s\n' "$sources" | jq -r '.[] | "    \(.apiVersion) \(.kind)/\(.metadata.name)"'
     fail "source catalog is empty or contains non-source objects"
   fi
-
-  check_passed "source catalog renders only Flux source objects"
 }

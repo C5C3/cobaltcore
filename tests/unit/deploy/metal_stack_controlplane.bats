@@ -362,18 +362,14 @@ entry_field() {
     pool="$(entry_field "$entry" rbd.pool)"
     if readable "$pool" "${entry}'s pool" "$cp" &&
       readable "$pool_names" "the CephBlockPool names" "$pools"; then
-      if grep -qxF -- "$pool" <<<"$pool_names"; then
-        check_passed "${entry}'s pool $pool is a CephBlockPool of ceph/cluster/pools.yaml"
-      else
+      if ! grep -qxF -- "$pool" <<<"$pool_names"; then
         soft fail "${entry}'s pool $pool is no CephBlockPool of ceph/cluster/pools.yaml ($(paste -sd' ' - <<<"$pool_names"))"
       fi
     fi
     user="$(entry_field "$entry" rbd.user)"
     if readable "$user" "${entry}'s user" "$cp" &&
       readable "$client_names" "the CephClient names" "$clients"; then
-      if grep -qxF -- "$user" <<<"$client_names"; then
-        check_passed "${entry}'s user $user is a CephClient of ceph/cluster/clients.yaml"
-      else
+      if ! grep -qxF -- "$user" <<<"$client_names"; then
         soft fail "${entry}'s user $user is no CephClient of ceph/cluster/clients.yaml ($(paste -sd' ' - <<<"$client_names"))"
       fi
     fi

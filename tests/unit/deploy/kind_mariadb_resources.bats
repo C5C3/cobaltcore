@@ -48,8 +48,6 @@ render_field() {
 
   if [ -z "$mem_request" ] || [ "$mem_request" = "null" ]; then
     fail "the kind MariaDB renders no memory request (BestEffort, first OOM victim)"
-  else
-    check_passed "the kind MariaDB renders a memory request ($mem_request)"
   fi
   assert_eq "memory limit equals the memory request" "$mem_request" "$mem_limit"
   assert_eq "no cpu request (a 500m request starved the 4-vCPU keystone leg, #970)" "null" "$cpu_request"

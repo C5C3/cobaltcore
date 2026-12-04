@@ -223,9 +223,7 @@ render_probe() {
 
   local image
   image="$(printf '%s\n' "$RENDERED" | rendered_value "$container | .image")"
-  if grep -qE "$IMAGE_PATTERN" <<<"$image"; then
-    check_passed "the image is a digest-pinned docker.io/library/debian tag"
-  else
+  if ! grep -qE "$IMAGE_PATTERN" <<<"$image"; then
     fail "the image '$image' is not a digest-pinned docker.io/library/debian tag"
   fi
 
@@ -540,9 +538,7 @@ without_stderr_redirects() {
   image="$(rendered_value "$container | .image" <"$LOAD_MANIFEST")"
   ref_image="$(rendered_value '.spec.template.spec.initContainers[] | select(.name == "host-prepare") | .image' \
     <"$LIBVIRT_DAEMONSET")"
-  if [[ -n "$ref_image" && "$image" == "$ref_image" ]]; then
-    check_passed "the image equals the image of host-prepare in libvirt-daemonset.yaml"
-  else
+  if ! [[ -n "$ref_image" && "$image" == "$ref_image" ]]; then
     fail "the image '$image' does not equal the image '$ref_image' of host-prepare in $LIBVIRT_DAEMONSET"
   fi
   assert_eq "the container pulls the pinned image IfNotPresent" "IfNotPresent" \
