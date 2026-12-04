@@ -223,8 +223,8 @@ What a laptop can host decides the method:
   suites (`tests/unit/hack/deploy_infra_preflight.bats`,
   `tests/unit/hack/deploy_infra_reconcile_sources.bats`,
   `tests/unit/renovate/fluxoperator_custommanager.bats`); CI passes. Run
-  `tests/unit/<area>/` and compare `Results:` lines against a `main`
-  worktree before calling a failure yours.
+  `make test-shell TEST_SHELL_FILTER=<area>/` here and in a `main` worktree,
+  and compare the `not ok` lines before calling a failure yours.
 
 Family-specific constraints:
 

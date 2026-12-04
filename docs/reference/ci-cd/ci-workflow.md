@@ -702,14 +702,13 @@ Timeout: 8 minutes.
 
 ### test-shell
 
-Runs every shell unit test under `tests/unit/`, found by discovery, and fails on a `.sh`
-file there whose name would make the discovery skip it. A test is either a native bats
-file, any `*.bats`, whose every `@test` is one bats test, or an old `*_test.sh` script,
-which runs as one bats test. [Shell Unit Tests](../../contributing/shell-unit-tests.md)
-describes the native form; the directories not yet ported keep the old one. bats runs
-the tests on as many workers as the runner has CPUs (`nproc`). A green test prints one
-`ok` line with its run time. A red test prints its `not ok` line followed by its
-output, and a red run ends with the list of failed tests on stderr. The JUnit report
+Runs every shell unit test under `tests/unit/`, found by discovery: each `*.bats` file,
+whose every `@test` is one bats test. A `.sh` file under `tests/unit/` fails the run
+before any test runs. [Shell Unit Tests](../../contributing/shell-unit-tests.md)
+describes how a test is written. bats runs the tests on as many workers as the runner
+has CPUs (`nproc`). A green test prints one `ok` line with its run time. A red test
+prints its `not ok` line followed by its output, and a red run ends with the list of
+failed tests on stderr. The JUnit report
 `_output/test-shell/report.xml` holds one `testsuite` per file and one test case per
 test; the job keeps it as the artifact `test-shell-junit-report` for 14 days, after a
 red or timed-out run too.
@@ -744,7 +743,7 @@ suite serially.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | Install kustomize | Downloads the pinned kustomize binary into `/usr/local/bin` |
-| 3 | `TEST_SHELL_JOBS="$(nproc)" TEST_SHELL_EXECUTED=require make test-shell` | Installs the pinned bats and its three libraries, runs every test of each `tests/unit/**/*.bats` and every `tests/unit/**/*_test.sh` as one bats test, one worker per CPU, and fails on a shell script that no test runs |
+| 3 | `TEST_SHELL_JOBS="$(nproc)" TEST_SHELL_EXECUTED=require make test-shell` | Installs the pinned bats and its three libraries, runs every test of each `tests/unit/**/*.bats`, one worker per CPU, and fails on a shell script that no test runs |
 | 4 | `actions/upload-artifact@v7.0.2` | Uploads `report.xml` as `test-shell-junit-report` under `if: always()` (SHA-pinned, 14-day retention) |
 
 A local `make test-shell` reads five variables. Without GNU parallel or `flock` the run
@@ -754,13 +753,13 @@ and `make install-bats` does that step alone.
 
 | Variable | Default | Example |
 | --- | --- | --- |
-| `TEST_SHELL_FILTER` | every file | `make test-shell TEST_SHELL_FILTER=renovate/` runs the native files and scripts whose path matches the extended regular expression |
-| `TEST_SHELL_NAME` | every test | `make test-shell TEST_SHELL_NAME='on.push still covers'` runs the native tests whose name matches, and no script |
+| `TEST_SHELL_FILTER` | every file | `make test-shell TEST_SHELL_FILTER=renovate/` runs the files whose path matches the extended regular expression |
+| `TEST_SHELL_NAME` | every test | `make test-shell TEST_SHELL_NAME='on.push still covers'` runs the tests whose name matches |
 | `TEST_SHELL_JOBS` | the number of online CPUs | `make test-shell TEST_SHELL_JOBS=1` runs one test at a time |
 | `TEST_SHELL_REPORT_DIR` | `_output/test-shell` | `make test-shell TEST_SHELL_REPORT_DIR=/tmp/report` writes `report.xml` and `executed.txt` to `/tmp/report` |
 | `TEST_SHELL_EXECUTED` | `auto` | `make test-shell TEST_SHELL_EXECUTED=off` leaves out the check for scripts that no test runs; `auto` skips it with a notice when it cannot run, such as on a filtered run, and `require` fails the run instead |
 
-Timeout: 10 minutes. The serial run took 9 to 13 minutes. With one worker per CPU, the
+Timeout: 15 minutes. The serial run took 9 to 13 minutes. With one worker per CPU, the
 job takes 8 to 9 minutes, a cold `npx` download of `renovate-config-validator` included.
 `hack/test-shell.sh` starts the slowest files first, so that no long file runs alone at
 the end.
