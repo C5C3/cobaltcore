@@ -171,8 +171,8 @@ its own.
 | `name` | `string` | Yes | — | The OpenStack project name (pattern `^[^,]+$`, ≤ 255, mirroring K-ORC's `KeystoneName`). **Immutable**: re-pointing it would leave the registration's role assignments on the old project. |
 | `create` | `bool` | No | `false` | `false` **references** a pre-existing project through an unmanaged K-ORC import the operator never creates or deletes. `true` **creates** and owns a managed K-ORC Project, gated by the same fail-loudly collision probe as the user. **Immutable**: a managed/referenced flip would either orphan a project the registration owns or adopt one it does not. |
 
-To use an existing project, set `create: false`; `account.adopt` applies only
-to users.
+Project takeover is expressed as `create: false`, not as `adopt`. A project
+that already exists and is wanted is referenced.
 
 ### ServiceAccountRotationSpec
 
@@ -455,7 +455,7 @@ idea.
 | `AccountReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Project, the User or a role child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
 | `AccountReady` | False | `ServiceAccountError` | A Kubernetes-level failure projecting or delivering the account. |
 | `AccountReady` | False | `RoleNotAllowed` | The ControlPlane's `spec.namespaceAssignments` entry for this namespace does not list every role in `spec.account.roles`. Nothing is projected for the account, and what it already holds stays. See [Role allowlist](#role-allowlist). |
-| both | False | `ControlPlaneNotFound` | `spec.controlPlaneRef` does not resolve. The controller waits while GitOps applies the referenced ControlPlane. |
+| both | False | `ControlPlaneNotFound` | `spec.controlPlaneRef` does not resolve. Deferred, not failed: GitOps may apply the registration first. |
 | both | False | `NamespaceNotAllowed` | The ControlPlane does not admit registrations from this namespace. Nothing is projected. See [Namespace consent](#namespace-consent). |
 | both | False | `WaitingForAdminCredential` | The ControlPlane's `AdminCredentialReady` is not True, so K-ORC cannot reach Keystone yet. |
 | `Ready` | True | `AllReady` | Both sub-conditions are present and True. |
