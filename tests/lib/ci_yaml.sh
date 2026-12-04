@@ -94,7 +94,7 @@ job_exists() {
 # its own steps.
 called_workflow() {
   local uses
-  uses=$(_job_block_in "$CI_YAML" "$1" | sed -n 's|^    uses: \./\.github/workflows/\([^ ]*\)$|\1|p' | head -1)
+  uses=$(_job_block_in "$CI_YAML" "$1" | sed -n 's|^    uses: \./\.github/workflows/\([^ ]*\)$|\1|p' | sed -n 1p)
   if [ -n "$uses" ]; then
     printf '%s\n' "$(dirname "$CI_YAML")/$uses"
   fi
@@ -183,8 +183,9 @@ step_exists() {
 job_step() {
   step_exists "$1" "$2" || _ci_yaml_missing "no step '$2' in job '$1'"
   job_block "$1" | awk -v key="      - name: $2" '
+    done { next }
     $0 == key { in_block = 1; next }
-    in_block && /^      [-#]/ { exit }
+    in_block && /^      [-#]/ { done = 1; next }
     in_block { print }
   '
 }
@@ -210,7 +211,7 @@ e2e_chaos_matrix_entry() {
 #
 # Echo the KIND_VERSION the env of the workflow <file> pins, quoted or not.
 workflow_kind_pin() {
-  sed -n 's/^[[:space:]]*KIND_VERSION:[[:space:]]*"\{0,1\}\(v[0-9.]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1" | head -1
+  sed -n 's/^[[:space:]]*KIND_VERSION:[[:space:]]*"\{0,1\}\(v[0-9.]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1" | sed -n 1p
 }
 
 # workflow_triggers <file>

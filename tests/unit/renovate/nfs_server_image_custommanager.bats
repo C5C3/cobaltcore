@@ -81,7 +81,7 @@ setup() {
   local path line captured
   for path in "$OVERLAY_PATH" "$SUITE_PATH"; do
     line="$(grep -E 'image: ghcr\.io/kubernetes-sigs/nfs-ganesha' \
-      "$PROJECT_ROOT/$path" | head -1)"
+      "$PROJECT_ROOT/$path" | sed -n 1p)"
     soft assert_not_empty "nfs-server image line present in $path" "$line"
 
     # Confirm the matchStrings regex captures depName/currentValue/currentDigest
@@ -107,7 +107,7 @@ setup() {
   versioning="$(jq -r '.versioningTemplate' <<<"$entry")"
   versioning="${versioning#regex:}"
   pinned_tag="$(grep -hoE 'image: ghcr\.io/kubernetes-sigs/nfs-ganesha:[^@[:space:]]+' \
-    "$PROJECT_ROOT/$OVERLAY_PATH" | head -1 | sed 's/.*nfs-ganesha://')"
+    "$PROJECT_ROOT/$OVERLAY_PATH" | sed -n 1p | sed 's/.*nfs-ganesha://')"
   assert_not_empty "the overlay carries a pinned tag to test" "$pinned_tag"
   for version in "$pinned_tag|0" "V3.5|0" "V4.0.8|0" "latest|1" "v6.5|1"; do
     want="${version##*|}"
@@ -131,11 +131,11 @@ setup() {
     major_rule="$(jq -c --arg p "$NFS_PACKAGE" --arg f "$path" '.packageRules[]
       | select(((.matchPackageNames // []) | index($p)) != null
                and ((.matchFileNames // []) | index($f)) != null
-               and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+               and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
     minor_rule="$(jq -c --arg p "$NFS_PACKAGE" --arg f "$path" '.packageRules[]
       | select(((.matchPackageNames // []) | index($p)) != null
                and ((.matchFileNames // []) | index($f)) != null
-               and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
+               and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
     if [ -z "$major_rule" ]; then
       soft fail "no packageRule scoping major updates for $path"
@@ -178,7 +178,7 @@ setup() {
   entry="$(jq -c '.customManagers[]
     | select(.datasourceTemplate == "docker")
     | select((.managerFilePatterns // []) | join(",") | contains("deploy/bases/nfs"))' \
-    "$RENOVATE_FILE" | head -1)"
+    "$RENOVATE_FILE" | sed -n 1p)"
   # managerFilePatterns are Renovate regexes ("/path/to/file\\.yaml$/"), so
   # drop the backslash escapes before matching the plain file paths.
   patterns="$(jq -r '.managerFilePatterns | join(",")' <<<"$entry" | tr -d '\\\\')"

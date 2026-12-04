@@ -81,7 +81,7 @@ render_korc() {
 
   local korc
   if ! korc="$(render_korc "$KIND_BASE_DIR" 2>&1)"; then
-    echo "$korc" | head -20
+    head -20 <<<"$korc"
     fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
@@ -101,7 +101,7 @@ render_korc() {
 
   local korc
   if ! korc="$(render_korc "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "$korc" | head -20
+    head -20 <<<"$korc"
     fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 

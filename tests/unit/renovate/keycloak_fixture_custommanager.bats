@@ -60,7 +60,7 @@ setup() {
   require_tool perl
 
   local line match_string
-  line="$(grep -E 'image: quay\.io/keycloak/keycloak' "$FIXTURE_FILE" | head -1)"
+  line="$(grep -E 'image: quay\.io/keycloak/keycloak' "$FIXTURE_FILE" | sed -n 1p)"
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
   assert_not_empty "keycloak image line present in the fixture" "$line"
 
@@ -90,11 +90,11 @@ setup() {
   major_rule="$(jq -c --arg p "$KEYCLOAK_PACKAGE" --arg f "$FIXTURE_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
   minor_rule="$(jq -c --arg p "$KEYCLOAK_PACKAGE" --arg f "$FIXTURE_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major updates for the keycloak fixture image"
@@ -128,7 +128,7 @@ setup() {
 
   local entry patterns f
   entry="$(jq -c '.customManagers[]
-    | select((.managerFilePatterns // []) | join(",") | contains("keycloak"))' "$RENOVATE_FILE" | head -1)"
+    | select((.managerFilePatterns // []) | join(",") | contains("keycloak"))' "$RENOVATE_FILE" | sed -n 1p)"
   # managerFilePatterns are Renovate regexes ("/path/to/file\\.yaml$/"), so
   # drop the backslash escapes before matching the plain fixture paths.
   patterns="$(jq -r '.managerFilePatterns | join(",")' <<<"$entry" | tr -d '\\\\')"

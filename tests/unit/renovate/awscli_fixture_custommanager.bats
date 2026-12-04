@@ -58,7 +58,7 @@ setup() {
   require_tool perl
 
   local line match_string
-  line="$(grep -E 'image=public\.ecr\.aws/aws-cli/aws-cli' "$FIXTURE_FILE" | head -1)"
+  line="$(grep -E 'image=public\.ecr\.aws/aws-cli/aws-cli' "$FIXTURE_FILE" | sed -n 1p)"
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
   assert_not_empty "aws-cli image line present in the fixture" "$line"
 
@@ -88,11 +88,11 @@ setup() {
   major_rule="$(jq -c --arg p "$AWSCLI_PACKAGE" --arg f "$FIXTURE_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
   minor_rule="$(jq -c --arg p "$AWSCLI_PACKAGE" --arg f "$FIXTURE_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major updates for the aws-cli fixture image"

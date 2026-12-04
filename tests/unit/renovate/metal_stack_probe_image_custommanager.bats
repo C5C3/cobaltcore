@@ -73,7 +73,7 @@ setup() {
   # Anchored on the key at the start of a line, so the manifest's header
   # comment, which names the image too, can never stand in for the real line.
   local line match_string
-  line="$( { grep -E '^[[:space:]]*image: docker\.io/library/debian' "$MANIFEST_FILE" || true; } | head -1)"
+  line="$( { grep -E '^[[:space:]]*image: docker\.io/library/debian' "$MANIFEST_FILE" || true; } | sed -n 1p)"
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
   assert_not_empty "debian image line present in the probe manifest" "$line"
 
@@ -109,11 +109,11 @@ setup() {
   major_rule="$(jq -c --arg p "$PROBE_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
   minor_rule="$(jq -c --arg p "$PROBE_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major updates for the node probe image"
@@ -167,7 +167,7 @@ setup() {
     rule="$(jq -c --arg p "$PROBE_PACKAGE" --arg f "$MANIFEST_PATH" --arg t "$types" '.packageRules[]
       | select(((.matchPackageNames // []) | index($p)) != null
                and ((.matchFileNames // []) | index($f)) != null
-               and ((.matchUpdateTypes // []) | index($t)) != null)' "$RENOVATE_FILE" | head -1)"
+               and ((.matchUpdateTypes // []) | index($t)) != null)' "$RENOVATE_FILE" | sed -n 1p)"
     soft assert_contains "the $types rule of the probe image names the reservation manifest" \
       "$(jq -r '(.matchFileNames // []) | join(",")' <<<"${rule:-{\}}")" "$RESERVATION_PATH"
   done

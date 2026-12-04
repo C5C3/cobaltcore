@@ -51,7 +51,7 @@ setup() {
 
   local rendered
   if ! rendered="$(kustomize build "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "$rendered" | head -20
+    head -20 <<<"$rendered"
     fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 
@@ -109,7 +109,7 @@ setup() {
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_BASE_DIR" 2>&1)"; then
-    echo "$rendered" | head -20
+    head -20 <<<"$rendered"
     fail "kustomize build $KIND_BASE_DIR failed"
   fi
 

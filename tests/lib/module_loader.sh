@@ -18,7 +18,7 @@
 # host_prepare_image — the image of host-prepare in libvirt-daemonset.yaml.
 host_prepare_image() {
   yq -N -r 'select(. != null) | .spec.template.spec.initContainers[] | select(.name == "host-prepare") | .image' \
-    "$LIBVIRT_DAEMONSET" | head -n 1
+    "$LIBVIRT_DAEMONSET" | sed -n 1p
 }
 
 # assert_same_nonempty <description> <value> <reference value>

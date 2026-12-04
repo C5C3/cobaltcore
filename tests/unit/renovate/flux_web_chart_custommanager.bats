@@ -83,7 +83,7 @@ setup() {
 
   local expected_value
   expected_value="$(grep -E '^[[:space:]]+- version:' "$FLUX_WEB_FILE" \
-    | head -1 | sed -E 's/^[[:space:]]+- version:[[:space:]]*"([^"]+)".*/\1/')"
+    | sed -n 1p | sed -E 's/^[[:space:]]+- version:[[:space:]]*"([^"]+)".*/\1/')"
   assert_not_empty "chart version input present in deploy/bases/devstack/base/flux-web.yaml" \
     "$expected_value"
 
@@ -91,7 +91,7 @@ setup() {
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
 
   local line
-  line="$(grep -E '^[[:space:]]+- version:' "$FLUX_WEB_FILE" | head -1)"
+  line="$(grep -E '^[[:space:]]+- version:' "$FLUX_WEB_FILE" | sed -n 1p)"
 
   local captured
   captured="$(REGEX="$match_string" LINE="$line" perl -e '
@@ -122,14 +122,14 @@ setup() {
         (((.matchPackageNames // []) | index("controlplaneio-fluxcd/flux-operator")) != null)
         and (((.matchFileNames   // []) | index("deploy/bases/devstack/base/flux-web.yaml")) != null)
         and (((.matchUpdateTypes // []) | index("major")) != null)
-      )' "$RENOVATE_FILE" | head -1)"
+      )' "$RENOVATE_FILE" | sed -n 1p)"
 
   minor_rule="$(jq -c '.packageRules[]
     | select(
         (((.matchPackageNames // []) | index("controlplaneio-fluxcd/flux-operator")) != null)
         and (((.matchFileNames   // []) | index("deploy/bases/devstack/base/flux-web.yaml")) != null)
         and (((.matchUpdateTypes // []) | index("minor")) != null)
-      )' "$RENOVATE_FILE" | head -1)"
+      )' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major flux-operator updates to deploy/bases/devstack/base/flux-web.yaml"

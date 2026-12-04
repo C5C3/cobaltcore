@@ -47,7 +47,7 @@ setup() {
     renovate-config-validator renovate.json 2>&1)" || status=$?
 
   if [ "$status" -ne 0 ]; then
-    echo "$output" | head -40
+    head -40 <<<"$output"
     fail "renovate-config-validator rejected renovate.json"
   fi
   check_passed "renovate-config-validator accepted renovate.json"
@@ -103,11 +103,11 @@ setup() {
   local file expected_value line captured
   for file in "$DEPLOY_INFRA_FILE" "$DEPLOY_MGMT_FILE"; do
     expected_value="$(grep -E '^FLUX_OPERATOR_VERSION=' "$file" \
-      | head -1 | sed -E 's/^FLUX_OPERATOR_VERSION="([^"]+)".*/\1/')"
+      | sed -n 1p | sed -E 's/^FLUX_OPERATOR_VERSION="([^"]+)".*/\1/')"
     soft assert_not_empty "FLUX_OPERATOR_VERSION line present in ${file##*/}" \
       "$expected_value"
 
-    line="$(grep -E '^FLUX_OPERATOR_VERSION=' "$file" | head -1)"
+    line="$(grep -E '^FLUX_OPERATOR_VERSION=' "$file" | sed -n 1p)"
 
     captured="$(REGEX="$match_string" LINE="$line" perl -e '
       my $re = $ENV{REGEX};
@@ -139,7 +139,7 @@ setup() {
          or ((.matchDepNames    // []) | index("controlplaneio-fluxcd/flux-operator")) != null
          or ((.matchFileNames   // []) | index("hack/deploy-infra.sh")) != null)
         and (((.matchUpdateTypes // []) | index("major")) != null)
-      )' "$RENOVATE_FILE" | head -1)"
+      )' "$RENOVATE_FILE" | sed -n 1p)"
 
   minor_rule="$(jq -c '.packageRules[]
     | select(
@@ -147,7 +147,7 @@ setup() {
          or ((.matchDepNames    // []) | index("controlplaneio-fluxcd/flux-operator")) != null
          or ((.matchFileNames   // []) | index("hack/deploy-infra.sh")) != null)
         and (((.matchUpdateTypes // []) | index("minor")) != null)
-      )' "$RENOVATE_FILE" | head -1)"
+      )' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major updates for flux-operator"

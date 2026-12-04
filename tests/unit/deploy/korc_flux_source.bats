@@ -88,7 +88,7 @@ sparse_dirs() {
 
   for overlay in "${overlays[@]}"; do
     if ! rendered="$(kustomize build "$PROJECT_ROOT/$overlay" 2>&1)"; then
-      echo "$rendered" | head -20
+      head -20 <<<"$rendered"
       soft fail "kustomize build $overlay failed"
       continue
     fi
