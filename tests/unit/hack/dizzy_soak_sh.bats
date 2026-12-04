@@ -494,9 +494,7 @@ preflight_fails() {
     "kubectl create secret generic dizzy-soak-user-password -n openstack --from-file=password=/dev/stdin"
   local password
   password="$(cat "$STUB_DIR/state/password")"
-  if [[ "$password" =~ ^[A-Za-z0-9]{32}$ ]]; then
-    check_passed "the password is 32 characters of [A-Za-z0-9]"
-  else
+  if ! [[ "$password" =~ ^[A-Za-z0-9]{32}$ ]]; then
     fail "the password '$password' is not 32 characters of [A-Za-z0-9]"
   fi
   assert_not_contains "and never in an argument" "$calls" "$password"

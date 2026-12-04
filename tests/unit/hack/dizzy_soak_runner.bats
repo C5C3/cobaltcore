@@ -1276,9 +1276,7 @@ mg_row() {
   assert_eq "operator-leak does not judge the operator pod of a few samples" \
     "true 0 of 1 operator pods judged; not judged: keystone-system/keystone-operator-0 (fewer than 20 samples)" \
     "$(check_of operator-leak)"
-  if [[ "$(basename "${RUN_DIR:-x}")" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
-    check_passed "the run directory is named after the UTC start ($(basename "$RUN_DIR"))"
-  else
+  if ! [[ "$(basename "${RUN_DIR:-x}")" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
     fail "the run directory '${RUN_DIR:-}' is not named <YYYYMMDD>T<HHMMSS>Z"
   fi
   local f missing=""

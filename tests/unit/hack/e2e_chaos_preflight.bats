@@ -107,8 +107,6 @@ run_make_e2e_chaos() {
 
   if [ -e "$tmp/CHAINSAW_INVOKED" ]; then
     fail "chainsaw must NOT be invoked when preflight fails"
-  else
-    check_passed "chainsaw was not invoked when preflight failed"
   fi
 }
 
@@ -134,9 +132,7 @@ run_make_e2e_chaos() {
   assert_not_contains "preflight failure message is not emitted on stderr on happy path" \
     "$stderr" "chaos-mesh is not installed"
 
-  if [ -e "$tmp/CHAINSAW_INVOKED" ]; then
-    check_passed "chainsaw was invoked after preflight succeeded"
-  else
+  if ! [ -e "$tmp/CHAINSAW_INVOKED" ]; then
     fail "chainsaw should be invoked when preflight succeeds"
   fi
   assert_contains "the sweep leaves out the multinode suites" \
@@ -183,8 +179,6 @@ run_make_e2e_chaos() {
 
   if [ -e "$tmp/CHAINSAW_INVOKED" ]; then
     fail "chainsaw must NOT be invoked when kubectl is unreachable"
-  else
-    check_passed "chainsaw was not invoked when kubectl is unreachable"
   fi
 }
 
@@ -214,8 +208,6 @@ run_make_e2e_chaos() {
 
   if [ -e "$tmp/CHAINSAW_INVOKED" ]; then
     fail "chainsaw must NOT be invoked on a single-node cluster"
-  else
-    check_passed "chainsaw was not invoked on a single-node cluster"
   fi
 }
 

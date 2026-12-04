@@ -55,8 +55,6 @@ exits_zero_by_design() {
   # An empty set would let every test below pass on nothing.
   if [ "${#CI_SCRIPTS[@]}" -eq 0 ]; then
     fail "no hack/ci-*.sh found"
-  else
-    check_passed "${#CI_SCRIPTS[@]} hack/ci-*.sh scripts found"
   fi
 }
 
@@ -71,9 +69,7 @@ exits_zero_by_design() {
 
     if grep -qE '^set -[a-z]*e' "$script"; then
       soft fail "$name is listed in EXIT_ZERO_BY_DESIGN but runs set -e; the exemption no longer applies"
-    elif grep -q '^set -uo pipefail' "$script" && grep -q 'Exits 0 always' "$script"; then
-      check_passed "$name exits 0 by design (set -uo pipefail, header says Exits 0 always)"
-    else
+    elif ! { grep -q '^set -uo pipefail' "$script" && grep -q 'Exits 0 always' "$script"; }; then
       soft fail "$name is exempt from set -e but does not say why (set -uo pipefail and \"Exits 0 always\" expected)"
     fi
   done
@@ -101,9 +97,7 @@ exits_zero_by_design() {
       ! grep -qE '::error::.*must be set' "$script"; then
       continue
     fi
-    if grep -q '::error::' "$script"; then
-      check_passed "$name requires an env var and carries an ::error:: annotation"
-    else
+    if ! grep -q '::error::' "$script"; then
       soft fail "$name requires env vars but has no ::error:: annotation"
     fi
   done

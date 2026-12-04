@@ -101,9 +101,7 @@ LAB_ARGS=(--environment lab --window 21600 --pause-min 60 --pause-max 600 --over
   draw "$TMP_DIR/catalogue.json" --seed 7 "${CI_ARGS[@]}" --workflow "$TMP_DIR/w7b.json"
   assert_eq "seed 7 draws exit 0" "0" "$RC"
   assert_eq "seed 7 draws the same plan twice" "$first" "$OUT"
-  if cmp -s "$TMP_DIR/w7a.keep" "$TMP_DIR/w7b.json"; then
-    check_passed "and the same Workflow"
-  else
+  if ! cmp -s "$TMP_DIR/w7a.keep" "$TMP_DIR/w7b.json"; then
     fail "seed 7 rendered two different Workflows"
   fi
   draw "$TMP_DIR/catalogue.json" --seed 8 "${CI_ARGS[@]}"

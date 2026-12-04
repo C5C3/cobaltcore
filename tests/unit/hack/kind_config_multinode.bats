@@ -147,9 +147,7 @@ run_warn_unused() {
     fail "render_kind_config did not produce the output file"
   fi
 
-  if cmp -s "$out" "$MULTINODE_CONFIG"; then
-    check_passed "rendered file is byte-equal to hack/kind-config-multinode.yaml"
-  else
+  if ! cmp -s "$out" "$MULTINODE_CONFIG"; then
     diff "$MULTINODE_CONFIG" "$out" | head -20
     fail "rendered file differs from hack/kind-config-multinode.yaml"
   fi
@@ -179,19 +177,15 @@ run_warn_unused() {
   assert_eq "the 443 Envoy mapping mutated to 8443" "8443" \
     "$(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8443) | .hostPort' "$out")"
 
-  if diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$MULTINODE_CONFIG") \
+  if ! diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$MULTINODE_CONFIG") \
           <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$out") >/dev/null; then
-    check_passed "the 8428 dizzy mapping is unchanged under the override"
-  else
     fail "the 8428 dizzy mapping changed under the override"
   fi
 
   local idx
   for idx in 1 2; do
-    if diff <(yq -r ".nodes[${idx}]" "$MULTINODE_CONFIG") \
+    if ! diff <(yq -r ".nodes[${idx}]" "$MULTINODE_CONFIG") \
             <(yq -r ".nodes[${idx}]" "$out") >/dev/null; then
-      check_passed "nodes[${idx}] is unchanged under the override"
-    else
       soft fail "nodes[${idx}] changed under the override"
     fi
   done

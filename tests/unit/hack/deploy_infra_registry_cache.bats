@@ -152,8 +152,6 @@ STUB
   )
   if grep -q 'containerdConfigPatches' "$tmp/off.yaml"; then
     fail "render_kind_config injected a patch with the flag off"
-  else
-    check_passed "no containerdConfigPatches when the flag is off (CI unchanged)"
   fi
 }
 

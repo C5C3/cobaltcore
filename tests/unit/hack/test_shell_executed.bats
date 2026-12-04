@@ -624,7 +624,7 @@ bats_test_function --description "a reader that loses its second half fails the 
   pid="$(cat "$STUB_DIR/state/pid")"
   run ps -o stat= -p "$pid"
   case "$output" in
-    '' | Z*) check_passed "the stalled reader is gone" ;;
+    '' | Z*) ;;
     *) fail "the stalled reader $pid still runs (state $output)" ;;
   esac
   assert_eq "the runner leaves no temporary file" '' "$(find "$BATS_TEST_TMPDIR/tmp" -name 'test-shell*')"

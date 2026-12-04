@@ -130,9 +130,7 @@ resolve_infra_only() {
   assert_not_empty "the ControlPlane flux branch is found" "$flux_branch_line"
   assert_not_empty "the INFRA_ONLY gate is found" "$gate_line"
 
-  if [ "${gate_line:-0}" -gt "${flux_branch_line:-0}" ]; then
-    check_passed "the INFRA_ONLY gate sits after the ControlPlane branch"
-  else
+  if ! [ "${gate_line:-0}" -gt "${flux_branch_line:-0}" ]; then
     fail "the INFRA_ONLY gate sits at line ${gate_line} — before the ControlPlane branch at ${flux_branch_line}; a WITH_CONTROLPLANE deploy would re-deploy the operator after it"
   fi
 }

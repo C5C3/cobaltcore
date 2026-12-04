@@ -52,9 +52,7 @@ source "$HOOK"
 
   local key
   for key in $EXPECTED_KEYS; do
-    if grep -q "^${key}=" <<<"$PINS_OUT"; then
-      check_passed "key $key present"
-    else
+    if ! grep -q "^${key}=" <<<"$PINS_OUT"; then
       soft fail "key $key missing from --print-pins output"
     fi
   done
@@ -77,9 +75,7 @@ source "$HOOK"
     esac
     val="$(pin_value "$key")"
     soft assert_not_empty "$key is non-empty" "$val"
-    if grep -Eq "$fmt" <<<"$val"; then
-      check_passed "$key '$val' matches $fmt"
-    else
+    if ! grep -Eq "$fmt" <<<"$val"; then
       soft fail "$key '$val' does not match $fmt"
     fi
   done

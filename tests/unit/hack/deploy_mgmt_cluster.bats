@@ -98,9 +98,7 @@ EXPECTED_PAIRS=(
     rest="${entry#*|}"
     release_file="${rest%%|*}"
     for file in "$source_file" "$release_file"; do
-      if [ -f "$PROJECT_ROOT/deploy/bases/operators/$file" ]; then
-        check_passed "deploy/bases/operators/$file exists"
-      else
+      if ! [ -f "$PROJECT_ROOT/deploy/bases/operators/$file" ]; then
         soft fail "deploy/bases/operators/$file does not exist (the script would abort mid-deploy)"
       fi
     done
@@ -108,9 +106,7 @@ EXPECTED_PAIRS=(
 
   # The bootstrap pair is applied outside the loop and has to exist too.
   for file in operators/namespaces.yaml flux/fluxinstance.yaml; do
-    if [ -f "$PROJECT_ROOT/deploy/bases/$file" ]; then
-      check_passed "deploy/bases/$file exists"
-    else
+    if ! [ -f "$PROJECT_ROOT/deploy/bases/$file" ]; then
       soft fail "deploy/bases/$file does not exist"
     fi
   done
@@ -155,9 +151,7 @@ EXPECTED_PAIRS=(
   assert_not_empty "cert-manager has a wait of its own" "$first_wait_line"
   assert_not_empty "the remaining releases have a wait of their own" "$remaining_wait_line"
 
-  if [ "${remaining_wait_line:-0}" -gt "${first_wait_line:-0}" ]; then
-    check_passed "the cert-manager wait precedes the remaining-releases wait"
-  else
+  if ! [ "${remaining_wait_line:-0}" -gt "${first_wait_line:-0}" ]; then
     fail "the cert-manager wait does not precede the remaining-releases wait (hack/ci-deploy-operator.sh needs its CA injection)"
   fi
 }
@@ -183,9 +177,7 @@ EXPECTED_PAIRS=(
 # Test 7: the script is syntactically valid and shellcheck-clean
 # ---------------------------------------------------------------------------
 @test "the script parses and passes shellcheck" {
-  if bash -n "$MGMT_SH" 2>/dev/null; then
-    check_passed "hack/deploy-mgmt-cluster.sh parses"
-  else
+  if ! bash -n "$MGMT_SH" 2>/dev/null; then
     fail "hack/deploy-mgmt-cluster.sh has a syntax error"
   fi
 
@@ -193,9 +185,7 @@ EXPECTED_PAIRS=(
 
   local output status=0
   output="$(shellcheck --severity=warning "$MGMT_SH" 2>&1)" || status=$?
-  if [ "$status" -eq 0 ]; then
-    check_passed "shellcheck reports no warnings"
-  else
+  if ! [ "$status" -eq 0 ]; then
     echo "$output" | head -20
     fail "shellcheck reported findings"
   fi
@@ -211,9 +201,7 @@ EXPECTED_PAIRS=(
   local file
   for file in sources/rabbitmq-cluster-operator.yaml releases/rabbitmq-cluster-operator.yaml \
     sources/messaging-topology-operator.yaml releases/messaging-topology-operator.yaml; do
-    if [ -f "$PROJECT_ROOT/deploy/bases/operators/$file" ]; then
-      check_passed "deploy/bases/operators/$file exists"
-    else
+    if ! [ -f "$PROJECT_ROOT/deploy/bases/operators/$file" ]; then
       soft fail "deploy/bases/operators/$file does not exist (the script would abort mid-deploy)"
     fi
 
@@ -250,9 +238,7 @@ EXPECTED_PAIRS=(
 
     soft assert_not_empty "the $name Kustomization has a wait of its own" "$kustomization_wait_line"
 
-    if [ "${kustomization_wait_line:-0}" -gt "$previous_wait_line" ]; then
-      check_passed "the $name wait follows the waits before it"
-    else
+    if ! [ "${kustomization_wait_line:-0}" -gt "$previous_wait_line" ]; then
       soft fail "the $name wait does not follow the HelmRelease waits and the Kustomization it depends on"
     fi
     previous_wait_line="${kustomization_wait_line:-0}"

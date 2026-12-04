@@ -99,9 +99,7 @@ resolve_with_frr_k8s() {
   append_line="$(grep -n 'helm_releases+=(frr-k8s)' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   vpa_line="$(grep -n 'helm_releases+=(vertical-pod-autoscaler)' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   assert_not_empty "helm_releases+=(frr-k8s) exists" "$append_line"
-  if [[ -n "$append_line" && -n "$vpa_line" && "$append_line" -gt "$vpa_line" ]]; then
-    check_passed "the frr-k8s append follows the vertical-pod-autoscaler append"
-  else
+  if ! [[ -n "$append_line" && -n "$vpa_line" && "$append_line" -gt "$vpa_line" ]]; then
     fail "the frr-k8s append (line ${append_line:-none}) does not follow the vertical-pod-autoscaler append (line ${vpa_line:-none})"
   fi
   gate_line="$(sed -n "$((${append_line:-1} - 1))p" "$DEPLOY_INFRA_SH")"

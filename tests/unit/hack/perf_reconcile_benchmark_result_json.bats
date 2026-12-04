@@ -215,10 +215,8 @@ GOLDEN="$(printf '\n=== Reconcile latency for 1 CR(s) (settle 0s) ===\n  end-to-
   local last_curl first_delete
   last_curl="$(grep -n '^curl$' <<<"$calls" | tail -1 | cut -d: -f1)"
   first_delete="$(grep -n ' delete ' <<<"$calls" | head -1 | cut -d: -f1)"
-  if [[ "${last_curl:-0}" =~ ^[0-9]+$ && "${first_delete:-0}" =~ ^[0-9]+$ ]] &&
-    [ "${first_delete:-0}" -gt "${last_curl:-0}" ] && [ "${last_curl:-0}" -gt 0 ]; then
-    check_passed "the delete (call ${first_delete}) comes after the last scrape (call ${last_curl})"
-  else
+  if ! { [[ "${last_curl:-0}" =~ ^[0-9]+$ && "${first_delete:-0}" =~ ^[0-9]+$ ]] &&
+    [ "${first_delete:-0}" -gt "${last_curl:-0}" ] && [ "${last_curl:-0}" -gt 0 ]; }; then
     fail "the delete (call ${first_delete:-none}) does not come after the last scrape (call ${last_curl:-none})"
   fi
 }

@@ -204,8 +204,6 @@ resolve_with_chaos_mesh() {
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
     fail "deploy-infra.sh's chaos-mesh apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it; switch to a 'kustomize build | kubectl apply -f -' pipeline if you really need that flag)"
-  else
-    check_passed "chaos-mesh apply line uses no --load-restrictor flag"
   fi
 
   # Also reject a covert pipeline form that bypasses the contract: piping
@@ -213,8 +211,6 @@ resolve_with_chaos_mesh() {
   # the standalone-kustomize dependency without updating install-test-deps.
   if grep -E 'kustomize build.*\| *kubectl apply -f -' "$DEPLOY_INFRA_SH" >/dev/null 2>&1; then
     fail "deploy-infra.sh pipes kustomize build into kubectl apply (introduces undeclared kustomize CLI dependency; remove or wire kustomize into install-test-deps)"
-  else
-    check_passed "deploy-infra.sh does not pipe kustomize build into kubectl apply"
   fi
 
   # (b) The overlay must have zero parent-directory raw-file imports

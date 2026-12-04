@@ -146,9 +146,7 @@ baseline() {
   assert_eq "token exits 1" "1" "$RC"
   assert_contains "issue is named with its count" "$OUT" "FAIL: token.issue: 10 ok record(s), want at least 300"
   assert_contains "validate is named with its count" "$OUT" "FAIL: token.validate: 10 ok record(s), want at least 300"
-  if [ -f "$out" ]; then
-    check_passed "the JSON is written"
-  else
+  if ! [ -f "$out" ]; then
     fail "$out was not written"
   fi
 }
@@ -160,8 +158,6 @@ baseline() {
   assert_contains "the reason is printed" "$OUT" "token: the log holds no token record"
   if [ -e "$TMP_DIR/empty.json" ]; then
     fail "an empty log wrote a JSON file"
-  else
-    check_passed "an empty log writes no JSON file"
   fi
 
   { echo "READY http"; record get true 3 http; } >"$TMP_DIR/http.log"
@@ -360,5 +356,4 @@ EOF
       fail "$f.json was written despite the input error"
     fi
   done
-  check_passed "no baseline is written on an input error"
 }

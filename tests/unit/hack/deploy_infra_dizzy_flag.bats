@@ -165,9 +165,7 @@ run_render() {
   assert_not_empty "WITH_DIZZY gate precedes stage-dashboards" "$gate_before_stage"
 
   # stage-dashboards must run before the apply, and both under the same gate.
-  if [[ -n "$stage_line" && -n "$apply_line" && "$stage_line" -lt "$apply_line" ]]; then
-    check_passed "stage-dashboards ($stage_line) runs before the overlay apply ($apply_line)"
-  else
+  if ! [[ -n "$stage_line" && -n "$apply_line" && "$stage_line" -lt "$apply_line" ]]; then
     fail "stage-dashboards ($stage_line) does not run before the overlay apply ($apply_line)"
   fi
 
@@ -309,10 +307,8 @@ run_render() {
     "$(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8443) | .hostPort' "$out")"
 
   # The 8428 dizzy mapping is byte-identical between source and rendered output.
-  if diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$KIND_CONFIG_FILE") \
+  if ! diff <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$KIND_CONFIG_FILE") \
           <(yq -r '.nodes[0].extraPortMappings[] | select(.hostPort == 8428)' "$out") >/dev/null; then
-    check_passed "the 8428 dizzy mapping is byte-identical after the KIND_HOST_PORT override"
-  else
     fail "the 8428 dizzy mapping changed under the KIND_HOST_PORT override"
   fi
 }
