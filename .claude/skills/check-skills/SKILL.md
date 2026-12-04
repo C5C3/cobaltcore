@@ -59,10 +59,13 @@ Exit code `1` means at least one `[FAIL]`. Interpret:
 - **Q4** — scripts carry the SPDX pair, parse under `bash -n` and the
   macOS `/bin/bash` 3.2, lint clean under `shellcheck -S warning`, and
   avoid `mapfile`/`readarray`, associative arrays, `${x,,}`, `grep -P`,
-  `sed -r`, and gawk's three-argument `match()`, and never pipe a
-  variable into `grep -q` (under `pipefail` the early exit can SIGPIPE the
-  writer and fail a matching pipeline; `grep -q PATTERN <<<"$var"` is the
-  repo's form, enforced by `tests/unit/ci/grep_q_here_string_guard.bats`).
+  `sed -r`, and gawk's three-argument `match()`. Under `pipefail` no
+  pipe ends in a reader that stops early (`head`, `grep -q`/`-m`,
+  `sed … q`, `awk … exit`), the printf/echo of a variable into `grep -q`
+  being one shape: the early exit can SIGPIPE the writer and fail a
+  matching pipeline. Read to the end instead (a here-string such as
+  `grep -q PATTERN <<<"$var"`, `sed -n '1,Np'`, `grep … >/dev/null`).
+  `tests/unit/ci/grep_q_here_string_guard.bats` enforces both shapes.
   Python helpers must parse.
 - **Q5** — no script writes in command position: `sed -i`, git
   add/commit/push/checkout/reset/stash/rebase, `gh issue|pr
