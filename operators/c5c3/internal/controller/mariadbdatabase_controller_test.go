@@ -804,6 +804,34 @@ func TestMariaDBDatabase_DeleteFailsOpenWithoutTheControlPlane(t *testing.T) {
 	}
 }
 
+// TestMariaDBDatabase_DeleteFollowsTheTeardownsPlaneRead pins the sweep to the
+// ControlPlane read orderTeardown took: a plane created right after that read
+// does not make the sweep stop at a failing OpenBao step while the teardown
+// releases the finalizer fail-open.
+func TestMariaDBDatabase_DeleteFollowsTheTeardownsPlaneRead(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+
+	order := mdbDeleting()
+	// The plane that appears after orderTeardown's read resolves to this store.
+	// The cluster store is not seeded, so only a sweep on the nil plane dials
+	// the default server.
+	planeStore := readyTenantSecretStore(esoTenantStoreName, "default", "https://plane-store.example:8200", "")
+	h := newMDBHarness(t, c5c3v1alpha1.ManagementCluster, planeGoneAtFirstRead(), nil,
+		append(mdbTeardownObjects(order, true), planeStore)...)
+	h.bao.failOn, h.bao.err = "revoke", errors.New("connection refused")
+
+	_, err := h.reconcile(ctx)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(mdbGet(t, h)).To(BeNil(), "the finalizer is released with the plane read as gone")
+	g.Expect(mdbLabelled(t, h.mgmt)).To(BeZero(), "a failing OpenBao step does not keep the later deletes back")
+	err = h.order.Get(ctx, client.ObjectKeyFromObject(mdbDeliveredSecret(order)), &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the delivered Secret is deleted")
+	g.Expect(h.bao.configs[0].Server).To(Equal(openBaoDefaultServer),
+		"the role removal uses the default store, not the plane's")
+}
+
 // TestMariaDBDatabase_DeleteAppliesTheDeletionPolicyInForce writes the order's
 // deletion policy into the Database CR's cleanupPolicy before deleting it,
 // whatever the CR carried: no provision pass needs to have run since the

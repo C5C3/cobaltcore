@@ -475,7 +475,7 @@ func (r *KeystoneRoleAssignmentReconciler) reconcileDelete(
 	ref := keystoneRoleAssignmentRef(order, cluster)
 	return orderTeardown(ctx, r.Client, oc, order, keystoneRoleAssignmentFinalizerName,
 		orderControlPlaneKey(order.Spec.ControlPlaneRef, order.Namespace),
-		func(ctx context.Context, childNS string) (int, error) {
+		func(ctx context.Context, childNS string, _ *c5c3v1alpha1.ControlPlane) (int, error) {
 			return sweepOrderLists(ctx, r.Client, order, ref, childNS,
 				orderSweep{list: &orcv1alpha1.RoleAssignmentList{}}, orderSweep{list: &orcv1alpha1.RoleList{}})
 		})

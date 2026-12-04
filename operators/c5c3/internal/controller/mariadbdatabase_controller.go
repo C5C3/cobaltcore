@@ -541,14 +541,17 @@ func (r *MariaDBDatabaseReconciler) reconcileDelete(
 	ctx context.Context, oc client.Client, order *c5c3v1alpha1.MariaDBDatabase, cluster string,
 ) (ctrl.Result, error) {
 	return orderTeardown(ctx, r.Client, oc, order, mariaDBDatabaseFinalizerName, mariaDBDatabaseControlPlaneKey(order),
-		func(ctx context.Context, childNS string) (int, error) {
-			return r.sweepMariaDBDatabaseChildren(ctx, oc, order, cluster, childNS)
+		func(ctx context.Context, childNS string, cp *c5c3v1alpha1.ControlPlane) (int, error) {
+			return r.sweepMariaDBDatabaseChildren(ctx, oc, order, cluster, childNS, cp)
 		})
 }
 
 // sweepMariaDBDatabaseChildren issues the deletes of everything the order
 // created and reports how many are still listed. childNS is the ControlPlane's
 // namespace, which orderTeardown passes whether or not the plane still exists.
+// cp is the plane orderTeardown read for this pass, nil once it is gone; the
+// sweep does not read the plane again, and "present" and "gone" below refer to
+// that read.
 //
 // The steps run in this order:
 //  1. OpenBao: every lease the order's role issued is revoked, which drops the
@@ -574,17 +577,8 @@ func (r *MariaDBDatabaseReconciler) reconcileDelete(
 // leaves its Database CR behind on that cluster.
 func (r *MariaDBDatabaseReconciler) sweepMariaDBDatabaseChildren(
 	ctx context.Context, oc client.Client, order *c5c3v1alpha1.MariaDBDatabase, cluster, childNS string,
+	cp *c5c3v1alpha1.ControlPlane,
 ) (int, error) {
-	var cp *c5c3v1alpha1.ControlPlane
-	live := &c5c3v1alpha1.ControlPlane{}
-	switch err := r.Get(ctx, mariaDBDatabaseControlPlaneKey(order), live); {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return 0, fmt.Errorf("fetching ControlPlane %s during teardown: %w", mariaDBDatabaseControlPlaneKey(order), err)
-	default:
-		cp = live
-	}
-
 	ref := mariaDBDatabaseRef(order, cluster)
 	roleName := mariaDBDatabaseRoleName(childNS, order, cluster)
 	steps := []func() (int, error){

@@ -414,9 +414,13 @@ func orderKind(owner client.Object) string {
 // held until sweep reports none. With the ControlPlane gone it fails open:
 // K-ORC has no credential left to reach Keystone with, so the children are
 // deleted and the finalizer is released whatever their outcome.
+//
+// The ControlPlane is read once per pass. sweep receives that read as cp, nil
+// once the plane is gone, takes its patience from it and never reads the plane
+// itself, so the sweep and the release decide on the same read.
 func orderTeardown(
 	ctx context.Context, mgmt, oc client.Client, owner client.Object, finalizer string, cpKey client.ObjectKey,
-	sweep func(ctx context.Context, childNS string) (int, error),
+	sweep func(ctx context.Context, childNS string, cp *c5c3v1alpha1.ControlPlane) (int, error),
 ) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(owner, finalizer) {
 		return ctrl.Result{}, nil
@@ -424,17 +428,18 @@ func orderTeardown(
 	logger := log.FromContext(ctx)
 	kind := orderKind(owner)
 
-	controlPlaneGone := false
-	if err := mgmt.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{}); err != nil {
+	cp := &c5c3v1alpha1.ControlPlane{}
+	if err := mgmt.Get(ctx, cpKey, cp); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("fetching ControlPlane %s during teardown: %w", cpKey, err)
 		}
-		controlPlaneGone = true
+		cp = nil
 	}
+	controlPlaneGone := cp == nil
 
 	// cpKey.Namespace is where the children are, whether or not the plane is
 	// still there to be read.
-	remaining, err := sweep(ctx, cpKey.Namespace)
+	remaining, err := sweep(ctx, cpKey.Namespace, cp)
 	if err != nil {
 		if !controlPlaneGone {
 			return ctrl.Result{}, err

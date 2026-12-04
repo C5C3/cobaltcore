@@ -477,7 +477,7 @@ func (r *KeystoneUserReconciler) reconcileDelete(
 	}
 
 	return orderTeardown(ctx, r.Client, oc, order, keystoneUserFinalizerName, keystoneUserControlPlaneKey(order),
-		func(ctx context.Context, childNS string) (int, error) {
+		func(ctx context.Context, childNS string, _ *c5c3v1alpha1.ControlPlane) (int, error) {
 			return r.sweepKeystoneUserChildren(ctx, oc, order, cluster, childNS)
 		})
 }

@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -447,6 +448,23 @@ func TestOrderAdminCredentialGate(t *testing.T) {
 	g.Expect(reason).To(BeEmpty())
 }
 
+// planeGoneAtFirstRead returns fake-client interceptor funcs that answer the
+// first ControlPlane read with a 404 Not Found and pass every later read
+// through: a ControlPlane of that name is created right after the first read.
+// orderTeardown's read is the first plane read of a deleting order's pass, as
+// Reconcile reads only the order before reconcileDelete.
+func planeGoneAtFirstRead() *interceptor.Funcs {
+	var answered atomic.Bool
+	return &interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*c5c3v1alpha1.ControlPlane); ok && answered.CompareAndSwap(false, true) {
+				return apierrors.NewNotFound(c5c3v1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+}
+
 func TestOrderTeardown(t *testing.T) {
 	boom := errors.New("boom")
 	failingUpdate := interceptor.Funcs{
@@ -502,14 +520,21 @@ func TestOrderTeardown(t *testing.T) {
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(order), live)).To(Succeed())
 
 			var sweptIn string
+			var sweptPlane *c5c3v1alpha1.ControlPlane
 			result, err := orderTeardown(ctx, c, c, live, keystoneUserFinalizerName,
 				client.ObjectKey{Namespace: "default", Name: "cp"},
-				func(_ context.Context, childNS string) (int, error) {
-					sweptIn = childNS
+				func(_ context.Context, childNS string, cp *c5c3v1alpha1.ControlPlane) (int, error) {
+					sweptIn, sweptPlane = childNS, cp
 					return tc.remaining, tc.sweepErr
 				})
 
 			g.Expect(sweptIn).To(Equal("default"), "the children are swept in the plane's namespace")
+			if tc.withPlane {
+				g.Expect(sweptPlane).NotTo(BeNil(), "the sweep receives the plane the teardown read")
+				g.Expect(client.ObjectKeyFromObject(sweptPlane)).To(Equal(client.ObjectKey{Namespace: "default", Name: "cp"}))
+			} else {
+				g.Expect(sweptPlane).To(BeNil(), "the sweep receives no plane once it is gone")
+			}
 			g.Expect(result).To(Equal(tc.wantResult))
 			if tc.wantErr {
 				g.Expect(err).To(MatchError(boom))
@@ -532,7 +557,7 @@ func TestOrderTeardown(t *testing.T) {
 		order := keystoneUserCR(kuTestNamespace)
 		order.Finalizers = nil
 		result, err := orderTeardown(context.Background(), nil, nil, order, keystoneUserFinalizerName,
-			client.ObjectKey{}, func(context.Context, string) (int, error) {
+			client.ObjectKey{}, func(context.Context, string, *c5c3v1alpha1.ControlPlane) (int, error) {
 				t.Fatal("no sweep runs without the finalizer")
 				return 0, nil
 			})

@@ -541,7 +541,7 @@ func (r *RabbitMQVhostReconciler) reconcileDelete(
 ) (ctrl.Result, error) {
 	return orderTeardown(ctx, r.Client, oc, order, rabbitMQVhostFinalizerName,
 		orderControlPlaneKey(order.Spec.ControlPlaneRef, order.Namespace),
-		func(ctx context.Context, childNS string) (int, error) {
+		func(ctx context.Context, childNS string, _ *c5c3v1alpha1.ControlPlane) (int, error) {
 			return r.sweepRabbitMQVhostChildren(ctx, oc, order, cluster, childNS)
 		})
 }
