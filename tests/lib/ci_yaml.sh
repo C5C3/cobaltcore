@@ -24,8 +24,7 @@
 # must fail the test that names it. Use job_exists, step_exists or
 # filter_exists to ask without failing.
 #
-# Source this after the assertions, tests/lib/bats/common.bash in a native bats
-# file or tests/lib/assertions.sh in an old script, with CI_YAML set.
+# Source this after tests/lib/bats/common.bash, with CI_YAML set.
 # CI_FILTERS defaults to the ci-filters.yaml beside the workflow directory of CI_YAML.
 
 # _ci_yaml_missing <message> — report what a helper did not find and end the
