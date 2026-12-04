@@ -758,7 +758,7 @@ lists the job's steps and artifacts.
 The two tables below are generated from the suite headers by
 `hack/gen-chaos-matrix.sh`. Run `make gen-chaos-matrix` after a header change;
 `make verify-chaos-matrix` fails on a stale page, and
-`tests/unit/docs/chaos_matrix_test.sh` runs the same check in `make test-shell`.
+`tests/unit/docs/chaos_matrix.bats` runs the same check in `make test-shell`.
 
 Every suite header carries one or more lines
 `# Chaos matrix: <component> <role> <kind>`:
