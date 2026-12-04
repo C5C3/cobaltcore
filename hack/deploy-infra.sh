@@ -3396,7 +3396,7 @@ start_registry_cache() {
     # the common reuse-across-recreate path.
     if [[ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" == "true" ]]; then
       docker network connect "${KIND_DOCKER_NETWORK}" "${container}" >/dev/null 2>&1 || true
-      log "  ${container}: already running (${host} → ${url})."
+      log "  ${container}: already running (${host} → ${url}), $(registry_cache_size "${container}")."
       continue
     fi
 
@@ -3411,11 +3411,29 @@ start_registry_cache() {
       -e "REGISTRY_PROXY_REMOTEURL=${url}" \
       -v "${volume}:/var/lib/registry" \
       "${REGISTRY_CACHE_IMAGE}" >/dev/null 2>&1; then
-      log "  ${container}: started (${host} → ${url})."
+      log "  ${container}: started (${host} → ${url}), $(registry_cache_size "${container}")."
     else
       log "  WARNING: failed to start ${container} for ${host}; containerd will fall back to the origin."
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# registry_cache_size CONTAINER — Echo how much the proxy's volume holds, as
+# `<size> cached` from `du -sh /var/lib/registry` inside the container, or
+# `size unknown` when the exec fails or prints nothing. start_registry_cache
+# appends it to each proxy's log line, so a job log tells a warm runner from a
+# cold one. Never fails the deploy.
+# ---------------------------------------------------------------------------
+registry_cache_size() {
+  local out size=""
+  out="$(docker exec "$1" du -sh /var/lib/registry 2>/dev/null)" || out=""
+  read -r size _ <<<"${out}"
+  if [[ -n "${size}" ]]; then
+    echo "${size} cached"
+  else
+    echo "size unknown"
+  fi
 }
 
 # ---------------------------------------------------------------------------
