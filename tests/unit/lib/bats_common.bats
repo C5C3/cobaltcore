@@ -7,14 +7,12 @@
 # loads: each of the eleven assertions passes silently and fails with status 1,
 # its description and its labelled values, an empty value and a missing file
 # compare as the helpers of the old form did except that a missing file now
-# fails assert_file_not_matches too, a reported value is cut
-# after 40 lines, every passed check appends one line to the ledger
-# TEST_SHELL_CHECK_LOG and nothing is written while it is unset, soft records
-# a failed check and goes on, common_teardown fails a test with what soft
-# recorded, and require_tool skips for a missing tool only. common.bash
-# defines every function of the three libraries as their load.bash does,
-# trace_test_body traces the test process into TEST_SHELL_EXECUTED_LOG, and
-# mark_executed appends its record there.
+# fails assert_file_not_matches too, a reported value is cut after 40 lines,
+# soft records a failed check and goes on, common_teardown fails a test with
+# what soft recorded, and require_tool skips for a missing tool only.
+# common.bash defines every function of the three libraries as their
+# load.bash does, trace_test_body traces the test process into
+# TEST_SHELL_EXECUTED_LOG, and mark_executed appends its record there.
 #
 # The checks here use bats-assert, which common.bash loads, so a helper is
 # never checked by itself.
@@ -55,6 +53,7 @@ expect_failure() {
 @test "assert_contains passes on a fixed substring and fails without it" {
   run assert_contains "the haystack holds the needle" "a [b] c" "[b]"
   assert_success
+  assert_output ''
   # An empty needle is in every haystack, as with the old helper.
   run assert_contains "an empty needle is found" "abc" ""
   assert_success
@@ -66,6 +65,7 @@ expect_failure() {
 @test "assert_not_contains passes without the needle and fails with it" {
   run assert_not_contains "the haystack lacks the needle" "abc" "x"
   assert_success
+  assert_output ''
 
   run assert_not_contains "the haystack lacks the needle" "abc" "b"
   expect_failure "the haystack lacks the needle" "expected not to contain : b" "actual                  : abc"
@@ -77,6 +77,7 @@ expect_failure() {
 @test "assert_starts_with passes on a prefix and fails without it" {
   run assert_starts_with "the value starts with the prefix" "prefix-rest" "prefix-"
   assert_success
+  assert_output ''
   run assert_starts_with "an empty prefix starts every value" "abc" ""
   assert_success
 
@@ -87,6 +88,7 @@ expect_failure() {
 @test "assert_nonzero_exit passes on a status other than 0 and fails on 0" {
   run assert_nonzero_exit "the command failed" 3
   assert_success
+  assert_output ''
 
   run assert_nonzero_exit "the command failed" 0
   expect_failure "the command failed" "expected : a status other than 0" "actual   : 0"
@@ -95,6 +97,7 @@ expect_failure() {
 @test "assert_gte passes at and above the minimum and fails below it" {
   run assert_gte "the count reaches the minimum" 3 2
   assert_success
+  assert_output ''
   run assert_gte "the count reaches the minimum" 2 2
   assert_success
 
@@ -128,6 +131,7 @@ expect_failure() {
 
   run assert_file_contains_fixed "the file names the option" "$BATS_TEST_TMPDIR/file" "--nic none"
   assert_success
+  assert_output ''
   run assert_file_contains_fixed "a dot is a dot" "$BATS_TEST_TMPDIR/file" "a.b"
   assert_success
 
@@ -142,6 +146,7 @@ expect_failure() {
 
   run assert_file_matches "the file sets replicas" "$BATS_TEST_TMPDIR/file" '^replicas: [0-9]'
   assert_success
+  assert_output ''
 
   run assert_file_matches "the file sets two replicas" "$BATS_TEST_TMPDIR/file" '^replicas: 2'
   expect_failure "the file sets two replicas" "expected to match : ^replicas: 2"
@@ -154,6 +159,7 @@ expect_failure() {
 
   run assert_file_not_matches "the file sets no image" "$BATS_TEST_TMPDIR/file" '^image:'
   assert_success
+  assert_output ''
 
   run assert_file_not_matches "the file sets no replicas" "$BATS_TEST_TMPDIR/file" '^replicas'
   expect_failure "the file sets no replicas" "expected not to match" "1:replicas: 3"
@@ -172,42 +178,6 @@ expect_failure() {
   refute_line --partial "  41"
 }
 
-@test "every passed check appends one ledger line and a failed one none" {
-  local ledger="$BATS_TEST_TMPDIR/ledger" file="tests/unit/lib/bats_common.bats"
-  printf 'x\n' >"$BATS_TEST_TMPDIR/file"
-  export TEST_SHELL_CHECK_LOG="$ledger"
-
-  assert_eq "eq" a a
-  assert_not_empty "not empty" a
-  assert_contains "contains" abc b
-  assert_not_contains "not contains" abc x
-  assert_starts_with "starts with" abc a
-  assert_nonzero_exit "nonzero" 1
-  assert_gte "gte" 2 1
-  assert_before "before" 1 2
-  assert_file_contains_fixed "fixed" "$BATS_TEST_TMPDIR/file" x
-  assert_file_matches "matches" "$BATS_TEST_TMPDIR/file" '^x$'
-  assert_file_not_matches "not matches" "$BATS_TEST_TMPDIR/file" '^y$'
-  check_passed "by hand"
-  check_passed "$(printf 'tab\there and\nnewline')"
-  run assert_eq "a failed check" a b
-
-  unset TEST_SHELL_CHECK_LOG
-  assert_equal "$(cat "$ledger")" "$(printf "$file\t%s\n" eq "not empty" contains \
-    "not contains" "starts with" nonzero gte before fixed matches "not matches" "by hand" \
-    "tab here and newline")"
-}
-
-@test "nothing is written while TEST_SHELL_CHECK_LOG is unset or empty" {
-  unset TEST_SHELL_CHECK_LOG
-  assert_eq "eq" a a
-  check_passed "by hand"
-  TEST_SHELL_CHECK_LOG='' assert_eq "eq" a a
-
-  run find "$BATS_TEST_TMPDIR" -type f
-  assert_output ''
-}
-
 @test "a relative TEST_SHELL_BATS_LIBS resolves against the working directory" {
   local file="$BATS_TEST_TMPDIR/relative.bats" libs
   libs="${TEST_SHELL_BATS_LIBS:-$PROJECT_ROOT/bin}"
@@ -216,14 +186,9 @@ expect_failure() {
   printf '%s\n' "load '$PROJECT_ROOT/tests/lib/bats/common'" '@test "loads" { assert_equal 1 1; }' >"$file"
 
   cd "$BATS_TEST_TMPDIR/cwd"
-  run env -u TEST_SHELL_CHECK_LOG TEST_SHELL_BATS_LIBS=libs "$BATS_ROOT/bin/bats" --formatter tap "$file"
+  run env TEST_SHELL_BATS_LIBS=libs "$BATS_ROOT/bin/bats" --formatter tap "$file"
   assert_success
   assert_line 'ok 1 loads'
-}
-
-@test "a ledger that cannot be appended to fails the check" {
-  TEST_SHELL_CHECK_LOG="$BATS_TEST_TMPDIR/missing/ledger" run assert_eq "eq" a a
-  expect_failure "common.bash: could not append to $BATS_TEST_TMPDIR/missing/ledger"
 }
 
 @test "soft records a failed assertion and goes on" {
@@ -318,7 +283,7 @@ load '$PROJECT_ROOT/tests/lib/bats/common'
   require_tool no-such-tool-for-common-bash
 }
 EOF
-  run env -u TEST_SHELL_CHECK_LOG "$BATS_ROOT/bin/bats" --formatter tap "$file"
+  run "$BATS_ROOT/bin/bats" --formatter tap "$file"
   assert_failure 1
   assert_line 'not ok 1 every item is even'
   assert_line 'ok 2 a later test still runs # skip no-such-tool-for-common-bash is not installed'

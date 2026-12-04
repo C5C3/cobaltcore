@@ -77,10 +77,9 @@ helm upgrade keystone-operator \
 EOF
 }
 
-# run_gate <guides directory>: runs the real docs gate on the directory. Its
-# checks stay out of the check ledger of this run.
+# run_gate <guides directory>: runs the real docs gate on the directory.
 run_gate() {
-  run env -u TEST_SHELL_CHECK_LOG GUIDES_DIR="$1" "$BATS_ROOT/bin/bats" --formatter tap "$PROJECT_ROOT/$GATE"
+  run env GUIDES_DIR="$1" "$BATS_ROOT/bin/bats" --formatter tap "$PROJECT_ROOT/$GATE"
 }
 
 # stage_gate <status>: a bin/bats that names the file it runs, relative to the
