@@ -22,13 +22,9 @@ A test of `hack/foo.sh` or of a workflow sits in the directory of its area,
 `tests/unit/<dir>/<name>.bats`, with `<dir>` one of `ci`, `deploy`, `docs`, `hack`,
 `images`, `lab`, `load`, `renovate`, or `lib` for the tests of the helpers themselves.
 `make test-shell` finds every `*.bats` under `tests/unit/` by itself, so a new file
-needs no list. Shared code goes under `tests/lib/`; a `.sh` file under `tests/unit/`
-fails the run unless its name ends in `_test.sh`.
-
-`tests/unit/ci/` is the reference: its 70 tests were the first to move to the native
-form. A directory not yet ported still holds scripts of the old form, `<name>_test.sh`
-files that count their checks themselves. It keeps that form until its own port, and the
-run executes both kinds side by side.
+needs no list. Shared code goes under `tests/lib/`. A `.sh` file under `tests/unit/`
+fails the run, and a `*_test.sh` script of the old form, which counted its checks
+itself, fails it with a pointer to this page.
 
 ## A complete example
 
@@ -116,6 +112,10 @@ for service in nova cinder; do
 done
 ```
 
+Some files register each test function with `bats_test_function` in a fixed order
+instead of writing `@test` blocks, so that git follows their history from the old
+script, and a comment in each says so.
+
 ## Assertions
 
 `tests/lib/bats/common.bash` loads [bats-support](https://github.com/bats-core/bats-support/tree/v0.3.0),
@@ -146,21 +146,15 @@ expression, which is why the two regular-expression assertions here carry other 
 The assertions of bats-assert, such as `assert_output` and `assert_line`, fit checks on
 the result of `run`.
 
-A check that none of the assertions covers keeps its condition and reports both
-outcomes:
+A check that none of the assertions covers keeps its condition and reports its
+failure only:
 
 ```bash
 if grep -qE '^    if:' <<<"$block"; then
   grep -E '^    if:' <<<"$block"
   fail "test-shell carries no job-level if:"
-else
-  check_passed "test-shell carries no job-level if:"
 fi
 ```
-
-`check_passed` records the passed check in the ledger that the parity tool reads (see
-[Porting an old script](#porting-an-old-script)). Every assertion of `common.bash`
-records its own.
 
 ## A command that fails on purpose
 
@@ -169,9 +163,9 @@ A test runs with errexit, so a command whose failure is the point runs through `
 `run --separate-stderr`, stderr goes to `$stderr`:
 
 ```bash
-run --separate-stderr bash "$PROJECT_ROOT/hack/test-shell-parity.sh" no-such-ref
-assert_eq "the tool exits 1" 1 "$status"
-assert_eq "the tool names the ref" "test-shell-parity: no-such-ref is not a commit" "$stderr"
+run --separate-stderr bash "$PROJECT_ROOT/hack/resolve-test-ref.sh" "$REFS" nova-tempest-plugin
+assert_eq "the script exits 1" 1 "$status"
+assert_eq "it names the key and the file on stderr" "ERROR: No 'nova-tempest-plugin' found in $REFS" "$stderr"
 ```
 
 Errexit does not apply inside `$( )`, in the condition of an `if`, or before `||`. A
@@ -342,8 +336,8 @@ run.
 | Command | Runs |
 | --- | --- |
 | `bin/bats tests/unit/ci/test_shell_event_guard.bats` | one file, without the runner; `make install-bats` puts `bin/bats` in place |
-| `make test-shell TEST_SHELL_FILTER=ci/test_shell_event_guard` | the files and old scripts whose path matches the extended regular expression |
-| `make test-shell TEST_SHELL_NAME='on.push still covers'` | the native tests whose name matches; old scripts have no test names and do not run |
+| `make test-shell TEST_SHELL_FILTER=ci/test_shell_event_guard` | the files whose path matches the extended regular expression |
+| `make test-shell TEST_SHELL_NAME='on.push still covers'` | the tests whose name matches |
 | `bin/bats --filter 'covers' tests/unit/ci/test_shell_event_guard.bats` | the matching tests of one file |
 
 The variables of `make test-shell` and its JUnit report are described with the
@@ -494,59 +488,3 @@ these constructs, and a quick check of one file runs in a container:
 ```bash
 docker run --rm -v "$PWD:$PWD" -w "$PWD" bash:3.2 bash -n tests/lib/bats/common.bash
 ```
-
-## Porting an old script
-
-A port moves `tests/unit/<dir>/<name>_test.sh` to `tests/unit/<dir>/<name>.bats` with
-`git mv`, so its history follows, and changes every reference to the old name in the
-same change. It keeps every check, with its helper, its description and its arguments:
-
-1. The header comment stays, with the `Usage:` line reading
-   `bin/bats tests/unit/<dir>/<name>.bats`. The `PASS`, `FAIL` and `SKIP` counters, the
-   source line of the old assertion file and the closing `Results:` block go. A shared
-   library such as `tests/lib/ci_yaml.sh` is sourced as
-   `source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"`.
-2. Each `test_*` function becomes one `@test`, in the order of the calls at the end of
-   the script. Its name is the text of its leading `echo "Test: ..."`, else the
-   function name without `test_` and with spaces for underscores. A name holds no
-   variable: a constant is written out and a `$` is escaped. An `echo "Test: ..."` in a
-   loop or in a helper stays an `echo`. When git would no longer see the port as a
-   rename with `@test` blocks (below 50 percent similarity), the functions stay and
-   each is registered with `bats_test_function --description "<name>" -- <function>`,
-   in the same order, with a comment that says why.
-3. A function called with arguments from a loop is registered once per value with
-   `bats_test_function`.
-4. `mktemp -d` at file level and its `trap ... EXIT` go; the fixture moves into `setup`
-   or `setup_file`, and what an earlier function left behind moves into `setup`.
-5. `assert_file_contains` becomes `assert_file_matches`, and `assert_file_not_contains`
-   becomes `assert_file_not_matches`. A check written by hand keeps its condition: the
-   failing branch prints its details and calls `fail "<description>"`, the passing
-   branch calls `check_passed` with the description of the `PASS:` line. An assertion
-   function the script defines for itself is converted the same way.
-6. `out="$(cmd 2>&1)"; rc=$?` becomes `run cmd`, and a helper that set `RUN_OUT` and
-   `RUN_RC` calls `run`. A check in a loop that names one item per round gets `soft`.
-7. A skip for a missing tool becomes `require_tool` or `skip "<reason>"` at the same
-   place, in `setup` when the whole script skipped. A `SKIP` that marks an item a check
-   does not apply to becomes a `continue`.
-8. A command whose failure the old script ignored keeps that through an explicit
-   `|| true`, and the pull request lists each such site. A port changes no script under
-   test.
-9. A kubectl fake becomes rules: each `case` branch a `stub_on kubectl '<pattern>'`, the
-   defaults of a reset function rules in `setup`, a first answer that differs from the
-   later ones a `--times` rule, an answer that depends on the arguments or on an earlier
-   call an `--exec` body, the closing `exit 0` a `stub_on kubectl '*'` declared first.
-   Other fakes keep their body through `stub_script`, and a fake that only exits 0
-   becomes `stub_on <command> '*'`.
-
-`hack/test-shell-parity.sh` shows that the port kept every check. It runs the old
-scripts in a worktree of the base commit, runs the native files with the check ledger
-on, and compares the descriptions per file:
-
-```bash
-hack/test-shell-parity.sh origin/main tests/unit/ci
-```
-
-It prints `ok <file>: <n> checks` per equal file, and `MISMATCH` with a `- ` line per
-check only the old script has and a `+ ` line per check only the native file has. The
-pull request of a port quotes its last line, such as
-`test-shell-parity: 70 files, 8357 checks, 0 mismatched`, and each of its `note:` lines.
