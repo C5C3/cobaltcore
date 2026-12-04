@@ -242,8 +242,6 @@ untested() {
   add_script tests/lib/helper.sh
   add_script tests/container-images/verify.sh
   add_script tests/scripts/tool.sh
-  add_script tests/unit/old/old_test.sh
-  cp "$PROJECT_ROOT/tests/unit/legacy_scripts.bats" "$TREE/tests/unit/"
   add_script scratch/ignored.sh
   echo '/scratch/' >"$TREE/.gitignore"
   add_script hack/gone.sh

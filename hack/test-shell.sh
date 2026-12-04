@@ -4,17 +4,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # hack/test-shell.sh: run the shell unit tests under tests/unit/ through
-# bats. A test is either a native bats file, any *.bats there, or an old
-# *_test.sh script, which runs as one bats test that
-# tests/unit/legacy_scripts.bats registers. `make test-shell` calls it after
-# `make install-bats`. docs/contributing/shell-unit-tests.md says how a
-# native file is written.
+# bats. A test file is any *.bats there. `make test-shell` calls it after
+# `make install-bats`. docs/contributing/shell-unit-tests.md says how a test
+# file is written.
 #
 # Before any test runs, it fails on a symlink under tests/unit/ whose target
-# is missing, on a .sh file there whose name does not end in _test.sh, on a
-# tree find cannot walk, on a tree without any test, on a filter that
-# selects nothing, and on a missing helper library while a native file is
-# selected.
+# is missing, on a .sh file there, with a message of its own for a *_test.sh
+# script of the old form, on a tree find cannot walk, on a tree without any
+# *.bats file, on a filter that selects nothing, and on a missing helper
+# library.
 #
 # Environment:
 #   BATS                   the bats to run; default bin/bats under the
@@ -27,12 +25,12 @@
 #                          notice; set above 1, it fails the run before
 #                          any test runs.
 #   TEST_SHELL_FILTER      extended regular expression matched against the
-#                          path of each native file and each script, such as
-#                          renovate/; unset or empty selects every file
+#                          path of each *.bats file, such as renovate/; unset
+#                          or empty selects every file
 #   TEST_SHELL_NAME        expression bats matches against the test names
 #                          (bats --filter); set, it runs the matching tests
-#                          of the selected native files and no script, which
-#                          has no test names; unset or empty runs every test
+#                          of the selected files; unset or empty runs every
+#                          test
 #   TEST_SHELL_BATS_LIBS   directory that holds bats-support, bats-assert
 #                          and bats-file, exported for
 #                          tests/lib/bats/common.bash; default bin/ under the
@@ -61,12 +59,11 @@
 # one prints a summary and writes the scripts that ran to executed.txt.
 #
 # stdout carries the TAP stream of bats: an "ok" line per green test, and a
-# "not ok" line followed by the test's output per red one. A native file
-# brings one test per @test, a script is one test. The stderr of bats
-# follows once bats is done; it holds the "not ok" line of a native file
-# that fails before its tests run. A red run ends with the list of failed
-# tests on stderr. The exit status is the one of bats, or 1 when the
-# executed-script check fails.
+# "not ok" line followed by the test's output per red one. A file brings
+# one TAP line per test. The stderr of bats follows once bats is done; it
+# holds the "not ok" line of a file that fails before its tests run. A red
+# run ends with the list of failed tests on stderr. The exit status is the
+# one of bats, or 1 when the executed-script check fails.
 #
 # The script runs under Bash 3.2: it builds the bats arguments with `set --`,
 # because an empty array under `set -u` is an unbound variable there.
@@ -97,53 +94,40 @@ if [ -n "$broken" ]; then
   printf '%s\n' "$broken" | sed 's|^|test-shell: |; s|$| is a symlink whose target does not exist, so nothing behind it would run|' >&2
   exit 1
 fi
-stray="$(find -L tests/unit ! -type d -name '*.sh' ! -name '*_test.sh')" || { echo 'test-shell: find could not walk tests/unit' >&2; exit 1; }
+# A *_test.sh is a script of the old form, which counted its checks itself;
+# any other .sh would never run either.
+stray="$(find -L tests/unit ! -type d -name '*.sh')" || { echo 'test-shell: find could not walk tests/unit' >&2; exit 1; }
 stray="$(printf '%s\n' "$stray" | LC_ALL=C sort)"
 if [ -n "$stray" ]; then
-  printf '%s\n' "$stray" | sed 's|^|test-shell: |; s|$| does not end in _test.sh and would never run; rename it, or move a helper under tests/lib/|' >&2
+  printf '%s\n' "$stray" | sed \
+    -e 's|^\(.*\)_test\.sh$|test-shell: & is a test script in the old form, which no longer runs; port it to \1.bats (docs/contributing/shell-unit-tests.md)|' \
+    -e t \
+    -e 's|.*|test-shell: & is no bats file and would never run; write a test as a .bats file, or move a helper under tests/lib/|' >&2
   exit 1
 fi
 
 # ---------------------------------------------------------------------------
-# Selection: the scripts and the native files, then the two filters.
+# Selection: the *.bats files, then the path filter.
 # ---------------------------------------------------------------------------
 
-legacy="$(find -L tests/unit ! -type d -name '*_test.sh')" || { echo 'test-shell: find could not walk tests/unit' >&2; exit 1; }
-native="$(find -L tests/unit ! -type d -name '*.bats' ! -path tests/unit/legacy_scripts.bats)" || { echo 'test-shell: find could not walk tests/unit' >&2; exit 1; }
-native="$(printf '%s\n' "$native" | LC_ALL=C sort)"
-if [ -z "$legacy" ] && [ -z "$native" ]; then
-  echo 'test-shell: no *_test.sh and no *.bats test found under tests/unit' >&2
+files="$(find -L tests/unit ! -type d -name '*.bats')" || { echo 'test-shell: find could not walk tests/unit' >&2; exit 1; }
+files="$(printf '%s\n' "$files" | LC_ALL=C sort)"
+if [ -z "$files" ]; then
+  echo 'test-shell: no *.bats test found under tests/unit' >&2
   exit 1
 fi
-
-# filter_paths <list> prints the lines of <list> that match TEST_SHELL_FILTER
-# and returns the status of grep: 1 for no match, 2 for an invalid
-# expression, which grep reports before it reads a line.
-filter_paths() {
-  printf '%s\n' "$1" | grep -E -- "$TEST_SHELL_FILTER"
-}
 
 if [ -n "${TEST_SHELL_FILTER:-}" ]; then
   rc=0
-  legacy="$(filter_paths "$legacy")" || rc=$?
-  [ "$rc" -le 1 ] && { native="$(filter_paths "$native")" || rc=$?; }
+  # grep returns 1 for no match and 2 for an invalid expression, which it
+  # reports before it reads a line.
+  files="$(printf '%s\n' "$files" | grep -E -- "$TEST_SHELL_FILTER")" || rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "test-shell: TEST_SHELL_FILTER '$TEST_SHELL_FILTER' is not a valid extended regular expression" >&2
     exit 1
   fi
-  if [ -z "$legacy" ] && [ -z "$native" ]; then
+  if [ -z "$files" ]; then
     echo "test-shell: TEST_SHELL_FILTER '$TEST_SHELL_FILTER' matches no test file" >&2
-    exit 1
-  fi
-fi
-# tests/unit/legacy_scripts.bats applies the same filter to its own list.
-export TEST_SHELL_FILTER
-
-# A script has no test names, so a name filter runs native tests only.
-if [ -n "${TEST_SHELL_NAME:-}" ]; then
-  legacy=
-  if [ -z "$native" ]; then
-    echo "test-shell: TEST_SHELL_NAME '$TEST_SHELL_NAME' matches no test" >&2
     exit 1
   fi
 fi
@@ -156,14 +140,12 @@ case "$TEST_SHELL_BATS_LIBS" in
   *) TEST_SHELL_BATS_LIBS="$ROOT/$TEST_SHELL_BATS_LIBS" ;;
 esac
 export TEST_SHELL_BATS_LIBS
-if [ -n "$native" ]; then
-  for lib in bats-support bats-assert bats-file; do
-    if [ ! -f "$TEST_SHELL_BATS_LIBS/$lib/load.bash" ]; then
-      echo "test-shell: $TEST_SHELL_BATS_LIBS/$lib/load.bash is missing; run make install-bats" >&2
-      exit 1
-    fi
-  done
-fi
+for lib in bats-support bats-assert bats-file; do
+  if [ ! -f "$TEST_SHELL_BATS_LIBS/$lib/load.bash" ]; then
+    echo "test-shell: $TEST_SHELL_BATS_LIBS/$lib/load.bash is missing; run make install-bats" >&2
+    exit 1
+  fi
+done
 
 # ---------------------------------------------------------------------------
 # bats and its options
@@ -231,9 +213,6 @@ fi
 if [ -n "${TEST_SHELL_NAME:-}" ]; then
   set -- "$@" --filter "$TEST_SHELL_NAME"
 fi
-if [ -n "$legacy" ]; then
-  set -- "$@" tests/unit/legacy_scripts.bats
-fi
 # The files that took more than 40 s in the CI run 46275515492, the slowest
 # first. They start first, so that at the end of a run with several workers
 # no long file runs alone while the other workers have nothing left. With
@@ -249,13 +228,13 @@ tests/unit/ci/chaos_random_catalogue.bats
 tests/unit/hack/nix_lock.bats'
 # Both greps take one pattern per line. The first keeps the order of its
 # input, the list.
-native="$(grep -xF -- "$native" <<<"$slow_files")
-$(grep -vxF -- "$slow_files" <<<"$native")"
+files="$(grep -xF -- "$files" <<<"$slow_files")
+$(grep -vxF -- "$slow_files" <<<"$files")"
 # A here-document, not a process substitution, keeps the loop in this shell.
 while IFS= read -r file; do
   [ -z "$file" ] || set -- "$@" "$file"
 done <<EOF
-$native
+$files
 EOF
 
 log="$(mktemp "${TMPDIR:-/tmp}/test-shell.XXXXXX")" || {

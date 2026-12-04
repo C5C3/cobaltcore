@@ -4,39 +4,35 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify the `make test-shell` recipe and hack/test-shell.sh behind it: it
-# finds every *_test.sh under tests/unit/ by discovery, symlinks included, and
-# runs each as one bats test in LC_ALL=C sort order of their paths, a failing
-# test does not stop the run, a .sh file under tests/unit/ whose name does not
-# end in _test.sh fails the target before any test runs, and an empty tree, a
-# symlink whose target is missing, or a directory find cannot read fails the
-# target instead of passing with tests unrun. The chaos preflight test went
-# unrun in CI for both reasons at once: it sat in a directory the old fixed
-# list of globs did not name, and its test_*.sh name matched no *_test.sh
-# glob.
+# finds every *.bats file under tests/unit/ by discovery, symlinks included,
+# and runs the files in LC_ALL=C sort order of their paths, a failing test
+# does not stop the run, a .sh file under tests/unit/ fails the target before
+# any test runs, a *_test.sh script of the old form with a message that names
+# the .bats file it becomes, and an empty tree, a symlink whose target is
+# missing, or a directory find cannot read fails the target instead of
+# passing with tests unrun. The chaos preflight test went unrun in CI for
+# both reasons at once: it sat in a directory the old fixed list of globs did
+# not name, and its test_*.sh name matched no *_test.sh glob.
 #
-# It also verifies what the bats runner adds: the output of a red script and
-# not of a green one, the list of failed scripts at the end of a red run, the
+# It also verifies what the bats runner adds: the output of a red test and
+# not of a green one, the list of failed tests at the end of a red run, the
 # JUnit report and the directory it lands in, the same with parallel workers,
-# TEST_SHELL_FILTER, the checks of TEST_SHELL_JOBS and of the
-# tools parallel workers need, and the messages for a missing bats and for a
-# bats that fails without a failed test.
+# the checks of TEST_SHELL_JOBS and of the tools parallel workers need, and
+# the messages for a missing bats and for a bats that fails without a failed
+# test. Each test of a file has its own TAP line, TEST_SHELL_FILTER selects
+# files by their path, TEST_SHELL_NAME runs the tests of that name in the
+# files selected, and a name filter that matches nothing, an invalid
+# TEST_SHELL_FILTER and a missing helper library fail with their messages. A
+# file that fails before its tests run is listed among the failed tests.
 #
-# Native *.bats files run beside the scripts: each of their tests has its own
-# TAP line, a tree of native files only runs without the script wrapper,
-# TEST_SHELL_FILTER selects a native file by its path, TEST_SHELL_NAME runs
-# the native tests of that name and no script, and a name filter that
-# matches nothing, an invalid TEST_SHELL_FILTER and a missing helper library
-# fail with their messages before any test runs. A native file that fails
-# before its tests run is listed among the failed tests.
-#
-# The Makefile, hack/test-shell.sh and tests/unit/legacy_scripts.bats are
-# copied into a scratch tree beside stub tests that append their own path to
-# $RUN_LOG, so no repository test runs. A native stub is a plain @test file
-# that loads no helper and appends its path and test name. The scratch tree
-# runs the bats the outer run exported as BATS, or bin/bats, through a bin/
-# of its own whose stamps match the BATS_COMMIT and the library *_COMMIT
-# values the command line passes, so its install-bats never fetches and
-# never touches the repository's bin/.
+# The Makefile and hack/test-shell.sh are copied into a scratch tree beside
+# stub test files, so no repository test runs. A stub has one test that
+# appends the tests/unit/ path it was found under to $RUN_LOG; a file of
+# add_native has a test per name, each of which appends its path and test
+# name. Neither loads a helper. The scratch tree runs the bats the outer run
+# exported as BATS, or bin/bats, through a bin/ of its own whose stamps match
+# the BATS_COMMIT and the library *_COMMIT values the command line passes, so
+# its install-bats never fetches and never touches the repository's bin/.
 #
 # Usage: bin/bats tests/unit/hack/test_shell_discovery.bats
 
@@ -72,18 +68,16 @@ teardown() {
 # ---------------------------------------------------------------------------
 
 # make_tree
-# Creates a scratch tree in $TREE holding the real Makefile, hack/test-shell.sh,
-# tests/unit/legacy_scripts.bats and an empty tests/unit/newdir/, a directory
-# name no glob of the old fixed list named, so a test found there proves
-# discovery rather than the list. Its bin/ links bats to $BATS_BIN beside the
-# stamp of $SCRATCH_COMMIT, and holds a load.bash and the same stamp for each
-# helper library.
+# Creates a scratch tree in $TREE holding the real Makefile, hack/test-shell.sh
+# and an empty tests/unit/newdir/, a directory name no glob of the old fixed
+# list named, so a test found there proves discovery rather than the list.
+# Its bin/ links bats to $BATS_BIN beside the stamp of $SCRATCH_COMMIT, and
+# holds a load.bash and the same stamp for each helper library.
 make_tree() {
   TREE="$(mktemp -d "$BATS_TEST_TMPDIR/tree.XXXXXX")"
   mkdir -p "$TREE/tests/unit/newdir" "$TREE/hack" "$TREE/bin/bats-core"
   cp "$MAKEFILE" "$TREE/Makefile"
   cp -p "$PROJECT_ROOT/hack/test-shell.sh" "$TREE/hack/test-shell.sh"
-  cp "$PROJECT_ROOT/tests/unit/legacy_scripts.bats" "$TREE/tests/unit/legacy_scripts.bats"
   ln -s "$BATS_BIN" "$TREE/bin/bats"
   echo "$SCRATCH_COMMIT" > "$TREE/bin/bats-core/.bats-commit"
   local lib
@@ -95,18 +89,22 @@ make_tree() {
 }
 
 # add_stub <path under the tree> <exit-code> [<line>]
-# Writes a stub test that appends its own path to $RUN_LOG, prints <line>
-# when given, and exits with <exit-code>. The runner starts it with `bash`,
-# so it needs no shebang and no execute bit.
+# Writes a bats file with one test named <path>, which appends the
+# tests/unit/ path the file was found under to $RUN_LOG, prints <line> when
+# given, and returns <exit-code>. bats keeps the tests/unit/ path of a
+# symlinked file in BATS_TEST_FILENAME.
 add_stub() {
   local path="$1" code="$2" line="${3:-}"
   mkdir -p "$TREE/$(dirname "$path")"
   {
+    echo '#!/usr/bin/env bats'
+    echo "@test \"$path\" {"
     cat <<'STUB'
-echo "$0" >> "$RUN_LOG"
+  echo "tests/unit/${BATS_TEST_FILENAME#*/tests/unit/}" >> "$RUN_LOG"
 STUB
-    [ -z "$line" ] || echo "echo '$line'"
-    echo "exit $code"
+    [ -z "$line" ] || echo "  echo '$line'"
+    echo "  return $code"
+    echo '}'
   } > "$TREE/$path"
 }
 
@@ -216,12 +214,12 @@ run_count() {
 @test "test-shell runs a test in a directory the old list never named" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   code="$(run_target)"
 
   assert_eq "the target exits 0" "0" "$code"
   assert_tap_line "stdout reports the test as ok" \
-    "$TREE/stdout" "ok 1 tests/unit/newdir/alpha_test.sh"
+    "$TREE/stdout" "ok 1 tests/unit/newdir/alpha.bats"
   assert_eq "the test ran once" "1" "$(run_count)"
 }
 
@@ -231,15 +229,15 @@ run_count() {
   # The six newdir/ tests are created neither in sorted order nor in its
   # reverse, so a find listing in creation order or its reverse cannot pass
   # unsorted, and one in directory-hash order (ext4) rarely does.
-  # Zeta_test.sh sorts first only under C collation.
-  add_stub tests/unit/newdir/delta_test.sh 0
-  add_stub tests/unit/newdir/Zeta_test.sh 0
-  add_stub tests/unit/newdir/gamma_test.sh 0
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/newdir/epsilon_test.sh 0
-  add_stub tests/unit/newdir/beta_test.sh 0
-  add_stub tests/unit/another/alpha_test.sh 0
-  # make runs under a locale that sorts Zeta_test.sh last, so a recipe that
+  # Zeta.bats sorts first only under C collation.
+  add_stub tests/unit/newdir/delta.bats 0
+  add_stub tests/unit/newdir/Zeta.bats 0
+  add_stub tests/unit/newdir/gamma.bats 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub tests/unit/newdir/epsilon.bats 0
+  add_stub tests/unit/newdir/beta.bats 0
+  add_stub tests/unit/another/alpha.bats 0
+  # make runs under a locale that sorts Zeta.bats last, so a recipe that
   # sorts without LC_ALL=C fails here.
   if [ "$(printf 'a\nZ\n' | LC_ALL=en_US.UTF-8 sort | head -n 1)" = a ]; then
     lc_all=en_US.UTF-8
@@ -248,9 +246,9 @@ run_count() {
 
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "the tests ran in LC_ALL=C sorted path order" \
-    "$(printf 'tests/unit/%s\n' another/alpha_test.sh newdir/Zeta_test.sh \
-      newdir/alpha_test.sh newdir/beta_test.sh newdir/delta_test.sh \
-      newdir/epsilon_test.sh newdir/gamma_test.sh)" \
+    "$(printf 'tests/unit/%s\n' another/alpha.bats newdir/Zeta.bats \
+      newdir/alpha.bats newdir/beta.bats newdir/delta.bats \
+      newdir/epsilon.bats newdir/gamma.bats)" \
     "$(cat "$TREE/run.log")"
   if [ "$lc_all" = C ]; then
     skip "no en_US.UTF-8 collation, so the LC_ALL=C pin goes unchecked"
@@ -261,22 +259,22 @@ run_count() {
   local code
   make_tree
   # The targets sit outside tests/unit, so only the symlinks can be found.
-  add_stub hack/shared_test.sh 0
-  add_stub hack/helper.sh 0
-  ln -s ../../../hack/shared_test.sh "$TREE/tests/unit/newdir/shared_test.sh"
+  add_stub hack/shared.bats 0
+  echo true >"$TREE/hack/helper.sh"
+  ln -s ../../../hack/shared.bats "$TREE/tests/unit/newdir/shared.bats"
   code="$(run_target)"
 
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "the symlinked test ran under its tests/unit path" \
-    "tests/unit/newdir/shared_test.sh" "$(cat "$TREE/run.log")"
+    "tests/unit/newdir/shared.bats" "$(cat "$TREE/run.log")"
 
   ln -s ../../../hack/helper.sh "$TREE/tests/unit/newdir/helper.sh"
   code="$(run_target)"
 
-  assert_nonzero_exit "a symlinked misnamed script fails the target" "$code"
-  assert_contains "stderr names the symlinked misnamed script" \
+  assert_nonzero_exit "a symlinked .sh fails the target" "$code"
+  assert_contains "stderr names the symlinked .sh" \
     "$(cat "$TREE/stderr")" \
-    "test-shell: tests/unit/newdir/helper.sh does not end in _test.sh"
+    "test-shell: tests/unit/newdir/helper.sh is no bats file and would never run; write a test as a .bats file, or move a helper under tests/lib/"
 }
 
 @test "test-shell walks a directory symlink under tests/unit like the directory it points to" {
@@ -285,31 +283,31 @@ run_count() {
   # The target directory sits outside tests/unit, so only the walk through
   # the symlink can find its tests. A second test keeps the empty-discovery
   # guard from catching a find that does not follow the link.
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub hack/linked/inner_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub hack/linked/inner.bats 0
   ln -s ../../hack/linked "$TREE/tests/unit/linked"
   code="$(run_target)"
 
   assert_eq "the target exits 0" "0" "$code"
   assert_contains "the test behind the directory symlink ran under its tests/unit path" \
-    "$(cat "$TREE/run.log")" "tests/unit/linked/inner_test.sh"
+    "$(cat "$TREE/run.log")" "tests/unit/linked/inner.bats"
 
-  add_stub hack/linked/helper.sh 0
+  echo true >"$TREE/hack/linked/helper.sh"
   code="$(run_target)"
 
-  assert_nonzero_exit "a misnamed script behind the directory symlink fails the target" "$code"
-  assert_contains "stderr names the misnamed script behind the directory symlink" \
+  assert_nonzero_exit "a .sh behind the directory symlink fails the target" "$code"
+  assert_contains "stderr names the .sh behind the directory symlink" \
     "$(cat "$TREE/stderr")" \
-    "test-shell: tests/unit/linked/helper.sh does not end in _test.sh"
+    "test-shell: tests/unit/linked/helper.sh is no bats file and would never run; write a test as a .bats file, or move a helper under tests/lib/"
 }
 
 @test "a symlink under tests/unit whose target is missing fails test-shell instead of dropping what it pointed to" {
   local code
   make_tree
   # find -L lists a dangling link as a plain entry and exits 0, and the
-  # link's name matches neither *.sh nor *_test.sh, so only a check for
-  # the dangling link itself can catch it.
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  # link's name matches neither *.sh nor *.bats, so only a check for the
+  # dangling link itself can catch it.
+  add_stub tests/unit/newdir/alpha.bats 0
   ln -s ../../hack/gone "$TREE/tests/unit/gone"
   code="$(run_target)"
 
@@ -323,29 +321,29 @@ run_count() {
 @test "a failing test does not stop test-shell from running the rest" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 1
-  add_stub tests/unit/newdir/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 1
+  add_stub tests/unit/newdir/beta.bats 0
   code="$(run_target)"
 
   assert_nonzero_exit "the target exits non-zero" "$code"
   assert_eq "both tests ran" "2" "$(run_count)"
   assert_tap_line "stdout reports the failing test as not ok" \
-    "$TREE/stdout" "not ok 1 tests/unit/newdir/alpha_test.sh"
+    "$TREE/stdout" "not ok 1 tests/unit/newdir/alpha.bats"
   assert_tap_line "stdout reports the test after it as ok" \
-    "$TREE/stdout" "ok 2 tests/unit/newdir/beta_test.sh"
+    "$TREE/stdout" "ok 2 tests/unit/newdir/beta.bats"
 }
 
-@test "a .sh under tests/unit that does not end in _test.sh fails test-shell before any test runs" {
+@test "a .sh under tests/unit that is no test fails test-shell before any test runs" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/newdir/test_stray.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  echo true >"$TREE/tests/unit/newdir/test_stray.sh"
   code="$(run_target)"
 
   assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_contains "stderr names the misnamed script" \
+  assert_contains "stderr names the .sh" \
     "$(cat "$TREE/stderr")" \
-    "test-shell: tests/unit/newdir/test_stray.sh does not end in _test.sh"
+    "test-shell: tests/unit/newdir/test_stray.sh is no bats file and would never run; write a test as a .bats file, or move a helper under tests/lib/"
   assert_eq "no test ran" "0" "$(run_count)"
   assert_no_plan_line "stdout names no test" "$TREE/stdout"
 }
@@ -357,15 +355,15 @@ run_count() {
 
   assert_nonzero_exit "the target exits non-zero" "$code"
   assert_contains "stderr says no test was found" \
-    "$(cat "$TREE/stderr")" "test-shell: no *_test.sh and no *.bats test found under tests/unit"
+    "$(cat "$TREE/stderr")" "test-shell: no *.bats test found under tests/unit"
   assert_no_plan_line "stdout names no test" "$TREE/stdout"
 }
 
 @test "a directory under tests/unit that find cannot read fails test-shell instead of skipping its tests" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/locked/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub tests/unit/locked/beta.bats 0
   chmod 000 "$TREE/tests/unit/locked"
   if [ -r "$TREE/tests/unit/locked" ]; then
     chmod 755 "$TREE/tests/unit/locked"
@@ -383,8 +381,8 @@ run_count() {
 @test "test-shell prints the output of a failing test under its not ok line and hides a passing test's" {
   local code block
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 1 "alpha-output"
-  add_stub tests/unit/newdir/beta_test.sh 0 "beta-output"
+  add_stub tests/unit/newdir/alpha.bats 1 "alpha-output"
+  add_stub tests/unit/newdir/beta.bats 0 "beta-output"
   code="$(run_target)"
   block="$(sed -n '/^not ok 1 /,/^ok 2 /p' "$TREE/stdout")"
 
@@ -399,8 +397,8 @@ run_count() {
 @test "a red test-shell run ends with the list of failed tests on stderr" {
   local code stderr
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 1
-  add_stub tests/unit/newdir/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 1
+  add_stub tests/unit/newdir/beta.bats 0
   code="$(run_target)"
   stderr="$(cat "$TREE/stderr")"
 
@@ -408,30 +406,39 @@ run_count() {
   assert_contains "stderr counts the failed tests" \
     "$stderr" "test-shell: 1 of 2 tests failed:"
   assert_contains "stderr names the failed test without its timing" \
-    "$stderr" "test-shell:   tests/unit/newdir/alpha_test.sh"$'\n'
+    "$stderr" "test-shell:   tests/unit/newdir/alpha.bats"$'\n'
   assert_not_contains "stderr does not name the passing test" \
-    "$stderr" "beta_test.sh"
+    "$stderr" "beta.bats"
 }
 
 @test "TEST_SHELL_FILTER runs the tests whose path matches it" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/newdir/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub tests/unit/newdir/beta.bats 0
+  add_stub tests/unit/other/gamma.bats 0
   code="$(run_target TEST_SHELL_FILTER=beta)"
 
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "only the matching test ran" \
-    "tests/unit/newdir/beta_test.sh" "$(cat "$TREE/run.log")"
+    "tests/unit/newdir/beta.bats" "$(cat "$TREE/run.log")"
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
   assert_tap_line "stdout reports the matching test as ok" \
-    "$TREE/stdout" "ok 1 tests/unit/newdir/beta_test.sh"
+    "$TREE/stdout" "ok 1 tests/unit/newdir/beta.bats"
+
+  code="$(run_target TEST_SHELL_FILTER=other/)"
+
+  assert_eq "the target exits 0 with a directory as the filter" "0" "$code"
+  assert_eq "only the test under the matching directory ran" \
+    "tests/unit/other/gamma.bats" "$(cat "$TREE/run.log")"
+  assert_tap_line "stdout plans one test with a directory as the filter" \
+    "$TREE/stdout" "1..1"
 }
 
 @test "a TEST_SHELL_FILTER that matches no test fails test-shell" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   code="$(run_target TEST_SHELL_FILTER=matches-nothing)"
 
   assert_nonzero_exit "the target exits non-zero" "$code"
@@ -445,8 +452,8 @@ run_count() {
 @test "test-shell writes a JUnit report with a testcase per test and a failure per failed one" {
   local code report
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 1
-  add_stub tests/unit/newdir/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 1
+  add_stub tests/unit/newdir/beta.bats 0
   code="$(run_target)"
   report="$TREE/report/report.xml"
 
@@ -457,9 +464,9 @@ run_count() {
   assert_eq "the report holds a testcase per test" \
     "2" "$(grep -c '<testcase' "$report")"
   assert_file_contains_fixed "the failed test's testcase is named by its path" \
-    "$report" 'name="tests/unit/newdir/alpha_test.sh"'
+    "$report" 'name="tests/unit/newdir/alpha.bats"'
   assert_file_contains_fixed "the passing test's testcase is named by its path" \
-    "$report" 'name="tests/unit/newdir/beta_test.sh"'
+    "$report" 'name="tests/unit/newdir/beta.bats"'
   assert_eq "the report holds one failure" \
     "1" "$(grep -c '<failure' "$report")"
 }
@@ -467,7 +474,7 @@ run_count() {
 @test "a TEST_SHELL_JOBS that is not a positive integer fails test-shell before any test runs" {
   local code value
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   for value in abc 0; do
     code="$(run_target TEST_SHELL_JOBS="$value")"
     soft assert_nonzero_exit "TEST_SHELL_JOBS=$value fails the target" "$code"
@@ -481,7 +488,7 @@ run_count() {
 @test "TEST_SHELL_JOBS above 1 without GNU parallel fails test-shell before any test runs" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   code="$(PATH="$(path_without parallel)" run_target TEST_SHELL_JOBS=2)"
 
   assert_nonzero_exit "the target exits non-zero" "$code"
@@ -494,8 +501,8 @@ run_count() {
 @test "an unset TEST_SHELL_JOBS without GNU parallel runs every test serially with a notice" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/newdir/beta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub tests/unit/newdir/beta.bats 0
   code="$(PATH="$(path_without parallel)" run_target TEST_SHELL_JOBS=)"
 
   assert_eq "the target exits 0" "0" "$code"
@@ -511,10 +518,10 @@ run_count() {
     skip "GNU parallel or flock/shlock is not installed, so two workers cannot run"
   fi
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_stub tests/unit/newdir/beta_test.sh 0
-  add_stub tests/unit/newdir/gamma_test.sh 0
-  add_stub tests/unit/newdir/delta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
+  add_stub tests/unit/newdir/beta.bats 0
+  add_stub tests/unit/newdir/gamma.bats 0
+  add_stub tests/unit/newdir/delta.bats 0
   code="$(run_target TEST_SHELL_JOBS=2)"
 
   assert_eq "the target exits 0" "0" "$code"
@@ -523,32 +530,36 @@ run_count() {
 }
 
 @test "TEST_SHELL_JOBS=2 shows a red test's output, lists it at the end and records its failure in the report" {
-  local code stdout stderr report
+  local code stdout stderr report block
   if ! command -v parallel >/dev/null 2>&1 ||
     { ! command -v flock >/dev/null 2>&1 && ! command -v shlock >/dev/null 2>&1; }; then
     skip "GNU parallel or flock/shlock is not installed, so two workers cannot run"
   fi
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 1 "alpha-output"
-  add_stub tests/unit/newdir/beta_test.sh 0 "beta-output"
-  add_stub tests/unit/newdir/gamma_test.sh 0
-  add_stub tests/unit/newdir/delta_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 1 "alpha-output"
+  add_stub tests/unit/newdir/beta.bats 0 "beta-output"
+  add_stub tests/unit/newdir/gamma.bats 0
+  add_stub tests/unit/newdir/delta.bats 0
   code="$(run_target TEST_SHELL_JOBS=2)"
   stdout="$(cat "$TREE/stdout")"
   stderr="$(cat "$TREE/stderr")"
   report="$TREE/report/report.xml"
 
+  # The files run side by side, so the TAP numbers can come in another order.
+  block="$(awk '/^not ok [0-9]+ tests\/unit\/newdir\/alpha\.bats( |$)/ { on = 1; next }
+    /^(not )?ok / { on = 0 } on' "$TREE/stdout")"
+
   assert_nonzero_exit "the target exits non-zero" "$code"
-  assert_tap_line "stdout reports the red test as not ok" \
-    "$TREE/stdout" "not ok 1 tests/unit/newdir/alpha_test.sh"
+  assert_file_matches "stdout reports the red test as not ok" \
+    "$TREE/stdout" '^not ok [0-9][0-9]* tests/unit/newdir/alpha\.bats'
   assert_contains "the red test's output follows its not ok line" \
-    "$(sed -n '/^not ok 1 /,/^ok 2 /p' "$TREE/stdout")" "# alpha-output"
+    "$block" "# alpha-output"
   assert_not_contains "stdout holds no output of a passing test" \
     "$stdout" "beta-output"
   assert_contains "stderr counts the failed tests" \
     "$stderr" "test-shell: 1 of 4 tests failed:"
   assert_contains "stderr names the failed test without its timing" \
-    "$stderr" "test-shell:   tests/unit/newdir/alpha_test.sh"$'\n'
+    "$stderr" "test-shell:   tests/unit/newdir/alpha.bats"$'\n'
   assert_eq "the report holds a testcase per test" \
     "4" "$(grep -c '<testcase' "$report" 2>/dev/null)"
   assert_eq "the report holds one failure" \
@@ -558,7 +569,7 @@ run_count() {
 @test "a BATS that names no file fails test-shell with a pointer to make install-bats" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   code="$(run_script "$TREE/nonexistent")"
 
   assert_eq "the runner exits 1" "1" "$code"
@@ -571,7 +582,7 @@ run_count() {
 @test "a bats that fails without a failed test ends test-shell with its exit code" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   printf '#!/bin/sh\nexit 3\n' > "$TREE/broken-bats"
   chmod +x "$TREE/broken-bats"
   code="$(run_script "$TREE/broken-bats")"
@@ -584,7 +595,7 @@ run_count() {
 @test "a TEST_SHELL_REPORT_DIR that cannot be created fails test-shell before any test runs" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   # A regular file as parent makes mkdir -p fail for any user, root included.
   : > "$TREE/blocker"
   code="$(run_target TEST_SHELL_REPORT_DIR="$TREE/blocker/report")"
@@ -598,7 +609,7 @@ run_count() {
 @test "test-shell writes report.xml to _output/test-shell under the root by default and resolves a relative TEST_SHELL_REPORT_DIR against the root" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   code="$(run_target TEST_SHELL_REPORT_DIR=)"
 
   assert_eq "the target exits 0 without TEST_SHELL_REPORT_DIR" "0" "$code"
@@ -628,97 +639,90 @@ run_count() {
 @test "test-shell finds a native .bats file and reports each of its tests on its own TAP line" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   add_native tests/unit/newdir/beta.bats "first case" "second case"
   code="$(run_target)"
 
   assert_eq "the target exits 0" "0" "$code"
-  assert_tap_line "stdout plans the script and both native tests" "$TREE/stdout" "1..3"
-  assert_tap_line "stdout reports the script as ok" \
-    "$TREE/stdout" "ok 1 tests/unit/newdir/alpha_test.sh"
+  assert_tap_line "stdout plans the test file and both native tests" "$TREE/stdout" "1..3"
+  assert_tap_line "stdout reports the test file as ok" \
+    "$TREE/stdout" "ok 1 tests/unit/newdir/alpha.bats"
   assert_tap_line "stdout reports the first native test as ok" \
     "$TREE/stdout" "ok 2 first case"
   assert_tap_line "stdout reports the second native test as ok" \
     "$TREE/stdout" "ok 3 second case"
-  assert_eq "the script and both native tests ran" "3" "$(run_count)"
+  assert_eq "the test file and both native tests ran" "3" "$(run_count)"
 }
 
-@test "a tree with native files and no script runs without tests/unit/legacy_scripts.bats" {
+@test "a *_test.sh under tests/unit fails test-shell before any test runs with the old-form message" {
   local code
   make_tree
-  add_native tests/unit/newdir/beta.bats "only case"
-  # The wrapper logs its own evaluation, so a run that loads it shows here.
-  echo 'echo wrapper >> "$RUN_LOG"' >> "$TREE/tests/unit/legacy_scripts.bats"
+  add_stub tests/unit/newdir/alpha.bats 0
+  echo true >"$TREE/tests/unit/newdir/old_test.sh"
+  echo true >"$TREE/tests/unit/newdir/helper.sh"
   code="$(run_target)"
 
-  assert_eq "the target exits 0" "0" "$code"
-  assert_eq "only the native test ran and the wrapper was never loaded" \
-    "tests/unit/newdir/beta.bats: only case" "$(cat "$TREE/run.log")"
-  assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
+  assert_nonzero_exit "the target exits non-zero" "$code"
+  assert_contains "stderr names the .sh, then the old script and the file it becomes, in C order" \
+    "$(cat "$TREE/stderr")" \
+    "test-shell: tests/unit/newdir/helper.sh is no bats file and would never run; write a test as a .bats file, or move a helper under tests/lib/"$'\n'"test-shell: tests/unit/newdir/old_test.sh is a test script in the old form, which no longer runs; port it to tests/unit/newdir/old.bats (docs/contributing/shell-unit-tests.md)"
+  assert_eq "no test ran" "0" "$(run_count)"
+  assert_no_plan_line "stdout names no test" "$TREE/stdout"
 }
 
-@test "TEST_SHELL_FILTER selects a native file by its path" {
+@test "TEST_SHELL_NAME runs the tests of that name and no other" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  add_native tests/unit/newdir/beta.bats "beta case"
-  add_native tests/unit/other/gamma.bats "gamma case"
-  code="$(run_target TEST_SHELL_FILTER=other/)"
-
-  assert_eq "the target exits 0" "0" "$code"
-  assert_eq "only the test of the matching file ran" \
-    "tests/unit/other/gamma.bats: gamma case" "$(cat "$TREE/run.log")"
-  assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
-}
-
-@test "TEST_SHELL_NAME runs the native test of that name and no script" {
-  local code
-  make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
-  # The name matches this script's test name too, so only dropping the
-  # scripts keeps it from running.
-  add_stub tests/unit/newdir/second_test.sh 0
   add_native tests/unit/newdir/beta.bats "first case" "second case"
+  add_native tests/unit/other/gamma.bats "third case"
   code="$(run_target TEST_SHELL_NAME=second)"
 
   assert_eq "the target exits 0" "0" "$code"
-  assert_eq "only the named native test ran" \
+  assert_eq "only the named test ran" \
     "tests/unit/newdir/beta.bats: second case" "$(cat "$TREE/run.log")"
   assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
   assert_tap_line "stdout reports the named test as ok" \
     "$TREE/stdout" "ok 1 second case"
 }
 
+@test "TEST_SHELL_NAME runs only the named tests of the files TEST_SHELL_FILTER selects" {
+  local code
+  make_tree
+  add_native tests/unit/newdir/beta.bats "first case" "second case"
+  add_native tests/unit/other/gamma.bats "first case"
+  code="$(run_target TEST_SHELL_FILTER=other/ TEST_SHELL_NAME=first)"
+
+  assert_eq "the target exits 0" "0" "$code"
+  assert_eq "only the named test of the selected file ran" \
+    "tests/unit/other/gamma.bats: first case" "$(cat "$TREE/run.log")"
+  assert_tap_line "stdout plans one test" "$TREE/stdout" "1..1"
+
+  code="$(run_target TEST_SHELL_FILTER=other/ TEST_SHELL_NAME=second)"
+
+  assert_nonzero_exit "a name only a filtered-out file holds fails the target" "$code"
+  assert_contains "stderr says the name matches no test" \
+    "$(cat "$TREE/stderr")" "test-shell: TEST_SHELL_NAME 'second' matches no test"
+  assert_eq "no test ran" "0" "$(run_count)"
+}
+
 @test "a TEST_SHELL_NAME that matches no test fails test-shell with its message" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   add_native tests/unit/newdir/beta.bats "first case"
   code="$(run_target TEST_SHELL_NAME=matches-nothing)"
 
-  assert_nonzero_exit "the target exits non-zero with a native file selected" "$code"
+  assert_nonzero_exit "the target exits non-zero" "$code"
   assert_contains "stderr says the name matches no test" \
     "$(cat "$TREE/stderr")" \
     "test-shell: TEST_SHELL_NAME 'matches-nothing' matches no test"
   assert_eq "no test ran" "0" "$(run_count)"
-
-  # A path filter that leaves only scripts leaves nothing a name can match.
-  rm -rf "$TREE/report"
-  code="$(run_target TEST_SHELL_FILTER=alpha TEST_SHELL_NAME=first)"
-
-  assert_nonzero_exit "the target exits non-zero without a native file" "$code"
-  assert_contains "stderr says the name matches no test without a native file" \
-    "$(cat "$TREE/stderr")" \
-    "test-shell: TEST_SHELL_NAME 'first' matches no test"
-  assert_no_plan_line "stdout names no test without a native file" "$TREE/stdout"
-  assert_eq "bats never started without a native file" "absent" \
-    "$([ -e "$TREE/report" ] && echo present || echo absent)"
 }
 
 @test "a TEST_SHELL_FILTER that is no valid extended regular expression fails test-shell before any test runs" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   add_native tests/unit/newdir/beta.bats "first case"
   code="$(run_target "TEST_SHELL_FILTER=(")"
 
@@ -733,7 +737,7 @@ run_count() {
 @test "a selected native file with a missing helper library fails test-shell before any test runs" {
   local code
   make_tree
-  add_stub tests/unit/newdir/alpha_test.sh 0
+  add_stub tests/unit/newdir/alpha.bats 0
   add_native tests/unit/newdir/beta.bats "first case"
   mkdir -p "$TREE/libs/bats-support" "$TREE/libs/bats-file"
   : > "$TREE/libs/bats-support/load.bash"
