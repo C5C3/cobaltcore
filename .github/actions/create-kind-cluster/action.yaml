@@ -34,6 +34,13 @@
 # caller today, which leaves them empty and lets the script's own defaults (2
 # attempts, a 60s wait, matching what helm/kind-action waited for) apply.
 #
+# WITH_REGISTRY_CACHE is threaded the same way. e2e-chaos and e2e-chaos-random
+# set it to "true" in their job env, and the script then creates the cluster
+# from a copy of `config` with the containerd registry-mirror patch, without
+# which the pull-through caches that make deploy-infra starts stay unused.
+# Every other caller leaves it unset, and the script hands `config` to kind
+# as it is.
+#
 # The kind version is the KIND_VERSION of hack/install-test-deps.sh, the one
 # pin of kind: local development installs it, and every CI job creates its
 # cluster with it, so CI and a developer's kind enforce NetworkPolicy egress
@@ -117,4 +124,7 @@ runs:
         # script's defaults then apply.
         KIND_CREATE_ATTEMPTS: ${{ env.KIND_CREATE_ATTEMPTS }}
         KIND_WAIT: ${{ env.KIND_WAIT }}
+        # Opt-in flag, empty unless the calling job sets it; the script
+        # defaults to false.
+        WITH_REGISTRY_CACHE: ${{ env.WITH_REGISTRY_CACHE }}
       run: hack/ci-create-kind-cluster.sh

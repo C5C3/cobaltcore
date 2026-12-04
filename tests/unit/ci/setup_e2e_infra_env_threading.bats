@@ -18,6 +18,11 @@
 # keep setting no WITH_ key, or every run installs an opt-in it was meant to
 # leave out.
 #
+# WITH_REGISTRY_CACHE is the one key a job sets in its job-level env rather
+# than on the setup step: the cluster creation reads it before
+# make deploy-infra does. Only e2e-chaos and e2e-chaos-random turn the
+# registry cache on, so a cache defect cannot reach the rest of the pipeline.
+#
 # Usage: bin/bats tests/unit/ci/setup_e2e_infra_env_threading.bats
 
 load '../../lib/bats/common'
@@ -52,6 +57,16 @@ threaded_keys() {
       key = $1; sub(/:$/, "", key)
       if ($0 == "        " key ": ${{ env." key " }}") print key
     }
+  '
+}
+
+# job_env <job> — Echo the job-level env block of a ci.yaml job, the called
+# workflow's job included, without its env: line.
+job_env() {
+  job_block "$1" | awk '
+    /^    env:$/ { in_env = 1; next }
+    in_env && /^      / { print; next }
+    in_env { exit }
   '
 }
 
@@ -118,4 +133,35 @@ setup_step_keys() {
     "uses: ./.github/actions/setup-e2e-infra"
   assert_not_contains "e2e-infra sets no WITH_ key, so the canary keeps the quick-start default" \
     "$step" "WITH_"
+}
+
+@test "only e2e-chaos and e2e-chaos-random turn the registry cache on, in their job env" {
+  local job
+  for job in $(job_names); do
+    case "$job" in
+      e2e-chaos | e2e-chaos-random)
+        soft assert_contains "$job sets WITH_REGISTRY_CACHE in its job-level env" \
+          "$(job_env "$job")" '      WITH_REGISTRY_CACHE: "true"'
+        soft assert_eq "$job sets the key nowhere else" "1" \
+          "$(job_block "$job" | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
+        ;;
+      *)
+        soft assert_eq "$job does not set WITH_REGISTRY_CACHE" "0" \
+          "$(job_block "$job" | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
+        ;;
+    esac
+  done
+
+  # Every workflow file, not only ci.yaml and the ones it calls: flux-path.yaml
+  # and performance.yaml create clusters through create-kind-cluster as well.
+  local workflows_dir
+  workflows_dir="$(dirname "$CI_YAML")"
+  assert_eq "the files under .github/workflows set the key twice in all" "2" \
+    "$(cat "$workflows_dir"/*.y*ml | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
+
+  if grep -qx WITH_REGISTRY_CACHE <<<"$(threaded_keys)"; then
+    check_passed "setup-e2e-infra threads WITH_REGISTRY_CACHE to make deploy-infra"
+  else
+    fail "setup-e2e-infra does not thread WITH_REGISTRY_CACHE to make deploy-infra"
+  fi
 }

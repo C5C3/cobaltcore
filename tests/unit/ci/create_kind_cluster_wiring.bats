@@ -230,6 +230,11 @@ expected_kind_config() {
     "$ACTION_YAML" "CLUSTER_NAME: \${{ inputs.cluster-name }}"
   assert_file_matches "the config reaches the script" \
     "$ACTION_YAML" "KIND_CONFIG: \${{ inputs.config }}"
+  # The registry-mirror patch goes in at creation: a job that turns the cache
+  # on in its env must reach hack/ci-create-kind-cluster.sh with it.
+  # Anchored, so a commented-out line does not count.
+  assert_file_matches "the registry cache flag reaches the script" \
+    "$ACTION_YAML" "^ *WITH_REGISTRY_CACHE: \${{ env.WITH_REGISTRY_CACHE }}$"
 }
 
 # ---------------------------------------------------------------------------
