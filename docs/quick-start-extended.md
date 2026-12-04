@@ -417,11 +417,13 @@ the upstream while caching it inline, so even the first (cold) pull runs at
 roughly origin speed. Mirror entries advertise `pull` + `resolve` capabilities,
 so containerd falls back to the origin registry whenever a cache is down.
 
-This is **local-dev only**. The default `make deploy-infra` (flag unset) and
-every CI job are unaffected: the containerd mirror patch is injected only into
-the deploy-time kind config, never into the checked-in `hack/kind-config.yaml`
-that CI feeds to kind directly. CI runners are ephemeral, so a host-local cache
-would not persist across jobs anyway.
+The cache is **off by default**. The default `make deploy-infra` (flag unset)
+is unaffected: the containerd mirror patch is injected only into the
+deploy-time kind config, never into the checked-in `hack/kind-config.yaml`. In
+CI, the `e2e-chaos` and `e2e-chaos-random` jobs turn it on. The self-hosted
+runners keep the proxies and their volumes between jobs, so a runner that ran
+one of those jobs before serves the image layers it pulled then from its own
+disk. Every other CI job runs without the cache.
 
 A plain `make teardown-infra` **leaves the caches running** for the next deploy.
 To reclaim the disk and start cold, purge them explicitly:
@@ -429,6 +431,11 @@ To reclaim the disk and start cold, purge them explicitly:
 ```bash
 PURGE_REGISTRY_CACHE=true make teardown-infra
 ```
+
+Each cache deletes a blob 7 days after it fetched it. Caches an older checkout
+started keep every blob, because they run without storage deletion; purge them
+once, and the next `WITH_REGISTRY_CACHE=true make deploy-infra` starts them
+with it.
 
 Because the containerd mirror is configured at cluster-creation time, enabling
 the cache takes effect on a **freshly created** cluster (`make teardown-infra`

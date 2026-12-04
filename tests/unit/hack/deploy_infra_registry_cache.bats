@@ -4,16 +4,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify hack/deploy-infra.sh gates the transparent registry pull-through cache
-# (#564) behind WITH_REGISTRY_CACHE so the default Quick Start and CI stay
-# byte-for-byte unchanged, and that the three moving parts are correct:
+# (#564) behind WITH_REGISTRY_CACHE so the default Quick Start and every job
+# that leaves it unset stay byte-for-byte unchanged, and that the three moving
+# parts are correct:
 #
 #   - render_kind_config injects the containerd `config_path` registry-mirror
 #     patch ONLY when WITH_REGISTRY_CACHE=true (and never touches the checked-in
-#     hack/kind-config.yaml when the flag is off — CI feeds that file directly).
+#     hack/kind-config.yaml when the flag is off: hack/ci-create-kind-cluster.sh
+#     hands that file to kind as it is for every job without the flag).
 #   - start_registry_cache creates one labelled distribution-registry proxy per
 #     upstream on the kind network, in proxy mode via REGISTRY_PROXY_REMOTEURL,
+#     with storage deletion on so the 7-day expiry can remove a blob,
 #     backed by a persistent volume, and is idempotent (a running proxy is left
-#     alone).
+#     alone). Each proxy's log line carries the size of its volume, or
+#     `size unknown`, so a job log tells a warm runner from a cold one.
 #   - wire_node_registry_mirror writes a certs.d/<host>/hosts.toml per node/host
 #     naming the upstream `server` fallback and the mirror host.
 #
