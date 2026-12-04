@@ -136,9 +136,7 @@ TEST_REFS_FILE="$PROJECT_ROOT/releases/2026.1/test-refs.yaml"
 
   pin="$(awk -F'"' '/^neutron-tempest-plugin:/ {print $2; exit}' \
     "$PROJECT_ROOT/releases/2026.1/test-refs.yaml")"
-  if [[ "$pin" =~ ^3\.[0-2]\.[0-9]+$ ]]; then
-    check_passed "releases/2026.1/test-refs.yaml pins neutron-tempest-plugin below 3.3.0 ($pin)"
-  else
+  if ! [[ "$pin" =~ ^3\.[0-2]\.[0-9]+$ ]]; then
     fail "releases/2026.1/test-refs.yaml pins neutron-tempest-plugin '$pin', outside the range the hold allows"
   fi
 }

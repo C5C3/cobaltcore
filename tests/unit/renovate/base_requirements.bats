@@ -31,7 +31,7 @@ REQUIREMENTS_GLOB="nix/base-requirements.txt"
   # rather than hard-coding them keeps a single source of truth: a new or
   # removed base package only changes the file, and an unpinned entry (e.g.
   # "requests>=2.0" or a bare "requests") fails here.
-  local line name checked=0
+  local line checked=0
   while IFS= read -r line; do
     # Strip inline comments and surrounding whitespace, then skip blanks.
     line="${line%%#*}"
@@ -40,10 +40,7 @@ REQUIREMENTS_GLOB="nix/base-requirements.txt"
     [[ -z "$line" ]] && continue
 
     checked=$((checked + 1))
-    if [[ "$line" =~ ^[A-Za-z0-9._-]+==[0-9] ]]; then
-      name="${line%%==*}"
-      check_passed "${name} is pinned to an exact version"
-    else
+    if ! [[ "$line" =~ ^[A-Za-z0-9._-]+==[0-9] ]]; then
       soft fail "'${line}' is not an exact pin (name==x.y.z) in nix/base-requirements.txt"
     fi
   done < "$REQUIREMENTS"

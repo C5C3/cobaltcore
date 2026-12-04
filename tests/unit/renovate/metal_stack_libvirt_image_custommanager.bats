@@ -102,9 +102,7 @@ setup() {
         print "image: $+{depName}:$+{currentValue}\@$+{currentDigest}\n";
       }
     ')"
-    if [ -n "$lines" ] && [ "$(grep -c . <<<"$lines")" -eq "$count" ] && [ "$captured" = "$lines" ]; then
-      check_passed "the regex captures the whole pin of the $count image line(s) of $path"
-    else
+    if ! { [ -n "$lines" ] && [ "$(grep -c . <<<"$lines")" -eq "$count" ] && [ "$captured" = "$lines" ]; }; then
       echo "    lines:    $lines"
       echo "    captured: $captured"
       soft fail "$path: expected $count image line(s) captured whole"
@@ -161,9 +159,7 @@ setup() {
   # newest Nix keeper as a major.
   got=0
   RE="$allowed" VALUE="$pinned_tag" perl -e 'exit(($ENV{VALUE} =~ /$ENV{RE}/) ? 0 : 1)' || got=$?
-  if [ "$got" = 0 ] || [[ "$pinned_tag" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+ubuntu[0-9]+(\.[0-9]+)*-r[0-9]+$ ]]; then
-    check_passed "the pinned tag '$pinned_tag' is a Nix keeper allowedVersions accepts, or the Docker-built keeper"
-  else
+  if ! { [ "$got" = 0 ] || [[ "$pinned_tag" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+ubuntu[0-9]+(\.[0-9]+)*-r[0-9]+$ ]]; }; then
     fail "the pinned tag '$pinned_tag' is neither a Nix keeper allowedVersions accepts nor the Docker-built keeper"
   fi
 }

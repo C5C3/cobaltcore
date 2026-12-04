@@ -50,7 +50,6 @@ setup() {
     head -40 <<<"$output"
     fail "renovate-config-validator rejected renovate.json"
   fi
-  check_passed "renovate-config-validator accepted renovate.json"
 }
 
 # --- Test 2: customManager targets hack/deploy-infra.sh and captures the

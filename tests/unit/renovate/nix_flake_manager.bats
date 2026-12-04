@@ -53,7 +53,6 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
   if [ -z "$rule" ]; then
     fail "no packageRule matches the nix manager"
   fi
-  check_passed "found a packageRule for matchManagers=[nix]"
 
   assert_eq "nix packageRule leaves automerge off (human-reviewed re-lock)" \
     "false" "$(jq -r '.automerge' <<<"$rule")"
@@ -83,7 +82,6 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
   if [ -z "$rule" ]; then
     fail "no packageRule matches nix/spike/**"
   fi
-  check_passed "found a packageRule for matchFileNames=[nix/spike/**]"
 
   assert_eq "the nix/spike/** packageRule sets enabled to false" \
     "false" "$(jq -r '.enabled' <<<"$rule")"
@@ -102,7 +100,6 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
   if [ -z "$rule" ]; then
     fail "no packageRule matches nix/locks/**"
   fi
-  check_passed "found a packageRule for matchFileNames=[nix/locks/**]"
 
   assert_eq "the nix/locks/** packageRule sets enabled to false" \
     "false" "$(jq -r '.enabled' <<<"$rule")"

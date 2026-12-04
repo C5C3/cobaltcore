@@ -177,9 +177,7 @@ semver_lt() {
     fail "cannot read the vX.Y.Z pin from hack/deploy-infra.sh (\"$pin\") or the \">=X <Y\" chart range from deploy/bases/devstack/base/envoy-gateway.yaml (\"$range\")"
   fi
 
-  if ! semver_lt "$pin" "$floor" && semver_lt "$pin" "$ceiling"; then
-    check_passed "ENVOY_GATEWAY_VERSION $pin satisfies the chart range \"$range\""
-  else
+  if semver_lt "$pin" "$floor" || ! semver_lt "$pin" "$ceiling"; then
     fail "ENVOY_GATEWAY_VERSION $pin lies outside the chart range \"$range\"; move the pin in hack/deploy-infra.sh on the same branch as the chart"
   fi
 }

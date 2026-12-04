@@ -254,20 +254,15 @@ value_matches_shape() {
       continue
     fi
 
-    local bad=0 source_file
+    local source_file
     while IFS=$'\t' read -r source_file value; do
       [ -n "$value" ] || continue
       rc=0
       value_matches_shape "$template" "$value" || rc=$?
       if [ "$rc" -ne 0 ]; then
         soft fail "$label: captured currentValue '$value' in $source_file does not parse as $template"
-        bad=$((bad + 1))
       fi
     done <<<"$values"
-
-    if [ "$bad" -eq 0 ]; then
-      check_passed "$label: $count captured value(s) parse as $template"
-    fi
 
     replayed=$((replayed + 1))
   done < <(jq -c '.customManagers[]' "$RENOVATE_FILE")
