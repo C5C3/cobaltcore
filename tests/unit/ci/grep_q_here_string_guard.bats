@@ -309,9 +309,7 @@ AWK
   found="$(cd "$PROJECT_ROOT" \
     && git ls-files -z -- '*.sh' '*.bats' ':!'"$SELF" | offending_lines)"
 
-  if [[ -z "$found" ]]; then
-    check_passed "no printf/echo \"\$var\" | grep -q pipelines"
-  else
+  if [[ -n "$found" ]]; then
     while IFS= read -r line; do
       echo "    $line"
     done <<<"$found"
@@ -408,9 +406,7 @@ EOF
   found="$(cd "$PROJECT_ROOT" \
     && git ls-files -z -- '*.sh' '*.bash' '*.bats' ':!'"$SELF" | early_exit_lines)"
 
-  if [[ -z "$found" ]]; then
-    check_passed "no reader that stops early under pipefail"
-  else
+  if [[ -n "$found" ]]; then
     local hit path line
     while IFS= read -r hit; do
       path="${hit%%:*}"

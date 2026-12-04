@@ -90,9 +90,7 @@ if_block() {
   assert_eq "the operators with a chart" \
     "barbican c5c3 cinder glance horizon keystone neutron nova ovn placement" "$ops"
   for op in $ops; do
-    if [ -f "$(suite_of "$op")" ]; then
-      check_passed "the $op suite exists"
-    else
+    if ! [ -f "$(suite_of "$op")" ]; then
       soft fail "$(suite_of "$op") is missing"
     fi
   done
@@ -147,9 +145,7 @@ if_block() {
   ovn="$(suite_of ovn)"
   assert_file_contains_fixed "the ovn suite resolves the OVN pin" "$ovn" \
     'tag="$(../../../../hack/ci-resolve-ovn-version.sh)" || exit 1'
-  if [ -x "$(cd "$(dirname "$ovn")" && cd ../../../.. && pwd)/hack/ci-resolve-ovn-version.sh" ]; then
-    check_passed "../../../../hack/ci-resolve-ovn-version.sh resolves from the suite directory"
-  else
+  if ! [ -x "$(cd "$(dirname "$ovn")" && cd ../../../.. && pwd)/hack/ci-resolve-ovn-version.sh" ]; then
     fail "../../../../hack/ci-resolve-ovn-version.sh is not executable from the suite directory"
   fi
 

@@ -120,9 +120,7 @@ pod_field() {
     if [ ! -e "$dir/templates/networkpolicy.yaml" ]; then
       continue
     fi
-    if [ -f "$(suite_dir "$op")/chainsaw-test.yaml" ]; then
-      check_passed "the $op-operator NetworkPolicy has a suite"
-    else
+    if ! [ -f "$(suite_dir "$op")/chainsaw-test.yaml" ]; then
       soft fail "$op-operator renders a NetworkPolicy: add tests/e2e/$op-operator/network-policy-egress"
     fi
   done

@@ -72,9 +72,7 @@ cleanup_needs() {
   needs="$(cleanup_needs)"
   while IFS= read -r job; do
     [[ -n "${job}" ]] || continue
-    if grep -qx -- "${job}" <<<"${needs}"; then
-      check_passed "cleanup-e2e-tags waits for ${job}"
-    else
+    if ! grep -qx -- "${job}" <<<"${needs}"; then
       soft fail "cleanup-e2e-tags does not wait for ${job}, which loads the e2e images"
     fi
   done < <(image_consumers)

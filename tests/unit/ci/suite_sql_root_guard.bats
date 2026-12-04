@@ -100,9 +100,7 @@ scanned_files() {
   assert_gte "the scan reads the suite files" "$files" 1
 
   found="$(scanned_files | (cd "$PROJECT_ROOT" && offending_lines))"
-  if [[ -z "$found" ]]; then
-    check_passed "no mariadb or mysql client logs in as another user than root"
-  else
+  if [[ -n "$found" ]]; then
     while IFS= read -r line; do
       echo "    $line"
     done <<<"$found"
