@@ -11,14 +11,14 @@ challenged, and reshaped before anyone commits to an implementation.
 Pages in this section are explicitly **not**:
 
 - **Decided architecture.** Accepted designs and their rationale live in the
-  [architecture documentation](../architecture/). To graduate a sketch, triage
-  it through a GitHub issue, then turn accepted work into a design and replace
-  or remove the sketch.
+  [architecture documentation](../architecture/). Graduate a sketch by triaging
+  it through a GitHub issue and, if accepted, turning it into a design. Replace
+  the sketch with a pointer to the design or remove it.
 - **Reference documentation.** Use reference pages and the codebase for
   current behavior. A Future page may describe current behavior only as the
   baseline for a proposal.
-- **A roadmap commitment.** Phases, API shapes, and field names are discussion
-  material; they do not commit the project to implementation.
+- **A roadmap commitment.** Phases, API shapes, and field names are working
+  material for discussion.
 
 ## Current sketches
 
