@@ -226,8 +226,11 @@ WITH_MESSAGING="${WITH_MESSAGING:-false}"
 # (`ghcr.io/c5c3/keystone:…`) through the local cache (wire_node_registry_mirror).
 # Each proxy has its own persistent Docker volume, so the cache survives
 # `kind delete` / recreate cycles. Defaults to false so the default Quick Start
-# and every CI job are byte-for-byte unchanged — the cache is strictly local-dev
-# only. Mirror entries advertise `capabilities = ["pull", "resolve"]`, so
+# and every job that does not set it are byte-for-byte unchanged. In CI the
+# e2e-chaos and e2e-chaos-random jobs set it: hack/ci-create-kind-cluster.sh
+# creates their cluster from a config rendered by render_kind_config, and the
+# self-hosted runners keep the proxies and their volumes between jobs. Mirror
+# entries advertise `capabilities = ["pull", "resolve"]`, so
 # containerd falls back to the origin registry if a proxy is down: the cache can
 # never hard-break a pull.
 #
@@ -3064,9 +3067,9 @@ warn_unused_kind_config() {
 #
 # When neither knob is active (`KIND_HOST_PORT == 443` and
 # WITH_REGISTRY_CACHE != true — the default), the source file is copied
-# verbatim — no `yq` dependency at runtime, so CI (which feeds
-# hack/kind-config.yaml straight to helm/kind-action) stays byte-for-byte
-# unchanged.
+# verbatim, with no `yq` dependency at runtime. hack/ci-create-kind-cluster.sh
+# calls this function only under WITH_REGISTRY_CACHE=true; every other CI job
+# hands its kind config to kind byte-for-byte unchanged.
 #
 # Otherwise `yq` is required and the applicable transforms are layered onto a
 # copy of the source file:
@@ -3081,7 +3084,8 @@ warn_unused_kind_config() {
 #     set at cluster-creation time (containerd reads config.toml at startup);
 #     wire_node_registry_mirror then drops the per-host hosts.toml files, which
 #     containerd re-reads per pull. Keeping the patch out of the checked-in file
-#     and only in this rendered tempfile is what guarantees CI is unaffected.
+#     and only in this rendered tempfile is what leaves every cluster created
+#     without the flag, in CI and locally, unaffected.
 #
 # Arguments:
 #   $1 — destination path for the rendered config
@@ -3554,7 +3558,7 @@ main() {
   log "NFS storage stack   : ${WITH_NFS} (set WITH_NFS=true for the NFS server + csi-driver-nfs; in kind mode it also modprobes nfs/nfsv4 on the host, under EXTERNAL_CLUSTER=true the pods of the overlay's nfs/ load them on the nodes)"
   log "Ceph storage stack  : ${WITH_CEPH} (set WITH_CEPH=true for the Rook operator and a Ceph on raw block volumes; external cluster only)"
   log "Message bus         : ${WITH_MESSAGING} (set WITH_MESSAGING=true for the development shared-rabbitmq broker)"
-  log "Registry cache      : ${WITH_REGISTRY_CACHE} (set WITH_REGISTRY_CACHE=true for a local pull-through cache; local-dev only)"
+  log "Registry cache      : ${WITH_REGISTRY_CACHE} (set WITH_REGISTRY_CACHE=true for a pull-through cache on this host)"
   log "ControlPlane stack  : ${WITH_CONTROLPLANE} (set WITH_CONTROLPLANE=true to provision infra via the c5c3 ControlPlane)"
   log "Infrastructure only : ${INFRA_ONLY} (set INFRA_ONLY=true for a target cluster that runs no CobaltCore OpenStack operator)"
   if [[ "${WITH_CONTROLPLANE}" == "true" ]]; then

@@ -1478,6 +1478,19 @@ and run serially. The `multinode` leg keeps singleton services on the
 control-plane node so it can fault the workers, then restores them before
 diagnostics and coverage collection.
 
+Both chaos jobs, `e2e-chaos` and [e2e-chaos-random](#e2e-chaos-random), set
+`WITH_REGISTRY_CACHE: "true"` in their job `env`. The
+[create-kind-cluster](#composite-action-create-kind-cluster) action then
+creates the cluster with the containerd registry-mirror patch, and
+`make deploy-infra` starts the five pull-through proxies of
+`hack/deploy-infra.sh` on the runner, or reuses the ones an earlier job left
+running. The proxies and their volumes stay on the self-hosted runner, so its
+next chaos job reads the image layers earlier jobs pulled from them; tags still
+resolve against the origin registry. The proxies run with storage deletion on,
+so registry 2.8.3 deletes a cached blob 7 days after it fetched it, which
+bounds each volume. The other jobs leave the flag unset and pull from the origin
+registries.
+
 Each leg's timeout allows for cluster setup, serial suites and a stalled
 suite's catch and cleanup. If the job times out first, Chainsaw can lose the
 chance to write JUnit. The [nightly report](#report-nightly-chaos) tracks
@@ -1572,12 +1585,14 @@ The job runs on `self-hosted` with `timeout-minutes: 120`, the wall the author
 of #1395 set in place of the 90 minutes of D6 of #1386: the plane takes about
 50 minutes to come up, as in `e2e-controlplane`, and the run takes the
 2-minute warm-up, the 30-minute window, the 10-minute tail and its checks.
-`OPERATOR_REPLICAS: "1"` deploys one replica per operator.
+`OPERATOR_REPLICAS: "1"` deploys one replica per operator, and
+`WITH_REGISTRY_CACHE: "true"` runs the job through the registry caches, as in
+[e2e-chaos](#e2e-chaos).
 
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | Create kind cluster | `hack/kind-config.yaml` |
+| 2 | Create kind cluster | `hack/kind-config.yaml`, with the containerd registry-mirror patch |
 | 3 | Resolve OVN version | `hack/ci-resolve-ovn-version.sh` |
 | 4 | Load E2E images, Load images into kind | The ten `:dev` operator images, the eight 2026.1 service images, `ovn:<OVN_VERSION>` and `tempest:2026.1` |
 | 5 | Setup E2E infrastructure | `WITH_CONTROLPLANE=true`, `CONTROLPLANE_OPERATORS=external`, `WITH_CONTROLPLANE_CR=false`, `WITH_NFS=true`, `WITH_MESSAGING=true`, `WITH_OVN_KERNEL_MODULES=true`, `WITH_CHAOS_MESH=true`, `WITH_DIZZY=true` and `WITH_METRICS_SERVER=true`, whose resource metrics `memory-growth` judges |
@@ -3024,7 +3039,7 @@ runner.
 | --- | --- |
 | 0 | Resolves the kind version: the `version` input, else the `KIND_VERSION="v<x.y.z>"` line of `hack/install-test-deps.sh`; a file without one fails the step |
 | 1 | `helm/kind-action` with `install_only: true` and `ignore_failed_clean: true`: installs the pinned kind and kubectl binaries and registers the post-job `kind delete cluster` as a best-effort net, without creating anything |
-| 2 | `hack/ci-create-kind-cluster.sh`: resets the runner through `hack/ci-reset-kind-cluster.sh`, creates the cluster, and retries a failed creation |
+| 2 | `hack/ci-create-kind-cluster.sh`: resets the runner through `hack/ci-reset-kind-cluster.sh`, creates the cluster, and retries a failed creation. Under `WITH_REGISTRY_CACHE=true` every attempt uses one rendered copy of `config` |
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -3068,6 +3083,18 @@ Before each retry, and before the step fails for good, the script prints the nod
 containers on the host and the tail of their logs. The cluster never came up, so
 `hack/ci-dump-diagnostics.sh` has no API server to read instead.
 
+**The registry cache.** A job that sets `WITH_REGISTRY_CACHE: "true"` in its
+`env` gets its cluster from a copy of `config` that carries the containerd
+`config_path` patch. The script sources `hack/deploy-infra.sh` in a subshell
+and calls its `render_kind_config`, so the patch is written in one place, and
+then checks the copy for `/etc/containerd/certs.d`. The copy is a temporary
+file that every attempt uses and that the script removes on exit. With the
+flag and an empty `config` the step exits 2 with
+`::error::WITH_REGISTRY_CACHE=true needs KIND_CONFIG: the mirror patch goes into that file.`
+A render that fails, for example without mikefarah yq on the runner, exits 1
+with `::error::rendering the kind config for the registry cache failed.`
+before any cluster exists. Without the flag, `config` reaches kind as it is.
+
 **The teardown.** Every cluster-bound job ends with a
 `hack/ci-delete-kind-cluster.sh` step, guarded by `if: always()`. It runs the
 same sweep at `KIND_RESET_SCOPE=all`, which needs no cluster name and therefore
@@ -3103,8 +3130,9 @@ Pinned by four shell suites:
 `tests/unit/ci/create_kind_cluster_wiring.bats` asserts that no job creates a
 cluster on its own and that every job that creates one ends with the teardown,
 `tests/unit/hack/ci_reset_kind_cluster.bats` covers the sweep,
-`tests/unit/hack/ci_create_kind_cluster.bats` covers the creation and its
-retry, and `tests/unit/hack/ci_delete_kind_cluster.bats` covers the teardown.
+`tests/unit/hack/ci_create_kind_cluster.bats` covers the creation, its
+retry and the registry-cache render, and
+`tests/unit/hack/ci_delete_kind_cluster.bats` covers the teardown.
 
 ## Composite Action: setup-test-deps
 
@@ -3154,7 +3182,9 @@ environment variables.
 The `Deploy infrastructure stack` step threads the opt-in flags `WITH_CHAOS_MESH`,
 `WITH_PROMETHEUS`, `WITH_OVN_KERNEL_MODULES`, `WITH_NFS`, `WITH_METRICS_SERVER`,
 `WITH_VPA` and `WITH_MESSAGING` from the calling step's `env`; an unset flag
-reaches `hack/deploy-infra.sh` empty and takes its `false` default.
+reaches `hack/deploy-infra.sh` empty and takes its `false` default. It also
+threads `WITH_REGISTRY_CACHE`, which `e2e-chaos` and `e2e-chaos-random` set in
+their job `env`, because the create-kind-cluster action reads it as well.
 `WITH_VPA=true` implies `WITH_METRICS_SERVER=true` inside the script, whatever
 the calling step sets.
 
