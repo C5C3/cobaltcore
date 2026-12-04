@@ -120,7 +120,7 @@ Keystone database credentials live at per-control-plane paths
 path. For standalone Keystone instances the **kind overlay** additionally ships
 a `keystone-db` ExternalSecret pinned to the default identity's path
 (`deploy/bases/devstack/infrastructure/keystone-db-externalsecret.yaml`); outside kind a
-![alt text](image.png)standalone instance has to create the Secret itself.
+standalone instance has to create the Secret itself.
 
 ## Script Execution Order
 
