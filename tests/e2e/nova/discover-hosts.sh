@@ -100,7 +100,7 @@ while :; do
   # otherwise read as wildcards.
   TABLE="$(nova_manage cell_v2 list_hosts 2>&1 || true)"
   if printf '%s\n' "${TABLE}" |
-    awk -F'|' 'NF>=4 {gsub(/^ +| +$/, "", $4); print $4}' | grep -qxF "${HOST}"; then
+    awk -F'|' 'NF>=4 {gsub(/^ +| +$/, "", $4); print $4}' | grep -xF "${HOST}" >/dev/null; then
     echo "OK: host ${HOST} mapped into cell1"
     exit 0
   fi

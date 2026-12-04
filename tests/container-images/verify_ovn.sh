@@ -101,12 +101,12 @@ test_ovs_pin_consistency() {
   output=$(docker run --rm "$IMAGE" ovn-northd --version 2>&1) || exit_code=$?
   assert_eq "ovn-northd --version exits 0" "0" "$exit_code"
   linked=$(grep 'Open vSwitch Library' <<< "$output" \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p || true)
 
   exit_code=0
   output=$(docker run --rm "$IMAGE" ovs-vswitchd --version 2>&1) || exit_code=$?
   assert_eq "ovs-vswitchd --version exits 0" "0" "$exit_code"
-  shipped=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "${output%%$'\n'*}" | head -1 || true)
+  shipped=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<< "${output%%$'\n'*}" | sed -n 1p || true)
 
   assert_not_empty "ovn-northd names the OVS library version it links against" "$linked"
   assert_not_empty "ovs-vswitchd names its version" "$shipped"

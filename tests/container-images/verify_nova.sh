@@ -406,7 +406,7 @@ except SystemExit as exc:
 print(\"holding\", flush=True)
 time.sleep(120)")
   waited=0
-  while ! docker logs "$mate" 2>/dev/null | grep -q holding; do
+  while ! docker logs "$mate" 2>/dev/null | grep holding >/dev/null; do
     sleep 0.1
     waited=$((waited + 1))
     if [ "$waited" -gt 100 ]; then

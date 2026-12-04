@@ -45,7 +45,7 @@ test_libvirtd_version() {
   echo "Test: libvirtd --version reports libvirt 12"
   local version first_line exit_code=0
   version=$(docker run --rm "$IMAGE" libvirtd --version 2>&1) || exit_code=$?
-  first_line=$(printf '%s\n' "$version" | head -n 1)
+  first_line=$(head -n 1 <<<"$version")
 
   assert_eq "libvirtd --version exits 0" "0" "$exit_code"
   # The major moves with the nixpkgs-images revision flake.lock pins, and
@@ -62,7 +62,7 @@ test_qemu_versions() {
   echo "Test: qemu-system-x86_64 and qemu-img report a version"
   local version first_line exit_code=0
   version=$(docker run --rm "$IMAGE" qemu-system-x86_64 --version 2>&1) || exit_code=$?
-  first_line=$(printf '%s\n' "$version" | head -n 1)
+  first_line=$(head -n 1 <<<"$version")
 
   assert_eq "qemu-system-x86_64 --version exits 0" "0" "$exit_code"
   assert_matches "first line reports a QEMU version" \
@@ -70,7 +70,7 @@ test_qemu_versions() {
 
   exit_code=0
   version=$(docker run --rm "$IMAGE" qemu-img --version 2>&1) || exit_code=$?
-  first_line=$(printf '%s\n' "$version" | head -n 1)
+  first_line=$(head -n 1 <<<"$version")
 
   assert_eq "qemu-img --version exits 0" "0" "$exit_code"
   assert_matches "first line reports a qemu-img version" \

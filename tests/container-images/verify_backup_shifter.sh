@@ -24,7 +24,7 @@ test_rclone_version() {
   echo "Test: rclone version succeeds"
   local version first_line exit_code=0
   version=$(docker run --rm "$IMAGE" rclone version 2>&1) || exit_code=$?
-  first_line=$(printf '%s\n' "$version" | head -n 1)
+  first_line=$(head -n 1 <<<"$version")
 
   assert_eq "rclone version exits 0" "0" "$exit_code"
   if [[ "$first_line" =~ ^rclone\ v[0-9]+\.[0-9]+ ]]; then

@@ -320,7 +320,7 @@ err=$(tc qdisc change dev eth1 root netem loss 100% 2>&1) || {
   exit 95
 }
 i=0
-until vtysh -c "show bfd peers json" 2>/dev/null | grep -q "\"status\":\"down\""; do
+until vtysh -c "show bfd peers json" 2>/dev/null | grep "\"status\":\"down\"" >/dev/null; do
   i=$((i + 1))
   [ "$i" -lt "$1" ] || exit 98
   sleep 0.02
@@ -338,14 +338,14 @@ echo "$s $e"'
 # start-up lands in the measurement.
 A3_WITHDRAW='
 i=0
-until vtysh -c "show bgp vrf cobaltcore ipv4 unicast 192.0.2.1/32 json" 2>/dev/null | grep -q "\"pathCount\":2,"; do
+until vtysh -c "show bgp vrf cobaltcore ipv4 unicast 192.0.2.1/32 json" 2>/dev/null | grep "\"pathCount\":2," >/dev/null; do
   i=$((i + 1))
   [ "$i" -lt "$2" ] || exit 1
   sleep 0.1
 done
 echo ready
 i=0
-until vtysh -c "show bgp vrf cobaltcore ipv4 unicast 192.0.2.1/32 json" 2>/dev/null | grep -q "\"pathCount\":1,"; do
+until vtysh -c "show bgp vrf cobaltcore ipv4 unicast 192.0.2.1/32 json" 2>/dev/null | grep "\"pathCount\":1," >/dev/null; do
   i=$((i + 1))
   [ "$i" -lt "$1" ] || exit 1
   sleep 0.1
@@ -626,7 +626,7 @@ run_record() {
   fi
   # The lab's tree hash outlives a rebase of the commit that carries it.
   tree="$(git -C "$LAB_DIR" rev-parse --short HEAD:./ 2>/dev/null)" || tree="unknown"
-  clab_version="$(docker run --rm "$CLAB_IMAGE" containerlab version | awk '$1 == "version:" {print $2; exit}')" ||
+  clab_version="$(docker run --rm "$CLAB_IMAGE" containerlab version | awk 'done { next } $1 == "version:" {print $2; done = 1; next}')" ||
     clab_version="unknown (containerlab version failed)"
   frr_image="$(docker image inspect --format '{{index .RepoDigests 0}}' \
     "$(docker inspect --format '{{.Image}}' "clab-$LAB-node1")")" ||
