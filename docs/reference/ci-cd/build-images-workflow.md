@@ -1779,7 +1779,7 @@ as `verify_nova.sh` reads `images/nova/novnc.json`.
 
 ## Adding a New Release
 
-To add a new release series:
+To add a new release series (e.g., `2026.1`):
 
 ### 1. Create release configuration
 
