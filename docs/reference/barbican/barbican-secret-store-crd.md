@@ -301,7 +301,7 @@ lists the five steps and what differs per kind.
 | --- | --- | --- | --- | --- |
 | `CredentialsReady` | BarbicanSecretStore | True | `CredentialsAvailable` | The credentials in hand are accepted by the server: a managed store's minted pair passed a login probe, a brownfield store's referenced pair logged in and holds the `create`, `read`, `update`, `delete`, `list` capabilities on the mount's data path |
 | `CredentialsReady` | BarbicanSecretStore | False | `WaitingForCredentials` | The credentials Secret is missing or lacks a non-empty `role-id` or `secret-id`; when a brownfield `caBundleSecretRef` is set, its Secret must also carry a non-empty `ca.crt` |
-| `CredentialsReady` | BarbicanSecretStore | False | `InvalidCredentials` | The server rejects the credentials. A managed store re-mints at most once every ten minutes and reports the rejection in between; brownfield credentials must be corrected outside the operator |
+| `CredentialsReady` | BarbicanSecretStore | False | `InvalidCredentials` | The server rejects the credentials. A managed store attempts a reactive re-mint no more than once every ten minutes; rejections during the cooldown remain reported as invalid. Brownfield credentials must be corrected outside the operator |
 | `CredentialsReady` | BarbicanSecretStore | False | `InsufficientCapabilities` | Brownfield only: the referenced AppRole policy does not grant all five capabilities on the probe path |
 | `CredentialsReady` | BarbicanSecretStore | False | `OpenBaoUnreachable` | The server did not answer, or the client could not be built |
 | `CredentialsReady` | BarbicanSecretStore | False | `WaitingForParent` | No Barbican of the name in `spec.barbicanRef` exists, so which cluster this store's credentials belong on is unknown. The store waits and requeues after 15 seconds rather than minting an AppRole secret ID against the management cluster |
@@ -399,8 +399,8 @@ Two annotations on that Secret record the credential-refresh schedule:
 | `barbican.c5c3.io/secret-id-minted-at` | RFC 3339 timestamp of the mint |
 | `barbican.c5c3.io/secret-id-ttl-seconds` | The TTL the server returned; `0` means the secret ID does not expire |
 
-These annotations are the only record of when the current secret ID was issued
-and its TTL. OpenBao returns a secret ID once and offers no read-back, so the
+These annotations record when the current secret ID was issued. OpenBao returns
+a secret ID once and offers no read-back, so the
 operator requests a replacement when the recorded TTL passes two thirds of its
 lifetime. On other passes, it verifies the credentials in hand with a login
 probe. For a brownfield store, the operator reads `role-id` and `secret-id`
