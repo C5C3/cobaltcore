@@ -12,16 +12,19 @@
 # so setup copies it into a tree under $BATS_TEST_TMPDIR. The tree holds one
 # guide of six lines that passes every check. A test appends to it from line
 # 7 on, and replaces its Devstack container in the V2 cases. The tests run in
-# the tree, so the findings name the guide by its relative path. The docs gate
-# is a stand-in with a fixed status, because the real one has its own test
-# run. Needs no tool beyond the ones every test uses.
+# the tree, so the findings name the guide by its relative path. The bin/bats
+# that runs the docs gate is a stand-in with a fixed status, because the real
+# gate has its own test run. The last two tests run the real gate, with the
+# bats that runs this file, on guides under $BATS_TEST_TMPDIR, so each of its
+# failure branches fails a test when it stops failing. Needs no tool beyond
+# the ones every test uses.
 #
 # Usage: bin/bats tests/unit/ci/prepare_new_guide_validate.bats
 
 load '../../lib/bats/common'
 
 SCRIPT=".claude/skills/prepare-new-guide/scripts/validate-guide.sh"
-GATE="tests/unit/docs/guide_devstack_and_tested_by_test.sh"
+GATE="tests/unit/docs/guide_devstack_and_tested_by.bats"
 GUIDE="docs/guides/demo.md"
 
 # write_guide <quick start> <flags>: the guide, whose Devstack container links
@@ -74,10 +77,19 @@ helm upgrade keystone-operator \
 EOF
 }
 
-# stage_gate <status>: a docs gate that prints a line and exits with status.
+# run_gate <guides directory>: runs the real docs gate on the directory. Its
+# checks stay out of the check ledger of this run.
+run_gate() {
+  run env -u TEST_SHELL_CHECK_LOG GUIDES_DIR="$1" "$BATS_ROOT/bin/bats" --formatter tap "$PROJECT_ROOT/$GATE"
+}
+
+# stage_gate <status>: a bin/bats that names the file it runs, relative to the
+# tree, and exits with status.
 stage_gate() {
-  mkdir -p "$(dirname "$GATE")"
-  printf 'echo "the gate ran"\nexit %s\n' "$1" >"$GATE"
+  mkdir -p bin
+  # shellcheck disable=SC2016 # expanded by the stand-in, not here
+  printf '#!/bin/bash\necho "the gate ran on ${1#"$PWD"/}"\nexit %s\n' "$1" >bin/bats
+  chmod +x bin/bats
 }
 
 @test "a clean guide passes the four checks and the script exits 0" {
@@ -267,7 +279,7 @@ Result: 3 FAIL" "$(verdict)"
   assert_contains "the gate runs after the guide and its verdict counts" "$output" \
     "
 == authoritative gate: $GATE ==
-the gate ran
+the gate ran on $GATE
 [PASS] authoritative gate green
 
 Result: all checks passed"
@@ -280,10 +292,19 @@ Result: all checks passed"
   assert_contains "the gate is the only finding" "$output" \
     "
 == authoritative gate: $GATE ==
-the gate ran
+the gate ran on $GATE
 [FAIL] authoritative gate red — trust its verdict over this script's
 
 Result: 1 FAIL"
+}
+
+@test "--full fails when bin/bats is missing" {
+  validate --full "$GUIDE"
+  assert_eq "the script exits 1" 1 "$status"
+  assert_eq "the output ends in the gate that did not run and the result" \
+    "[FAIL] authoritative gate not run: bin/bats is missing (run make install-bats)
+
+Result: 1 FAIL" "$(tail -n 3 <<<"$output")"
 }
 
 @test "without an argument the script walks the flat guides and those one directory down" {
@@ -298,4 +319,46 @@ Result: 1 FAIL"
     "== $PWD/docs/guides/demo.md ==
 == $PWD/docs/guides/nova/scale.md ==" "$(grep '^== ' <<<"$output")"
   assert_eq "nothing fails" "Result: all checks passed" "$(verdict)"
+}
+
+@test "the docs gate fails each guide that breaks one of its rules and passes a clean one" {
+  local dir="$BATS_TEST_TMPDIR/guides"
+  mkdir -p "$dir"
+  printf '%s\n' '## Prerequisites' '::: info Devstack' 'Follow [the quick start](../quick-start.md).' \
+    '```bash' 'make deploy-infra' '```' ':::' >"$dir/no-tested-by.md"
+  cp "$dir/no-tested-by.md" "$dir/no-suite.md"
+  printf '%s\n' '## Tested by' 'No suite yet.' >>"$dir/no-suite.md"
+  cp "$dir/no-tested-by.md" "$dir/ok.md"
+  printf '%s\n' '## Tested by' 'chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone' >>"$dir/ok.md"
+  printf '%s\n' '# A guide' >"$dir/no-prerequisites.md"
+  printf '%s\n' '## Prerequisites' 'Nothing to set up.' >"$dir/no-devstack.md"
+
+  run_gate "$dir"
+  assert_eq "the gate exits 1" 1 "$status"
+  assert_eq "each guide is one test, and only the clean one passes" \
+    "not ok $dir/no-devstack.md
+not ok $dir/no-prerequisites.md
+not ok $dir/no-suite.md
+not ok $dir/no-tested-by.md
+ok $dir/ok.md" "$(grep -E '^(not )?ok ' <<<"$output" | sed -E 's/ [0-9]+ / /' | LC_ALL=C sort)"
+  assert_contains "a guide without Prerequisites fails on it" "$output" \
+    "no-prerequisites.md has no '## Prerequisites' heading"
+  assert_contains "a guide without a Devstack container fails on it" "$output" \
+    "no-devstack.md Prerequisites section has no '::: info Devstack' container"
+  assert_contains "a guide without Tested by fails on it" "$output" \
+    "no-tested-by.md has no '## Tested by' heading"
+  assert_contains "a guide whose Tested by names no suite fails on it" "$output" \
+    "no-suite.md '## Tested by' has no 'chainsaw test --test-dir tests/...' invocation"
+}
+
+@test "the docs gate fails an empty and a missing guides directory" {
+  mkdir "$BATS_TEST_TMPDIR/empty"
+  run_gate "$BATS_TEST_TMPDIR/empty"
+  assert_eq "an empty directory fails the gate" 1 "$status"
+  assert_contains "and the failure names it" "$output" "no guides found under $BATS_TEST_TMPDIR/empty"
+
+  run_gate "$BATS_TEST_TMPDIR/absent"
+  assert_eq "a missing directory fails the gate" 1 "$status"
+  assert_contains "and the failure says it does not exist" "$output" \
+    "guides directory $BATS_TEST_TMPDIR/absent does not exist"
 }

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,102 +13,74 @@
 #     does NOT reference this file (production stays opt-out)
 #   - the document still parses as a sequence of well-formed Markdown
 #     headers (monotonically non-decreasing depth, no malformed '#' lines)
-# Usage: bash tests/unit/docs/infrastructure_manifests_flux_web_test.sh
+# Usage: bin/bats tests/unit/docs/infrastructure_manifests_flux_web.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 MANIFESTS_DOC="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md"
 
 # --- Test 1: document exists ---
-test_doc_exists() {
-  echo "Test: docs/reference/infrastructure-manifests.md exists"
-
+@test "docs/reference/infrastructure-manifests.md exists" {
   if [[ -f "$MANIFESTS_DOC" ]]; then
-    echo "  PASS: $MANIFESTS_DOC exists"
-    PASS=$((PASS + 1))
+    check_passed "$MANIFESTS_DOC exists"
   else
-    echo "  FAIL: $MANIFESTS_DOC does not exist"
-    FAIL=$((FAIL + 1))
+    fail "$MANIFESTS_DOC does not exist"
   fi
 }
 
 # --- Test 2: new subsection references deploy/bases/devstack/base/flux-web.yaml
 #             ---
-test_subsection_references_flux_web_manifest() {
-  echo "Test: a subsection references deploy/bases/devstack/base/flux-web.yaml"
-
-  assert_file_contains "docs reference the kind-only flux-web manifest path" \
+@test "a subsection references deploy/bases/devstack/base/flux-web.yaml" {
+  assert_file_matches "docs reference the kind-only flux-web manifest path" \
     "$MANIFESTS_DOC" \
     'deploy/bases/devstack/base/flux-web.yaml'
 }
 
 # --- Test 3: chart URL cited in the subsection ---
-test_chart_url_cited() {
-  echo "Test: the flux-web subsection cites the flux-operator OCI chart URL"
-
-  assert_file_contains "chart URL oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator present" \
+@test "the flux-web subsection cites the flux-operator OCI chart URL" {
+  assert_file_matches "chart URL oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator present" \
     "$MANIFESTS_DOC" \
     'oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator'
 }
 
 # --- Test 4: ResourceSet kind + API version cited ---
-test_resourceset_kind_cited() {
-  echo "Test: the flux-web subsection cites Kind ResourceSet and the fluxcd.controlplane.io API group"
-
-  assert_file_contains "API group fluxcd.controlplane.io/v1 cited" \
+@test "the flux-web subsection cites Kind ResourceSet and the fluxcd.controlplane.io API group" {
+  assert_file_matches "API group fluxcd.controlplane.io/v1 cited" \
     "$MANIFESTS_DOC" \
     'fluxcd.controlplane.io/v1'
-  assert_file_contains "Kind ResourceSet cited" \
+  assert_file_matches "Kind ResourceSet cited" \
     "$MANIFESTS_DOC" \
     'ResourceSet'
 }
 
 # --- Test 5: key Helm values cited ---
-test_helm_values_cited() {
-  echo "Test: the flux-web subsection cites web.serverOnly, installCRDs, and fullnameOverride"
-
-  assert_file_contains "web.serverOnly value mentioned" \
+@test "the flux-web subsection cites web.serverOnly, installCRDs, and fullnameOverride" {
+  assert_file_matches "web.serverOnly value mentioned" \
     "$MANIFESTS_DOC" \
     'web.serverOnly'
-  assert_file_contains "installCRDs value mentioned" \
+  assert_file_matches "installCRDs value mentioned" \
     "$MANIFESTS_DOC" \
     'installCRDs'
 }
 
 # --- Test 6: Renovate customManager cross-reference ---
-test_renovate_cross_reference() {
-  echo "Test: the flux-web subsection cross-references the Renovate customManager"
-
-  assert_file_contains "Renovate customManager cross-reference present" \
+@test "the flux-web subsection cross-references the Renovate customManager" {
+  assert_file_matches "Renovate customManager cross-reference present" \
     "$MANIFESTS_DOC" \
     'customManager'
 }
 
 # --- Test 7: explicit note that production flux-system does NOT reference
 #             this file ---
-test_production_opt_out_note() {
-  echo "Test: the flux-web subsection notes that deploy/bases/operators/kustomization.yaml does not reference this file"
-
-  assert_file_contains "production kustomization opt-out note present" \
+@test "the flux-web subsection notes that deploy/bases/operators/kustomization.yaml does not reference this file" {
+  assert_file_matches "production kustomization opt-out note present" \
     "$MANIFESTS_DOC" \
     'deploy/bases/operators/kustomization.yaml'
 }
 
 # --- Test 8: Kind Overlay Demo Addons heading present ---
-test_kind_overlay_demo_addons_heading() {
-  echo "Test: 'Kind Overlay Demo Addons' heading groups the kind-only manifests"
-
-  assert_file_contains "Kind Overlay Demo Addons heading present" \
+@test "'Kind Overlay Demo Addons' heading groups the kind-only manifests" {
+  assert_file_matches "Kind Overlay Demo Addons heading present" \
     "$MANIFESTS_DOC" \
     'Kind Overlay Demo Addons'
 }
@@ -116,18 +88,14 @@ test_kind_overlay_demo_addons_heading() {
 # --- Test 9: markdown headers remain well-formed ---
 #   - every line starting with '#' has a space after the marker run
 #   - heading depth never jumps by more than one level at a time
-test_markdown_headers_well_formed() {
-  echo "Test: Markdown headers parse cleanly (no malformed '#' lines, no depth skips)"
-
+@test "Markdown headers parse cleanly (no malformed '#' lines, no depth skips)" {
   local malformed
   malformed="$(awk '/^#+[^ #]/ {print NR": "$0}' "$MANIFESTS_DOC" || true)"
   if [[ -n "$malformed" ]]; then
-    echo "  FAIL: malformed Markdown heading lines (no space after '#' run):"
     printf '    %s\n' "$malformed"
-    FAIL=$((FAIL + 1))
+    fail "malformed Markdown heading lines (no space after '#' run):"
   else
-    echo "  PASS: all heading lines have a space after the '#' run"
-    PASS=$((PASS + 1))
+    check_passed "all heading lines have a space after the '#' run"
   fi
 
   # Capture heading depths (number of leading '#') skipping fenced code blocks.
@@ -153,21 +121,3 @@ test_markdown_headers_well_formed() {
 
   assert_eq "no heading depth jump greater than 1" "0" "$max_jump"
 }
-
-# --- Run ---
-test_doc_exists
-test_subsection_references_flux_web_manifest
-test_chart_url_cited
-test_resourceset_kind_cited
-test_helm_values_cited
-test_renovate_cross_reference
-test_production_opt_out_note
-test_kind_overlay_demo_addons_heading
-test_markdown_headers_well_formed
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

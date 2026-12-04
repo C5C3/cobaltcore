@@ -86,7 +86,7 @@ logic and of imports other than types so the consumer can load it with Node.
 
 | Check | What it catches |
 | --- | --- |
-| `tests/unit/docs/cobaltcore_dev_publish_test.sh`, part of `make test-shell` | A `publish.json` that does not parse, a pattern that matches no page, an `@/` import, and an import of a published page that resolves outside `docs/`, `tests/` and `deploy/` |
+| `tests/unit/docs/cobaltcore_dev_publish.bats`, part of `make test-shell` | A `publish.json` that does not parse, a pattern that matches no page, an `@/` import, and an import of a published page that resolves outside `docs/`, `tests/` and `deploy/` |
 | The [`docs-overlay`](../reference/ci-cd/ci-workflow.md#docs-overlay) job on a pull request | When the consumer has `docs/.vitepress/overlay.ts`, the job builds cobaltcore-dev/docs with the pull request's docs. It does not block a merge. Until the overlay exists, the job reports a notice and skips the build |
 
 ## Preview a change on cobaltcore.dev

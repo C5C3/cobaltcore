@@ -109,7 +109,7 @@ docs gate does not:
 ### 2. Run the authoritative gate
 
 ```bash
-bash tests/unit/docs/guide_devstack_and_tested_by_test.sh
+bin/bats tests/unit/docs/guide_devstack_and_tested_by.bats
 ```
 
 or `validate-guide.sh --full`, which chains it. The gate owns the
