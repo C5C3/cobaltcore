@@ -375,6 +375,13 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
     "needs.plan.result == 'success' && needs.plan.outputs.planned != '[]'"
 }
 
+@test "every component sets up Go before installing regctl" {
+  local setup install
+  setup="$(yq -er '.jobs.publish.steps[] | select(.uses == "actions/setup-go@*" and .if == null) | key' "$COMPONENT_WORKFLOW")"
+  install="$(yq -er '.jobs.publish.steps[] | select(.run == "go install */regctl@*" and .if == null) | key' "$COMPONENT_WORKFLOW")"
+  (( setup < install ))
+}
+
 @test "no publishing job restores a cache" {
   run check_publish_no_cache "$GITHUB_DIR"
   assert_eq "the check reports no problem on the tree" "" "$output"
