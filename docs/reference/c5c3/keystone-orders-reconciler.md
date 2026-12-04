@@ -66,7 +66,7 @@ its three ownership label keys.
 | `orderPassResult` | a requeue a step asked for stands; a converged order on the management cluster waits for an event; every other order comes back after 10 minutes |
 | `ensureOrderSecret` | read-modify-write of a labelled Secret, so a generated value is kept across passes |
 | `stampOrderPush`, `orderPushFresh` | the document hash on a PushSecret, and whether ESO has pushed that document since |
-| `orderTeardown`, `sweepOrderList`, `sweepOrderLists` | the patient, fail-open teardown and the label-selected sweep of each child kind, with a selector of the items a sweep keeps |
+| `orderTeardown`, `sweepOrderList`, `sweepOrderLists` | the patient, fail-open teardown, which reads the ControlPlane once per pass and hands that read to the sweep (`nil` once the plane is gone), and the label-selected sweep of each child kind, with a selector of the items a sweep keeps |
 | `sweepDeliveredSecret` | the delete of the Secret delivered beside the order, when the order controls it |
 | `orderControlPlanePredicate` | the ControlPlane updates an order reads: a spec change, a deletion, a flip of `AdminCredentialReady` |
 | `orderChildRequests` | maps a child back to its order by the labels, the cluster label becoming the request's cluster |
@@ -290,9 +290,13 @@ to the project, which needs the role. The user checks the assignments first.
 The credential order's two phases keep `<prefix>mint-cloud` while K-ORC still
 holds a credential, because K-ORC authenticates the Keystone delete with it and
 guards it with a finalizer. With the ControlPlane gone, both phases run in one
-pass.
+pass. A pass decides whether it keeps `<prefix>mint-cloud` from the same
+ApplicationCredential list it sweeps, and it counts every credential in that
+list. The finalizer is released only after a pass took the second phase.
 
-`orderTeardown` then runs the sweep. With the ControlPlane present the
+`orderTeardown` then reads the ControlPlane once and runs the sweep with that
+read, `nil` once the plane is gone; no sweep reads the plane itself. With the
+ControlPlane present the
 finalizer is held while any child is listed and the pass requeues after 10
 seconds; with it gone the deletes are issued and the finalizer is released at
 once. The assignment is not consulted, so a frozen order tears down too.

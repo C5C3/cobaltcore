@@ -275,10 +275,12 @@ the deletes in this order, `childNS` being the ControlPlane's namespace:
 4. The delivered Secret through the order's cluster client.
 
 The sum of the issued deletes is the count `orderTeardown` holds the finalizer
-on. With the ControlPlane present the finalizer is held while any child is
-still listed, an error is retried, and the pass requeues after 10 seconds, so
-the mariadb-operator runs the drop or the skip behind the Database CR's
-finalizer first. With the ControlPlane gone the deletes are issued and the
+on. Present and gone refer to the ControlPlane `orderTeardown` read for the
+pass. The sweep receives that read and does not read the plane again. With the
+ControlPlane present the finalizer is held while any child is still listed, an
+error is retried, and the pass requeues after 10 seconds, so the
+mariadb-operator runs the drop or the skip behind the Database CR's finalizer
+first. With the ControlPlane gone the deletes are issued and the
 finalizer is released at once, whatever their outcome.
 
 The release is one update through `commonreconcile.RemoveFinalizer`. A 404 on
