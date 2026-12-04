@@ -1778,7 +1778,7 @@ guest with a Chaos Mesh PodChaos (the lab's faults F1 and F2), reads the
 volume's counter on the backend, and runs four `tempest.scenario` tests. KVM,
 live migration and north-south traffic are proven by the lab run of
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md). See
-[Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-leg).
+[Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-job).
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs only when `e2e-nova-libvirt == 'true'`, the upstream
@@ -2416,15 +2416,16 @@ fails for every such job.
 The package list is the `cleanup-e2e-packages` output of the `changes` job,
 derived by `hack/ci-generate-cleanup-matrix.sh` from `images/` and `operators/`.
 It was a hardcoded list until `keystone-federation-proxy` was left out of it and
-accumulated 352 stale tags. A package whose image this run reused carries no run-scoped tag, so the narrowed
-plan finds no candidate there and deletes nothing. A package GHCR does not know yet,
-the case for a new `images/<name>/`
-directory until its first publish from `main`, is reported as a warning and the
-leg exits 0. A full sweep still fails on an unknown package.
+accumulated 352 stale tags. A package whose image this run reused carries no
+run-scoped tag, so the narrowed plan finds no candidate there and deletes
+nothing. If GHCR does not yet know a package, as with a new `images/<name>/`
+directory before its first publish from `main`, the cleanup step reports a
+warning and the leg exits 0. A full sweep still fails on an unknown package.
 
 Deletion runs through `hack/ghcr-prune-stale-versions.py` in
-`--only-tag-pattern` mode, scoped to `^e2e-${run_id}-`. That mode only considers versions whose tags all match the pattern, excluding
-untagged versions. The job runs in parallel with `build-and-push`, which uploads
+`--only-tag-pattern` mode, scoped to `^e2e-${run_id}-`. That mode only considers
+versions whose tags all match the pattern, excluding untagged versions. The job
+runs in parallel with `build-and-push`, which uploads
 per-platform manifests untagged via `push-by-digest` and needs those digests
 intact for `merge-operator-images` (GH-312).
 
