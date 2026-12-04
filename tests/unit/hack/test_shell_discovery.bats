@@ -186,9 +186,7 @@ path_without() {
 # for "ok 1 x".
 assert_tap_line() {
   local description="$1" file="$2" line="$3"
-  if awk -v l="$line" '$0 == l || index($0, l " # ") == 1 { found = 1 } END { exit !found }' "$file"; then
-    check_passed "$description"
-  else
+  if ! awk -v l="$line" '$0 == l || index($0, l " # ") == 1 { found = 1 } END { exit !found }' "$file"; then
     echo "    expected the line: $line"
     sed 's/^/    /' "$file"
     fail "$description"
@@ -202,8 +200,6 @@ assert_no_plan_line() {
   if grep -q '^1\.\.' "$file"; then
     sed 's/^/    /' "$file"
     fail "$description"
-  else
-    check_passed "$description"
   fi
 }
 

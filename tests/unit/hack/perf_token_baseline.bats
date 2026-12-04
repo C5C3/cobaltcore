@@ -198,9 +198,7 @@ measure() {
   measure MIN_SAMPLES=300
   assert_eq "the run exits 1" "1" "$RC"
   assert_contains "issue is named with its count" "$OUT" "FAIL: token.issue: 20 ok record(s), want at least 300"
-  if [ -f "$TMP_DIR/out/nested/token.json" ]; then
-    check_passed "the JSON is written"
-  else
+  if ! [ -f "$TMP_DIR/out/nested/token.json" ]; then
     fail "the JSON was not written"
   fi
   assert_contains "the CR is deleted" "$CALLS" "delete keystone keystone-perf-token"

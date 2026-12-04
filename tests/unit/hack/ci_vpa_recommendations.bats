@@ -291,9 +291,7 @@ three_workloads() {
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api '[]')")"
   run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
   assert_eq "a pass without recommendation exits 0" "0" "$status"
-  if cmp -s "$file" "$tmp/first.json"; then
-    check_passed "a VPA without recommendation leaves the earlier snapshot unchanged"
-  else
+  if ! cmp -s "$file" "$tmp/first.json"; then
     fail "a VPA without recommendation rewrote the earlier snapshot"
   fi
 
@@ -301,9 +299,7 @@ three_workloads() {
   STUB_WORKLOADS_JSON="$(items "$(workload StatefulSet openstack-db 1 MariaDB database "$DB_CONTAINER")")"
   STUB_VPAS_JSON="$(items "$(vpa Deployment keystone-api "[$(rec keystone-api 999m 1Gi 2 2Gi)]")")"
   run run_vpa "$tmp" snapshot "$tmp/sizing" openstack
-  if cmp -s "$file" "$tmp/first.json"; then
-    check_passed "a VPA whose workload is gone leaves the earlier snapshot unchanged"
-  else
+  if ! cmp -s "$file" "$tmp/first.json"; then
     fail "a VPA whose workload is gone rewrote the earlier snapshot"
   fi
   assert_eq "no temporary file is left behind" "" \

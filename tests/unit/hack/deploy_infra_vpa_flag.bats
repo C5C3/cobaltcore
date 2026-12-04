@@ -125,8 +125,6 @@ gating_if_of() {
   apply_line="$(grep -F 'deploy/overlays/kind/vpa"' "$DEPLOY_INFRA_SH" | grep -v '^[[:space:]]*#' | head -1)"
   if grep -q -- '--load-restrictor' <<<"$apply_line"; then
     fail "the VPA apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
-  else
-    check_passed "the VPA apply line uses no --load-restrictor flag"
   fi
 }
 
@@ -146,9 +144,7 @@ gating_if_of() {
   local wait_line patch_line
   wait_line="$(grep -n '^[[:space:]]*mariadbs\.k8s\.mariadb\.com \\$' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)"
   patch_line="$(grep -n 'subresources\.scale' "$DEPLOY_INFRA_SH" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
-  if [[ -n "$wait_line" && -n "$patch_line" && "$patch_line" -gt "$wait_line" ]]; then
-    check_passed "the patch (line $patch_line) follows the MariaDB CRD wait (line $wait_line)"
-  else
+  if ! [[ -n "$wait_line" && -n "$patch_line" && "$patch_line" -gt "$wait_line" ]]; then
     fail "the patch (line ${patch_line:-none}) must follow the MariaDB CRD wait (line ${wait_line:-none})"
   fi
 }

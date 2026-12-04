@@ -229,9 +229,7 @@ run_install_script() {
   # Final install log line from install_flux.
   assert_contains "install_flux completed" "$output" "flux ${FLUX_PIN} installed to"
   # Binary actually landed in INSTALL_DIR.
-  if [[ -x "$tmp/install/flux" ]]; then
-    check_passed "flux binary installed under INSTALL_DIR"
-  else
+  if ! [[ -x "$tmp/install/flux" ]]; then
     fail "flux binary not installed under INSTALL_DIR"
   fi
 }

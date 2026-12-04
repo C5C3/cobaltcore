@@ -85,9 +85,7 @@ run_render() {
   run run_render "$out"
 
   assert_eq "render exits 0 with no knob set" "0" "$status"
-  if cmp -s "$BUNDLED_CR" "$out"; then
-    check_passed "the rendered copy is byte-identical to the bundled CR"
-  else
+  if ! cmp -s "$BUNDLED_CR" "$out"; then
     diff "$BUNDLED_CR" "$out" | head -20
     fail "the rendered copy differs from the bundled CR"
   fi

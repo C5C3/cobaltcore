@@ -148,9 +148,7 @@ leftover_temp_dirs() {
     lib="${lib%%:*}"
     soft assert_eq "the stamp of $lib holds its commit" \
       "$commit" "$(cat "$TREE/bin/$lib/.bats-commit" 2>/dev/null)"
-    if [ -f "$TREE/bin/$lib/load.bash" ]; then
-      check_passed "bin/$lib holds load.bash"
-    else
+    if ! [ -f "$TREE/bin/$lib/load.bash" ]; then
       soft fail "bin/$lib holds no load.bash"
     fi
     soft assert_contains "stdout says it installs $lib" \
@@ -193,9 +191,7 @@ leftover_temp_dirs() {
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "the stamp holds the new commit" \
     "$new_commit" "$(cat "$TREE/bin/bats-assert/.bats-commit" 2>/dev/null)"
-  if [ -f "$TREE/bin/bats-assert/marker" ]; then
-    check_passed "bin/bats-assert holds the tree of the new commit"
-  else
+  if ! [ -f "$TREE/bin/bats-assert/marker" ]; then
     fail "bin/bats-assert lacks the marker of the new commit"
   fi
   assert_eq "stdout names only the replaced library" \
@@ -214,8 +210,6 @@ leftover_temp_dirs() {
     "install-bats: could not fetch bats-file $FILE_COMMIT from $TREE/missing"
   if [ -e "$TREE/bin/bats-file" ]; then
     fail "bin/bats-file exists after a failed fetch"
-  else
-    check_passed "bin/bats-file does not exist"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
   assert_eq "bin/bats still runs the installed bats-core" \
@@ -232,8 +226,6 @@ leftover_temp_dirs() {
     "install-bats: could not fetch bats-support $SUPPORT_COMMIT from $TREE/missing"
   if [ -e "$TREE/bin/bats-assert" ] || [ -e "$TREE/bin/bats-file" ]; then
     fail "a library after bats-support was installed after its fetch failed"
-  else
-    check_passed "no library after bats-support was installed"
   fi
 }
 
@@ -251,9 +243,7 @@ leftover_temp_dirs() {
     "install-bats: commit $new_commit of bats-assert holds no load.bash"
   assert_eq "the stamp still holds the older commit" \
     "$ASSERT_COMMIT" "$(cat "$TREE/bin/bats-assert/.bats-commit" 2>/dev/null)"
-  if [ -f "$TREE/bin/bats-assert/load.bash" ]; then
-    check_passed "bin/bats-assert still holds the older load.bash"
-  else
+  if ! [ -f "$TREE/bin/bats-assert/load.bash" ]; then
     fail "bin/bats-assert lost its load.bash"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
@@ -270,9 +260,7 @@ leftover_temp_dirs() {
   assert_eq "the target exits 0" "0" "$code"
   assert_eq "the stamp holds the new commit" \
     "$new_commit" "$(cat "$TREE/bin/bats-core/.bats-commit" 2>/dev/null)"
-  if [ -f "$TREE/bin/bats-core/marker" ]; then
-    check_passed "bin/bats-core holds the tree of the new commit"
-  else
+  if ! [ -f "$TREE/bin/bats-core/marker" ]; then
     fail "bin/bats-core lacks the marker of the new commit"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
@@ -289,8 +277,6 @@ leftover_temp_dirs() {
     "install-bats: could not fetch bats-core $COMMIT from $TREE/missing"
   if [ -e "$TREE/bin/bats-core" ]; then
     fail "bin/bats-core exists after a failed fetch"
-  else
-    check_passed "bin/bats-core does not exist"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
 }
@@ -306,8 +292,6 @@ leftover_temp_dirs() {
     "install-bats: commit $COMMIT reports 'Bats 9.9.9', BATS_VERSION says v9.9.8"
   if [ -e "$TREE/bin/bats-core" ] || [ -L "$TREE/bin/bats" ]; then
     fail "bin/bats-core or bin/bats exists after a failed version check"
-  else
-    check_passed "neither bin/bats-core nor bin/bats exists"
   fi
   assert_eq "no temporary directory is left" "" "$(leftover_temp_dirs)"
 }

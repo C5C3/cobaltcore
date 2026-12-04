@@ -82,9 +82,7 @@ gate_before() {
 
 # assert_directly_after <description> <line a> <line b> — b is the line after a.
 assert_directly_after() {
-  if [ -n "$2" ] && [ -n "$3" ] && [ "$3" -eq "$(($2 + 1))" ]; then
-    check_passed "$1"
-  else
+  if ! { [ -n "$2" ] && [ -n "$3" ] && [ "$3" -eq "$(($2 + 1))" ]; }; then
     fail "$1 (line '${3}' does not follow line '${2}')"
   fi
 }

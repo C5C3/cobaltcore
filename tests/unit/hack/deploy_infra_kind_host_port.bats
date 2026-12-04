@@ -54,9 +54,7 @@ run_render() {
     fail "render_kind_config did not produce the output file"
   fi
 
-  if cmp -s "$out" "$KIND_CONFIG_FILE"; then
-    check_passed "rendered file is byte-equal to hack/kind-config.yaml"
-  else
+  if ! cmp -s "$out" "$KIND_CONFIG_FILE"; then
     diff "$KIND_CONFIG_FILE" "$out" | head -20
     fail "rendered file differs from hack/kind-config.yaml"
   fi

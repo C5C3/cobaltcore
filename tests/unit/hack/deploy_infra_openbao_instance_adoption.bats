@@ -100,9 +100,7 @@ line_of() {
   # Writing it does not degrade the deploy, it aborts it.
   local stamp
   stamp="$(line_of 'openbao.org/owner-uid=')"
-  if [[ -z "$stamp" ]]; then
-    check_passed "the deploy does not write the operator-reserved openbao.org/owner-uid annotation"
-  else
+  if [[ -n "$stamp" ]]; then
     fail "hack/deploy-infra.sh writes openbao.org/owner-uid at line $stamp, which the openbao-operator ValidatingAdmissionPolicy denies"
   fi
 

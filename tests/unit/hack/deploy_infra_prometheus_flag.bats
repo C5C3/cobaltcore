@@ -180,9 +180,7 @@ resolve_prometheus_overlay() {
   assert_not_empty "dashboard copy line is found" "$copy_line"
   assert_not_empty "kustomize apply line for prometheus is found" "$apply_line"
 
-  if [[ -n "$copy_line" && -n "$apply_line" && "$copy_line" -lt "$apply_line" ]]; then
-    check_passed "dashboard copy precedes kubectl apply -k"
-  else
+  if ! [[ -n "$copy_line" && -n "$apply_line" && "$copy_line" -lt "$apply_line" ]]; then
     fail "dashboard copy must precede kubectl apply -k (copy=$copy_line, apply=$apply_line)"
   fi
 
@@ -281,8 +279,6 @@ resolve_prometheus_overlay() {
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
     fail "deploy-infra.sh's prometheus apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
-  else
-    check_passed "prometheus apply line uses no --load-restrictor flag"
   fi
 
   # (b) The overlay must have zero parent-directory raw-file imports.

@@ -184,8 +184,6 @@ resolve_with_metrics_server() {
 
   if grep -q -- '--load-restrictor' <<<"$raw"; then
     fail "deploy-infra.sh's metrics-server apply line passes --load-restrictor (kubectl's embedded kustomize does not accept it)"
-  else
-    check_passed "metrics-server apply line uses no --load-restrictor flag"
   fi
 
   # (b) The overlay must have zero `../../` parent-directory resource entries.

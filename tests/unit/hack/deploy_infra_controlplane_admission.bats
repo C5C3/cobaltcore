@@ -397,9 +397,7 @@ ${OVN_WEBHOOK_UNREACHABLE}" ""
     group="${name#*.}"
     op="${group%%.*}"
     file="operators/${op}/helm/${op}-operator/crds/${group}_${plural}.yaml"
-    if [[ -f "$PROJECT_ROOT/$file" ]]; then
-      check_passed "${name} ships as ${file}"
-    else
+    if ! [[ -f "$PROJECT_ROOT/$file" ]]; then
       soft fail "${name} has no ${file}"
     fi
   done <<<"$names"
