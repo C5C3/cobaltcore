@@ -13,7 +13,7 @@
 # guard the script checks on load, a moved column — is edited once instead of
 # once per test.
 #
-# Source this after tests/lib/assertions.sh, with PROJECT_ROOT set.
+# Source this after tests/lib/bats/common.bash, with PROJECT_ROOT set.
 
 # service_tenants_column <1|2|3>
 #
