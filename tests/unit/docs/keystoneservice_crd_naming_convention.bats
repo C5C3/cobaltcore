@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,100 +21,66 @@
 #      documented, together with the consumer Secret being the one child that
 #      deliberately does not carry it.
 #
-# Usage: bash tests/unit/docs/keystoneservice_crd_naming_convention_test.sh
+# Usage: bin/bats tests/unit/docs/keystoneservice_crd_naming_convention.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 CRD_DOC="$PROJECT_ROOT/docs/reference/c5c3/keystoneservice-crd.md"
 
 # --- Test 1: conditions section documents the full condition set ---
-test_conditions_documented() {
-  echo "Test: '### Conditions' section documents the reconciler's condition set"
-
+@test "'### Conditions' section documents the reconciler's condition set" {
   if [[ ! -f "$CRD_DOC" ]]; then
-    echo "  FAIL: $CRD_DOC does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CRD_DOC does not exist"
   fi
 
-  assert_file_contains "conditions heading present" \
+  assert_file_matches "conditions heading present" \
     "$CRD_DOC" \
     '^### Conditions'
-  assert_file_contains "documents CatalogReady" \
+  assert_file_matches "documents CatalogReady" \
     "$CRD_DOC" \
     'CatalogReady'
-  assert_file_contains "documents AccountReady" \
+  assert_file_matches "documents AccountReady" \
     "$CRD_DOC" \
     'AccountReady'
-  assert_file_contains "documents the aggregate Ready reason AllReady" \
+  assert_file_matches "documents the aggregate Ready reason AllReady" \
     "$CRD_DOC" \
     'AllReady'
-  assert_file_contains "documents the namespace-consent gate reason" \
+  assert_file_matches "documents the namespace-consent gate reason" \
     "$CRD_DOC" \
     'NamespaceNotAllowed'
-  assert_file_contains "documents the catalog collision reason" \
+  assert_file_matches "documents the catalog collision reason" \
     "$CRD_DOC" \
     'ServiceCollision'
-  assert_file_contains "documents the account collision reason" \
+  assert_file_matches "documents the account collision reason" \
     "$CRD_DOC" \
     'ServiceAccountCollision'
 }
 
 # --- Test 2: consumer Secret contract ---
-test_consumer_secret_contract() {
-  echo "Test: the consumer Secret contract is documented"
-
-  assert_file_contains "consumer-secret heading present" \
+@test "the consumer Secret contract is documented" {
+  assert_file_matches "consumer-secret heading present" \
     "$CRD_DOC" \
     '^## Consumer Secret contract'
-  assert_file_contains "documents the <metadata.name>-credentials Secret name" \
+  assert_file_matches "documents the <metadata.name>-credentials Secret name" \
     "$CRD_DOC" \
     '<metadata.name>-credentials'
-  assert_file_contains "documents the clouds.yaml data key" \
+  assert_file_matches "documents the clouds.yaml data key" \
     "$CRD_DOC" \
     'clouds.yaml'
-  assert_file_contains "documents the password data key" \
+  assert_file_matches "documents the password data key" \
     "$CRD_DOC" \
     'password'
-  assert_file_contains "documents the per-CR OpenBao path" \
+  assert_file_matches "documents the per-CR OpenBao path" \
     "$CRD_DOC" \
     'openstack/keystone/<namespace>/<name>/service-accounts/credentials'
 }
 
 # --- Test 3: projected-child naming convention ---
-test_projected_child_naming() {
-  echo "Test: the projected-child naming convention is documented"
-
-  assert_file_contains "documents the -registration- child prefix" \
+@test "the projected-child naming convention is documented" {
+  assert_file_matches "documents the -registration- child prefix" \
     "$CRD_DOC" \
     '\-registration\-'
-  assert_file_contains "documents the teardown finalizer name" \
+  assert_file_matches "documents the teardown finalizer name" \
     "$CRD_DOC" \
     'c5c3.io/keystoneservice-teardown'
 }
-
-# --- Run ---
-echo "=== KeystoneService CRD naming-convention doc tests ==="
-echo ""
-test_conditions_documented
-echo ""
-test_consumer_secret_contract
-echo ""
-test_projected_child_naming
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

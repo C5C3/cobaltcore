@@ -192,8 +192,8 @@ header "Layer 5: documentation"
 check "docs/reference/${SERVICE}/ pages" bash -c "ls docs/reference/${SERVICE}/*.md"
 check "VitePress sidebar references reference/${SERVICE}/" \
   grep -q "reference/${SERVICE}/" docs/.vitepress/sidebar.ts
-check "tests/unit/docs/${SERVICE}_crd_naming_convention_test.sh" \
-  test -f "tests/unit/docs/${SERVICE}_crd_naming_convention_test.sh"
+check "tests/unit/docs/${SERVICE}_crd_naming_convention.bats" \
+  test -f "tests/unit/docs/${SERVICE}_crd_naming_convention.bats"
 check "docs/reference/testing/${SERVICE}-e2e-tests.md (optional)" \
   test -f "docs/reference/testing/${SERVICE}-e2e-tests.md"
 check "per-service guides under docs/guides/${SERVICE}/" \

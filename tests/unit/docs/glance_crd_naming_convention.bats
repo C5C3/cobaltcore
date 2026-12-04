@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -12,48 +12,21 @@
 #      config ConfigMap and backends Secret, the derived db-connection Secret,
 #      and the db-sync Job.
 #
-# Usage: bash tests/unit/docs/glance_crd_naming_convention_test.sh
+# Usage: bin/bats tests/unit/docs/glance_crd_naming_convention.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 CRD_DOC="$PROJECT_ROOT/docs/reference/glance/glance-crd.md"
-
-# assert_file_contains_fixed greps a FIXED (non-regex) pattern with `--` so a
-# pattern that begins with a dash (e.g. "-db-sync") is not parsed as a grep
-# option. The shared assert_file_contains uses `grep -q "$pattern"`, which
-# cannot express a leading-dash literal.
-assert_file_contains_fixed() {
-  local description="$1" file="$2" pattern="$3"
-  if grep -qF -- "$pattern" "$file"; then
-    echo "  PASS: $description"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $description (fixed pattern '$pattern' not found in $file)"
-    FAIL=$((FAIL + 1))
-  fi
-}
 
 # --- Test 1: heading exists ---
 test_heading_exists() {
   echo "Test: '## Sub-Resource Naming Convention' heading exists"
 
   if [[ ! -f "$CRD_DOC" ]]; then
-    echo "  FAIL: $CRD_DOC does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CRD_DOC does not exist"
   fi
 
-  assert_file_contains \
+  assert_file_matches \
     "glance-crd.md carries the naming-convention heading" \
     "$CRD_DOC" \
     "^## Sub-Resource Naming Convention"
@@ -63,7 +36,7 @@ test_heading_exists() {
 test_bare_name_dns_example() {
   echo "Test: section shows the bare-CR-name Service DNS example"
 
-  assert_file_contains \
+  assert_file_matches \
     "glance-crd.md shows the bare Service DNS name" \
     "$CRD_DOC" \
     "glance.openstack.svc.cluster.local:9292"
@@ -73,11 +46,11 @@ test_bare_name_dns_example() {
 test_derived_names_documented() {
   echo "Test: section documents the derived-resource naming exceptions"
 
-  assert_file_contains \
+  assert_file_matches \
     "glance-crd.md documents the {name}-config-<hash> ConfigMap" \
     "$CRD_DOC" \
     "config-<hash>"
-  assert_file_contains \
+  assert_file_matches \
     "glance-crd.md documents the {name}-backends-<hash> Secret" \
     "$CRD_DOC" \
     "backends-<hash>"
@@ -91,18 +64,9 @@ test_derived_names_documented() {
     "-db-sync"
 }
 
-# --- Run all tests ---
-echo "=== glance CRD naming-convention doc tests ==="
-echo ""
-test_heading_exists
-echo ""
-test_bare_name_dns_example
-echo ""
-test_derived_names_documented
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
+# The functions stay, with the echo of their name, and are registered one by
+# one: as @test blocks, git would no longer see this file as a rename of its
+# old script (below 50 percent similarity).
+bats_test_function --description "'## Sub-Resource Naming Convention' heading exists" -- test_heading_exists
+bats_test_function --description "section shows the bare-CR-name Service DNS example" -- test_bare_name_dns_example
+bats_test_function --description "section documents the derived-resource naming exceptions" -- test_derived_names_documented

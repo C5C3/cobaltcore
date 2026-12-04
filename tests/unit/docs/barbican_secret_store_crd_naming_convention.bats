@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,19 +19,10 @@
 #      and the fixed data keys it carries (role-id, secret-id, and the ca.crt
 #      trust bundle a brownfield store references).
 #
-# Usage: bash tests/unit/docs/barbican_secret_store_crd_naming_convention_test.sh
+# Usage: bin/bats tests/unit/docs/barbican_secret_store_crd_naming_convention.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 CRD_DOC="$PROJECT_ROOT/docs/reference/barbican/barbican-secret-store-crd.md"
 SECTION_HEADING="Retained Artefacts"
@@ -42,63 +33,46 @@ SECTION_HEADING="Retained Artefacts"
 # condition tables further up, so an unscoped grep would still pass with the
 # section's data-key contract deleted.
 #
-# A missing $CRD_DOC yields an empty body instead of an awk failure: test 1
-# already reports the missing file, and under `set -e` a failing awk inside the
-# `body="$(section_body)"` assignment would abort the script before it prints its
-# results line.
-section_body() {
-  [[ -f "$CRD_DOC" ]] || return 0
-
-  awk -v h="^## ${SECTION_HEADING}[[:space:]]*\$" '
-    $0 ~ h { f = 1; next }
-    f && /^## / { exit }
-    f { print }
-  ' "$CRD_DOC"
-}
+# A missing $CRD_DOC yields an empty body, and test 1 reports the missing
+# file.
 
 # --- Test 1: conditions section documents the full condition set ---
-test_conditions_documented() {
-  echo "Test: '### Conditions' section documents the reconciler's condition set"
-
+@test "'### Conditions' section documents the reconciler's condition set" {
   if [[ ! -f "$CRD_DOC" ]]; then
-    echo "  FAIL: $CRD_DOC does not exist"
-    FAIL=$((FAIL + 1))
-    return
+    fail "$CRD_DOC does not exist"
   fi
 
-  assert_file_contains "conditions heading present" \
+  assert_file_matches "conditions heading present" \
     "$CRD_DOC" \
     '^### Conditions'
-  assert_file_contains "documents CredentialsReady" \
+  assert_file_matches "documents CredentialsReady" \
     "$CRD_DOC" \
     'CredentialsReady'
-  assert_file_contains "documents ProvisioningReady" \
+  assert_file_matches "documents ProvisioningReady" \
     "$CRD_DOC" \
     'ProvisioningReady'
-  assert_file_contains "documents ConfigProjected" \
+  assert_file_matches "documents ConfigProjected" \
     "$CRD_DOC" \
     'ConfigProjected'
-  assert_file_contains "documents the aggregate Ready reason AllReady" \
+  assert_file_matches "documents the aggregate Ready reason AllReady" \
     "$CRD_DOC" \
     'AllReady'
-  assert_file_contains "documents the NoDefaultSecretStore reason" \
+  assert_file_matches "documents the NoDefaultSecretStore reason" \
     "$CRD_DOC" \
     'NoDefaultSecretStore'
-  assert_file_contains "documents the BarbicanSecretStoreSkipped fault-isolation event" \
+  assert_file_matches "documents the BarbicanSecretStoreSkipped fault-isolation event" \
     "$CRD_DOC" \
     'BarbicanSecretStoreSkipped'
 }
 
 # --- Test 2: retained-artefact Secret naming and data-key contract ---
-test_retained_artefact_naming() {
-  echo "Test: '## Retained Artefacts' documents the AppRole Secret and its keys"
-
-  assert_file_contains "retained-artefacts heading present" \
+@test "'## Retained Artefacts' documents the AppRole Secret and its keys" {
+  assert_file_matches "retained-artefacts heading present" \
     "$CRD_DOC" \
     '^## Retained Artefacts'
 
   local body
-  body="$(section_body)"
+  body="$(section_body "$CRD_DOC" "$SECTION_HEADING")"
 
   assert_contains "documents the <store>-approle Secret name" \
     "$body" \
@@ -113,17 +87,3 @@ test_retained_artefact_naming() {
     "$body" \
     'ca.crt'
 }
-
-# --- Run ---
-echo "=== BarbicanSecretStore CRD naming-convention doc tests ==="
-echo ""
-test_conditions_documented
-echo ""
-test_retained_artefact_naming
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $SKIP skipped ==="
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
