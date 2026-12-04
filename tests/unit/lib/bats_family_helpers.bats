@@ -21,7 +21,12 @@
 #   - kustomize_render.bash: render sets RENDERED to the objects of a build,
 #     records a soft failure and returns 1 for an empty or a failed build,
 #     and skips without kustomize; val and count_named read RENDERED, and
-#     resource_entries reads the resources list of a kustomization.
+#     resource_entries reads the resources list of a kustomization;
+#   - markdown.bash: headings, subsection, section and section_body print
+#     the part of a page they name, nothing for a page without it, and
+#     count_lines counts the lines equal to a line;
+#   - doc_fixture.bash: rewrite changes a file in place and leaves it as it
+#     was for a broken sed script.
 #
 # Usage: bin/bats tests/unit/lib/bats_family_helpers.bats
 
@@ -34,6 +39,8 @@ load '../../lib/bats/dump_diagnostics'
 load '../../lib/bats/operator_chart'
 load '../../lib/bats/renovate'
 load '../../lib/bats/kustomize_render'
+load '../../lib/bats/markdown'
+load '../../lib/bats/doc_fixture'
 
 # A git hook exports these, in a linked worktree with an absolute GIT_DIR.
 # They would point the git calls of the ls_remote_tag tests at the outer
@@ -311,4 +318,136 @@ kustomization() {
   run without_tools "$BATS_TEST_TMPDIR"
   assert_success
   assert_output 'skipped: kustomize is not installed'
+}
+
+# page <line>...
+# Writes the lines to $BATS_TEST_TMPDIR/page.md and prints its path.
+page() {
+  printf '%s\n' "$@" >"$BATS_TEST_TMPDIR/page.md"
+  echo "$BATS_TEST_TMPDIR/page.md"
+}
+
+@test "headings prints each heading outside fenced code with its line" {
+  local file
+  file="$(page '# A' '```' '# not a heading' '```' '## B' 'text' '### C')"
+
+  run headings "$file"
+  assert_success
+  assert_output "$(printf '1:# A\n5:## B\n7:### C')"
+}
+
+@test "headings with a level prints only the headings of that level" {
+  local file
+  file="$(page '# A' '```' '## not a heading' '```' '## B' '### C')"
+
+  run headings "$file" '##'
+  assert_success
+  assert_output '5:## B'
+}
+
+@test "subsection prints the lines below a heading up to the next heading, fenced code included" {
+  local file
+  file="$(page '# A' '## B' 'one' '```' '## x' '```' 'two' '### C' 'three')"
+
+  run subsection "$file" '## B'
+  assert_success
+  assert_output "$(printf 'one\n```\n## x\n```\ntwo')"
+}
+
+@test "section runs past a deeper heading and stops at one of the same or a higher level" {
+  local file
+  file="$(page '## B' 'one' '### C' 'two' '## D' 'three')"
+  run section "$file" '## B'
+  assert_success
+  assert_output "$(printf 'one\n### C\ntwo')"
+
+  file="$(page '## B' 'one' '### C' 'two' '# E' 'three')"
+  run section "$file" '## B'
+  assert_success
+  assert_output "$(printf 'one\n### C\ntwo')"
+}
+
+@test "section_body prints the lines between the heading and the next ## heading" {
+  local file
+  file="$(page '# A' '## B  ' 'one' '### C' 'two' '## D' 'three')"
+
+  run section_body "$file" 'B'
+  assert_success
+  assert_output "$(printf 'one\n### C\ntwo')"
+}
+
+@test "count_lines counts the lines equal to a line once leading blanks are cut" {
+  run count_lines "$(printf 'x\n  x\nxy\ny')" 'x'
+  assert_success
+  assert_output 2
+
+  run count_lines "$(printf 'xy\ny')" 'x'
+  assert_success
+  assert_output 0
+}
+
+@test "each reader prints nothing with status 0 for a page without the heading and for an empty page" {
+  local file empty
+  file="$(page 'text' '## Other' 'more')"
+  empty="$BATS_TEST_TMPDIR/empty.md"
+  : >"$empty"
+
+  local f
+  for f in "$file" "$empty"; do
+    run subsection "$f" '## B'
+    assert_success
+    assert_output ''
+    run section "$f" '## B'
+    assert_success
+    assert_output ''
+    run section_body "$f" 'B'
+    assert_success
+    assert_output ''
+  done
+  run headings "$file" '###'
+  assert_success
+  assert_output ''
+  run headings "$empty"
+  assert_success
+  assert_output ''
+}
+
+@test "section_body prints nothing with status 0 for a file that does not exist" {
+  run --separate-stderr section_body "$BATS_TEST_TMPDIR/missing.md" 'B'
+  assert_success
+  assert_output ''
+  assert_eq "section_body prints nothing on stderr" '' "$stderr"
+}
+
+@test "headings, subsection and section fail with the message of awk for a missing file" {
+  local missing="$BATS_TEST_TMPDIR/missing.md"
+
+  run headings "$missing"
+  assert_failure
+  assert_contains "headings names the missing file" "$output" "$missing"
+  run subsection "$missing" '## B'
+  assert_failure
+  assert_contains "subsection names the missing file" "$output" "$missing"
+  run section "$missing" '## B'
+  assert_failure
+  assert_contains "section names the missing file" "$output" "$missing"
+}
+
+@test "rewrite changes a file in place and leaves no tmp file" {
+  local file="$BATS_TEST_TMPDIR/fixture.txt"
+  printf 'a\nab\n' >"$file"
+
+  run rewrite "$file" 's/a/b/'
+  assert_success
+  assert_eq "the file holds the rewritten lines" "$(printf 'b\nbb')" "$(cat "$file")"
+  assert_file_not_exists "$file.tmp"
+}
+
+@test "rewrite with a broken sed script returns non-zero and leaves the file as it was" {
+  local file="$BATS_TEST_TMPDIR/fixture.txt"
+  printf 'a\nab\n' >"$file"
+
+  run rewrite "$file" 's/a'
+  assert_failure
+  assert_eq "the file holds its old lines" "$(printf 'a\nab')" "$(cat "$file")"
 }
