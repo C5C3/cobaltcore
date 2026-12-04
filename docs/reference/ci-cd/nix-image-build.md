@@ -53,7 +53,7 @@ on, the images input adds these outputs:
 | `checks.<system>.<name>-<rel_>-tests` | fails unless that run passed |
 | `checks.<system>.go-directive` | fails evaluation unless `go_1_27` of `nixpkgs-images` is at or above the `go` directive of `go.work` ([Operator images](#operator-images)) |
 | `checks.<system>.nix-lint` | nixfmt, statix and deadnix over the Nix files ([Lint](#lint)) |
-| `checks.<system>.fhs-layout` | builds `nix/lib/fhs-layout.nix` with a venv fixture, an `extraRoots` and a `rootLinks` entry, and checks the paths of the result |
+| `checks.<system>.fhs-layout` | builds `nix/lib/fhs-layout.nix` with a Python environment, an `extraRoots` and a `rootLinks` entry, and checks the paths of the result |
 | `checks.<system>.service-tests` | runs `nix/lib/service-tests.nix` over the fixture suite under `nix/lib/fixtures/service-tests/`, which has one failing test, and checks that the run still writes its results |
 | `checks.<system>.libvirt-pairing` | fails evaluation unless the `libvirt-python` of every nova lock builds against the libvirt `libvirt-image` runs ([Hypervisor images](#hypervisor-images)) |
 | `checks.<system>.libvirt-pairing-rejects-foreign` | fails evaluation unless the same comparison against nixpkgs' own libvirt throws |
