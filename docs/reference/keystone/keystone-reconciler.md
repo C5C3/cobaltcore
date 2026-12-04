@@ -1165,8 +1165,8 @@ The deletion handler proceeds as follows:
 Unlike the MariaDB finalizer (which does **not** wait for the MariaDB CRs to
 disappear from etcd — see
 [Why the finalizer does not wait](#why-the-finalizer-does-not-wait)), the
-OpenBao finalizer normally waits for the PushSecrets to be fully
-garbage-collected. The asymmetry is driven by the cleanup mechanism:
+OpenBao finalizer normally waits for the PushSecrets to be fully deleted. The
+asymmetry is driven by the cleanup mechanism:
 
 - MariaDB: the `Database` CR owns the actual remote resource (the
   database) via its own finalizer; releasing the Keystone finalizer early
