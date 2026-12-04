@@ -253,16 +253,15 @@ chainsaw-lint:
 	@find tests -type f -name 'chainsaw-config.yaml' -print0 | xargs -0 -r -n1 chainsaw lint configuration -f
 
 .PHONY: test-shell
-# test-shell runs every shell unit test under tests/unit/ through bats with
-# hack/test-shell.sh: each native *.bats file with one bats test per @test
-# (docs/contributing/shell-unit-tests.md), and each old *_test.sh script that
-# uses tests/lib/assertions.sh as one bats test. The native files load
-# bats-support, bats-assert and bats-file from LOCALBIN, where install-bats
-# puts them. TEST_SHELL_JOBS sets the parallel workers (default: every
-# online CPU), TEST_SHELL_FILTER selects native files and scripts by an
-# extended regular expression on their path, TEST_SHELL_NAME selects native
-# tests by name and runs no script, and TEST_SHELL_REPORT_DIR names the
-# directory of the JUnit report report.xml (default: _output/test-shell).
+# test-shell runs every *.bats file under tests/unit/ through bats with
+# hack/test-shell.sh, one bats test per @test
+# (docs/contributing/shell-unit-tests.md), and fails before any test runs on
+# a .sh file under tests/unit/. The files load bats-support, bats-assert and
+# bats-file from LOCALBIN, where install-bats puts them. TEST_SHELL_JOBS sets
+# the parallel workers (default: every online CPU), TEST_SHELL_FILTER selects
+# files by an extended regular expression on their path, TEST_SHELL_NAME
+# selects tests by name, and TEST_SHELL_REPORT_DIR names the directory of the
+# JUnit report report.xml (default: _output/test-shell).
 # A full run also fails on a shell script that no test runs and
 # tests/unit/not-executed.txt does not list. TEST_SHELL_EXECUTED sets that
 # check: auto (the default) skips it with a notice when it cannot run,
