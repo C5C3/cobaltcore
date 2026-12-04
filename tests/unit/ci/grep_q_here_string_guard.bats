@@ -3,17 +3,27 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify no tracked shell script pipes a variable into `grep -q`.
+# Verify no tracked shell file ends a pipe under `set -o pipefail` in a
+# reader that stops before its writer is done: `head`, `grep -q` or
+# `grep -m`, a `sed` script that runs `q`, an `awk` program that runs
+# `exit`. The rule is to read to the end: a here-string, `sed -n '1,Np'`,
+# `grep … >/dev/null`, an awk rule that skips the rest with `next`
+# (docs/contributing/shell-unit-tests.md#pipes-under-pipefail).
 #
-# `printf '%s\n' "$var" | grep -q …` is racy under `set -o pipefail`:
-# grep -q exits on its first match, and when "$var" is larger than one
-# write chunk printf is still writing into a pipe nobody reads. It then
-# dies of SIGPIPE, or reports "printf: write error: Broken pipe" where
-# the signal is ignored (as on the GitHub Actions runner), and pipefail
-# turns the successful match into a failed pipeline. The `if` takes the
-# else branch and the test reports a missing match that is present: this
-# flaked test-shell on a 33 KB docs section whose heading sits in the
-# first 4 KB. `grep -q … <<<"$var"` has no writer process to lose the race.
+# Such a reader leaves its writer writing into a pipe nobody reads. The
+# writer dies of SIGPIPE (status 141), or reports "write error: Broken
+# pipe" where the signal is ignored (as on the GitHub Actions runner), and
+# pipefail turns the pipeline that found what it looked for into a failed
+# one. Whether that happens depends on timing: `printf '%s\n' "$var" |
+# grep -q …` flaked test-shell on a 33 KB docs section whose heading sits
+# in the first 4 KB, and an awk `exit` behind a printf exited 141 in 2 of
+# 3,000 runs. `grep -q … <<<"$var"` has no writer process to lose the race.
+#
+# Two detectors: offending_lines rejects the printf/echo of a variable piped
+# into grep -q in every tracked file, early_exit_lines every reader of the
+# class in the files that run under pipefail. A statement right below the
+# comment line "# early-exit reader: <reason>" is spared; the reason is a
+# writer that never ends, such as `tr -dc … </dev/urandom | head -c 32`.
 #
 # Usage: bin/bats tests/unit/ci/grep_q_here_string_guard.bats
 
@@ -387,4 +397,27 @@ EOF
   assert_eq "each set line that turns pipefail on, a *.bash file and a nested lib/ file are read" \
     "eeuo.sh:2:head euo.sh:2:head helper.bash:1:head indented.bats:4:head split.sh:2:head tests/lib/plain.sh:1:head " \
     "$(printf '%s\0' euo.sh eeuo.sh split.sh indented.bats helper.bash tests/lib/plain.sh | early_exit_lines | LC_ALL=C sort | tr '\n' ' ')"
+}
+
+@test "no tracked shell file under pipefail ends a pipe in a reader that stops early" {
+  if ! git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    skip "not a git checkout (1 check skipped)"
+  fi
+
+  local found
+  found="$(cd "$PROJECT_ROOT" \
+    && git ls-files -z -- '*.sh' '*.bash' '*.bats' ':!'"$SELF" | early_exit_lines)"
+
+  if [[ -z "$found" ]]; then
+    check_passed "no reader that stops early under pipefail"
+  else
+    local hit path line
+    while IFS= read -r hit; do
+      path="${hit%%:*}"
+      line="${hit#*:}"
+      line="${line%%:*}"
+      echo "    $hit: $(sed -n "${line}p" "$PROJECT_ROOT/$path")"
+    done <<<"$found"
+    fail "reader that stops early under pipefail (read to the end: docs/contributing/shell-unit-tests.md#pipes-under-pipefail)"
+  fi
 }
