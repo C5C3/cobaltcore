@@ -198,6 +198,13 @@ jobs:
     # is deleted.
     env:
       E2E_COVERAGE: "true"
+      # The registry pull-through caches of hack/deploy-infra.sh (#1564), on
+      # every entry, multinode included. Job level, because two steps read
+      # it: create-kind-cluster puts the containerd mirror patch into the
+      # cluster it creates, and setup-e2e-infra starts the proxies. They and
+      # their volumes stay on the runner after the job, so the next chaos job
+      # there reads the image layers earlier jobs pulled from them.
+      WITH_REGISTRY_CACHE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

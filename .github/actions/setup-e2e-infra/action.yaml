@@ -78,6 +78,15 @@
 # other caller, so deploy-infra.sh's defaults keep the ControlPlane stack out of
 # the install.
 #
+# WITH_REGISTRY_CACHE is threaded the same way for the e2e-chaos and
+# e2e-chaos-random jobs, which set it in their job env because the
+# create-kind-cluster action reads it as well: the containerd mirror patch goes
+# in when the cluster is created, and hack/deploy-infra.sh then starts the
+# pull-through caches and points every node at them. When the calling job
+# leaves WITH_REGISTRY_CACHE unset, `${{ env.WITH_REGISTRY_CACHE }}` resolves
+# to an empty string and hack/deploy-infra.sh's `${WITH_REGISTRY_CACHE:-false}`
+# default starts no cache.
+#
 # INFRA_ONLY and CLUSTER_NAME are threaded for the e2e-multicluster job, whose
 # target cluster runs the infrastructure and no CobaltCore OpenStack operator and is not named
 # `cobaltcore`. Unset by every other caller, so deploy-infra.sh keeps its defaults
@@ -129,6 +138,8 @@ runs:
         WITH_MESSAGING: ${{ env.WITH_MESSAGING }}
         # opt-in flag — empty when caller does not set it; deploy-infra.sh defaults to false.
         WITH_DIZZY: ${{ env.WITH_DIZZY }}
+        # opt-in flag — empty when caller does not set it; deploy-infra.sh defaults to false.
+        WITH_REGISTRY_CACHE: ${{ env.WITH_REGISTRY_CACHE }}
         # ControlPlane opt-in flags — empty when caller does not set them;
         # deploy-infra.sh defaults keep the ControlPlane stack out of the install.
         WITH_CONTROLPLANE: ${{ env.WITH_CONTROLPLANE }}

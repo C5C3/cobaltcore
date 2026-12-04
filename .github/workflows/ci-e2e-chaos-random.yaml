@@ -51,6 +51,11 @@ jobs:
     # kind node beside the soak.
     env:
       OPERATOR_REPLICAS: "1"
+      # The registry pull-through caches of hack/deploy-infra.sh (#1564), as
+      # in e2e-chaos: create-kind-cluster puts the containerd mirror patch
+      # into the cluster, setup-e2e-infra starts the proxies, and the proxies
+      # and their volumes stay on the runner for the next chaos job.
+      WITH_REGISTRY_CACHE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
