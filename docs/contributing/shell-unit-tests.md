@@ -349,6 +349,54 @@ run.
 The variables of `make test-shell` and its JUnit report are described with the
 [`test-shell`](../reference/ci-cd/ci-workflow.md#test-shell) job.
 
+## Pipes under pipefail
+
+bats runs a test with `errexit` but without `pipefail`, so a pipeline returns the
+status of its last command only. A test file whose code needs the status of every
+command in a pipe, such as a `yq` that fails in front of a pipe, sets pipefail as the
+first line of `setup()` and says why in a comment:
+
+```bash
+# Without pipefail a yq that fails in front of a pipe would go unnoticed.
+setup() {
+  set -o pipefail
+}
+```
+
+Under pipefail no pipe ends in a reader that stops early: `head`, `grep` with `-q` or
+`-m`, a `sed` script that runs `q`, or an `awk` program that runs `exit` outside its
+`END` rules. Such a reader leaves its writer writing into a pipe nobody reads. The
+writer dies of SIGPIPE with status 141, or reports a write error where the signal is
+ignored, and the pipeline fails although the reader found what it looked for. Whether
+that happens depends on timing, so the test fails at random: an `awk` that ran `exit`
+behind a `printf` failed 2 of 3,000 runs. The reader reads its input to the end
+instead:
+
+| The pipe | Becomes |
+| --- | --- |
+| The writer is `printf '%s\n' "<expansion>"` or `echo "<expansion>"` | The reader alone, fed by a here-string, which ends in a newline as `printf '%s\n'` does: `head -n 1 <<<"$v"`, `grep -qx -- "$n" <<<"$v"`, `awk '...' <<<"$v"` |
+| Any other writer into `head -n N`, `head -nN` or `head -N` | `sed -n '1,Np'` (`sed -n 1p` for one line) |
+| Into `grep` whose flags hold `q` | The same `grep` without `q`, its output to `/dev/null` |
+| Into `grep -m N` or `grep -mN` | The same `grep` without `-m`, followed by `\| sed -n '1,Np'` |
+| Into `awk` with `exit` outside `END` | The rule sets `done = 1` and runs `next` in place of `exit`, and the program's first rule is `done { next }`; the `END` rules stay |
+
+A writer that never ends, such as `tr -dc 'A-Za-z0-9' </dev/urandom`, leaves nothing to
+read to the end. Only such a pipe keeps its reader that stops early, and the comment
+line `# early-exit reader: <reason>` directly above its statement names the reason:
+
+```bash
+# early-exit reader: the writer never ends
+password="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 32)" || true
+```
+
+The test `no tracked shell file under pipefail ends a pipe in a reader that stops early`
+in `tests/unit/ci/grep_q_here_string_guard.bats` enforces the rule. It reads every
+tracked `*.sh`, `*.bash` and `*.bats` file that turns pipefail on with `set`, every
+`*.bash` file and every file below a `lib/` directory, which a script under pipefail
+sources, and fails with the path, line and text of each reader that stops early. A
+statement below the marker is spared. The same file rejects the `printf` or `echo` of a
+variable into `grep -q` in every tracked file.
+
 ## Every script runs in a test
 
 A full `make test-shell` fails when a shell script is neither run by a test nor listed
