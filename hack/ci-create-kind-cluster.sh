@@ -19,6 +19,15 @@
 # before calling this script — that keeps kind, kubectl and the post-job
 # `kind delete cluster` exactly where they were before this wrapper existed.
 #
+# Under WITH_REGISTRY_CACHE=true the cluster is created from a temporary copy of
+# KIND_CONFIG that carries the containerd registry-mirror patch. The copy comes
+# from render_kind_config of hack/deploy-infra.sh, sourced in a subshell, so the
+# patch is written in one place. Without the patch the hosts.toml files that
+# `make deploy-infra` later writes into the nodes stay inert: the kind node
+# image starts containerd with `config_path = ''`. The copy is rendered once,
+# every attempt uses it, and it is removed on exit. A render that fails, which
+# is what a missing or foreign yq produces, creates no cluster.
+#
 # Required env vars:
 #   CLUSTER_NAME             — cluster to create (default: $KIND_CLUSTER)
 #
@@ -30,6 +39,8 @@
 #   KIND_CREATE_ATTEMPTS     — creation attempts, reset in front of each (default: 2)
 #   KIND_CREATE_RETRY_DELAY  — seconds between attempts (default: 10)
 #   KIND_RESET_SCRIPT        — reset script path (default: hack/ci-reset-kind-cluster.sh)
+#   WITH_REGISTRY_CACHE      — `true` adds the registry-mirror patch to KIND_CONFIG,
+#                              which must then be set (default: false)
 #
 # Usage:
 #   CLUSTER_NAME=cobaltcore KIND_CONFIG=hack/kind-config.yaml \
@@ -45,9 +56,13 @@ KIND_WAIT="${KIND_WAIT:-60s}"
 KIND_CREATE_ATTEMPTS="${KIND_CREATE_ATTEMPTS:-2}"
 KIND_CREATE_RETRY_DELAY="${KIND_CREATE_RETRY_DELAY:-10}"
 KIND_RESET_SCRIPT="${KIND_RESET_SCRIPT:-${SCRIPT_DIR}/ci-reset-kind-cluster.sh}"
+WITH_REGISTRY_CACHE="${WITH_REGISTRY_CACHE:-false}"
 KIND_CLUSTER_LABEL="io.x-k8s.kind.cluster"
 
 KIND_BIN=""
+# The config every attempt passes to kind: KIND_CONFIG, or the rendered copy.
+CREATE_CONFIG=""
+RENDERED_CONFIG=""
 
 # ---------------------------------------------------------------------------
 # log — Print a timestamped log message (ISO 8601 UTC).
@@ -92,8 +107,8 @@ resolve_kind() {
 create_cluster() {
   local args=(create cluster "--name=${CLUSTER_NAME}" "--wait=${KIND_WAIT}")
 
-  if [[ -n "${KIND_CONFIG}" ]]; then
-    args+=("--config=${KIND_CONFIG}")
+  if [[ -n "${CREATE_CONFIG}" ]]; then
+    args+=("--config=${CREATE_CONFIG}")
   fi
 
   log "${KIND_BIN} ${args[*]}"
@@ -138,6 +153,34 @@ verify_cluster() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# render_registry_cache_config — Render KIND_CONFIG with the containerd
+# registry-mirror patch into a temporary file, removed on exit, and point
+# CREATE_CONFIG at it. render_kind_config of hack/deploy-infra.sh writes the
+# patch; the subshell keeps that script's settings out of this one, and its log
+# lines go to stderr. KIND_HOST_PORT is held at 443 there: the copy adds the
+# patch and nothing else, so the flag leaves the ports of KIND_CONFIG alone.
+# `set -e` does not stop a subshell that `if` tests, so a failed yq would not
+# stop the render by itself: the grep on the file is the check that counts.
+# ---------------------------------------------------------------------------
+render_registry_cache_config() {
+  RENDERED_CONFIG="$(mktemp -t cobaltcore-kind-config.XXXXXX.yaml)"
+  trap 'rm -f "${RENDERED_CONFIG}"' EXIT
+
+  if ! (
+    # shellcheck source=hack/deploy-infra.sh
+    source "${SCRIPT_DIR}/deploy-infra.sh"
+    KIND_HOST_PORT=443
+    render_kind_config "${RENDERED_CONFIG}"
+  ) >&2 || ! grep -q '/etc/containerd/certs.d' "${RENDERED_CONFIG}"; then
+    echo "::error::rendering the kind config for the registry cache failed." >&2
+    exit 1
+  fi
+
+  CREATE_CONFIG="${RENDERED_CONFIG}"
+  log "Kind config with the registry-mirror patch: ${CREATE_CONFIG}"
+}
+
 main() {
   if [[ -z "${CLUSTER_NAME}" ]]; then
     echo "::error::hack/ci-create-kind-cluster.sh needs CLUSTER_NAME (or KIND_CLUSTER)." >&2
@@ -146,6 +189,13 @@ main() {
 
   if [[ -n "${KIND_CONFIG}" && ! -f "${KIND_CONFIG}" ]]; then
     echo "::error::kind config '${KIND_CONFIG}' does not exist." >&2
+    exit 2
+  fi
+
+  # deploy-infra.sh would put hack/kind-config.yaml in place of an empty
+  # KIND_CONFIG, a different cluster than the plain one the caller asked for.
+  if [[ "${WITH_REGISTRY_CACHE}" == "true" && -z "${KIND_CONFIG}" ]]; then
+    echo "::error::WITH_REGISTRY_CACHE=true needs KIND_CONFIG: the mirror patch goes into that file." >&2
     exit 2
   fi
 
@@ -169,6 +219,11 @@ main() {
   log "Kind binary  : ${KIND_BIN}"
   log "Wait         : ${KIND_WAIT}"
   log "Attempts     : ${KIND_CREATE_ATTEMPTS}"
+
+  CREATE_CONFIG="${KIND_CONFIG}"
+  if [[ "${WITH_REGISTRY_CACHE}" == "true" ]]; then
+    render_registry_cache_config
+  fi
 
   local attempt=1
   while ((attempt <= KIND_CREATE_ATTEMPTS)); do

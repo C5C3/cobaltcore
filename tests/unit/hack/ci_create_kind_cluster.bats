@@ -16,6 +16,12 @@
 # dropping that reset fails this test rather than surfacing a month later as a
 # job that retries twice and fails twice.
 #
+# Under WITH_REGISTRY_CACHE=true the script renders the kind config with the
+# containerd registry-mirror patch of hack/deploy-infra.sh into a temporary
+# file. The kind stub keeps a copy of every config it is handed, so the tests
+# read what kind received after the script removed its file. The cases that
+# render for real skip without mikefarah yq.
+#
 # Usage: bin/bats tests/unit/hack/ci_create_kind_cluster.bats
 
 load '../../lib/bats/common'
@@ -76,6 +82,11 @@ if [ "\$1" = create ] && [ "\$2" = cluster ]; then
 
   attempt=\$((\$(cat "\$ATTEMPTS" 2>/dev/null || echo 0) + 1))
   echo "\$attempt" >"\$ATTEMPTS"
+
+  # Keep what kind was handed: the script removes a rendered config on exit.
+  for arg in "\$@"; do
+    case "\$arg" in --config=*) cp "\${arg#--config=}" "\$STUB_DIR/state/config-\$attempt.yaml" ;; esac
+  done
 
   if [ "\$attempt" -le "\${STUB_KIND_CREATE_FAILS:-0}" ]; then
     # A failed creation leaves its partial cluster on the host.
@@ -147,18 +158,23 @@ new_case() {
     : >"$tmp/state"
   fi
   write_stubs "$tmp/bin" "$tmp/state"
+  mkdir -p "$tmp/tmpdir"
 }
 
-# run_create <tmp> [env assignments…] — Run the script under test with PATH
-# limited to the stubs. Echoes combined stdout/stderr; returns its exit code.
+# run_create <tmp> [env assignments…] — Run the script under test from the
+# repository root with PATH limited to the stubs and TMPDIR in the case
+# directory, so a rendered config can be looked for after the run. Echoes
+# combined stdout/stderr; returns its exit code.
 run_create() {
   local tmp="$1"
   shift
   (
+    cd "$PROJECT_ROOT"
     export PATH="$STUB_DIR/bin:/usr/bin:/bin"
-    env -u CLUSTER_NAME -u KIND_CLUSTER -u KIND_CONFIG \
+    env -u CLUSTER_NAME -u KIND_CLUSTER -u KIND_CONFIG -u WITH_REGISTRY_CACHE \
       KIND_RESET_SCRIPT="$tmp/bin/reset.sh" \
       KIND_CREATE_RETRY_DELAY=0 \
+      TMPDIR="$tmp/tmpdir" \
       "$@" bash "$CREATE_SH"
   ) 2>&1
 }
@@ -166,6 +182,30 @@ run_create() {
 # count_in_log <pattern> — How many log lines match.
 count_in_log() {
   stub_calls | grep -c -- "$1" | tr -d ' '
+}
+
+# config_args — The value of every --config= that kind was handed, one per
+# attempt, in call order.
+config_args() {
+  sed -n 's/^kind create cluster .*--config=\([^ ]*\).*$/\1/p' "$STUB_DIR/calls.log"
+}
+
+# link_yq — Put the yq of the test's PATH beside the stubs: run_create limits
+# PATH to them and /usr/bin:/bin, and yq may live elsewhere.
+link_yq() {
+  ln -sf "$(command -v yq)" "$STUB_DIR/bin/yq"
+}
+
+# assert_tmpdir_empty <tmp> — The script left no rendered config behind.
+assert_tmpdir_empty() {
+  assert_eq "the rendered config is gone after the run" "" "$(ls -A "$1/tmpdir")"
+}
+
+# assert_mirror_patch <description> <config> — The config's
+# containerdConfigPatches points containerd's CRI registry at certs.d.
+assert_mirror_patch() {
+  assert_contains "$1" "$(yq '.containerdConfigPatches[]' "$2")" \
+    'config_path = "/etc/containerd/certs.d"'
 }
 
 # ---------------------------------------------------------------------------
@@ -342,4 +382,147 @@ count_in_log() {
 
   assert_eq "no kind anywhere is a usage error" "2" "$status"
   assert_contains "says kind is missing" "$output" "::error::kind is not on PATH"
+}
+
+# ---------------------------------------------------------------------------
+# Test I: the registry cache renders the mirror patch into a temporary config
+# ---------------------------------------------------------------------------
+@test "WITH_REGISTRY_CACHE=true creates the cluster from a rendered config with the mirror patch" {
+  require_mikefarah_yq
+  local tmp
+  new_case
+  link_yq
+
+  # KIND_HOST_PORT moves the host port of a cluster deploy-infra.sh creates.
+  # Here it must not: without the flag kind gets the ports of KIND_CONFIG, so
+  # with it the copy adds the patch and nothing else.
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_HOST_PORT=8443 \
+    KIND_CONFIG=hack/kind-config.yaml WITH_REGISTRY_CACHE=true
+
+  assert_eq "exits 0" "0" "$status"
+  local config
+  config="$(config_args)"
+  assert_starts_with "kind gets a temporary config" "$config" "$tmp/tmpdir/cobaltcore-kind-config."
+  assert_not_contains "not the checked-in one" "$(stub_calls)" "--config=hack/kind-config.yaml"
+  assert_mirror_patch "the config kind got sets config_path to certs.d" "$STUB_DIR/state/config-1.yaml"
+  assert_eq "the rest of the config is hack/kind-config.yaml" \
+    "$(yq '.' "$PROJECT_ROOT/hack/kind-config.yaml")" \
+    "$(yq 'del(.containerdConfigPatches)' "$STUB_DIR/state/config-1.yaml")"
+  assert_tmpdir_empty "$tmp"
+}
+
+# ---------------------------------------------------------------------------
+# Test J: every attempt uses the one rendered file
+# ---------------------------------------------------------------------------
+@test "a retried creation reuses the rendered config, which is gone after the run" {
+  require_mikefarah_yq
+  local tmp
+  new_case
+  link_yq
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore \
+    KIND_CONFIG=hack/kind-config.yaml WITH_REGISTRY_CACHE=true STUB_KIND_CREATE_FAILS=1
+
+  assert_eq "exits 0 on the second attempt" "0" "$status"
+  local first second
+  first="$(config_args | sed -n 1p)"
+  second="$(config_args | sed -n 2p)"
+  assert_starts_with "the first attempt gets the rendered config" "$first" "$tmp/tmpdir/"
+  assert_eq "the second attempt gets the same file" "$first" "$second"
+  assert_mirror_patch "the first attempt's config carries the patch" "$STUB_DIR/state/config-1.yaml"
+  assert_mirror_patch "the second attempt's config carries the patch" "$STUB_DIR/state/config-2.yaml"
+  if [ -e "$first" ]; then
+    assert_eq "the rendered config is removed on exit" "gone" "still there: $first"
+  else
+    check_passed "the rendered config is removed on exit"
+  fi
+  assert_tmpdir_empty "$tmp"
+}
+
+# ---------------------------------------------------------------------------
+# Test K: without the flag nothing changes and yq is never called
+# ---------------------------------------------------------------------------
+@test "unset, empty or false WITH_REGISTRY_CACHE hands kind the checked-in config" {
+  local tmp setting
+  new_case
+  stub_script yq <<'STUB'
+exit 0
+STUB
+
+  for setting in unset empty false; do
+    stub_calls_clear
+    case "$setting" in
+      unset) run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG=hack/kind-config.yaml ;;
+      empty) run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG=hack/kind-config.yaml WITH_REGISTRY_CACHE= ;;
+      false) run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG=hack/kind-config.yaml WITH_REGISTRY_CACHE=false ;;
+    esac
+    assert_eq "$setting: exits 0" "0" "$status"
+    assert_eq "$setting: kind gets --config=hack/kind-config.yaml" \
+      "hack/kind-config.yaml" "$(config_args)"
+    assert_eq "$setting: yq is never called" "0" "$(count_in_log "^yq ")"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Test L: the cache needs a config to patch
+# ---------------------------------------------------------------------------
+@test "WITH_REGISTRY_CACHE=true without KIND_CONFIG is a usage error" {
+  local tmp
+  new_case
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG= WITH_REGISTRY_CACHE=true
+
+  assert_eq "exits 2" "2" "$status"
+  assert_contains "says why" "$output" \
+    "::error::WITH_REGISTRY_CACHE=true needs KIND_CONFIG: the mirror patch goes into that file."
+  assert_eq "never calls kind" "0" "$(count_in_log "^kind ")"
+}
+
+# ---------------------------------------------------------------------------
+# Test M: a render that fails, or that writes no patch, creates no cluster
+# ---------------------------------------------------------------------------
+@test "a failed render or a render without the patch creates no cluster" {
+  local tmp
+  new_case
+
+  # A PATH of the stubs and the few tools the path to the render needs:
+  # /usr/bin may hold yq.
+  local bin="$tmp/bin-noyq" tool
+  mkdir -p "$bin"
+  cp "$STUB_DIR/bin/kind" "$STUB_DIR/bin/docker" "$bin/"
+  for tool in cp date dirname grep mktemp rm; do
+    ln -sf "$(command -v "$tool")" "$bin/$tool"
+  done
+
+  run env -u CLUSTER_NAME -u KIND_CLUSTER -u KIND_CONFIG -u WITH_REGISTRY_CACHE \
+    PATH="$bin" TMPDIR="$tmp/tmpdir" KIND_RESET_SCRIPT="$tmp/bin/reset.sh" \
+    CLUSTER_NAME=cobaltcore KIND_CONFIG="$PROJECT_ROOT/hack/kind-config.yaml" \
+    WITH_REGISTRY_CACHE=true "$BASH" "$CREATE_SH"
+
+  assert_eq "no yq on PATH exits 1" "1" "$status"
+  assert_contains "the render names the missing yq" "$output" \
+    "rendering the kind config requires 'yq' on PATH"
+  assert_contains "says the render failed" "$output" \
+    "::error::rendering the kind config for the registry cache failed."
+  assert_eq "never calls kind" "0" "$(count_in_log "^kind ")"
+  assert_tmpdir_empty "$tmp"
+
+  # A yq that passes deploy-infra.sh's mikefarah probe and then writes
+  # nothing: the render returns 0, and only the check of the file stops it.
+  stub_script yq <<'STUB'
+if [ -n "${YQ_PROBE:-}" ]; then echo 1; fi
+exit 0
+STUB
+  stub_calls_clear
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore \
+    KIND_CONFIG=hack/kind-config.yaml WITH_REGISTRY_CACHE=true
+
+  assert_eq "a yq that writes no patch exits 1" "1" "$status"
+  assert_contains "says the render failed" "$output" \
+    "::error::rendering the kind config for the registry cache failed."
+  assert_not_contains "the render itself reported nothing wrong" "$output" "ERROR:"
+  assert_eq "the yq stub ran" "1" "$(count_in_log "^yq -i ")"
+  assert_eq "never calls kind" "0" "$(count_in_log "^kind ")"
+  assert_tmpdir_empty "$tmp"
 }
