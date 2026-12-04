@@ -55,7 +55,7 @@ check() { # <description> <command...>
 # SERVICE as a whole word. Used for the hand-maintained space-separated lists.
 # shellcheck disable=SC2329 # invoked indirectly, as an argument of check
 list_has() {
-  grep -E "$2" "$1" | grep -qw -- "${SERVICE}"
+  grep -E "$2" "$1" | grep -w -- "${SERVICE}" >/dev/null
 }
 
 header() { printf '\n== %s ==\n' "$1"; }
@@ -78,7 +78,7 @@ check "tests/container-images/verify_${SERVICE}.sh" test -f "tests/container-ima
 check "build-images.yaml svc_${SERVICE} filter covers nix/locks/*/${SERVICE}/**" \
   grep -qF "nix/locks/*/${SERVICE}/**" "${BUILD_YAML}"
 check "build-images.yaml ALL_SERVICES, svc_${SERVICE} filter and FILTER_svc_${SERVICE} (static lists)" \
-  bash -c "grep -E '^ +ALL_SERVICES:' '${BUILD_YAML}' | grep -qw '${SERVICE}' && grep -Eq '^ +svc_${SERVICE}:' '${BUILD_YAML}' && grep -q 'FILTER_svc_${SERVICE}:' '${BUILD_YAML}'"
+  bash -c "grep -E '^ +ALL_SERVICES:' '${BUILD_YAML}' | grep -w '${SERVICE}' >/dev/null && grep -Eq '^ +svc_${SERVICE}:' '${BUILD_YAML}' && grep -q 'FILTER_svc_${SERVICE}:' '${BUILD_YAML}'"
 check "tests/container-images/verify_release_config.sh SERVICES= list" \
   list_has tests/container-images/verify_release_config.sh '^SERVICES='
 check "tests/container-images/verify_deviation_comments.sh SERVICES= list (an image not built on nix/lib/service-image.nix gets its own function)" \
@@ -138,13 +138,13 @@ for rel_dir in releases/*/; do
     test -d "tests/tempest/${SERVICE}-${rel//./-}"
 done
 check "hack/ci-generate-tempest-matrix.sh ALL_TEMPEST_SERVICES + hack/ci-resolve-changes.sh TEMPEST_ALL_SERVICES (skip if no tempest plugin)" \
-  bash -c "grep -E '^ALL_TEMPEST_SERVICES=' hack/ci-generate-tempest-matrix.sh | grep -qw '${SERVICE}' && grep -E '^TEMPEST_ALL_SERVICES=' hack/ci-resolve-changes.sh | grep -qw '${SERVICE}'"
+  bash -c "grep -E '^ALL_TEMPEST_SERVICES=' hack/ci-generate-tempest-matrix.sh | grep -w '${SERVICE}' >/dev/null && grep -E '^TEMPEST_ALL_SERVICES=' hack/ci-resolve-changes.sh | grep -w '${SERVICE}' >/dev/null"
 check "deploy/bases/operators/releases/${SERVICE}-operator.yaml" \
   test -f "deploy/bases/operators/releases/${SERVICE}-operator.yaml"
 check "deploy/bases/devstack/base/kustomization.yaml suspend patch for ${SERVICE}-operator" \
   grep -q "name: ${SERVICE}-operator" deploy/bases/devstack/base/kustomization.yaml
 check "hack/deploy-infra.sh un-suspends ${SERVICE}-operator (flux ControlPlane path)" \
-  bash -c "grep -A1 'kubectl patch helmrelease ${SERVICE}-operator -n ${SERVICE}-system' hack/deploy-infra.sh | grep -q '\"suspend\":false'"
+  bash -c "grep -A1 'kubectl patch helmrelease ${SERVICE}-operator -n ${SERVICE}-system' hack/deploy-infra.sh | grep '\"suspend\":false' >/dev/null"
 check "hack/refresh-operator-image-digests.sh target tuple for ${SERVICE}-operator" \
   grep -q "${SERVICE}-operator|${SERVICE}-system|" hack/refresh-operator-image-digests.sh
 check "hack/deploy-infra.sh enable_operator_servicemonitor call for ${SERVICE}-operator" \
@@ -158,7 +158,7 @@ check "OpenBao DB-engine tenant leg: a SERVICE_TENANTS row for spec.services.${S
 check "OpenBao auth role ${SERVICE}[-<block>]-db in setup-auth.sh (skip if no database)" \
   grep -Eq "role/${SERVICE}(-[a-z0-9]+)?-db\"" deploy/bases/shared-openbao/bootstrap/setup-auth.sh
 check "deploy/bases/shared-openbao/policies/${SERVICE}[-<block>]-db-dynamic.hcl (skip if no database)" \
-  bash -c "ls deploy/bases/shared-openbao/policies/ | grep -Eq '^${SERVICE}(-[a-z0-9]+)?-db-dynamic\.hcl$'"
+  bash -c "ls deploy/bases/shared-openbao/policies/ | grep -E '^${SERVICE}(-[a-z0-9]+)?-db-dynamic\.hcl$' >/dev/null"
 
 header "Layer 4: ControlPlane (c5c3) integration"
 check "ServicesSpec has Service…Spec for '${SERVICE}'" \

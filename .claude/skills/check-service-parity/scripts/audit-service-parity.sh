@@ -196,7 +196,7 @@ for svc in ${SERVICES}; do
   t=0; grep -qE "^[[:space:]]*\./operators/${svc}$" go.work || t=1
   check "${svc}" P2 "go.work" "${t}" "go.work has a use entry for operators/${svc}"
 
-  t=0; grep -E '^OPERATORS \?=' Makefile | grep -qw "${svc}" || t=1
+  t=0; grep -E '^OPERATORS \?=' Makefile | grep -w "${svc}" >/dev/null || t=1
   check "${svc}" P2 "Makefile-OPERATORS" "${t}" \
     "Makefile OPERATORS default includes ${svc}"
 
@@ -257,7 +257,7 @@ for svc in ${SERVICES}; do
   check "${svc}" P5 "paths-filter" "${t}" \
     "ci-filters.yaml watches operators/${svc}/**"
 
-  t=0; grep -E 'ALL_OPERATORS:' "${CI}" | grep -qw "${svc}" || t=1
+  t=0; grep -E 'ALL_OPERATORS:' "${CI}" | grep -w "${svc}" >/dev/null || t=1
   check "${svc}" P5 "ALL_OPERATORS" "${t}" "ci.yaml ALL_OPERATORS lists ${svc}"
 
   # The changes job hands the resolver the names of the matched filters, so a
@@ -354,7 +354,7 @@ for svc in ${SERVICES}; do
   if grep -qE "name: ${svc}-operator" deploy/bases/devstack/base/kustomization.yaml; then
     t=0
     grep -A1 "kubectl patch helmrelease ${svc}-operator -n ${svc}-system" hack/deploy-infra.sh \
-      | grep -q '"suspend":false' || t=1
+      | grep '"suspend":false' >/dev/null || t=1
     check "${svc}" P7 "deploy-infra-unsuspend" "${t}" \
       "hack/deploy-infra.sh un-suspends the ${svc}-operator HelmRelease on the flux ControlPlane path"
   fi

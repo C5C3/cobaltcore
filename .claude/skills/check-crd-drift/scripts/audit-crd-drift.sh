@@ -139,7 +139,7 @@ for op in "${OPERATORS[@]}"; do
     # after the marker. Uses tail+sed for portability (BSD awk has no match() 3rd-arg).
     kind=$(tail -n "+${lineno}" "${file}" \
       | sed -nE 's/^type ([A-Z][A-Za-z0-9_]+) struct.*/\1/p' \
-      | head -n 1)
+      | sed -n 1p)
     if [[ -z "${kind}" ]]; then
       info "${op}: marker at ${file}:${lineno} has no struct directly after it"
       continue
