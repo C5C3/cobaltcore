@@ -744,7 +744,7 @@ check_controlplane_ready() {
     check controlplane-ready false "the conditions at the end of the run could not be read"
     return
   fi
-  message="$(jq -r '.errors[] | select(.kind == "controlplanes.c5c3.io") | .message' "${file}" 2>/dev/null | head -n 1)"
+  message="$(jq -r '.errors[] | select(.kind == "controlplanes.c5c3.io") | .message' "${file}" 2>/dev/null | sed -n 1p)"
   if [[ -n "${message}" ]]; then
     check controlplane-ready false "${message}"
     return

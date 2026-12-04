@@ -112,7 +112,7 @@ _tool_has() {
   # installed version (e.g. "2.12.2" vs "2.12.20") does not spuriously match and
   # skip a needed reinstall. Escape the dots before using the pin as a regex.
   re="${pin//./\\.}"
-  "${path}" "${varg}" 2>/dev/null | grep -qE "(^|[^0-9.])${re}([^0-9.]|$)"
+  "${path}" "${varg}" 2>/dev/null | grep -E "(^|[^0-9.])${re}([^0-9.]|$)" >/dev/null
 }
 
 # _helm_plugin_pinned <plugin-list-output> <name> <pin> — true when the helm

@@ -166,7 +166,7 @@ assert_phase_ran() {
   # `|| true` absorbs that so pipefail does not abort the script with no message.
   # The count is already captured by then — it sits in the opening testsuite tag.
   count=$(subunit2junitxml < "${subunit}" 2>/dev/null \
-    | sed -n '/tests="/{s/.*tests="\([0-9]*\)".*/\1/p;q;}' || true)
+    | sed -n 's/.*tests="\([0-9]*\)".*/\1/p' | sed -n 1p || true)
   if [[ -z "${count}" || "${count}" -eq 0 ]]; then
     echo "${ERROR_PREFIX}Tempest ${phase} executed 0 tests (JUnit reports tests=\"${count:-<none>}\") — its include list matched nothing."
     exit 1

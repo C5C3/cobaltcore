@@ -88,7 +88,7 @@ if [[ -z "${OPERATOR_ONLY}" ]]; then
         | jq -r --arg node "${node}" '
             "node \($node): workingSet \((.node.memory.workingSetBytes // 0) / 1048576 | floor) MiB, available \((.node.memory.availableBytes // 0) / 1048576 | floor) MiB",
             (.pods[] | "\((.memory.workingSetBytes // 0) / 1048576 | floor) MiB\t\(.podRef.namespace)/\(.podRef.name)")' 2>/dev/null \
-        | { IFS= read -r header && echo "${header}" && sort -rn | head -20; } || true
+        | { IFS= read -r header && echo "${header}" && sort -rn | sed -n '1,20p'; } || true
     done
   else
     echo "SKIP: jq not installed"
@@ -194,7 +194,7 @@ if [[ -z "${OPERATOR_ONLY}" ]]; then
   # `kubectl get` would error loudly on clusters that have not been bootstrapped
   # with flux-operator yet.
   if kubectl api-resources --api-group=fluxcd.controlplane.io 2>/dev/null \
-      | grep -q '^fluxinstances'; then
+      | grep '^fluxinstances' >/dev/null; then
     echo "=== FluxInstance / FluxReport ==="
     kubectl get fluxinstance,fluxreport -A -o yaml || true
   fi

@@ -163,7 +163,7 @@ ensure_binary() {
   # `go version -m` fails (non-zero) when the binary is absent; guarding it in
   # the if-condition keeps set -e from aborting, and the buildinfo of a wrong
   # version simply misses the grep, taking the install path.
-  if go version -m "${bin}" 2>/dev/null | grep -qF "${DIZZY_VERSION}"; then
+  if go version -m "${bin}" 2>/dev/null | grep -F "${DIZZY_VERSION}" >/dev/null; then
     log "dizzy ${DIZZY_VERSION} already installed at ${bin}."
     return 0
   fi

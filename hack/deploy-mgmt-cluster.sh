@@ -228,7 +228,7 @@ main() {
   # traffic, so it needs neither the host-port mappings nor the containerd
   # tuning hack/kind-config.yaml carries for the workload cluster.
   log "=== Step 1/3: Create kind cluster ==="
-  if kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+  if kind get clusters 2>/dev/null | grep -x "${CLUSTER_NAME}" >/dev/null; then
     log "Kind cluster '${CLUSTER_NAME}' already exists — skipping creation."
   else
     kind create cluster --name "${CLUSTER_NAME}" --wait 60s
