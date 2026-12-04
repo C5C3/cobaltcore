@@ -242,10 +242,11 @@ WITH_REGISTRY_CACHE="${WITH_REGISTRY_CACHE:-false}"
 # Multi-arch distribution-registry image (linux/amd64 + linux/arm64) used for
 # every pull-through cache container. Pinned by tag AND digest so a `docker pull`
 # is reproducible and Renovate can bump both (see renovate.json → the
-# docker.io/library/registry custom manager). Run in proxy mode purely via the
-# REGISTRY_PROXY_REMOTEURL env var, so no config file has to be rendered or
-# mounted — the image's default config serves the proxy on :5000 with filesystem
-# storage at /var/lib/registry.
+# docker.io/library/registry custom manager). Run in proxy mode purely via env
+# vars (REGISTRY_PROXY_REMOTEURL, REGISTRY_STORAGE_DELETE_ENABLED; see
+# start_registry_cache), so no config file has to be rendered or mounted — the
+# image's default config serves the proxy on :5000 with filesystem storage at
+# /var/lib/registry.
 #
 # Deliberately pinned to the 2.8.x line, NOT distribution 3.x: 3.x regressed
 # pull-through proxying of GHCR-backed vanity registries — `oci.external-secrets.io`
@@ -3342,10 +3343,17 @@ wait_for_node_ready() {
 # per upstream on the kind Docker network, each backed by a persistent named
 # volume.
 #
-# The registry runs in proxy mode via a single env var
+# The registry runs in proxy mode via one env var
 # (REGISTRY_PROXY_REMOTEURL=<upstream>); its default config already serves on
 # :5000 with filesystem storage at /var/lib/registry, so no config file is
-# rendered or mounted. On a cache miss the proxy streams the blob from the
+# rendered or mounted. A second one, REGISTRY_STORAGE_DELETE_ENABLED=true, lets
+# the proxy remove what it expires: registry 2.8.3 drops a blob 7 days after it
+# fetched it by deleting it from its own storage, and without the option that
+# delete returns ErrUnsupported, the scheduler logs the error and the blob stays
+# on the volume for good. Clients still cannot delete: in proxy mode the
+# registry answers every DELETE with `unsupported`. A proxy started without the
+# option keeps running without it; PURGE_REGISTRY_CACHE=true make
+# teardown-infra removes it. On a cache miss the proxy streams the blob from the
 # upstream to containerd while writing it to the volume, so even a cold pull runs
 # at ~origin speed. containerd sends the proxy the BARE repository path (no
 # registry host); because each proxy fronts exactly one upstream the mapping is
@@ -3409,6 +3417,7 @@ start_registry_cache() {
       --label cobaltcore.registry-cache=true \
       --network "${KIND_DOCKER_NETWORK}" \
       -e "REGISTRY_PROXY_REMOTEURL=${url}" \
+      -e "REGISTRY_STORAGE_DELETE_ENABLED=true" \
       -v "${volume}:/var/lib/registry" \
       "${REGISTRY_CACHE_IMAGE}" >/dev/null 2>&1; then
       log "  ${container}: started (${host} → ${url}), $(registry_cache_size "${container}")."
