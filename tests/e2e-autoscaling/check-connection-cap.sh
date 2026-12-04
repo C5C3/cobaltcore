@@ -129,7 +129,7 @@ sql() { # <statement>
   if ! out="$("${HERE}/mariadb-sql.sh" "$1" 2>"${ERR}")"; then
     fail "MariaDB query failed: $(cat "${ERR}")"
   fi
-  printf '%s\n' "${out}" | head -n 1
+  head -n 1 <<<"${out}"
 }
 
 SUMMARY=()

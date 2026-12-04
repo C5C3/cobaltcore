@@ -125,12 +125,12 @@ test_libvirt_binding_pin() {
     return
   fi
   if [ -f "$override" ]; then
-    pin=$(sed -n 's/^libvirt-python===\([^;[:space:]]*\).*/\1/p' "$override" | head -n 1)
+    pin=$(sed -n 's/^libvirt-python===\([^;[:space:]]*\).*/\1/p' "$override" | sed -n 1p)
     pin_source="overrides/$release/constraints.txt"
   fi
   if [ -z "$pin" ]; then
     pin=$(sed -n 's/^libvirt-python===\([^;[:space:]]*\).*/\1/p' \
-      "$REPO_ROOT/releases/$release/upper-constraints.txt" 2>/dev/null | head -n 1) || true
+      "$REPO_ROOT/releases/$release/upper-constraints.txt" 2>/dev/null | sed -n 1p) || true
     pin_source="releases/$release/upper-constraints.txt"
   fi
   if [ -z "$pin" ]; then

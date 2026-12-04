@@ -256,7 +256,7 @@ ovn_cluster_status() {
 ovn_role() {
   local out
   out="$(ovn_cluster_status "$1" "$2" 2>&1)" || return 1
-  sed -n 's/^Role: //p' <<<"$out" | head -n 1
+  sed -n 's/^Role: //p' <<<"$out" | sed -n 1p
 }
 
 # ovn_leader <nb|sb>: the one member pod reporting Role: leader. On zero or
@@ -313,8 +313,8 @@ ovn_wait_healthy() {
     for i in $LF_MEMBERS; do
       pod="${LF_OVN}-${db}-${i}"
       if out="$(ovn_cluster_status "$db" "$i" 2>&1)"; then
-        status="$(sed -n 's/^Status: //p' <<<"$out" | head -n 1)"
-        role="$(sed -n 's/^Role: //p' <<<"$out" | head -n 1)"
+        status="$(sed -n 's/^Status: //p' <<<"$out" | sed -n 1p)"
+        role="$(sed -n 's/^Role: //p' <<<"$out" | sed -n 1p)"
       else
         status="unreachable"
         role=""
