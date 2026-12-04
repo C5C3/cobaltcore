@@ -3,8 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify every native bats file under tests/unit/ (every *.bats but the
-# script wrapper tests/unit/legacy_scripts.bats) keeps the native form of
+# Verify every bats file under tests/unit/ keeps the native form of
 # docs/contributing/shell-unit-tests.md: the bats shebang and the SPDX pair
 # in its first five lines, a load of tests/lib/bats/common.bash, no code at
 # file level that creates a temporary directory or sets a trap, none of the
@@ -21,7 +20,7 @@ load '../../lib/bats/common'
 # Prints the native files under tests/unit/, relative to PROJECT_ROOT, found
 # the way hack/test-shell.sh finds them.
 native_files() {
-  (cd "$PROJECT_ROOT" && find -L tests/unit ! -type d -name '*.bats' ! -path tests/unit/legacy_scripts.bats) |
+  (cd "$PROJECT_ROOT" && find -L tests/unit ! -type d -name '*.bats') |
     LC_ALL=C sort
 }
 
