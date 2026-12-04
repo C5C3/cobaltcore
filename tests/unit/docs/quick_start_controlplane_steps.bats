@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -15,34 +15,23 @@
 # Outside the page a phrase names one of its steps only when its words say
 # so; any other match names a step of its own file (a guide's `## Step`, the
 # script's `Step 1/8`) or of another page (the metal-stack quick start the lab
-# comments follow), and is skipped and listed as a SKIP. A guide that links the
+# comments follow), and is listed as not counted. A guide that links the
 # page names it as the tutorial or the quick start in the phrase, the 300
 # characters before it or the 80 after it; the script and the lab manifests
 # name it by path, in the phrase.
 #
-# tests/unit/docs/no_conflict_markers_test.sh owns the docs-wide check for
+# tests/unit/docs/no_conflict_markers.bats owns the docs-wide check for
 # merge conflict markers. QUICK_START_DOC overrides the page.
 #
-# Usage: bash tests/unit/docs/quick_start_controlplane_steps_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_controlplane_steps.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 QUICK_START_DOC="${QUICK_START_DOC:-$PROJECT_ROOT/docs/quick-start-controlplane.md}"
 
-if [[ ! -f "$QUICK_START_DOC" ]]; then
-  echo "FAIL: $QUICK_START_DOC does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$QUICK_START_DOC" ]] || fail "$QUICK_START_DOC does not exist"
+}
 
 # STEP_PHRASES pairs the step a phrase must name with an extended regular
 # expression for the phrase; the phrase holds one "Step <n>", and a phrase
@@ -71,8 +60,7 @@ STEP_PHRASES=(
 )
 
 # --- Test 1: the seven step headings, in order ---
-test_step_headings() {
-  echo "Test: the page's '## Step' headings are the seven steps, in order"
+@test "the page's '## Step' headings are the seven steps, in order" {
   local want got
   want="$(printf '%s\n' \
     'Step 1: Clone' \
@@ -87,8 +75,7 @@ test_step_headings() {
 }
 
 # --- Test 2: every step reference names the step that holds its subject ---
-test_step_references() {
-  echo "Test: every step reference names the step that holds its subject"
+@test "every step reference names the step that holds its subject" {
   local files=("$QUICK_START_DOC") file out line checked=0 stale=0
   while IFS= read -r file; do
     files+=("$file")
@@ -118,7 +105,7 @@ test_step_references() {
           t = substr(t, RSTART + RLENGTH)
           s = off + RSTART
           off = s + RLENGTH - 1
-          if (!names_page(s, m)) { print "SKIPPED\t" substr(file, length(root) + 1) "\t" m; continue }
+          if (!names_page(s, m)) { print "OTHER\t" substr(file, length(root) + 1) "\t" m; continue }
           got = match(m, /Step [0-9]+/) ? substr(m, RSTART + 5, RLENGTH - 5) : "no number"
           checked++
           if (got != want[i]) print "STALE\t" substr(file, length(root) + 1) "\t" want[i] "\t" got "\t" m
@@ -133,32 +120,18 @@ test_step_references() {
   while IFS=$'\t' read -r -a line; do
     case "${line[0]}" in
       CHECKED) checked="${line[1]}" ;;
-      SKIPPED)
-        echo "  SKIP: ${line[1]}: '${line[2]}' does not name the page"
-        SKIP=$((SKIP + 1))
+      OTHER)
+        echo "  not counted: ${line[1]}: '${line[2]}' does not name the page"
         ;;
       STALE)
-        echo "  FAIL: ${line[1]} names Step ${line[2]} as ${line[3]}: ${line[4]}"
-        FAIL=$((FAIL + 1))
+        soft fail "${line[1]} names Step ${line[2]} as ${line[3]}: ${line[4]}"
         stale=$((stale + 1))
         ;;
     esac
   done <<<"$out"
   if [[ "$checked" -eq 0 ]]; then
-    echo "  FAIL: no step reference found"
-    FAIL=$((FAIL + 1))
+    fail "no step reference found"
   elif [[ "$stale" -eq 0 ]]; then
-    echo "  PASS: $checked step references name their step"
-    PASS=$((PASS + 1))
+    check_passed "$checked step references name their step"
   fi
 }
-
-test_step_headings
-test_step_references
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

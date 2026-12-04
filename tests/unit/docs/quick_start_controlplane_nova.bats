@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -15,52 +15,38 @@
 #     optional nova blocks, and the hostname is a listener of the kind Gateway
 #
 # The YAML assertions run through `yq`, so they stay structural. Without `yq`
-# on PATH they are skipped and the textual assertions still run.
+# on PATH they skip and the textual assertions still run.
 #
-# Usage: bash tests/unit/docs/quick_start_controlplane_nova_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_controlplane_nova.bats
 #   QUICK_START_DOC=<path> overrides the page under test.
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 # shellcheck source=tests/lib/quick_start_controlplane.sh
 source "$PROJECT_ROOT/tests/lib/quick_start_controlplane.sh"
 
 QUICK_START_DOC="${QUICK_START_DOC:-$PROJECT_ROOT/docs/quick-start-controlplane.md}"
+# shellcheck disable=SC2034 # a row names it, assert_yaml_value reads it as ${!file}
 GATEWAY_MANIFEST="$PROJECT_ROOT/deploy/overlays/kind/base/openstack-gateway.yaml"
 CONTROLPLANE_CONTROLLER="$PROJECT_ROOT/operators/c5c3/internal/controller/controlplane_controller.go"
 NOVA_HOSTNAME="nova.127-0-0-1.nip.io"
 
-if [[ ! -f "$QUICK_START_DOC" ]]; then
-  echo "FAIL: $QUICK_START_DOC does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$QUICK_START_DOC" ]] || fail "$QUICK_START_DOC does not exist"
+}
 
 # --- Test 1: the Step 7 walkthrough heading ---
-test_boot_heading() {
-  echo "Test: Step 7 carries the '### Boot a first server' check"
-  assert_file_contains "'### Boot a first server' heading present" \
+@test "Step 7 carries the '### Boot a first server' check" {
+  assert_file_matches "'### Boot a first server' heading present" \
     "$QUICK_START_DOC" \
     '^### Boot a first server$'
 }
 
 # --- Test 2: the Step 6 condition table ---
-test_condition_chain() {
-  echo "Test: the table runs CinderReady -> NovaReady -> ServiceAccountsReady"
+@test "the table runs CinderReady -> NovaReady -> ServiceAccountsReady" {
   local want chain want_names have_names
   chain="$(step6_chain "$QUICK_START_DOC")"
   if [[ -z "$chain" ]]; then
-    echo "  FAIL: no condition table in Step 6 of $QUICK_START_DOC"
-    FAIL=$((FAIL + 1))
-    return
+    fail "no condition table in Step 6 of $QUICK_START_DOC"
   fi
   assert_contains "NovaReady sits between CinderReady and ServiceAccountsReady" \
     "$chain" \
@@ -70,11 +56,9 @@ test_condition_chain() {
   # aggregate Ready is computed over, so a service that adds a condition fails
   # here until the prose and the table name it.
   want="$(awk '/^var subConditionTypes = \[\]string\{/{f=1;next} f&&/^\}/{exit} f&&/conditionType/{n++} END{print n+0}' \
-    "$CONTROLPLANE_CONTROLLER" 2>/dev/null)"
+    "$CONTROLPLANE_CONTROLLER" 2>/dev/null)" || true
   if [[ -z "$want" || "$want" -eq 0 ]]; then
-    echo "  FAIL: could not count subConditionTypes in $CONTROLPLANE_CONTROLLER"
-    FAIL=$((FAIL + 1))
-    return
+    fail "could not count subConditionTypes in $CONTROLPLANE_CONTROLLER"
   fi
   assert_file_contains_fixed "the aggregate counts all $want sub-conditions" \
     "$QUICK_START_DOC" \
@@ -95,8 +79,7 @@ test_condition_chain() {
 }
 
 # --- Test 3: the optional server boot ---
-test_fake_compute_boot() {
-  echo "Test: the optional server boot applies the fake compute and boots without a network"
+@test "the optional server boot applies the fake compute and boots without a network" {
   assert_file_contains_fixed "the fake-compute overlay is applied with kubectl apply -k" \
     "$QUICK_START_DOC" \
     'kubectl apply -k deploy/overlays/kind/fake-compute'
@@ -105,17 +88,13 @@ test_fake_compute_boot() {
     '--nic none'
 }
 
-test_boot_heading
-test_condition_chain
-test_fake_compute_boot
-
 # Extract the first fenced yaml block that begins with the `# controlplane.yaml`
-# filename marker: the Step 4 CR the reader applies (the fully expanded form
-# further down carries the same marker and comes second).
-CONTROLPLANE_YAML="$(mktemp)"
-trap 'rm -f "$CONTROLPLANE_YAML"' EXIT
+# filename marker into CONTROLPLANE_YAML: the Step 4 CR the reader applies (the
+# fully expanded form further down carries the same marker and comes second).
+extract_controlplane_yaml() {
+  CONTROLPLANE_YAML="$BATS_TEST_TMPDIR/controlplane.yaml"
 
-awk '
+  awk '
   BEGIN { in_block = 0; found = 0 }
   /^```yaml[[:space:]]*$/ {
     # Peek the next line; only enter the block if it is "# controlplane.yaml".
@@ -134,45 +113,34 @@ awk '
   in_block && /^```[[:space:]]*$/ { in_block = 0; exit }
   in_block { print }
   END { if (!found) exit 1 }
-' "$QUICK_START_DOC" > "$CONTROLPLANE_YAML" || {
-  echo "FAIL: could not locate the ControlPlane yaml block (looking for the \`# controlplane.yaml\` marker)"
-  exit 1
+' "$QUICK_START_DOC" > "$CONTROLPLANE_YAML" ||
+    fail "could not locate the ControlPlane yaml block (looking for the \`# controlplane.yaml\` marker)"
+
+  [[ -s "$CONTROLPLANE_YAML" ]] || fail "extracted ControlPlane yaml block is empty"
 }
 
-if [[ ! -s "$CONTROLPLANE_YAML" ]]; then
-  echo "FAIL: extracted ControlPlane yaml block is empty"
-  exit 1
-fi
-
 # --- Tests 4-7: the nova block and the Gateway listener it needs ---
+# A row passes the name of the variable that holds its file, read here as
+# ${!file}: bats expands the arguments of a registration when it gathers the
+# tests, before the extraction has set CONTROLPLANE_YAML.
 assert_yaml_value() {
   local description="$1" file="$2" expression="$3" expected="$4"
   echo "Test: $expression == $expected"
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq is not installed, skipping the YAML assertions"
-    SKIP=$((SKIP + 1))
-    return 0
-  fi
+  extract_controlplane_yaml
+  require_tool yq
   local actual
-  actual="$(yq -N -r "$expression" "$file" 2>/dev/null)"
+  actual="$(yq -N -r "$expression" "${!file}" 2>/dev/null)" || true
   assert_eq "$description" "$expected" "$actual"
 }
 
-assert_yaml_value "the Nova gateway hostname" "$CONTROLPLANE_YAML" \
+bats_test_function --description "the Nova gateway hostname" -- assert_yaml_value "the Nova gateway hostname" CONTROLPLANE_YAML \
   '.spec.services.nova.gateway.hostname' "$NOVA_HOSTNAME"
-assert_yaml_value "the Nova public endpoint carries the :8443 host port" "$CONTROLPLANE_YAML" \
+bats_test_function --description "the Nova public endpoint carries the :8443 host port" -- assert_yaml_value "the Nova public endpoint carries the :8443 host port" CONTROLPLANE_YAML \
   '.spec.services.nova.publicEndpoint' "https://$NOVA_HOSTNAME:8443"
-assert_yaml_value "the nova block sets none of the optional console, metadata or credential blocks" \
-  "$CONTROLPLANE_YAML" \
+bats_test_function --description "the nova block sets none of the optional console, metadata or credential blocks" -- assert_yaml_value "the nova block sets none of the optional console, metadata or credential blocks" \
+  CONTROLPLANE_YAML \
   '.spec.services.nova | has("consoleProxy") or has("metadataGateway") or has("databaseCredentialsMode")' \
   'false'
-assert_yaml_value "the kind Gateway carries a listener for the Nova hostname" "$GATEWAY_MANIFEST" \
+bats_test_function --description "the kind Gateway carries a listener for the Nova hostname" -- assert_yaml_value "the kind Gateway carries a listener for the Nova hostname" GATEWAY_MANIFEST \
   "select(.kind == \"Gateway\") | .spec.listeners[] | select(.hostname == \"$NOVA_HOSTNAME\") | .name" \
   'https-nova'
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

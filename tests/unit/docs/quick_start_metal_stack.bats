@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -95,21 +95,12 @@
 #      neither file declares
 #
 # Heading scans skip fenced code. QUICK_START_DOC overrides the page. Check 22
-# is counted as SKIP when yq is not on PATH.
+# skips when yq is not on PATH.
 #
-# Usage: bash tests/unit/docs/quick_start_metal_stack_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_metal_stack.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 # shellcheck source=tests/lib/quick_start_metal_stack.sh
 source "$PROJECT_ROOT/tests/lib/quick_start_metal_stack.sh"
 
@@ -122,23 +113,13 @@ DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 LAB_CONTROLPLANE="$PROJECT_ROOT/deploy/overlays/metal-stack/controlplane/controlplane-lab.yaml"
 NFS_VARIANT="$PROJECT_ROOT/deploy/overlays/metal-stack/controlplane-nfs/kustomization.yaml"
 
-if [[ ! -f "$QUICK_START_DOC" ]]; then
-  echo "FAIL: $QUICK_START_DOC does not exist"
-  exit 1
-fi
-
-# headings prints "<line>:<text>" for every Markdown heading outside fenced
-# code; $1 is the heading level ("##", "###").
-headings() {
-  awk -v level="$1" '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
-    !fenced && index($0, level " ") == 1 { print NR ":" $0 }
-  ' "$QUICK_START_DOC"
+setup_file() {
+  [[ -f "$QUICK_START_DOC" ]] || fail "$QUICK_START_DOC does not exist"
 }
 
-# section prints the lines of the `## ` section whose heading matches the
+# h2_section prints the lines of the `## ` section whose heading matches the
 # extended regular expression $1, fenced code included, up to the next `## `.
-section() {
+h2_section() {
   awk -v start="$1" '
     /^[[:space:]]*(```|~~~)/ { fenced = !fenced }
     !fenced && /^## / { if (inside) exit; if ($0 ~ start) { inside = 1; next } }
@@ -150,20 +131,20 @@ section() {
 # `## ` section whose heading matches the extended regular expression $1, up
 # to the next `### `.
 step_section() {
-  section "$1" |
+  h2_section "$1" |
     awk -v n="$2" '$0 ~ "^### Step " n ":" { inside = 1; next } inside && /^### / { exit } inside { print }'
 }
 
 # assert_once_in_order <label> <text> <fixed string>...
 # Asserts that each fixed string occurs on exactly one line of <text>, and
-# records one PASS or FAIL named <label> for their order: each string on a
-# later line than the one before it.
+# records one passed or failed check named <label> for their order: each
+# string on a later line than the one before it.
 assert_once_in_order() {
   local label="$1" text="$2" string count line previous=0 ordered=1
   shift 2
   for string in "$@"; do
     count="$(grep -cF -- "$string" <<<"$text" || true)"
-    assert_eq "'$string' occurs on one line" "1" "$count"
+    soft assert_eq "'$string' occurs on one line" "1" "$count"
     line="$(grep -nF -- "$string" <<<"$text" | head -n 1 | cut -d: -f1)"
     if [[ -z "$line" ]] || ((line <= previous)); then
       ordered=0
@@ -172,11 +153,9 @@ assert_once_in_order() {
     fi
   done
   if [[ "$ordered" -eq 1 ]]; then
-    echo "  PASS: $label are in this order"
-    PASS=$((PASS + 1))
+    check_passed "$label are in this order"
   else
-    echo "  FAIL: $label are missing or out of order"
-    FAIL=$((FAIL + 1))
+    fail "$label are missing or out of order"
   fi
 }
 
@@ -214,8 +193,7 @@ anchors() {
 }
 
 # --- Test 1: frontmatter and SPDX comment ---
-test_frontmatter() {
-  echo "Test: the frontmatter holds the title alone, and the SPDX comment is present"
+@test "the frontmatter holds the title alone, and the SPDX comment is present" {
   assert_eq "line 1 opens the frontmatter" "---" "$(head -n 1 "$QUICK_START_DOC")"
   local keys
   keys="$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && /^---$/ { exit } NR > 1 && /^[A-Za-z0-9_-]+:/ { print }' "$QUICK_START_DOC")"
@@ -228,32 +206,28 @@ test_frontmatter() {
 }
 
 # --- Test 2: the sidebar item ---
-test_sidebar() {
-  echo "Test: the sidebar lists the page after the ControlPlane quick start"
+@test "the sidebar lists the page after the ControlPlane quick start" {
   local controlplane metal_stack architecture
   controlplane="$(grep -nF "link: '/quick-start-controlplane'" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
   metal_stack="$(grep -nF "{ text: 'Quick Start (metal-stack)', link: '/quick-start-metal-stack' }" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
   architecture="$(grep -nE "^[[:space:]]*text: 'Architecture',[[:space:]]*$" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
   if [[ -n "$controlplane" && -n "$metal_stack" && -n "$architecture" ]] &&
     ((controlplane < metal_stack && metal_stack < architecture)); then
-    echo "  PASS: sidebar item on line $metal_stack, between the ControlPlane item and the Architecture group"
-    PASS=$((PASS + 1))
+    check_passed "sidebar item on line $metal_stack, between the ControlPlane item and the Architecture group"
   else
-    echo "  FAIL: sidebar item missing or out of place (ControlPlane '${controlplane}', metal-stack '${metal_stack}', Architecture group '${architecture}')"
-    FAIL=$((FAIL + 1))
+    fail "sidebar item missing or out of place (ControlPlane '${controlplane}', metal-stack '${metal_stack}', Architecture group '${architecture}')"
   fi
 }
 
 # --- Test 3: sections and step anchors ---
-test_sections() {
-  echo "Test: the seven sections occur once each, in order"
+@test "the seven sections occur once each, in order" {
   local sections pattern name count line previous=0 ordered=1
-  sections="$(headings '##')"
+  sections="$(headings "$QUICK_START_DOC" '##')"
   for pattern in '^## Prerequisites$' '^## Part 1: ' '^## Part 2: ' '^## Part 3: ' '^## Teardown$' '^## Caveats$' '^## Proven by$'; do
     name="${pattern#^## }"
     name="${name%$}"
     count="$(cut -d: -f2- <<<"$sections" | grep -cE "$pattern" || true)"
-    assert_eq "'## ${name}' occurs once" "1" "$count"
+    soft assert_eq "'## ${name}' occurs once" "1" "$count"
     line="$(grep -E "^[0-9]+:${pattern#^}" <<<"$sections" | head -n 1 | cut -d: -f1)"
     if [[ -z "$line" ]] || ((line < previous)); then
       ordered=0
@@ -262,61 +236,50 @@ test_sections() {
     fi
   done
   if [[ "$ordered" -eq 1 ]]; then
-    echo "  PASS: the sections are in order"
-    PASS=$((PASS + 1))
+    check_passed "the sections are in order"
   else
-    echo "  FAIL: the sections are missing or out of order"
-    FAIL=$((FAIL + 1))
+    fail "the sections are missing or out of order"
   fi
 
   echo "Test: the twenty-three step headings carry their anchors"
   local want got
   want="1:cp-clone 2:cp-probe 3:cp-deploy 4:cp-apply 5:cp-tenant 6:cp-access 7:cp-verify 8:cp-horizon 1:hv-nodes 2:hv-fixtures 3:hv-apply 4:hv-onboarding 5:hv-boot 6:hv-console 7:hv-volume 8:hv-migrate 9:hv-evict 10:hv-backup 11:hv-rotate 1:nfs-apply 2:nfs-volume 3:nfs-migrate 4:nfs-backup"
-  got="$(headings '###' | cut -d: -f2- | grep '^### Step ' |
+  got="$(headings "$QUICK_START_DOC" '###' | cut -d: -f2- | grep '^### Step ' |
     sed -E 's/^### Step ([0-9]+):.*\{#([a-z-]+)\}[[:space:]]*$/\1:\2/' | tr '\n' ' ' | sed 's/ $//' || true)"
   assert_eq "step numbers and anchors" "$want" "$got"
 }
 
 # --- Test 4: what the page applies, names and links exists ---
-test_references_resolve() {
-  echo "Test: the applied directories, the named files, the code imports and the anchors exist"
+@test "the applied directories, the named files, the code imports and the anchors exist" {
   local dirs dir paths path imports import found=0 links link target page fragment
   dirs="$(grep -oE 'kubectl apply -k deploy/overlays/metal-stack/[A-Za-z0-9_-]+' "$QUICK_START_DOC" |
     sed 's|^kubectl apply -k ||' | sort -u || true)"
   if [[ -z "$dirs" ]]; then
-    echo "  FAIL: the page applies no deploy/overlays/metal-stack/ directory"
-    FAIL=$((FAIL + 1))
+    fail "the page applies no deploy/overlays/metal-stack/ directory"
   fi
   while IFS= read -r dir; do
     [[ -z "$dir" ]] && continue
     if [[ -f "$PROJECT_ROOT/$dir/kustomization.yaml" ]]; then
-      echo "  PASS: $dir holds a kustomization.yaml"
-      PASS=$((PASS + 1))
+      check_passed "$dir holds a kustomization.yaml"
     else
-      echo "  FAIL: $dir holds no kustomization.yaml"
-      FAIL=$((FAIL + 1))
+      soft fail "$dir holds no kustomization.yaml"
     fi
   done <<<"$dirs"
 
   paths="$(grep -oE '(deploy|hack|tests)/[A-Za-z0-9_./-]+\.(sh|yaml)' "$QUICK_START_DOC" | sort -u || true)"
   if [[ -z "$paths" ]]; then
-    echo "  FAIL: the page names no deploy/, hack/ or tests/ file"
-    FAIL=$((FAIL + 1))
+    fail "the page names no deploy/, hack/ or tests/ file"
   fi
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
     if [[ ! -f "$PROJECT_ROOT/$path" ]]; then
-      echo "  FAIL: $path does not exist"
-      FAIL=$((FAIL + 1))
+      soft fail "$path does not exist"
     elif [[ "$path" != *.sh ]]; then
-      echo "  PASS: $path exists"
-      PASS=$((PASS + 1))
+      check_passed "$path exists"
     elif [[ -x "$PROJECT_ROOT/$path" ]]; then
-      echo "  PASS: $path is executable"
-      PASS=$((PASS + 1))
+      check_passed "$path is executable"
     else
-      echo "  FAIL: $path is not executable"
-      FAIL=$((FAIL + 1))
+      soft fail "$path is not executable"
     fi
   done <<<"$paths"
 
@@ -326,11 +289,9 @@ test_references_resolve() {
     import="$(realpath -m --relative-to="$PROJECT_ROOT" "$(dirname "$QUICK_START_DOC")/$import")"
     found=$((found + 1))
     if [[ -f "$PROJECT_ROOT/$import" ]]; then
-      echo "  PASS: code import $import resolves"
-      PASS=$((PASS + 1))
+      check_passed "code import $import resolves"
     else
-      echo "  FAIL: code import $import does not resolve"
-      FAIL=$((FAIL + 1))
+      soft fail "code import $import does not resolve"
     fi
   done <<<"$imports"
   assert_eq "the page holds three code imports" "3" "$found"
@@ -344,18 +305,15 @@ test_references_resolve() {
     page="$QUICK_START_DOC"
     [[ "$target" == ./* ]] && page="$(dirname "$QUICK_START_DOC")/${target%%#*}"
     if [[ -f "$page" ]] && grep -qxF -- "$fragment" <<<"$(anchors "$page")"; then
-      echo "  PASS: $target resolves"
-      PASS=$((PASS + 1))
+      check_passed "$target resolves"
     else
-      echo "  FAIL: $target does not resolve"
-      FAIL=$((FAIL + 1))
+      soft fail "$target does not resolve"
     fi
   done <<<"$links"
 }
 
 # --- Test 5: bring-up, teardown and the devstack row ---
-test_devstack() {
-  echo "Test: the page names its bring-up and teardown, and the conventions list it"
+@test "the page names its bring-up and teardown, and the conventions list it" {
   local deploy='EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true make deploy-infra'
   assert_file_contains_fixed "the page holds the deploy command" "$QUICK_START_DOC" "$deploy"
   assert_file_contains_fixed "the page holds the teardown command" "$QUICK_START_DOC" \
@@ -365,27 +323,24 @@ test_devstack() {
   assert_not_empty "guide-conventions.md has a devstack row with the page and its deploy command" "$row"
 
   # The scaffold prints the skeleton to stdout and writes no file.
-  local out rc opt_in
-  out="$(bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack 2>&1)"
+  local out opt_in
+  out="$(bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack 2>&1)" || true
   assert_not_empty "the guide scaffold prints the deploy command as the bring-up" \
     "$(grep -xF -- "$deploy" <<<"$out" || true)"
-  out="$(bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in WITH_CEPH=true 2>&1)"
-  rc=$?
-  assert_eq "the guide scaffold refuses a second WITH_CEPH=true" "2" "$rc"
-  assert_contains "the refusal says the bring-up sets it" "$out" \
+  run bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in WITH_CEPH=true
+  assert_eq "the guide scaffold refuses a second WITH_CEPH=true" "2" "$status"
+  assert_contains "the refusal says the bring-up sets it" "$output" \
     "WITH_CEPH=true is already part of the metal-stack bring-up"
   for opt_in in WITH_NFS WITH_CHAOS_MESH WITH_DIZZY WITH_PROMETHEUS; do
-    out="$(bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in "${opt_in}=true" 2>&1)"
-    rc=$?
-    assert_eq "the guide scaffold accepts ${opt_in}=true, which the lab overlay carries" "0" "$rc"
-    assert_eq "and adds it to the metal-stack bring-up" \
+    run bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in "${opt_in}=true"
+    soft assert_eq "the guide scaffold accepts ${opt_in}=true, which the lab overlay carries" "0" "$status"
+    soft assert_eq "and adds it to the metal-stack bring-up" \
       "EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true ${opt_in}=true make deploy-infra" \
-      "$(grep -xF -- "EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true ${opt_in}=true make deploy-infra" <<<"$out" || true)"
+      "$(grep -xF -- "EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true ${opt_in}=true make deploy-infra" <<<"$output" || true)"
   done
-  out="$(bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in WITH_REGISTRY_CACHE=true 2>&1)"
-  rc=$?
-  assert_eq "the guide scaffold still refuses the kind-only WITH_REGISTRY_CACHE=true" "2" "$rc"
-  assert_contains "the refusal names the flag" "$out" "WITH_REGISTRY_CACHE=true is kind-only"
+  run bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in WITH_REGISTRY_CACHE=true
+  assert_eq "the guide scaffold still refuses the kind-only WITH_REGISTRY_CACHE=true" "2" "$status"
+  assert_contains "the refusal names the flag" "$output" "WITH_REGISTRY_CACHE=true is kind-only"
 
   # The scaffold keeps its own copy of the refused opt-ins. Every WITH_* flag
   # hack/deploy-infra.sh declares goes through it: refused if and only if
@@ -399,35 +354,31 @@ test_devstack() {
     case "$flag" in WITH_CEPH | WITH_CONTROLPLANE) continue ;; esac
     expected=0
     if [[ " $refused " == *" $flag "* ]]; then expected=2; fi
-    bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in "${flag}=true" >/dev/null 2>&1
-    rc=$?
-    assert_eq "the guide scaffold exits ${expected} for ${flag}=true, as hack/deploy-infra.sh refuses it or not" \
-      "$expected" "$rc"
+    run bash "$GUIDE_SCAFFOLD" probe --devstack quick-start-metal-stack --opt-in "${flag}=true"
+    soft assert_eq "the guide scaffold exits ${expected} for ${flag}=true, as hack/deploy-infra.sh refuses it or not" \
+      "$expected" "$status"
   done
 }
 
 # --- Test 6: Part 2 stands on its own ---
-test_part_2_standalone() {
-  echo "Test: Part 2 links no anchor of Part 1 and defines nodes and zone"
+@test "Part 2 links no anchor of Part 1 and defines nodes and zone" {
   local body ids id hits=0
-  body="$(section '^## Part 2: ')"
+  body="$(h2_section '^## Part 2: ')"
   assert_not_contains "Part 2 holds no link to a #cp- anchor" "$body" "](#cp-"
   ids="$({
-    headings '##' | grep -E '^[0-9]+:## Part 1: '
-    section '^## Part 1: '
+    headings "$QUICK_START_DOC" '##' | grep -E '^[0-9]+:## Part 1: '
+    h2_section '^## Part 1: '
   } | grep -oE '\{#[A-Za-z0-9_-]+\}' | tr -d '{#}' | sort -u || true)"
   assert_not_empty "Part 1 carries explicit anchors" "$ids"
   while IFS= read -r id; do
     [[ -z "$id" ]] && continue
     if grep -qE "\]\(((\./)?quick-start-metal-stack\.md)?#${id}\)" <<<"$body"; then
-      echo "  FAIL: Part 2 links #${id} of Part 1"
-      FAIL=$((FAIL + 1))
+      soft fail "Part 2 links #${id} of Part 1"
       hits=$((hits + 1))
     fi
   done <<<"$ids"
   if [[ "$hits" -eq 0 ]]; then
-    echo "  PASS: Part 2 links no anchor of Part 1"
-    PASS=$((PASS + 1))
+    check_passed "Part 2 links no anchor of Part 1"
   fi
   assert_not_empty "Part 2 defines nodes=" "$(grep -E '^nodes=' <<<"$body" || true)"
   assert_not_empty "Part 2 defines zone=" "$(grep -E '^zone=' <<<"$body" || true)"
@@ -441,32 +392,29 @@ count_command() {
 }
 
 # --- Test 7: one runbook ---
-test_one_runbook() {
-  echo "Test: the run sequence lives on the page alone"
+@test "the run sequence lives on the page alone" {
   local command count
   for command in "${METAL_STACK_RUN_SEQUENCE[@]}"; do
     count="$(count_command "$command" "$QUICK_START_DOC")"
-    assert_eq "'$command' occurs on one line of the page" "1" "$count"
+    soft assert_eq "'$command' occurs on one line of the page" "1" "$count"
     count="$(count_command "$command" "$INFRA_MANIFESTS")"
-    assert_eq "'$command' does not occur in infrastructure-manifests.md" "0" "$count"
+    soft assert_eq "'$command' does not occur in infrastructure-manifests.md" "0" "$count"
   done
   assert_file_contains_fixed "infrastructure-manifests.md links the page" "$INFRA_MANIFESTS" \
     'quick-start-metal-stack.md'
 }
 
 # --- Test 8: Proven by ---
-test_proven_by() {
-  echo "Test: Proven by names the date of a lab run and no chainsaw suite"
+@test "Proven by names the date of a lab run and no chainsaw suite" {
   local body
-  body="$(section '^## Proven by$')"
+  body="$(h2_section '^## Proven by$')"
   assert_not_empty "Proven by holds a date (YYYY-MM-DD)" \
     "$(grep -E '20[0-9]{2}-[0-9]{2}-[0-9]{2}' <<<"$body" || true)"
   assert_not_contains "Proven by names no chainsaw suite" "$body" "chainsaw test --test-dir"
 }
 
 # --- Test 9: Step 4 applies once ---
-test_step_4_has_no_retry_instruction() {
-  echo "Test: Part 1, Step 4 holds no instruction to repeat the apply"
+@test "Part 1, Step 4 holds no instruction to repeat the apply" {
   local step
   step="$(step_section '^## Part 1: ' 4)"
   assert_not_empty "Part 1 holds Step 4" "$step"
@@ -475,8 +423,7 @@ test_step_4_has_no_retry_instruction() {
 }
 
 # --- Test 10: every block passes on its first run ---
-test_blocks_pass_on_first_run() {
-  echo "Test: the page holds no instruction to run a block again, and the waits that replace them"
+@test "the page holds no instruction to run a block again, and the waits that replace them" {
   local retries line count
   retries="$(tr '\n' ' ' <"$QUICK_START_DOC" | grep -oE '[Rr]un (it|the [a-z-]+) again' || true)"
   assert_eq "the page holds no 'run it again' or 'run the <block> again'" "" "$retries"
@@ -535,8 +482,8 @@ test_blocks_pass_on_first_run() {
     status="${pair##*|}"
     line="$(grep -nF -- "$command" "$QUICK_START_DOC" | head -n 1 | cut -d: -f1)"
     next="$(if [[ -n "$line" ]]; then sed -n "$((line + 1))p" "$QUICK_START_DOC"; fi)"
-    assert_starts_with "the line after '$command' is a timeout wait" "$next" "timeout "
-    assert_contains "the wait after '$command' waits for '$status'" "$next" "$status"
+    soft assert_starts_with "the line after '$command' is a timeout wait" "$next" "timeout "
+    soft assert_contains "the wait after '$command' waits for '$status'" "$next" "$status"
   done
 }
 
@@ -545,12 +492,11 @@ test_blocks_pass_on_first_run() {
 # sets TraitsUpdated without a custom trait, and the NovaCompute pool maps its
 # hosts, so the page runs none of the three by hand, and no script of the e2e
 # suites.
-test_no_hand_steps() {
-  echo "Test: the page holds no hand step the operators took over"
+@test "the page holds no hand step the operators took over" {
   local pattern lines
   for pattern in 'highAvailability":false' 'custom-traits' 'trait create' 'discover-hosts' 'tests/'; do
     lines="$(grep -nF -- "$pattern" "$QUICK_START_DOC" || true)"
-    assert_eq "no line of the page contains '$pattern'" "" "$lines"
+    soft assert_eq "no line of the page contains '$pattern'" "" "$lines"
   done
 }
 
@@ -558,13 +504,12 @@ test_no_hand_steps() {
 # The lab overlay names no storage class and hvo reads the catalog's internal
 # endpoints, so the page asks for no class name and no service address, and
 # every row names a check that runs before the step that needs it.
-test_prerequisites_name_no_pinned_value() {
-  echo "Test: the Prerequisites name no value only one shoot has"
+@test "the Prerequisites name no value only one shoot has" {
   local body needle
-  body="$(section '^## Prerequisites$')"
+  body="$(h2_section '^## Prerequisites$')"
   assert_not_empty "the page holds the Prerequisites" "$body"
   for needle in 'premium' '10.248.' 'nothing checks it' 'already allocated'; do
-    assert_not_contains "the Prerequisites do not contain '$needle'" "$body" "$needle"
+    soft assert_not_contains "the Prerequisites do not contain '$needle'" "$body" "$needle"
   done
 }
 
@@ -590,15 +535,14 @@ assert_prose_names_creates() {
   while IFS= read -r create; do
     [[ -n "$create" ]] || continue
     name="$(grep -oE -- "$regex" <<<"$create" | awk '{ print $NF }' || true)"
-    assert_not_empty "the check reads the $object name of '$create'" "$name"
-    [[ -z "$name" ]] || assert_contains "the Teardown names the $object $name" "$prose" "\`$name\`"
+    soft assert_not_empty "the check reads the $object name of '$create'" "$name"
+    [[ -z "$name" ]] || soft assert_contains "the Teardown names the $object $name" "$prose" "\`$name\`"
   done <<<"$creates"
 }
 
-test_teardown_order() {
-  echo "Test: the Teardown block is the make command alone, and its prose names what the teardown deletes"
+@test "the Teardown block is the make command alone, and its prose names what the teardown deletes" {
   local prose block
-  prose="$(section '^## Teardown$')"
+  prose="$(h2_section '^## Teardown$')"
   block="$(awk '/^```bash[[:space:]]*$/ { inside = 1; next } inside && /^```/ { exit } inside { print }' <<<"$prose")"
   assert_eq "the Teardown's bash block is the teardown command alone" \
     'EXTERNAL_CLUSTER=true make teardown-infra' "$block"
@@ -641,8 +585,7 @@ checks_section() {
   ' "$INFRA_MANIFESTS"
 }
 
-test_no_array_index() {
-  echo "Test: no shell array indexed by number"
+@test "no shell array indexed by number" {
   local checks
   assert_no_array_index "the page" "$(cat "$QUICK_START_DOC")"
   checks="$(checks_section)"
@@ -653,8 +596,7 @@ test_no_array_index() {
 # --- Test 15: Step 5 boots a server on every node ---
 # A server create per node taken by slice leaves every node past the ones it
 # names without a server, so Step 5 creates the servers in a loop over nodes.
-test_step_5_boots_every_node() {
-  echo "Test: Part 2, Step 5 boots a server on every node"
+@test "Part 2, Step 5 boots a server on every node" {
   local step
   step="$(step_section '^## Part 2: ' 5)"
   assert_not_empty "Part 2 holds Step 5" "$step"
@@ -668,10 +610,9 @@ test_step_5_boots_every_node() {
 # The NFS outage and the hypervisor pod kills ran on the lab, so the Caveats
 # link their record and do not call the outage untested. The section is
 # joined into one line, so a sentence wrapped differently still counts.
-test_caveats_name_the_fault_runs() {
-  echo "Test: the Caveats link the lab fault runs"
+@test "the Caveats link the lab fault runs" {
   local body
-  body="$(section '^## Caveats$')"
+  body="$(h2_section '^## Caveats$')"
   assert_not_empty "the page holds the Caveats" "$body"
   assert_contains "the Caveats link infrastructure-manifests.md#lab-fault-runs" "$body" \
     'infrastructure-manifests.md#lab-fault-runs'
@@ -684,8 +625,7 @@ test_caveats_name_the_fault_runs() {
 # opts into instead of calling WITH_VPA a flag that needs a kind node. The
 # page is joined into one line, so a sentence wrapped differently still
 # counts.
-test_step_3_names_the_platform_autoscalers() {
-  echo "Test: Part 1, Step 3 links the platform's autoscalers"
+@test "Part 1, Step 3 links the platform's autoscalers" {
   local step
   step="$(step_section '^## Part 1: ' 3)"
   assert_not_empty "Part 1 holds Step 3" "$step"
@@ -697,8 +637,7 @@ test_step_3_names_the_platform_autoscalers() {
 
 # --- Test 18: Step 3 names the optional Prometheus stack ---
 # shellcheck disable=SC2016 # the page's literal text, not expanded here
-test_step_3_names_the_lab_prometheus() {
-  echo "Test: Part 1, Step 3 names WITH_PROMETHEUS=true and links the Lab Prometheus stack"
+@test "Part 1, Step 3 names WITH_PROMETHEUS=true and links the Lab Prometheus stack" {
   local step
   step="$(step_section '^## Part 1: ' 3)"
   assert_contains "Step 3 names WITH_PROMETHEUS=true" "$step" '`WITH_PROMETHEUS=true`'
@@ -718,8 +657,7 @@ test_step_3_names_the_lab_prometheus() {
 # annotation names plus the zone's once onboarding ends, so without it the
 # zone has no host and the zone:host boots of Step 5 fail (#1314).
 # shellcheck disable=SC2016 # the page's literal text, not expanded here
-test_part_2_keeps_the_zone_aggregate() {
-  echo "Test: Part 2 annotates the nodes and shows the zone aggregate's hosts"
+@test "Part 2 annotates the nodes and shows the zone aggregate's hosts" {
   local step
   step="$(step_section '^## Part 2: ' 1)"
   assert_not_empty "Part 2 holds Step 1" "$step"
@@ -748,8 +686,7 @@ test_part_2_keeps_the_zone_aggregate() {
 # server and the CSIDriver. Part 2 moved lab-0 and left domain on lab-1, so
 # Part 3 reads host, domain and libvirt_pod itself.
 # shellcheck disable=SC2016 # the page's literal text, not expanded here
-test_rotation_and_part_3_order() {
-  echo "Test: Part 2 rotates before the migration, and Part 3 checks the NFS stack before the apply"
+@test "Part 2 rotates before the migration, and Part 3 checks the NFS stack before the apply" {
   local body step block
   step="$(step_section '^## Part 2: ' 11)"
   assert_not_empty "Part 2 holds Step 11" "$step"
@@ -791,7 +728,7 @@ test_rotation_and_part_3_order() {
   assert_contains "the else branch names the failure" "$(sed -n 's/^e://p' <<<"$parts")" \
     "echo 'a read, the patch, a wait or the key check failed: repeat the block'"
 
-  body="$(section '^## Part 3: ')"
+  body="$(h2_section '^## Part 3: ')"
   assert_not_empty "the page holds Part 3" "$body"
   step="$(step_section '^## Part 3: ' 1)"
   assert_not_empty "Part 3 holds Step 1" "$step"
@@ -820,10 +757,9 @@ test_rotation_and_part_3_order() {
 }
 
 # --- Test 21: the caveats name the lab Ceph ---
-test_caveats_name_the_lab_ceph() {
-  echo "Test: the Caveats link the Lab Ceph"
+@test "the Caveats link the Lab Ceph" {
   local body
-  body="$(section '^## Caveats$')"
+  body="$(h2_section '^## Caveats$')"
   assert_not_empty "the page holds the Caveats" "$body"
   assert_contains "the Caveats link infrastructure-manifests.md#lab-ceph" "$body" \
     'infrastructure-manifests.md#lab-ceph'
@@ -841,35 +777,29 @@ test_caveats_name_the_lab_ceph() {
 # the lab ControlPlane, empty when there is none.
 lab_field() {
   yq -r "select(.kind == \"ControlPlane\") | .spec.services.cinder | (.backends // []) + [.backupBackend] | .[] | select(.name == \"$1\") | .$2 // \"\"" \
-    "$LAB_CONTROLPLANE" 2>/dev/null
+    "$LAB_CONTROLPLANE" 2>/dev/null || true
 }
 
-test_page_names_the_backends() {
-  echo "Test: the page names the backends of the lab ControlPlane and its NFS variant"
-  if ! command -v yq >/dev/null 2>&1; then
-    echo "  SKIP: yq not installed (13 checks skipped)"
-    SKIP=$((SKIP + 13))
-    return
-  fi
+@test "the page names the backends of the lab ControlPlane and its NFS variant" {
+  require_tool yq
   local name pool uuid secret backup backup_pool backup_secret value body patch nfs nfs_share
-  name="$(yq -r 'select(.kind == "ControlPlane") | .spec.services.cinder.backends[0].name // ""' "$LAB_CONTROLPLANE" 2>/dev/null)"
+  name="$(yq -r 'select(.kind == "ControlPlane") | .spec.services.cinder.backends[0].name // ""' "$LAB_CONTROLPLANE" 2>/dev/null)" || true
   pool="$(lab_field "$name" rbd.pool)"
   uuid="$(lab_field "$name" rbd.secretUUID)"
   secret="$(lab_field "$name" rbd.keySecretRef.name)"
-  backup="$(yq -r 'select(.kind == "ControlPlane") | .spec.services.cinder.backupBackend.name // ""' "$LAB_CONTROLPLANE" 2>/dev/null)"
+  backup="$(yq -r 'select(.kind == "ControlPlane") | .spec.services.cinder.backupBackend.name // ""' "$LAB_CONTROLPLANE" 2>/dev/null)" || true
   backup_pool="$(lab_field "$backup" rbd.pool)"
   backup_secret="$(lab_field "$backup" rbd.keySecretRef.name)"
-  patch="$(yq -r '.patches[] | select(.target.kind == "ControlPlane") | .patch // ""' "$NFS_VARIANT" 2>/dev/null)"
-  nfs="$(yq -r '.[] | select(.path == "/spec/services/cinder/backends/-" and .value.type == "NFS") | .value.name // ""' - <<<"$patch" 2>/dev/null)"
-  nfs_share="$(yq -r '.[] | select(.path == "/spec/services/cinder/backends/-" and .value.type == "NFS") | .value.nfs.server + ":" + .value.nfs.path' - <<<"$patch" 2>/dev/null)"
+  patch="$(yq -r '.patches[] | select(.target.kind == "ControlPlane") | .patch // ""' "$NFS_VARIANT" 2>/dev/null)" || true
+  nfs="$(yq -r '.[] | select(.path == "/spec/services/cinder/backends/-" and .value.type == "NFS") | .value.name // ""' - <<<"$patch" 2>/dev/null)" || true
+  nfs_share="$(yq -r '.[] | select(.path == "/spec/services/cinder/backends/-" and .value.type == "NFS") | .value.nfs.server + ":" + .value.nfs.path' - <<<"$patch" 2>/dev/null)" || true
   for value in "$name" "$pool" "$uuid" "$secret" "$backup" "$backup_pool" "$backup_secret" "$nfs" "$nfs_share"; do
     if [[ -z "$value" || "$value" == ":" ]]; then
-      echo "  FAIL: could not read the backends from ${LAB_CONTROLPLANE#"$PROJECT_ROOT"/} and ${NFS_VARIANT#"$PROJECT_ROOT"/}"
-      FAIL=$((FAIL + 13))
+      soft fail "could not read the backends from ${LAB_CONTROLPLANE#"$PROJECT_ROOT"/} and ${NFS_VARIANT#"$PROJECT_ROOT"/}"
       return
     fi
   done
-  body="$(section '^## Part 1: '; section '^## Part 2: ')"
+  body="$(h2_section '^## Part 1: '; h2_section '^## Part 2: ')"
   assert_contains "Parts 1 and 2 wait for a pool of $name" "$body" "@$name#"
   assert_contains "Parts 1 and 2 name the volume service host of $name" "$body" "controlplane-cinder@$name"
   assert_contains "Parts 1 and 2 roll the volume Deployment of $name" "$body" "controlplane-cinder-volume-$name"
@@ -878,7 +808,7 @@ test_page_names_the_backends() {
   assert_contains "Parts 1 and 2 name the libvirt secret $uuid" "$body" "uuid='$uuid'"
   assert_contains "Parts 1 and 2 name the backup target $backup" "$body" "\`$backup\`"
   assert_contains "Parts 1 and 2 read the Secret $secret" "$body" "get secret ceph-client-cinder"
-  body="$(section '^## Part 3: ')"
+  body="$(h2_section '^## Part 3: ')"
   assert_contains "Part 3 creates the volume type on $nfs" "$body" "volume_backend_name=$nfs"
   assert_contains "Part 3 waits for the CinderBackend $nfs" "$body" "cinderbackend/$nfs"
   assert_contains "Part 3 reads the volume Deployment of $nfs" "$body" "controlplane-cinder-volume-$nfs"
@@ -891,33 +821,3 @@ test_page_names_the_backends() {
   assert_eq "the page names the volume backends $name and $nfs alone" \
     "$(printf '%s\n' "$name" "$nfs" | sort -u | paste -sd' ' -)" "$named"
 }
-
-test_frontmatter
-test_sidebar
-test_sections
-test_references_resolve
-test_devstack
-test_part_2_standalone
-test_one_runbook
-test_proven_by
-test_step_4_has_no_retry_instruction
-test_blocks_pass_on_first_run
-test_no_hand_steps
-test_prerequisites_name_no_pinned_value
-test_teardown_order
-test_no_array_index
-test_step_5_boots_every_node
-test_caveats_name_the_fault_runs
-test_step_3_names_the_platform_autoscalers
-test_step_3_names_the_lab_prometheus
-test_part_2_keeps_the_zone_aggregate
-test_rotation_and_part_3_order
-test_caveats_name_the_lab_ceph
-test_page_names_the_backends
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

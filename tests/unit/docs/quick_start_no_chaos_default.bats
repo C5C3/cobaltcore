@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -13,26 +13,22 @@
 #
 #
 #
-# Usage: bash tests/unit/docs/quick_start_no_chaos_default_test.sh
+# Usage: bin/bats tests/unit/docs/quick_start_no_chaos_default.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 QUICK_START="$PROJECT_ROOT/docs/quick-start-extended.md"
 
-if [[ ! -f "$QUICK_START" ]]; then
-  echo "FAIL: $QUICK_START does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$QUICK_START" ]] || fail "$QUICK_START does not exist"
+
+  STEP3_BLOCK="$(extract_step3_block)"
+  export STEP3_BLOCK
+}
+
+setup() {
+  set -o pipefail
+}
 
 # Extract the section between "## Step 3: Deploy the infrastructure stack"
 # and the next "## Step" so we can scope assertions to Step 3 only. The
@@ -45,12 +41,8 @@ extract_step3_block() {
   ' "$QUICK_START"
 }
 
-STEP3_BLOCK="$(extract_step3_block)"
-
 # --- Test 1: Default `make deploy-infra` flow drops chaos-mesh ---
-test_default_flow_table_has_no_chaos_mesh() {
-  echo "Test: Step 3 'What happens' table does not mention chaos-mesh in the default flow"
-
+@test "Step 3 'What happens' table does not mention chaos-mesh in the default flow" {
   # The "What happens" table rows are lines starting with `| <step> |`.
   # Any of those rows mentioning chaos-mesh would mean chaos-mesh is part
   # of the default `make deploy-infra` walkthrough, which contradicts.
@@ -58,104 +50,70 @@ test_default_flow_table_has_no_chaos_mesh() {
   table_rows="$(printf '%s\n' "$STEP3_BLOCK" | grep -E '^\| [0-9]+[a-z]? \|' || true)"
 
   if [[ -z "$table_rows" ]]; then
-    echo "  FAIL: could not locate any 'What happens' table rows in Step 3"
-    FAIL=$((FAIL + 1))
-    return
+    fail "could not locate any 'What happens' table rows in Step 3"
   fi
 
   if grep -qiE 'chaos[- ]mesh' <<<"$table_rows"; then
-    echo "  FAIL: 'What happens' table mentions chaos-mesh in default flow"
     printf '%s\n' "$table_rows" | grep -iE 'chaos[- ]mesh' | sed 's/^/    > /'
-    FAIL=$((FAIL + 1))
+    fail "'What happens' table mentions chaos-mesh in default flow"
   else
-    echo "  PASS: no chaos-mesh in 'What happens' table"
-    PASS=$((PASS + 1))
+    check_passed "no chaos-mesh in 'What happens' table"
   fi
 }
 
 # --- Test 2: `What gets deployed` snapshot has no chaos-mesh row ---
-test_snapshot_has_no_chaos_mesh_namespace() {
-  echo "Test: 'What gets deployed' snapshot does not list a chaos-mesh namespace"
-
+@test "'What gets deployed' snapshot does not list a chaos-mesh namespace" {
   # The snapshot is the indented block inside `::: details What gets deployed`.
   # Look for a row that places `chaos-mesh` in the namespace column. The
   # opt-in tip block below the snapshot legitimately uses the string
   # "chaos-mesh" in prose, so we anchor on the space-delimited row format
   # used by the snapshot ("namespace<spaces>workload<spaces>state").
   local snapshot_block
-  snapshot_block="$(printf '%s\n' "$STEP3_BLOCK" | awk '
+  snapshot_block="$(awk '
     /::: details What gets deployed/ { in_block = 1; next }
     in_block && /^:::$/ { exit }
     in_block { print }
-  ')"
+  ' <<<"$STEP3_BLOCK")"
 
   if [[ -z "$snapshot_block" ]]; then
-    echo "  FAIL: could not locate the 'What gets deployed' details block"
-    FAIL=$((FAIL + 1))
-    return
+    fail "could not locate the 'What gets deployed' details block"
   fi
 
   if grep -qE '^chaos-mesh[[:space:]]' <<<"$snapshot_block"; then
-    echo "  FAIL: snapshot lists a chaos-mesh namespace row"
     printf '%s\n' "$snapshot_block" | grep -E '^chaos-mesh[[:space:]]' | sed 's/^/    > /'
-    FAIL=$((FAIL + 1))
+    fail "snapshot lists a chaos-mesh namespace row"
   else
-    echo "  PASS: snapshot has no chaos-mesh namespace row"
-    PASS=$((PASS + 1))
+    check_passed "snapshot has no chaos-mesh namespace row"
   fi
 }
 
 # --- Test 3: Opt-in tip block exists ---
-test_optin_tip_block_present() {
-  echo "Test: Step 3 contains a '::: tip Enabling Chaos Mesh' block"
-
+@test "Step 3 contains a '::: tip Enabling Chaos Mesh' block" {
   # VitePress/Markdown custom container syntax for tip blocks.
   if grep -qE '^::: tip Enabling Chaos Mesh' <<<"$STEP3_BLOCK"; then
-    echo "  PASS: '::: tip Enabling Chaos Mesh' block found"
-    PASS=$((PASS + 1))
+    check_passed "'::: tip Enabling Chaos Mesh' block found"
   else
-    echo "  FAIL: missing '::: tip Enabling Chaos Mesh' block"
-    FAIL=$((FAIL + 1))
+    fail "missing '::: tip Enabling Chaos Mesh' block"
   fi
 }
 
 # --- Test 4: Tip block documents WITH_CHAOS_MESH=true command ---
-test_optin_tip_block_documents_command() {
-  echo "Test: Tip block documents 'WITH_CHAOS_MESH=true make deploy-infra'"
-
-  assert_file_contains \
+@test "Tip block documents 'WITH_CHAOS_MESH=true make deploy-infra'" {
+  assert_file_matches \
     "WITH_CHAOS_MESH=true make deploy-infra is documented in quick-start.md" \
     "$QUICK_START" \
     'WITH_CHAOS_MESH=true make deploy-infra'
 }
 
 # --- Test 5: Tip block links to chaos-e2e-tests reference doc ---
-test_optin_tip_block_links_to_chaos_e2e_reference() {
-  echo "Test: Tip block links to docs/reference/chaos-e2e-tests.md"
-
+@test "Tip block links to docs/reference/chaos-e2e-tests.md" {
   # Markdown link form is `(./reference/chaos-e2e-tests.md)` from quick-start.md
   # (sibling docs/ directory traversal). Accept any link that resolves to the
   # chaos-e2e-tests page so future link-style refactors do not break this
   # test unnecessarily.
   if grep -qE '\]\([^)]*chaos-e2e-tests\.md[^)]*\)' <<<"$STEP3_BLOCK"; then
-    echo "  PASS: tip block links to chaos-e2e-tests.md"
-    PASS=$((PASS + 1))
+    check_passed "tip block links to chaos-e2e-tests.md"
   else
-    echo "  FAIL: tip block missing link to chaos-e2e-tests.md"
-    FAIL=$((FAIL + 1))
+    fail "tip block missing link to chaos-e2e-tests.md"
   fi
 }
-
-# --- Run ---
-test_default_flow_table_has_no_chaos_mesh
-test_snapshot_has_no_chaos_mesh_namespace
-test_optin_tip_block_present
-test_optin_tip_block_documents_command
-test_optin_tip_block_links_to_chaos_e2e_reference
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
