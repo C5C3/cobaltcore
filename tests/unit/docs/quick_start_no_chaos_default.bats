@@ -56,8 +56,6 @@ extract_step3_block() {
   if grep -qiE 'chaos[- ]mesh' <<<"$table_rows"; then
     printf '%s\n' "$table_rows" | grep -iE 'chaos[- ]mesh' | sed 's/^/    > /'
     fail "'What happens' table mentions chaos-mesh in default flow"
-  else
-    check_passed "no chaos-mesh in 'What happens' table"
   fi
 }
 
@@ -82,17 +80,13 @@ extract_step3_block() {
   if grep -qE '^chaos-mesh[[:space:]]' <<<"$snapshot_block"; then
     printf '%s\n' "$snapshot_block" | grep -E '^chaos-mesh[[:space:]]' | sed 's/^/    > /'
     fail "snapshot lists a chaos-mesh namespace row"
-  else
-    check_passed "snapshot has no chaos-mesh namespace row"
   fi
 }
 
 # --- Test 3: Opt-in tip block exists ---
 @test "Step 3 contains a '::: tip Enabling Chaos Mesh' block" {
   # VitePress/Markdown custom container syntax for tip blocks.
-  if grep -qE '^::: tip Enabling Chaos Mesh' <<<"$STEP3_BLOCK"; then
-    check_passed "'::: tip Enabling Chaos Mesh' block found"
-  else
+  if ! grep -qE '^::: tip Enabling Chaos Mesh' <<<"$STEP3_BLOCK"; then
     fail "missing '::: tip Enabling Chaos Mesh' block"
   fi
 }
@@ -111,9 +105,7 @@ extract_step3_block() {
   # (sibling docs/ directory traversal). Accept any link that resolves to the
   # chaos-e2e-tests page so future link-style refactors do not break this
   # test unnecessarily.
-  if grep -qE '\]\([^)]*chaos-e2e-tests\.md[^)]*\)' <<<"$STEP3_BLOCK"; then
-    check_passed "tip block links to chaos-e2e-tests.md"
-  else
+  if ! grep -qE '\]\([^)]*chaos-e2e-tests\.md[^)]*\)' <<<"$STEP3_BLOCK"; then
     fail "tip block missing link to chaos-e2e-tests.md"
   fi
 }

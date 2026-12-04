@@ -34,9 +34,7 @@ assert_recipe_names() {
   local recipe="$1" why="$2" phrase
   shift 2
   for phrase in "$@"; do
-    if grep -qF -- "$phrase" <<<"$recipe"; then
-      check_passed "the abort recipe names '$phrase'"
-    else
+    if ! grep -qF -- "$phrase" <<<"$recipe"; then
       soft fail "the abort recipe does not name '$phrase'; $why"
     fi
   done

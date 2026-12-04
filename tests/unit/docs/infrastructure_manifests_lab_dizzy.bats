@@ -77,10 +77,8 @@ line_of_heading() {
   stack="$(line_of_heading '### Lab dizzy stack')"
   run="$(line_of_heading '#### Lab dizzy run')"
   controlplane="$(line_of_heading '### Lab ControlPlane')"
-  if [[ -n "$faults" && -n "$stack" && -n "$run" && -n "$controlplane" ]] &&
-    ((faults < stack && stack < run && run < controlplane)); then
-    check_passed "the section sits on line $stack and its run on line $run, between line $faults and line $controlplane"
-  else
+  if ! { [[ -n "$faults" && -n "$stack" && -n "$run" && -n "$controlplane" ]] &&
+    ((faults < stack && stack < run && run < controlplane)); }; then
     fail "the section is missing or out of place (Lab fault runs '${faults}', Lab dizzy stack '${stack}', Lab dizzy run '${run}', Lab ControlPlane '${controlplane}')"
   fi
   next="$(awk -F: -v run="${run:-0}" '$1 > run { sub(/^[0-9]+:/, ""); print; exit }' <<<"$all")"
@@ -182,9 +180,7 @@ line_of_heading() {
   local placeholder record
   placeholder="$(count_lines "$RUN" 'No lab run of this stack is recorded yet.')"
   record="$({ grep -E '^The run of 20[0-9]{2}-[0-9]{2}-[0-9]{2}' <<<"$RUN" || true; } | grep -c . || true)"
-  if [[ $((placeholder + record)) -ge 1 && ("$placeholder" -eq 0 || "$record" -eq 0) ]]; then
-    check_passed "the subsection holds the placeholder ($placeholder) or a record ($record), not both"
-  else
+  if ! [[ $((placeholder + record)) -ge 1 && ("$placeholder" -eq 0 || "$record" -eq 0) ]]; then
     fail "the subsection holds $placeholder placeholder and $record record lines"
   fi
 }

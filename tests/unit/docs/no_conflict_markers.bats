@@ -29,7 +29,6 @@ test_no_conflict_markers() {
   hits="$(find "$DOCS_DIR" -path "$DOCS_DIR/.vitepress" -prune -o -type f -name '*.md' \
     -exec grep -HnE '^(<{7}|>{7}) ' {} + || true)"
   if [[ -z "$hits" ]]; then
-    check_passed "no conflict markers"
     return
   fi
   while IFS= read -r hit; do

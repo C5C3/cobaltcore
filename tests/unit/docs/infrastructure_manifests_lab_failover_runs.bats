@@ -105,9 +105,7 @@ record_state() {
   line="$(line_of_heading '#### Lab failover runs')"
   faults="$(line_of_heading '#### Lab fault runs')"
   dizzy="$(line_of_heading '### Lab dizzy stack')"
-  if [[ -n "$line" && -n "$faults" && -n "$dizzy" ]] && ((faults < line && line < dizzy)); then
-    check_passed "the subsection sits on line $line, between line $faults and line $dizzy"
-  else
+  if ! { [[ -n "$line" && -n "$faults" && -n "$dizzy" ]] && ((faults < line && line < dizzy)); }; then
     fail "the subsection is missing or out of place (fault runs '${faults}', failover runs '${line}', dizzy stack '${dizzy}')"
   fi
   assert_not_empty "the subsection has a body" "$RUNS"
@@ -149,9 +147,7 @@ record_state() {
     "$(record_state "$(printf '%s\n' "$PLACEHOLDER" 'The run of 2026-10-20 ran the eleven suites.')")"
   assert_eq "a text with neither is refused" "neither" "$(record_state 'The run is pending.')"
   state="$(record_state "$RUNS")"
-  if [[ "$state" == "placeholder" || "$state" == "record" ]]; then
-    check_passed "the subsection holds the $state"
-  else
+  if ! [[ "$state" == "placeholder" || "$state" == "record" ]]; then
     fail "the subsection holds $state of the placeholder and a 'The run of YYYY-MM-DD' line"
   fi
   rows="$(table_rows "$RUNS" "$RESULT_HEADER")"

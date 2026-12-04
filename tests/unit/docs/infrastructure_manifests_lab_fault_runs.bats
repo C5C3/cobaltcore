@@ -80,9 +80,7 @@ setup() {
     soft assert_eq "'$heading' occurs once" "1" "$(grep -cxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" || true)"
     line="$(grep -nxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" | sed -n 1p | cut -d: -f1)"
     line="$(sed -n "${line:-0}p" <<<"$all" | cut -d: -f1)"
-    if [[ -n "$line" && "$line" -gt "$previous" ]]; then
-      check_passed "'$heading' on line $line follows line $previous"
-    else
+    if ! [[ -n "$line" && "$line" -gt "$previous" ]]; then
       soft fail "'$heading' is missing or out of order (line '${line}', previous ${previous})"
     fi
     previous="${line:-$previous}"

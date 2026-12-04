@@ -150,9 +150,7 @@ setup_file() {
   local run state
   run="$(fenced_section "$TESTING_DOC" '### Lab soak run')"
   state="$(lab_run_state "$run")"
-  if [[ "$state" == "placeholder" || "$state" == "record" ]]; then
-    check_passed "the subsection holds the $state"
-  else
+  if ! [[ "$state" == "placeholder" || "$state" == "record" ]]; then
     fail "the subsection holds $state of the placeholder and a 'The run of YYYY-MM-DD' line"
   fi
   assert_eq "a text with both is refused" "both" \
@@ -166,9 +164,7 @@ setup_file() {
   block="$(fenced_section "$TESTING_DOC" '### Reclaiming resources after a killed runner' |
     awk '/^```bash$/ { f = 1; next } f && /^```$/ { exit } f { print }')"
   assert_contains "the block runs dizzy mix cleanup in a pod" "$block" "name: dizzy-soak-cleanup"
-  if bash -n <<<"$block" 2>/dev/null; then
-    check_passed "the block parses with bash -n"
-  else
+  if ! bash -n <<<"$block" 2>/dev/null; then
     fail "the block does not parse with bash -n"
   fi
 }

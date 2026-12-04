@@ -76,7 +76,7 @@ STEP_PHRASES=(
 
 # --- Test 2: every step reference names the step that holds its subject ---
 @test "every step reference names the step that holds its subject" {
-  local files=("$QUICK_START_DOC") file out line checked=0 stale=0
+  local files=("$QUICK_START_DOC") file out line checked=0
   while IFS= read -r file; do
     files+=("$file")
   done < <(
@@ -125,13 +125,10 @@ STEP_PHRASES=(
         ;;
       STALE)
         soft fail "${line[1]} names Step ${line[2]} as ${line[3]}: ${line[4]}"
-        stale=$((stale + 1))
         ;;
     esac
   done <<<"$out"
   if [[ "$checked" -eq 0 ]]; then
     fail "no step reference found"
-  elif [[ "$stale" -eq 0 ]]; then
-    check_passed "$checked step references name their step"
   fi
 }

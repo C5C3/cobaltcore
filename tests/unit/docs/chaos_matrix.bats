@@ -158,9 +158,7 @@ expect_fail() {
   gen "$root/suites" "$root/page.md"
   assert_eq "$name: exits 1" "1" "$status"
   assert_contains "$name: names the problem" "$output" "$want"
-  if cmp -s "$root/page.md" "$root/page.before"; then
-    check_passed "$name: the page is byte-identical"
-  else
+  if ! cmp -s "$root/page.md" "$root/page.before"; then
     fail "$name: the page changed"
   fi
 }
@@ -215,9 +213,7 @@ matrix_rows() {
 
   cp "$root/page.md" "$root/page.first"
   gen "$root/suites" "$root/page.md"
-  if cmp -s "$root/page.md" "$root/page.first"; then
-    check_passed "a second run changes nothing"
-  else
+  if ! cmp -s "$root/page.md" "$root/page.first"; then
     fail "a second run changed the page"
   fi
   gen "$root/suites" "$root/page.md" --check
@@ -236,9 +232,7 @@ matrix_rows() {
   assert_eq "it exits 1" "1" "$status"
   assert_contains "it prints the diff" "$output" "+| keystone | — | [b-two](#b-two) (partition) | — | — | [a-one](#a-one) (pod-kill) | — | — |"
   assert_contains "it names the stale page" "$output" "FAIL: $root/page.md is stale; run make gen-chaos-matrix"
-  if cmp -s "$root/page.md" "$root/page.before"; then
-    check_passed "the page is left as it was"
-  else
+  if ! cmp -s "$root/page.md" "$root/page.before"; then
     fail "--check changed the page"
   fi
 }

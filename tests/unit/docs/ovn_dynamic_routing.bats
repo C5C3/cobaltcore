@@ -66,9 +66,7 @@ table_row_names() {
   assert_eq "the page has one code import" "1" "$(grep -c . <<<"$imports" || true)"
   assert_file_not_matches "no import starts with @/, which cobaltcore.dev cannot resolve" "$PAGE" '^<<< @/'
   target="${imports#<<< }"
-  if [[ -f "$PAGE_DIR/$target" && "$(cd "$PAGE_DIR" && cd "$(dirname "$target")" && pwd)/$(basename "$target")" == "$ROUTERS" ]]; then
-    check_passed "import $target resolves to the suite's routers.sh"
-  else
+  if ! [[ -f "$PAGE_DIR/$target" && "$(cd "$PAGE_DIR" && cd "$(dirname "$target")" && pwd)/$(basename "$target")" == "$ROUTERS" ]]; then
     fail "import $target does not resolve to $ROUTERS"
   fi
 }
@@ -94,9 +92,7 @@ table_row_names() {
   used="$(grep -oE 'options:[a-z-]+' "$ROUTERS" | sed 's/^options://' | sort -u | grep -v '^chassis$')"
   assert_not_empty "routers.sh sets dynamic routing options" "$used"
   while IFS= read -r option; do
-    if grep -qx -- "$option" <<<"$router_rows"$'\n'"$port_rows"; then
-      check_passed "$option, which routers.sh sets, has a row"
-    else
+    if ! grep -qx -- "$option" <<<"$router_rows"$'\n'"$port_rows"; then
       soft fail "$option, which routers.sh sets, has no row"
     fi
   done <<<"$used"

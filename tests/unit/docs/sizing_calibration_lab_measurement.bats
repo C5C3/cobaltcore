@@ -204,15 +204,11 @@ PLACEMENT='openstack Deployment controlplane-placement 1 Placement controlplane-
     'watch "$out" openstack hypervisor-system'
   assert_contains "the snapshot line names both namespaces" "$(sed -n "${snapshot:-0}p" <<<"$SECTION")" \
     'snapshot "$out" openstack hypervisor-system'
-  if [[ -n "$first" && -n "$watch" ]] && ((first < watch)); then
-    check_passed "the first prepare (line $first) precedes the watch (line $watch)"
-  else
+  if ! { [[ -n "$first" && -n "$watch" ]] && ((first < watch)); }; then
     fail "the first prepare ('${first}') must precede the watch ('${watch}')"
   fi
-  if [[ -n "$kill" && -n "$second" && -n "$snapshot" && -n "$report" && -n "$del_os" && -n "$del_hs" ]] &&
-    ((kill < second && second < snapshot && snapshot < report && report < del_os && del_os < del_hs)); then
-    check_passed "kill, prepare, snapshot, report and the two deletes follow each other"
-  else
+  if ! { [[ -n "$kill" && -n "$second" && -n "$snapshot" && -n "$report" && -n "$del_os" && -n "$del_hs" ]] &&
+    ((kill < second && second < snapshot && snapshot < report && report < del_os && del_os < del_hs)); }; then
     fail "the end of the measurement is out of order (kill '${kill}', prepare '${second}', snapshot '${snapshot}', report '${report}', deletes '${del_os}' '${del_hs}')"
   fi
 }
@@ -237,9 +233,7 @@ PLACEMENT='openstack Deployment controlplane-placement 1 Placement controlplane-
     'kubectl get pod -n openstack -l app.kubernetes.io/name=libvirt -o name'
   local name
   for name in lab lab-chassis lab-metadata-agent; do
-    if grep -qxF "  name: $name" "$hypervisor/compute.yaml"; then
-      check_passed "compute.yaml names a CR '$name'"
-    else
+    if ! grep -qxF "  name: $name" "$hypervisor/compute.yaml"; then
       soft fail "compute.yaml names no CR '$name'"
     fi
   done

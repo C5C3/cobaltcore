@@ -56,9 +56,7 @@ setup() {
 # assert_page_says <description> <phrase>: the folded page contains <phrase>.
 # A failure prints the phrase, not the page.
 assert_page_says() {
-  if [[ "$PAGE_FLAT" == *"$2"* ]]; then
-    check_passed "$1"
-  else
+  if ! [[ "$PAGE_FLAT" == *"$2"* ]]; then
     echo "    expected the page to contain: $2"
     fail "$1"
   fi
@@ -203,9 +201,7 @@ permits() {
     target="${target%%\{*}"
     target="${target%%#*}"
     target="${target%"${target##*[![:space:]]}"}"
-    if [[ -f "$PAGE_DIR/$target" ]]; then
-      check_passed "import $target exists"
-    else
+    if ! [[ -f "$PAGE_DIR/$target" ]]; then
       soft fail "import $target does not exist relative to the page"
     fi
   done < <(grep '^<<< ' "$PAGE" || true)

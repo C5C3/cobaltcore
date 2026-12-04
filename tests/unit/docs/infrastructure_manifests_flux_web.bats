@@ -21,9 +21,7 @@ MANIFESTS_DOC="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manife
 
 # --- Test 1: document exists ---
 @test "docs/reference/infrastructure-manifests.md exists" {
-  if [[ -f "$MANIFESTS_DOC" ]]; then
-    check_passed "$MANIFESTS_DOC exists"
-  else
+  if ! [[ -f "$MANIFESTS_DOC" ]]; then
     fail "$MANIFESTS_DOC does not exist"
   fi
 }
@@ -94,8 +92,6 @@ MANIFESTS_DOC="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manife
   if [[ -n "$malformed" ]]; then
     printf '    %s\n' "$malformed"
     fail "malformed Markdown heading lines (no space after '#' run):"
-  else
-    check_passed "all heading lines have a space after the '#' run"
   fi
 
   # Capture heading depths (number of leading '#') skipping fenced code blocks.

@@ -70,8 +70,6 @@ extract_kind_overlay_section() {
   # mentions of chaos-mesh in the surrounding paragraphs do not match.
   if grep -qE '^\|[[:space:]]*`chaos-mesh`' <<<"$namespaces_section"; then
     fail "Namespaces table still has a chaos-mesh row"
-  else
-    check_passed "Namespaces table has no chaos-mesh row"
   fi
 }
 
@@ -88,8 +86,6 @@ extract_kind_overlay_section() {
   # chaos-mesh outside table rows do not satisfy this regex.
   if grep -qE '^\|[[:space:]]*`chaos-mesh`' <<<"$xref_section"; then
     fail "Cross-reference table still has a chaos-mesh row"
-  else
-    check_passed "Cross-reference table has no chaos-mesh row"
   fi
 }
 
@@ -102,9 +98,7 @@ extract_kind_overlay_section() {
     fail "'## Kind Overlay Demo Addons' section not found"
   fi
 
-  if grep -qE '^### Chaos Mesh \(development opt-in\)' <<<"$kind_section"; then
-    check_passed "'### Chaos Mesh (development opt-in)' subsection found"
-  else
+  if ! grep -qE '^### Chaos Mesh \(development opt-in\)' <<<"$kind_section"; then
     fail "'### Chaos Mesh (development opt-in)' subsection missing"
   fi
 }
@@ -135,8 +129,6 @@ extract_kind_overlay_section() {
   # marker should point at the new overlay-root kustomization.
   if grep -qE '^\*\*File:\*\*[[:space:]]+`deploy/bases/operators/releases/chaos-mesh\.yaml`' <<<"$subsection"; then
     fail "subsection 'File:' marker still points at the legacy production-base release path"
-  else
-    check_passed "subsection 'File:' marker no longer pins to the legacy production-base release path"
   fi
 }
 

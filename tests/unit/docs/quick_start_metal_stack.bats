@@ -152,9 +152,7 @@ assert_once_in_order() {
       previous="$line"
     fi
   done
-  if [[ "$ordered" -eq 1 ]]; then
-    check_passed "$label are in this order"
-  else
+  if ! [[ "$ordered" -eq 1 ]]; then
     fail "$label are missing or out of order"
   fi
 }
@@ -211,10 +209,8 @@ anchors() {
   controlplane="$(grep -nF "link: '/quick-start-controlplane'" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
   metal_stack="$(grep -nF "{ text: 'Quick Start (metal-stack)', link: '/quick-start-metal-stack' }" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
   architecture="$(grep -nE "^[[:space:]]*text: 'Architecture',[[:space:]]*$" "$VITEPRESS_SIDEBAR" | head -n 1 | cut -d: -f1)"
-  if [[ -n "$controlplane" && -n "$metal_stack" && -n "$architecture" ]] &&
-    ((controlplane < metal_stack && metal_stack < architecture)); then
-    check_passed "sidebar item on line $metal_stack, between the ControlPlane item and the Architecture group"
-  else
+  if ! { [[ -n "$controlplane" && -n "$metal_stack" && -n "$architecture" ]] &&
+    ((controlplane < metal_stack && metal_stack < architecture)); }; then
     fail "sidebar item missing or out of place (ControlPlane '${controlplane}', metal-stack '${metal_stack}', Architecture group '${architecture}')"
   fi
 }
@@ -235,9 +231,7 @@ anchors() {
       previous="$line"
     fi
   done
-  if [[ "$ordered" -eq 1 ]]; then
-    check_passed "the sections are in order"
-  else
+  if ! [[ "$ordered" -eq 1 ]]; then
     fail "the sections are missing or out of order"
   fi
 
@@ -259,9 +253,7 @@ anchors() {
   fi
   while IFS= read -r dir; do
     [[ -z "$dir" ]] && continue
-    if [[ -f "$PROJECT_ROOT/$dir/kustomization.yaml" ]]; then
-      check_passed "$dir holds a kustomization.yaml"
-    else
+    if ! [[ -f "$PROJECT_ROOT/$dir/kustomization.yaml" ]]; then
       soft fail "$dir holds no kustomization.yaml"
     fi
   done <<<"$dirs"
@@ -274,11 +266,7 @@ anchors() {
     [[ -z "$path" ]] && continue
     if [[ ! -f "$PROJECT_ROOT/$path" ]]; then
       soft fail "$path does not exist"
-    elif [[ "$path" != *.sh ]]; then
-      check_passed "$path exists"
-    elif [[ -x "$PROJECT_ROOT/$path" ]]; then
-      check_passed "$path is executable"
-    else
+    elif [[ "$path" == *.sh && ! -x "$PROJECT_ROOT/$path" ]]; then
       soft fail "$path is not executable"
     fi
   done <<<"$paths"
@@ -288,9 +276,7 @@ anchors() {
     [[ -z "$import" ]] && continue
     import="$(realpath -m --relative-to="$PROJECT_ROOT" "$(dirname "$QUICK_START_DOC")/$import")"
     found=$((found + 1))
-    if [[ -f "$PROJECT_ROOT/$import" ]]; then
-      check_passed "code import $import resolves"
-    else
+    if ! [[ -f "$PROJECT_ROOT/$import" ]]; then
       soft fail "code import $import does not resolve"
     fi
   done <<<"$imports"
@@ -304,9 +290,7 @@ anchors() {
     fragment="${target#*#}"
     page="$QUICK_START_DOC"
     [[ "$target" == ./* ]] && page="$(dirname "$QUICK_START_DOC")/${target%%#*}"
-    if [[ -f "$page" ]] && grep -qxF -- "$fragment" <<<"$(anchors "$page")"; then
-      check_passed "$target resolves"
-    else
+    if ! { [[ -f "$page" ]] && grep -qxF -- "$fragment" <<<"$(anchors "$page")"; }; then
       soft fail "$target does not resolve"
     fi
   done <<<"$links"
@@ -362,7 +346,7 @@ anchors() {
 
 # --- Test 6: Part 2 stands on its own ---
 @test "Part 2 links no anchor of Part 1 and defines nodes and zone" {
-  local body ids id hits=0
+  local body ids id
   body="$(h2_section '^## Part 2: ')"
   assert_not_contains "Part 2 holds no link to a #cp- anchor" "$body" "](#cp-"
   ids="$({
@@ -374,12 +358,8 @@ anchors() {
     [[ -z "$id" ]] && continue
     if grep -qE "\]\(((\./)?quick-start-metal-stack\.md)?#${id}\)" <<<"$body"; then
       soft fail "Part 2 links #${id} of Part 1"
-      hits=$((hits + 1))
     fi
   done <<<"$ids"
-  if [[ "$hits" -eq 0 ]]; then
-    check_passed "Part 2 links no anchor of Part 1"
-  fi
   assert_not_empty "Part 2 defines nodes=" "$(grep -E '^nodes=' <<<"$body" || true)"
   assert_not_empty "Part 2 defines zone=" "$(grep -E '^zone=' <<<"$body" || true)"
 }
