@@ -5,7 +5,7 @@
 # End-to-end chaos tests using kind cluster, Chaos Mesh, and Chainsaw. Pulls
 # the operator and service images of each matrix entry, deploys them with the
 # Chaos Mesh infrastructure, and runs the entry's chaos suites. Each entry
-# lists its suites, and tests/unit/docs/chaos_suite_inventory_test.sh holds
+# lists its suites, and tests/unit/docs/chaos_suite_inventory.bats holds
 # every suite under tests/e2e-chaos/ to exactly one entry.
 #
 # Every leg gates (#1388): a red leg fails the job, and tempest, which needs

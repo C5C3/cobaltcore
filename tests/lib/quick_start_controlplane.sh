@@ -7,7 +7,7 @@
 # docs/quick-start-controlplane.md, for the tests that pin it
 # (tests/unit/docs/quick_start_controlplane_cinder_test.sh,
 # tests/unit/docs/quick_start_controlplane_nova_test.sh,
-# tests/unit/docs/controlplane_call_order_test.sh).
+# tests/unit/docs/controlplane_call_order.bats).
 #
 # Kept here so a change to the Step 6 heading or the table's row format is
 # edited once instead of once per test.

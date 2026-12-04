@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,19 +16,10 @@
 # fixture tests prove each check on a scratch tree before the last test runs
 # it on the repository.
 #
-# Usage: bash tests/unit/docs/novacompute_phase_figure_test.sh
+# Usage: bin/bats tests/unit/docs/novacompute_phase_figure.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="compute-node-phases"
 
@@ -70,8 +61,9 @@ check_phase_figure() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. The types stub
 # defines three phases, one of them padded the way gofmt aligns a shorter name
@@ -113,27 +105,18 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure that names every phase reports nothing"
-
+@test "a figure that names every phase reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" \
     "$(check_phase_figure "$root/types.go" "$root/diagrams")"
 }
 
-test_missing_types_file_is_the_only_report() {
-  echo "Test: a types path that is not a file is the only report"
-
+@test "a types path that is not a file is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -143,9 +126,7 @@ test_missing_types_file_is_the_only_report() {
     "$(check_phase_figure "$root/diagrams" "$root/diagrams")"
 }
 
-test_types_without_phases_is_the_only_report() {
-  echo "Test: a types file without a phase constant is the only report"
-
+@test "a types file without a phase constant is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -154,9 +135,7 @@ test_types_without_phases_is_the_only_report() {
     "$(check_phase_figure "$root/types.go" "$root/diagrams")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair skips only the searches in that file"
-
+@test "a missing file of the pair skips only the searches in that file" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -175,9 +154,7 @@ test_missing_figure_file_skips_only_its_searches() {
 
 # Active is the padded constant with a trailing comment, so this also proves
 # that its value is read past the padding and without the comment.
-test_missing_label_reports_exactly_its_line() {
-  echo "Test: a phase missing from one file reports exactly its line"
-
+@test "a phase missing from one file reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="Active"/d'
@@ -190,9 +167,7 @@ test_missing_label_reports_exactly_its_line() {
     "$(check_phase_figure "$root/types.go" "$root/diagrams")"
 }
 
-test_new_phase_without_label_is_reported() {
-  echo "Test: a phase added to the types without a label is reported in both files"
-
+@test "a phase added to the types without a label is reported in both files" {
   local root
   root="$(build_fixture)"
   rewrite "$root/types.go" 's/^)$/	NovaComputeNodeParked NovaComputeNodePhase = "Parked"\
@@ -201,9 +176,7 @@ test_new_phase_without_label_is_reported() {
     "$(check_phase_figure "$root/types.go" "$root/diagrams")"
 }
 
-test_label_must_be_its_own_element() {
-  echo "Test: a phase that only stands inside a longer label is reported"
-
+@test "a phase that only stands inside a longer label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#value="Draining"#value="Draining node"#'
@@ -213,9 +186,7 @@ test_label_must_be_its_own_element() {
     "$(check_phase_figure "$root/types.go" "$root/diagrams")"
 }
 
-test_repository_figure_names_every_phase() {
-  echo "Test: the repository's node phases figure names every NovaComputeNodePhase"
-
+@test "the repository's node phases figure names every NovaComputeNodePhase" {
   local types="$PROJECT_ROOT/operators/nova/api/v1alpha1/novacompute_types.go"
   local copy
   assert_eq "no problems in docs/diagrams" "" \
@@ -229,22 +200,3 @@ test_repository_figure_names_every_phase() {
   assert_eq "a copy without Conflict" "not in svg: Conflict" \
     "$(check_phase_figure "$types" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_types_file_is_the_only_report
-test_types_without_phases_is_the_only_report
-test_missing_figure_file_skips_only_its_searches
-test_missing_label_reports_exactly_its_line
-test_new_phase_without_label_is_reported
-test_label_must_be_its_own_element
-test_repository_figure_names_every_phase
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

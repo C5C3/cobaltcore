@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -21,19 +21,10 @@
 # tests prove each message on a scratch tree before the last test runs the
 # check on the repository.
 #
-# Usage: bash tests/unit/docs/ci_service_image_build_figure_test.sh
+# Usage: bin/bats tests/unit/docs/ci_service_image_build_figure.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="ci-service-image-build"
 
@@ -106,8 +97,9 @@ check_build_figure() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. releases/ holds
 # 2026.1 and 2026.2, whose source-refs.yaml opens with comments and names
@@ -151,26 +143,17 @@ build_fixture() {
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure that draws every label of an existing path reports nothing"
-
+@test "a figure that draws every label of an existing path reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_missing_release_or_service_is_the_only_report() {
-  echo "Test: no release directory, or no key in its source-refs.yaml, is the only report"
-
+@test "no release directory, or no key in its source-refs.yaml, is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -193,9 +176,7 @@ test_missing_release_or_service_is_the_only_report() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair skips only the searches in that file"
-
+@test "a missing file of the pair skips only the searches in that file" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -205,9 +186,7 @@ test_missing_figure_file_skips_only_its_searches() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_label_missing_from_one_file_reports_exactly_its_line() {
-  echo "Test: a label missing from one file reports exactly its line"
-
+@test "a label missing from one file reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '\#nix/locks/{release}/{service}/#d'
@@ -227,9 +206,7 @@ test_label_missing_from_one_file_reports_exactly_its_line() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_label_must_be_its_own_element() {
-  echo "Test: a label that only stands inside a longer label is reported"
-
+@test "a label that only stands inside a longer label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#nix/pkgs/libvirt.nix&lt;/span#nix/pkgs/libvirt.nix and QEMU\&lt;/span#'
@@ -239,9 +216,7 @@ test_label_must_be_its_own_element() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_missing_required_path_reports_the_resolved_path() {
-  echo "Test: a required path missing for the newest release and its first service is reported"
-
+@test "a required path missing for the newest release and its first service is reported" {
   local root
   root="$(build_fixture)"
   rm -r "$root/nix/locks/2026.2/alpha"
@@ -258,9 +233,7 @@ test_missing_required_path_reports_the_resolved_path() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_optional_path_needs_only_its_first_component() {
-  echo "Test: an optional path needs only its first component"
-
+@test "an optional path needs only its first component" {
   local root
   root="$(build_fixture)"
   assert_eq "no overrides/2026.2/constraints.txt and no patch" "" \
@@ -272,9 +245,7 @@ test_optional_path_needs_only_its_first_component() {
     "$(check_build_figure "$root" "$root/diagrams")"
 }
 
-test_repository_figure_names_every_file() {
-  echo "Test: the repository's service image build figure draws files that exist"
-
+@test "the repository's service image build figure draws files that exist" {
   local copy
   assert_eq "no problems in docs/diagrams" "" \
     "$(check_build_figure "$PROJECT_ROOT" "$PROJECT_ROOT/docs/diagrams")"
@@ -288,22 +259,3 @@ test_repository_figure_names_every_file() {
     "not in svg: images/nova-compute/image.nix" \
     "$(check_build_figure "$PROJECT_ROOT" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_release_or_service_is_the_only_report
-test_missing_figure_file_skips_only_its_searches
-test_label_missing_from_one_file_reports_exactly_its_line
-test_label_must_be_its_own_element
-test_missing_required_path_reports_the_resolved_path
-test_optional_path_needs_only_its_first_component
-test_repository_figure_names_every_file
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

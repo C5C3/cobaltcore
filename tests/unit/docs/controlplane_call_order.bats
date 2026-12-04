@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,23 +19,14 @@
 # sentence and the Step 6 table with the table's Sets column. It prints the
 # first entry where each list parts from the one it is compared with, and
 # nothing when all three agree. That the Step 6 table names every entry of
-# subConditionTypes is checked by quick_start_controlplane_nova_test.sh. The
+# subConditionTypes is checked by quick_start_controlplane_nova.bats. The
 # fixture tests prove each check on a scratch tree before the last test runs
 # it on the repository.
 #
-# Usage: bash tests/unit/docs/controlplane_call_order_test.sh
+# Usage: bin/bats tests/unit/docs/controlplane_call_order.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 # shellcheck source=tests/lib/quick_start_controlplane.sh
 source "$PROJECT_ROOT/tests/lib/quick_start_controlplane.sh"
 
@@ -111,8 +102,9 @@ check_call_order() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. The controller
 # stub calls reconcileDelete, which is no sub-reconciler, and four steps;
@@ -184,26 +176,17 @@ check_fixture() {
   check_call_order "$1/controller.go" "$1/reconciler.md" "$1/crd.md" "$1/quick-start.md"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: lists that follow the calls report nothing"
-
+@test "lists that follow the calls report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check_fixture "$root")"
 }
 
-test_missing_calls_or_table_is_the_only_report() {
-  echo "Test: a controller without a call or a page without the step table is the only report"
-
+@test "a controller without a call or a page without the step table is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" '/return r\.reconcile/d'
@@ -216,9 +199,7 @@ test_missing_calls_or_table_is_the_only_report() {
     "$(check_fixture "$root")"
 }
 
-test_reordered_calls_are_reported() {
-  echo "Test: calls the code reorders are reported at the first row the table lists differently"
-
+@test "calls the code reorders are reported at the first row the table lists differently" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" 's/reconcileAlpha/reconcileSwap/; s/reconcileBeta/reconcileAlpha/; s/reconcileSwap/reconcileBeta/'
@@ -228,9 +209,7 @@ test_reordered_calls_are_reported() {
 
 # reconcileRefresh sets no condition, so a missing row of it moves only the
 # Step column.
-test_missing_step_row_is_reported() {
-  echo "Test: a step the table leaves out is reported at its row"
-
+@test "a step the table leaves out is reported at its row" {
   local root
   root="$(build_fixture)"
   rewrite "$root/reconciler.md" '/`reconcileRefresh`/d'
@@ -238,9 +217,7 @@ test_missing_step_row_is_reported() {
     "$(check_fixture "$root")"
 }
 
-test_swapped_sentence_entries_are_reported() {
-  echo "Test: two conditions the sentence swaps are reported at the first of them"
-
+@test "two conditions the sentence swaps are reported at the first of them" {
   local root
   root="$(build_fixture)"
   rewrite "$root/crd.md" 's/`AlphaReady`, `BetaReady`/`BetaReady`, `AlphaReady`/'
@@ -248,9 +225,7 @@ test_swapped_sentence_entries_are_reported() {
     "$(check_fixture "$root")"
 }
 
-test_missing_step6_row_is_reported() {
-  echo "Test: a condition the Step 6 table leaves out is reported at its row"
-
+@test "a condition the Step 6 table leaves out is reported at its row" {
   local root
   root="$(build_fixture)"
   rewrite "$root/quick-start.md" '/^| `BetaReady` |/d'
@@ -258,9 +233,7 @@ test_missing_step6_row_is_reported() {
     "$(check_fixture "$root")"
 }
 
-test_repository_lists_follow_the_calls() {
-  echo "Test: the repository's three lists follow the order Reconcile calls the sub-reconcilers in"
-
+@test "the repository's three lists follow the order Reconcile calls the sub-reconcilers in" {
   assert_eq "no problems in the reconciler reference, the CRD reference and the quick start" "" \
     "$(check_call_order \
       "$PROJECT_ROOT/operators/c5c3/internal/controller/controlplane_controller.go" \
@@ -268,21 +241,3 @@ test_repository_lists_follow_the_calls() {
       "$PROJECT_ROOT/docs/reference/c5c3/controlplane-crd.md" \
       "$PROJECT_ROOT/docs/quick-start-controlplane.md")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_calls_or_table_is_the_only_report
-test_reordered_calls_are_reported
-test_missing_step_row_is_reported
-test_swapped_sentence_entries_are_reported
-test_missing_step6_row_is_reported
-test_repository_lists_follow_the_calls
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

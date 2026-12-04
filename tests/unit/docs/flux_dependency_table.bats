@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -33,19 +33,10 @@
 # The fixture tests prove each check on a scratch tree before the last tests
 # run both checks on the repository.
 #
-# Usage: bash tests/unit/docs/flux_dependency_table_test.sh
+# Usage: bin/bats tests/unit/docs/flux_dependency_table.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="deploy-flux-dependencies"
 TAB="$(printf '\t')"
@@ -418,8 +409,9 @@ check_resource_counts() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. releases/ holds
 # three HelmReleases (alpha without dependsOn, beta with a comment line in
@@ -530,11 +522,6 @@ EOF
 # check <root>: run the check on a fixture tree.
 check() {
   check_flux_dependencies "$1/releases" "$1/page.md" "$1/diagrams"
-}
-
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
 }
 
 # build_counts_fixture: write a base kustomization and its page and print the
@@ -697,26 +684,20 @@ check_counts() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a table and a figure that agree with the manifests report nothing"
-
+@test "a table and a figure that agree with the manifests report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_release_without_a_row() {
-  echo "Test: a HelmRelease the table lacks is reported"
-
+@test "a HelmRelease the table lacks is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| `beta` |/d'
   assert_eq "beta has no row" "release without a row: beta" "$(check "$root")"
 }
 
-test_row_without_a_release() {
-  echo "Test: a row that names no HelmRelease is reported"
-
+@test "a row that names no HelmRelease is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `gamma` |.*/&\
@@ -731,9 +712,7 @@ test_row_without_a_release() {
   assert_eq "a row for the Kustomization" "row without a release: kappa" "$(check "$root")"
 }
 
-test_differing_name() {
-  echo "Test: a row with another name than the manifest is reported"
-
+@test "a row with another name than the manifest is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `beta` | `alpha` |/| `beta` | `gamma` |/'
@@ -741,9 +720,7 @@ test_differing_name() {
     'dependsOn differs: beta: manifests "alpha", table "gamma"' "$(check "$root")"
 }
 
-test_names_in_another_order() {
-  echo "Test: the names of a row stand in the order of the manifest"
-
+@test "the names of a row stand in the order of the manifest" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `gamma` | `beta`, `alpha` |/| `gamma` | `alpha`, `beta` |/'
@@ -751,9 +728,7 @@ test_names_in_another_order() {
     'dependsOn differs: gamma: manifests "beta, alpha", table "alpha, beta"' "$(check "$root")"
 }
 
-test_release_without_dependson() {
-  echo "Test: a release without a dependsOn block matches none and nothing else"
-
+@test "a release without a dependsOn block matches none and nothing else" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `alpha` | none |/| `alpha` | `beta` |/'
@@ -771,9 +746,7 @@ test_release_without_dependson() {
     'dependsOn differs: beta: manifests "alpha", table "none"' "$(check "$root")"
 }
 
-test_label_missing_in_one_file() {
-  echo "Test: a name missing from one file of the figure reports exactly its line"
-
+@test "a name missing from one file of the figure reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="gamma"/d'
@@ -784,9 +757,7 @@ test_label_missing_in_one_file() {
   assert_eq "svg only" "not in the figure: gamma ($FIGURE.svg)" "$(check "$root")"
 }
 
-test_label_inside_a_longer_label_is_missing() {
-  echo "Test: a name that only stands inside a longer label is reported"
-
+@test "a name that only stands inside a longer label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's/value="beta"/value="beta-crds"/'
@@ -796,9 +767,7 @@ test_label_inside_a_longer_label_is_missing() {
     "$(check "$root")"
 }
 
-test_pill_without_a_manifest() {
-  echo "Test: a pill that names no HelmRelease or Kustomization is reported"
-
+@test "a pill that names no HelmRelease or Kustomization is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#^</root>#<mxCell value="omega" style="rounded=1;absoluteArcSize=1;arcSize=40;" vertex="1"/>&#'
@@ -811,9 +780,7 @@ test_pill_without_a_manifest() {
   assert_eq "a text cell" "" "$(check "$root")"
 }
 
-test_multi_document_file() {
-  echo "Test: every document of a file with several is a manifest of its own"
-
+@test "every document of a file with several is a manifest of its own" {
   local root
   root="$(build_fixture)"
   cat >"$root/releases/delta.yaml" <<'EOF'
@@ -865,9 +832,7 @@ EOF
   assert_eq "a HelmRelease before a Kustomization" "" "$(check "$root")"
 }
 
-test_kustomization_is_checked_in_the_figure() {
-  echo "Test: a Flux Kustomization needs no row but a pill in both files"
-
+@test "a Flux Kustomization needs no row but a pill in both files" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="kappa"/d'
@@ -877,9 +842,7 @@ test_kustomization_is_checked_in_the_figure() {
     "$(check "$root")"
 }
 
-test_no_helmrelease_is_the_only_report() {
-  echo "Test: a releases directory without a HelmRelease is the only report"
-
+@test "a releases directory without a HelmRelease is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -895,18 +858,14 @@ test_no_helmrelease_is_the_only_report() {
     "$(check "$root")"
 }
 
-test_missing_page_is_the_only_report() {
-  echo "Test: a missing page is the only report"
-
+@test "a missing page is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md" "$root/diagrams/$FIGURE.svg"
   assert_eq "no page" "missing $root/page.md" "$(check "$root")"
 }
 
-test_page_without_table_is_the_only_report() {
-  echo "Test: a page without the dependency table is the only report"
-
+@test "a page without the dependency table is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -918,9 +877,7 @@ test_page_without_table_is_the_only_report() {
   assert_eq "no Dependency Order heading" "no dependency table in $root/page.md" "$(check "$root")"
 }
 
-test_missing_figure_file_is_the_only_report() {
-  echo "Test: a missing file of the figure is the only report"
-
+@test "a missing file of the figure is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -932,9 +889,7 @@ test_missing_figure_file_is_the_only_report() {
   assert_eq "no svg" "missing $root/diagrams/$FIGURE.svg" "$(check "$root")"
 }
 
-test_repository_table_and_figure_match_the_releases() {
-  echo "Test: the repository's table and figure match deploy/bases/operators/releases"
-
+@test "the repository's table and figure match deploy/bases/operators/releases" {
   local releases="$PROJECT_ROOT/deploy/bases/operators/releases"
   local page="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md"
   local copy
@@ -950,17 +905,13 @@ test_repository_table_and_figure_match_the_releases() {
     "$(check_flux_dependencies "$releases" "$page" "$copy" "$PROJECT_ROOT/deploy/bases/shared-openbao/helmrelease.yaml" "$PROJECT_ROOT/deploy/bases/controlplane-operator/helmrelease.yaml")"
 }
 
-test_counts_consistent_fixture_reports_nothing() {
-  echo "Test: a page whose counts match the base kustomization reports nothing"
-
+@test "a page whose counts match the base kustomization reports nothing" {
   local root
   root="$(build_counts_fixture)"
   assert_eq "no problems" "" "$(check_counts "$root")"
 }
 
-test_counts_nested_directories_preserve_leaf_counts() {
-  echo "Test: nested catalogs retain the same file/document counts and exclude unselected files"
-
+@test "nested catalogs retain the same file/document counts and exclude unselected files" {
   local root
   root="$(build_nested_counts_fixture)"
   assert_eq "the existing six-file, seven-resource documentation still matches" "" "$(check_counts "$root")"
@@ -970,9 +921,7 @@ test_counts_nested_directories_preserve_leaf_counts() {
     "$(check_counts "$root")"
 }
 
-test_counts_repeated_selection_and_cycles_are_reported() {
-  echo "Test: resource traversal rejects cycles and repeated file/directory selection"
-
+@test "resource traversal rejects cycles and repeated file/directory selection" {
   local root
   root="$(build_nested_counts_fixture)"
   printf '  - ..\n' >>"$root/flux/sources/kustomization.yaml"
@@ -991,9 +940,7 @@ test_counts_repeated_selection_and_cycles_are_reported() {
     "$(check_counts "$root")"
 }
 
-test_counts_table_row_differs() {
-  echo "Test: a row whose count or names differ from the manifests is reported"
-
+@test "a row whose count or names differ from the manifests is reported" {
   local root
   root="$(build_counts_fixture)"
   rewrite "$root/page.md" 's/^| HelmRelease | 2 | alpha, beta |/| HelmRelease | 3 | alpha, beta |/'
@@ -1010,9 +957,7 @@ test_counts_table_row_differs() {
   assert_eq "a name without its parenthesis" "" "$(check_counts "$root")"
 }
 
-test_counts_kind_and_row_without_partner() {
-  echo "Test: a kind without a row and a row without a kind are reported"
-
+@test "a kind without a row and a row without a kind are reported" {
   local root
   root="$(build_counts_fixture)"
   rewrite "$root/page.md" '/^| Kustomization | 1 | kappa |/d'
@@ -1026,9 +971,7 @@ test_counts_kind_and_row_without_partner() {
     "row without a kind: OCIRepository" "$(check_counts "$root")"
 }
 
-test_counts_total_row() {
-  echo "Test: the Total row is held to the number of documents"
-
+@test "the Total row is held to the number of documents" {
   local root
   root="$(build_counts_fixture)"
   rewrite "$root/page.md" 's/^| \*\*Total\*\* | \*\*7\*\* | |/| **Total** | **8** | |/'
@@ -1039,9 +982,7 @@ test_counts_total_row() {
   assert_eq "no Total row" "no Total row" "$(check_counts "$root")"
 }
 
-test_counts_resource_count_line() {
-  echo "Test: the Resource count line is held to the files and the documents"
-
+@test "the Resource count line is held to the files and the documents" {
   local root
   root="$(build_counts_fixture)"
   rewrite "$root/page.md" 's/^\*\*Resource count:\*\* 6 files producing 7/**Resource count:** 5 files producing 8/'
@@ -1054,9 +995,7 @@ test_counts_resource_count_line() {
   assert_eq "no line" "no resource count line" "$(check_counts "$root")"
 }
 
-test_counts_step_1_sentence() {
-  echo "Test: the numbers of the Step 1 sentence are held to the documents"
-
+@test "the numbers of the Step 1 sentence are held to the documents" {
   local root
   root="$(build_counts_fixture)"
   rewrite "$root/page.md" 's/, 2 HelmReleases and/, 3 HelmReleases and/'
@@ -1078,9 +1017,7 @@ test_counts_step_1_sentence() {
   assert_eq "no sentence" "no resources sentence under Step 1" "$(check_counts "$root")"
 }
 
-test_counts_only_reports() {
-  echo "Test: a missing kustomization, page or table is the only report"
-
+@test "a missing kustomization, page or table is the only report" {
   local root
   root="$(build_counts_fixture)"
   rm "$root/page.md"
@@ -1106,9 +1043,7 @@ test_counts_only_reports() {
     "$(check_counts "$root")"
 }
 
-test_repository_counts_match_the_base_kustomization() {
-  echo "Test: the repository's Resource count, table and Step 1 sentence match deploy/bases/operators"
-
+@test "the repository's Resource count, table and Step 1 sentence match deploy/bases/operators" {
   local flux="$PROJECT_ROOT/deploy/bases/operators"
   local page="$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md"
   local copy
@@ -1122,40 +1057,3 @@ test_repository_counts_match_the_base_kustomization() {
   assert_eq "a copy with another total" "total differs: manifests 52, table 51" \
     "$(check_resource_counts "$flux" "$copy/page.md")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_release_without_a_row
-test_row_without_a_release
-test_differing_name
-test_names_in_another_order
-test_release_without_dependson
-test_label_missing_in_one_file
-test_label_inside_a_longer_label_is_missing
-test_pill_without_a_manifest
-test_multi_document_file
-test_kustomization_is_checked_in_the_figure
-test_no_helmrelease_is_the_only_report
-test_missing_page_is_the_only_report
-test_page_without_table_is_the_only_report
-test_missing_figure_file_is_the_only_report
-test_repository_table_and_figure_match_the_releases
-test_counts_consistent_fixture_reports_nothing
-test_counts_nested_directories_preserve_leaf_counts
-test_counts_repeated_selection_and_cycles_are_reported
-test_counts_table_row_differs
-test_counts_kind_and_row_without_partner
-test_counts_total_row
-test_counts_resource_count_line
-test_counts_step_1_sentence
-test_counts_only_reports
-test_repository_counts_match_the_base_kustomization
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

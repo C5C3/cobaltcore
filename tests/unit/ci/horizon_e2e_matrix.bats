@@ -21,7 +21,7 @@
 # An image package missing from the cleanup matrices leaks its run-scoped GHCR
 # tags on every pull request.
 #
-# Horizon has no tempest leg. tests/unit/docs/chaos_suite_inventory_test.sh
+# Horizon has no tempest leg. tests/unit/docs/chaos_suite_inventory.bats
 # keeps each of its three chaos suites in exactly one e2e-chaos entry, and this
 # file pins what those suites run on: the horizon images on the node and an
 # operator in horizon-system. horizon-operator-pod-kill selects the operator pod

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,19 +24,10 @@
 # list and the figure follow the script. The fixture tests prove each check
 # on a scratch tree before the last test runs it on the repository.
 #
-# Usage: bash tests/unit/docs/deploy_infra_step_list_test.sh
+# Usage: bin/bats tests/unit/docs/deploy_infra_step_list.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 E2E_PAGE="reference/infrastructure/e2e-deployment.md"
 PAGES="$E2E_PAGE
@@ -201,8 +192,9 @@ diagrams/$FIGURE.svg"
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. deploy-infra.sh
 # logs five steps, Step 1 in two branches, and the phases 1 and 2b inside
@@ -305,26 +297,17 @@ check() {
   check_step_list "$1/deploy-infra.sh" "$1/docs"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a step list that follows the banners reports nothing"
-
+@test "a step list that follows the banners reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_list_with_fewer_items_than_banners() {
-  echo "Test: a list with fewer items than the script has steps is reported"
-
+@test "a list with fewer items than the script has steps is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" '/^5\. /d'
@@ -332,9 +315,7 @@ test_list_with_fewer_items_than_banners() {
     "step list numbers: 1 2 3 4, expected 1 to 5" "$(check "$root")"
 }
 
-test_list_with_a_gap() {
-  echo "Test: a list that skips a number is reported"
-
+@test "a list that skips a number is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" '/^[35]\. /d'
@@ -347,9 +328,7 @@ test_list_with_a_gap() {
     "step list numbers: 1 2 3 4 6, expected 1 to 5" "$(check "$root")"
 }
 
-test_phase_missing_from_the_list() {
-  echo "Test: a phase the script logs and the list lacks is reported"
-
+@test "a phase the script logs and the list lacks is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" '/^   - Phase 2b:/d'
@@ -363,9 +342,7 @@ test_phase_missing_from_the_list() {
   assert_eq "phase 2b under item 5" "phase not in the list: 2b" "$(check "$root")"
 }
 
-test_phase_missing_from_the_script() {
-  echo "Test: a phase the list names and the script does not log is reported"
-
+@test "a phase the list names and the script does not log is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" 's/^   - Phase 2b:.*/&\
@@ -377,9 +354,7 @@ test_phase_missing_from_the_script() {
   assert_eq "phase 1 removed from the script" "phase not in the script: 1" "$(check "$root")"
 }
 
-test_phases_follow_the_step_of_the_script() {
-  echo "Test: the phases are read under the step the script logs them in"
-
+@test "the phases are read under the step the script logs them in" {
   local root
   root="$(build_fixture)"
   rewrite "$root/deploy-infra.sh" '/log "Phase /d'
@@ -398,9 +373,7 @@ test_phases_follow_the_step_of_the_script() {
     "phase not in the script: 1"$'\n'"phase not in the script: 2b" "$(check "$root")"
 }
 
-test_step_count_on_a_page() {
-  echo "Test: a page that names another step count is reported with its line"
-
+@test "a page that names another step count is reported with its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/quick-start-extended.md" 's/5-step deployment/7-step deployment/'
@@ -415,9 +388,7 @@ test_step_count_on_a_page() {
     "$(check "$root")"
 }
 
-test_step_count_in_words_and_notation() {
-  echo "Test: a count in words or as Step n/<k> that is not the script's is reported with its line"
-
+@test "a count in words or as Step n/<k> that is not the script's is reported with its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" 's/runs five steps/runs six steps/'
@@ -441,9 +412,7 @@ test_step_count_in_words_and_notation() {
     "$(check "$root")"
 }
 
-test_step_count_across_a_line_break() {
-  echo "Test: a count that a hard wrap splits is reported with the line it ends on"
-
+@test "a count that a hard wrap splits is reported with the line it ends on" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" 's/^The script runs five steps and logs/The script runs six\
@@ -472,9 +441,7 @@ steps and logs/'
     "$E2E_PAGE:23: the seven steps the script logs, the script has 5 steps" "$(check "$root")"
 }
 
-test_figure_badges() {
-  echo "Test: badges that are not 1 to m in a file of the figure are reported for that file"
-
+@test "badges that are not 1 to m in a file of the figure are reported for that file" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/diagrams/$FIGURE.drawio" '/value="5"/d'
@@ -493,9 +460,7 @@ test_figure_badges() {
     "figure badges: none, expected 1 to 5 (diagrams/$FIGURE.drawio)" "$(check "$root")"
 }
 
-test_missing_file_is_the_only_report() {
-  echo "Test: a missing script or page is the only report"
-
+@test "a missing script or page is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" '/^5\. /d'
@@ -529,18 +494,14 @@ test_missing_file_is_the_only_report() {
   assert_eq "no svg" "missing $root/docs/diagrams/$FIGURE.svg" "$(check "$root")"
 }
 
-test_no_banner_is_the_only_report() {
-  echo "Test: a script without a step banner is the only report"
-
+@test "a script without a step banner is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/deploy-infra.sh" '/=== Step /d'
   assert_eq "no banner" "no step banner in $root/deploy-infra.sh" "$(check "$root")"
 }
 
-test_disagreeing_banners_are_the_only_report() {
-  echo "Test: banners with two totals or a gap are the only report"
-
+@test "banners with two totals or a gap are the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/deploy-infra.sh" 's#Step 2/5:#Step 2/6:#'
@@ -557,9 +518,7 @@ test_disagreeing_banners_are_the_only_report() {
     "step banners disagree: 1/5 2/5 3/5 4/5 6/5" "$(check "$root")"
 }
 
-test_no_step_list_is_the_only_report() {
-  echo "Test: a section without a numbered item is the only report, other lists are not read"
-
+@test "a section without a numbered item is the only report, other lists are not read" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$E2E_PAGE" '/^## Deployment Sequence$/,/^### /{/^[0-9]/d;}'
@@ -571,9 +530,7 @@ test_no_step_list_is_the_only_report() {
   assert_eq "no section" "no step list in $root/docs/$E2E_PAGE" "$(check "$root")"
 }
 
-test_repository_step_list_follows_the_script() {
-  echo "Test: the repository's step list follows hack/deploy-infra.sh"
-
+@test "the repository's step list follows hack/deploy-infra.sh" {
   local script="$PROJECT_ROOT/hack/deploy-infra.sh"
   local copy
   assert_eq "no problems" "" "$(check_step_list "$script" "$PROJECT_ROOT/docs")"
@@ -591,29 +548,3 @@ test_repository_step_list_follows_the_script() {
   assert_eq "a copy without Phase 3b" "phase not in the list: 3b" \
     "$(check_step_list "$script" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_list_with_fewer_items_than_banners
-test_list_with_a_gap
-test_phase_missing_from_the_list
-test_phase_missing_from_the_script
-test_phases_follow_the_step_of_the_script
-test_step_count_on_a_page
-test_step_count_in_words_and_notation
-test_step_count_across_a_line_break
-test_figure_badges
-test_missing_file_is_the_only_report
-test_no_banner_is_the_only_report
-test_disagreeing_banners_are_the_only_report
-test_no_step_list_is_the_only_report
-test_repository_step_list_follows_the_script
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
