@@ -44,8 +44,6 @@ grep_absent() {
   local hits
   if hits="$(grep -nE -- "$3" "$PROJECT_ROOT/$2")"; then
     fail "$(printf '%s\n%s' "$1" "$hits")"
-  else
-    check_passed "$1"
   fi
 }
 

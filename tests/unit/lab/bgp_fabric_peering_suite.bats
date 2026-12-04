@@ -141,9 +141,7 @@ setup() {
   up="$(grep -n 'ip link set "$UPLINK" up' "$SUITE/peer.sh" | head -1 | cut -d: -f1)"
   assert_not_empty "peer.sh sets accept_ra=0" "$ra"
   assert_not_empty "peer.sh brings the uplink up" "$up"
-  if [[ -n "$ra" && -n "$up" && "$ra" -lt "$up" ]]; then
-    check_passed "accept_ra=0 (line $ra) precedes the link up (line $up)"
-  else
+  if ! [[ -n "$ra" && -n "$up" && "$ra" -lt "$up" ]]; then
     echo "accept_ra=0 (line ${ra:-none}) does not precede the link up (line ${up:-none})"
     fail "accept_ra=0 (line $ra) precedes the link up (line $up)"
   fi

@@ -373,18 +373,14 @@ run_runner() {
 
 # assert_torn_down <description>, assert_kept <description>
 assert_torn_down() {
-  if [[ -f "$STATE/destroyed" ]]; then
-    check_passed "$1"
-  else
+  if ! [[ -f "$STATE/destroyed" ]]; then
     echo "no containerlab destroy ran"
     fail "$1"
   fi
 }
 
 assert_kept() {
-  if [[ ! -f "$STATE/destroyed" ]]; then
-    check_passed "$1"
-  else
+  if [[ -f "$STATE/destroyed" ]]; then
     echo "containerlab destroy ran"
     fail "$1"
   fi
