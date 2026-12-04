@@ -129,7 +129,7 @@ of the attached satellites:
 | NetworkPolicy | `{name}` | Only while `spec.networkPolicy` is set; one policy covers every workload and the Job pods |
 | HTTPRoute | `{name}` | Only while `spec.gateway` is set |
 | Deployment | `{name}-scheduler` | `cinder-scheduler` |
-| Deployment | `{name}-volume-{backend}` | The `cinder-volume` of one projected backend |
+| Deployment | `{name}-volume-{backend}` | The `cinder-volume` of one attached backend |
 | Deployment | `{name}-backup` | `cinder-backup`, only while a backup backend is projected |
 | ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `cinder.conf` and `scheduler.conf`, plus `logging.ini` and `policy.yaml` when applicable; 3 historical retained |
 | Secret | `{name}-backend-{backend}-<hash>` | Immutable, content-addressed backend and volume configuration; NFS adds a `shares` file, while RBD adds Ceph configuration and a keyring; 3 historical retained |
