@@ -292,6 +292,10 @@ def stable(tag, commit):
     # Choose the RC across all commits first. Choosing only among tags at
     # this commit would allow promotion of an older RC after a newer one shipped.
     rc = max(candidates, key=lambda t: int(t.rsplit(".", 1)[1]))
+    plan = json.loads(Path("release-plan.json").read_bytes())
+    require(plan["candidateTag"] == rc, f"Only the highest candidate {rc} can become {tag}")
+    require(plan["nextRelease"]["gitTag"] == tag and plan["nextRelease"]["gitHead"] == commit,
+            "Stable checkout differs from the saved plan")
     require(run("git", "rev-parse", f"{rc}^{{commit}}").decode().strip() == commit,
             f"{rc} points to a different source commit")
     release = json.loads(run("gh", "release", "view", rc, "--json", "isDraft,isPrerelease,assets"))
@@ -332,7 +336,8 @@ if __name__ == "__main__":
         elif args.mode == "verify":
             verify_lock(json.loads(LOCK.read_bytes()))
         else:
-            commit = os.environ["GITHUB_SHA"]
+            commit = (run("git", "rev-parse", "HEAD").decode().strip()
+                      if args.mode == "stable" else os.environ["GITHUB_SHA"])
             version = os.environ["EXPECTED_VERSION"]
             require(re.fullmatch(SHA, commit), "Expected full distribution source SHA")
             suffix = r"-rc\.[1-9][0-9]*" if args.mode == "candidate" else ""

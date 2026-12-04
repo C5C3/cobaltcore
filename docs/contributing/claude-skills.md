@@ -52,6 +52,12 @@ what they find.
 
 ## How to invoke a skill
 
+The three distribution release skills are available in both Claude Code and
+Codex. The entries in `.agents/skills/` link to the same instructions.
+Use `prerelease-cobaltcore` to cut a candidate, `cherrypick-into-release`
+to backport a correction, and `promote-release` after the highest RC passes
+validation. [Contributor release guide](./releasing-cobaltcore.md)
+
 Claude Code loads the skills automatically from the repository's
 `.claude/` directory. There are two ways to run one:
 

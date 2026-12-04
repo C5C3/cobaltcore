@@ -24,6 +24,9 @@ name: CI
         type: choice
         options: [nightly, candidate, stable]
         default: nightly
+      candidate_tag:
+        description: Tested RC tag for stable promotion (defaults to the candidate at the release branch tip)
+        type: string
 
 permissions:
   contents: read
@@ -1302,8 +1305,7 @@ jobs:
     # Forks can dispatch on the same branch names. Only the upstream repo cuts distribution releases.
     if: |
       github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' &&
-      ((startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')) ||
-       (startsWith(github.ref, 'refs/heads/promote/') && inputs.distribution == 'stable'))
+      startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1311,6 +1313,7 @@ jobs:
       packages: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      source: ${{ steps.plan.outputs.source }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1322,6 +1325,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_MODE: ${{ inputs.distribution }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
           RELEASE_PREVIEW: 'true'
         run: node .github/actions/semantic-release/preview.mjs
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -1538,6 +1542,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.distribution == 'stable' && needs.candidate-state.outputs.source || '' }}
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/semantic-release

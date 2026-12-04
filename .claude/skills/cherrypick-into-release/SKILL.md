@@ -1,6 +1,6 @@
 ---
 name: cherrypick-into-release
-description: Prepare a CobaltCore series PR after failed RC validation by backporting a component or installation fix.
+description: Use when a component or installation fix on main needs a backport to a CobaltCore release series for a new candidate.
 ---
 
 # Fix a release series
@@ -13,23 +13,20 @@ series tip; use a separate worktree if there are pending edits.
 
 ## Choose the correction
 
-- **An operator needs a code fix.** Prepare or identify the fix PR against main with a
-  Conventional Commit describing its impact. After the maintainers merge
-  it, backport the landed fix to the series with its original Conventional
-  Commit subject. The next candidate publishes the affected components or
-  reuses an existing version with matching inputs. Unchanged components
-  retain their signed digests.
-- **Installation inputs need a fix.** Identify the landed main SHA for the
-  installation manifests, workload source refs or bundle generator. For a
-  merged PR, resolve the actual landed commit. Check for an equivalent
-  cherry-pick or open backport first. Apply `git cherry-pick -x <sha>` on
-  the topic branch, preserving authorship and the source SHA. For a merge
-  commit, establish the mainline parent first. Compare with the source diff
-  and exercise the affected input on the series.
+Identify the landed `main` commit for the component, workload source ref,
+installation manifest, or bundle-generator fix. Check whether the series
+already contains an equivalent change or has an open backport. Apply
+`git cherry-pick -x <sha>` on the topic branch, preserving authorship,
+the Conventional Commit subject and any breaking-change footer. For a merge
+commit, establish the mainline parent first. Compare with the source diff
+and exercise the affected input on the series.
 
-For a requested backport PR, check for an existing PR with the same source SHA
-and base. Push the topic branch and open the PR in the selected
-repository. Include the RC, failure, component version or source commit and
+The next candidate publishes newly affected components and reuses the signed
+digests of the others. A fix confined to how the distribution installs the
+components can produce a new RC with the same component versions.
+
+For a requested backport PR, push the topic branch and open the PR against
+the selected series. Include the RC, failure, component version or source commit and
 verification results. Describe the shipped fix in the squash subject, for
 example `fix(nova): correct instance scheduling`. For a cherry-pick, preserve
 the applicable Conventional Commit and breaking footer.

@@ -47,7 +47,8 @@ elif cmd.endswith("cosign"):
 elif cmd.endswith("git"):
     if args[:2] == ["tag","--list"]: print("v0.9.0-rc.1\\nv0.9.0-rc.2")
     elif args == ["rev-parse", "--verify", "refs/tags/keystone-operator-v8.1.2^{commit}"]: print(os.environ.get("COMPONENT_SOURCE",os.environ["GITHUB_SHA"]))
-    elif args[:2] == ["rev-parse", "--verify"] and args[2] in ["refs/tags/"+name+"-v0.1.0^{commit}" for name in ("barbican-operator","keystone-operator","target-cluster-access")]: print(os.environ["GITHUB_SHA"])
+    elif args[:2] == ["rev-parse", "--verify"] and args[2] in ["refs/tags/"+name+"-v0.1.0^{commit}" for name in ("barbican-operator","keystone-operator","target-cluster-access")]: print(os.environ.get("COMPONENT_SOURCE", os.environ["GITHUB_SHA"]))
+    elif args == ["rev-parse","HEAD"]: print(os.environ.get("CHECKOUT_SHA", os.environ["GITHUB_SHA"]))
     elif args == ["rev-parse","v0.9.0-rc.2^{commit}"]: print(os.environ["RC_SOURCE"])
     else: sys.exit(9)
 elif cmd.endswith("gh"):
@@ -153,7 +154,12 @@ class Distribution(unittest.TestCase):
         release = {"isDraft": False, "isPrerelease": True, "assets": [
             {"name": n, "digest": shasum(data)} for n, data in original.items()]}
         (self.cwd / "release.json").write_text(json.dumps(release))
-        self.plan.unlink()
+        # A later commit landed on the release branch after this RC passed testing.
+        self.env.update(GITHUB_SHA="d" * 40, CHECKOUT_SHA=COMMIT, COMPONENT_SOURCE=COMMIT)
+        promotion = {"nextRelease": {"gitTag": "v0.9.0", "gitHead": COMMIT}}
+        self.plan.write_text(json.dumps({**promotion, "candidateTag": "v0.9.0-rc.1"}))
+        self.cli("stable", ok=False)
+        self.plan.write_text(json.dumps({**promotion, "candidateTag": "v" + RC}))
         self.cli("stable")
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
         self.assertEqual((self.cwd / "env").read_text(), "CANDIDATE_TAG=v" + RC + "\n")

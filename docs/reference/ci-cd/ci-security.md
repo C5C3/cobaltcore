@@ -102,16 +102,18 @@ Development images, versioned components and distribution releases have separate
 | --- | --- | --- |
 | `ci.yaml` development images | a push to `main` | `build-and-push` and `merge-operator-images` require both the push event and the main ref |
 | `component-release.yaml` | a distribution candidate dispatch on `release/X.Y` | `plan` checks the upstream repository, dispatch event and release branch. Main pushes have a read-only pending-version job |
-| `ci.yaml` distributions | a dispatch on `release/X.Y`, or on `promote/X.Y` for stable only | `candidate-state` checks the repository, event, branch prefix and mode. The release configuration checks the numeric series. `github-release` requires the resulting version |
+| `ci.yaml` distributions | a candidate or stable dispatch on `release/X.Y` | `candidate-state` checks the repository, event, branch prefix and mode. The release configuration checks the numeric series. `github-release` requires the resulting version |
 | `build-images.yaml` | a push or a dispatch on `main` or `stable/**` | each of the nine merge jobs requires `github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' \|\| startsWith(github.ref, 'refs/heads/stable/'))` |
 
 A dispatch of `build-images.yaml` on any other ref skips the `changes` job, which
 every image job needs. A `v*` tag push runs `test-shell` in `ci.yaml` and skips
 publishing. The [rulesets](#rulesets) below describe the original targets for
 `main`, `stable/**` and the `v*` tags. Before enabling automated releases,
-protect the release and promotion branches and allow the release identity to
-create its tags. The example tag-creation ruleset grants bypass only to human
-roles, so it would block distribution tags created with the workflow token.
+check protection for the `release/X.Y` branches. Include the
+distribution tags (`v*`) and component tags (`*-v*`) when configuring
+tag protection. The publishing identity needs to create both kinds. The
+example creation rule below allows only human roles to bypass it and
+would block automated distribution tags.
 `tests/unit/ci/publish_refs.bats` pins the triggers and every condition in the
 table.
 

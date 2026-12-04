@@ -92,6 +92,35 @@ test('moving the JSON roster to commented JavaScript preserves distribution hist
   assert.equal(await distributionHistory.analyzeCommits({}, {...context, commits: [edited]}), null)
 })
 
+test('stable on the series branch selects the tested RC commit after a backport', async t => {
+  const {cwd, git, commit, scripts} = await fixture(t)
+  git('switch', '-qc', 'release/0.1')
+  const tested = commit('operators/keystone/login.go', 'fix(keycloak): correct login').hash
+  const tag = 'v0.1.1-rc.2'
+  git('tag', '-a', tag, '-m', 'tested candidate')
+  const plan = (head, candidateTag = '', branch = 'release/0.1') => {
+    execFileSync(process.execPath, [join(scripts, 'preview.mjs')], {
+      cwd, stdio: 'pipe', env: { ...process.env, RELEASE_MODE: 'stable', CANDIDATE_TAG: candidateTag,
+        GITHUB_REF_NAME: branch, GITHUB_SHA: head, GITHUB_OUTPUT: join(cwd, '.git/output'),
+        GITHUB_STEP_SUMMARY: join(cwd, '.git/summary') },
+    })
+    return JSON.parse(readFileSync(join(cwd, 'release-plan.json')))
+  }
+  const expected = { candidateTag: tag, nextRelease: {name: 'v0.1.1', gitHead: tested, gitTag: 'v0.1.1', version: '0.1.1'} }
+  assert.deepEqual(plan(tested), expected)
+  rmSync(join(cwd, 'release-plan.json'))
+  const tip = commit('operators/keystone/backport.go', 'fix: backport another fix').hash
+  assert.deepEqual(plan(tip, tag), expected)
+  assert.match(readFileSync(join(cwd, '.git/output'), 'utf8'), new RegExp('source=' + tested))
+  assert.throws(() => plan(tip), /Specify the tested candidate_tag/)
+  assert.throws(() => plan(tip, 'v0.2.0-rc.1'), /Expected an RC tag for release\/0.1/)
+  assert.throws(() => plan(tip, tag, 'feature/0.1'), /Select a release\/X.Y branch/)
+  git('switch', '-q', 'main')
+  const outside = commit('main-only', 'chore: main only').hash
+  git('tag', 'v0.1.1-rc.3', outside)
+  assert.throws(() => plan(tip, 'v0.1.1-rc.3'), /outside the history of release\/0.1/)
+})
+
 test('a series picks the signed component release corresponding to a backport', async t => {
   const {cwd, git, commit, scripts, planComponents, publishedPins} = await fixture(t)
   function publish(name, version, revision, digit) {

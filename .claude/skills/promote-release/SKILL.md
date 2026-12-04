@@ -1,6 +1,6 @@
 ---
 name: promote-release
-description: Promote the highest validated CobaltCore distribution RC at its approved commit and verify the stable release against its exact candidate assets.
+description: Use when promoting a validated CobaltCore distribution candidate to stable. Check the highest RC at the approved commit and verify identical assets.
 ---
 
 # Promote an approved distribution candidate
@@ -8,23 +8,22 @@ description: Promote the highest validated CobaltCore distribution RC at its app
 Fetch the target repository’s distribution tags and branch tips. Identify
 the highest numeric `vX.Y.Z-rc.N` for the requested stable version. Confirm
 its GitHub prerelease is published and its tag resolves to the SHA in the
-approved install and upgrade evidence. If validation failed or a higher RC
-exists, use the [series-fix playbook](../cherrypick-into-release/SKILL.md)
-or obtain validation for the newer candidate.
+approved install and upgrade evidence. If a higher RC exists, obtain
+validation for that RC before promotion. If validation failed, use the
+[series-fix playbook](../cherrypick-into-release/SKILL.md).
 
-When stable publication is requested, dispatch CI from a branch pointing
-at exactly the approved SHA. Use `release/X.Y` if it still points there.
-For example:
+When stable publication is requested, dispatch CI on the release series and
+pass the approved RC tag. For example, to promote the first candidate:
 
 ```bash
-gh workflow run ci.yaml --ref release/0.1 -f distribution=stable
+gh workflow run ci.yaml --repo C5C3/cobaltcore --ref release/0.1 \
+  -f distribution=stable -f candidate_tag=v0.1.0-rc.1
 ```
 
-If the series advanced, use `promote/X.Y` at the approved SHA. Verify the
-remote ref before dispatch and obtain authorization to publish that branch
-if needed. The planner must produce the stable tag obtained by removing
-the RC suffix. CI checks the highest RC, its source commit, release asset
-digests and checksums, the generated candidate lock and the signed component pins.
+The series may contain later commits. CI checks the RC belongs to the series,
+checks out its exact commit and verifies it is the highest RC for the stable
+version. It verifies the asset digests, checksums, lock and signed component
+pins before tagging that commit as stable.
 
 After publication, confirm the stable tag resolves to the approved commit
 and the GitHub Release links to the tested RC. Compare the six asset names
@@ -32,13 +31,14 @@ and digests, for example with `RC_TAG` and `STABLE_TAG` set:
 
 ```bash
 for tag in "$RC_TAG" "$STABLE_TAG"; do
-  gh release view "$tag" --json assets --jq '.assets | sort_by(.name)[] | [.name, .digest] | @tsv' > "$tag.assets"
+  gh release view "$tag" --repo C5C3/cobaltcore --json assets --jq '.assets | sort_by(.name)[] | [.name, .digest] | @tsv' > "$tag.assets"
 done
 diff -u "$RC_TAG.assets" "$STABLE_TAG.assets"
 ```
 
-The lock, manifest, installation inventory, component list, release notes
-and checksums must be byte-identical. Each selected component retains its
+Expect `components.lock.json`, `release-manifest.json`, `install.yaml`,
+`COMPONENTS.md`, `RELEASE_NOTES.md`, and `SHA256SUMS` from the RC,
+each with the same digest. Each selected component retains its
 version, digest and original source revision. For an interrupted upload,
 rerun the failed jobs of the original run to reuse its saved plan. Return
 the stable release URL together with the verified RC tag and SHA.

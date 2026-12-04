@@ -13,8 +13,8 @@
 #     pull request in its own if: also requires main or a stable/ branch,
 #     and the changes job, which every image job needs, skips a dispatch on
 #     any other ref;
-#   - development and component publishers run on main. Distribution
-#     publishing requires a release or promotion dispatch with a version;
+#   - development images publish on main. Component and distribution
+#     publishing require a release branch dispatch with a version;
 #   - release jobs and their local actions restore no Actions cache.
 #
 # Each check fails on a tree without anything to check, which would
@@ -83,7 +83,7 @@ job_if() {
   awk '
     /^    if: *[|>]/ { in_if = 1; next }
     /^    if: / { sub(/^    if: */, ""); print; exit }
-    in_if && /^      / { sub(/^ */, ""); printf "%s ", $0; next }
+    in_if && /^      / { sub(/^ */, ""); printf "%s%s", sep, $0; sep = " "; next }
     in_if { exit }
   ' <<<"$1"
 }
@@ -348,12 +348,8 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
   done
   local plan publish
   plan="$(job_if "$(job_caller candidate-state)")"
-  assert_contains "the preview requires a dispatch in this repository" "$plan" \
-    "github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' &&"
-  assert_contains "a series branch can cut a candidate or stable" "$plan" \
-    "startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')"
-  assert_contains "a promotion branch can only promote stable" "$plan" \
-    "startsWith(github.ref, 'refs/heads/promote/') && inputs.distribution == 'stable'"
+  assert_eq "only a series branch can cut a candidate or stable" \
+    "github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/') && (inputs.distribution == 'candidate' || inputs.distribution == 'stable')" "$plan"
   publish="$(job_caller github-release)"
   assert_contains "publishing waits for preview and components" "$publish" "    needs: [candidate-state, candidate-components]"
   local gate

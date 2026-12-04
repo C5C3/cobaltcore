@@ -115,12 +115,13 @@ The workflow triggers on four event types:
 | `pull_request` | `branches: [main, release/**]`, `types: [opened, synchronize, reopened, labeled]` | Runs on pull requests targeting main or a release series; the `labeled` type lets a `ci:*` label schedule jobs the paths alone did not |
 | `schedule` | `cron: "0 22 * * *"` | The nightly chaos run against `main` at 22:00 UTC |
 | `workflow_dispatch` | `distribution` | Defaults to `nightly`. Select `candidate` or `stable` to publish a distribution. |
+| `workflow_dispatch` | `candidate_tag` | For stable promotion, the tested RC tag in the series. When omitted, the branch tip must have exactly one RC tag for that series. |
 
 Most gate, test, and E2E jobs run **only on `pull_request` events** — they each carry a
 `github.event_name == 'pull_request'` guard. `test-shell` is the exception. It carries no
 guard and also runs on pushes to `main` and on dispatches. A breakage that lands on `main`
 therefore turns main's own run red at the commit that caused it, instead of surfacing on
-the next PR branch. A push to `main` publishes development image tags. A candidate dispatch publishes pending component versions from the series branch and bundles their verified digests with the unchanged components. A stable dispatch promotes the validated candidate at that commit. See [GitHub release publishing](#github-release).
+the next PR branch. A push to `main` publishes development image tags. A candidate dispatch publishes pending component versions from the series branch and bundles their verified digests with the unchanged components. A stable dispatch promotes the validated candidate at its tagged commit. See [GitHub release publishing](#github-release).
 
 A scheduled run or a dispatch with the default input is the nightly chaos run of #1388. It runs `changes`,
 `test-shell`, `build-e2e-images`, the seven [`e2e-chaos`](#e2e-chaos) matrix entries,
@@ -284,7 +285,7 @@ same permissions at its top level; it can lower them, never raise them:
 
 ## Job Dependency DAG
 
-The workflow defines 43 jobs. `test-shell` runs on every event. Distribution dispatches and tag pushes skip `changes`. The
+The workflow defines 44 jobs. `test-shell` runs on every event. Distribution dispatches and tag pushes skip `changes`. The
 gate, test and E2E jobs carry a `github.event_name == 'pull_request'` guard.
 `build-e2e-images`, `e2e-chaos` and `e2e-chaos-random` also run on a `schedule` or
 `workflow_dispatch` event, the nightly chaos run, and `report-nightly-chaos` runs on a `schedule` event
@@ -338,7 +339,7 @@ section that describes the job.
 | [`tempest`](#tempest) | Tempest | `changes`, `build-e2e-images`, `e2e-infra`, `e2e-operator`, `e2e-chaos`, `e2e-prometheus` |
 | [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
 | [`candidate-state`](#candidate-state) | Release planning | none |
-| [`candidate-components`](#candidate-components) | Publish candidate components | `candidate-state` |
+| [`candidate-components`](#candidate-components) | Release | `candidate-state` |
 | [`build-and-push`](#build-and-push) | Publish images | `changes` |
 | [`merge-operator-images`](#merge-operator-images) | Publish images | `changes`, `build-and-push` |
 | [`github-release`](#github-release) | Release | `candidate-state`, `candidate-components` (skipped on stable promotion) |
@@ -2523,6 +2524,7 @@ list, pushes it with the final tags, and signs its digest with cosign
 
 ### github-release
 
+For the contributor and maintainer steps, see [Releasing CobaltCore](../../contributing/releasing-cobaltcore.md).
 Dispatch the candidate workflow on the series branch:
 
 ```bash
@@ -2569,20 +2571,20 @@ component inputs, CI reuses its original version, revision and digests. If
 the fix introduces a new component version, this candidate publishes it.
 Changes still exclusive to `main` wait for a candidate that includes them.
 
-Validate the RC installation and upgrade in the intended environments. To
-promote the highest validated RC at the selected SHA, dispatch stable:
+Validate the RC installation and upgrade in the intended environments.
+Dispatch stable on the release branch with the exact RC tag you tested:
 
 ```bash
-gh workflow run ci.yaml --ref release/0.1 -f distribution=stable
+gh workflow run ci.yaml --repo C5C3/cobaltcore --ref release/0.1 \
+  -f distribution=stable -f candidate_tag=v0.1.0-rc.1
 ```
 
-If the series branch advanced, dispatch on a `promote/X.Y` branch at the
-approved SHA. In `hack/ci-distribution-assets.py`, `stable()` finds the
-highest RC number for the planned stable version, then checks its commit.
-If a newer RC exists at another commit, promotion stops. For a matching RC,
-the script verifies the RC's asset digests, checksums, manifest and signed
-component pins, then reuses those bytes for stable. The release body
-identifies the RC.
+CI verifies that the RC commit belongs to the selected release branch and
+checks out that commit, even if the branch has advanced. The asset verifier
+requires the named RC to be the highest for the target version, verifies its
+digests, checksums, manifest and signed component pins, then copies the six
+files byte for byte. The stable tag points to the RC commit and the release
+body identifies the RC.
 
 For an interrupted upload, rerun the failed jobs of the original run.
 `publish.mjs` reads its saved plan and checks where publication stopped.

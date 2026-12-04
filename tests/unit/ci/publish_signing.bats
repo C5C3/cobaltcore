@@ -48,34 +48,21 @@ uncommented() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "the development publisher, and no other job, have id-token: write" {
-  local job
-  for job in $SIGNING_JOBS; do
-    soft assert_contains "$job has id-token: write" "$(job_block "$job")" "      id-token: write"
+@test "only the development and candidate publishers receive signing tokens" {
+  local workflow component_workflow
+  component_workflow="$(called_workflow candidate-components)"
+  local query='.jobs | to_entries | .[] | select(.value.permissions."id-token" != null) | [.key, .value.permissions."id-token"] | @tsv'
+  assert_eq "only the development signer and the candidate caller can request tokens" \
+    $'candidate-components\twrite\nmerge-operator-images\twrite' "$(yq -r "$query" "$CI_YAML" | sort)"
+  assert_eq "only the publish job in the called workflow can request a token" \
+    $'publish\twrite' "$(yq -r "$query" "$component_workflow")"
+  for workflow in "$CI_YAML" "$component_workflow"; do
+    assert_eq "contents are read-only by default" 'read' "$(yq -r '.permissions.contents' "$workflow")"
+    assert_eq "signing tokens require a job-level grant" 'null' "$(yq -r '.permissions."id-token"' "$workflow")"
   done
-
-  local jobs others=""
-  jobs="$(job_names)"
-  assert_contains "job_names lists build-and-push" "$jobs" "build-and-push"
-  for job in $jobs; do
-    case " $SIGNING_JOBS " in
-      *" $job "*) continue ;;
-    esac
-    if grep -qE '^[[:space:]]*id-token:' <<<"$(job_block "$job")"; then
-      others="$others $job"
-    fi
-  done
-  assert_eq "no other job has an id-token line" "" "$others"
-
-  # A job without a permissions block of its own inherits the workflow-level
-  # one, so an id-token there would reach every such job.
-  local top
-  top="$(awk '/^permissions:/ { p = 1; next } p && /^[^ ]/ { exit } p' "$CI_YAML")"
-  assert_contains "the workflow-level permissions block is found" "$top" "contents: read"
-  assert_not_contains "the workflow-level permissions grant no id-token" "$top" "id-token"
 }
 
-@test "the three jobs set up the docker login and cosign through setup-docker-registry, the chart jobs without Buildx" {
+@test "the development publisher sets up the registry and cosign through setup-docker-registry" {
   local job step
   for job in $SIGNING_JOBS; do
     step="$(job_step "$job" "Setup Docker registry")"
@@ -110,7 +97,7 @@ uncommented() {
   assert_step_before merge-operator-images "Create and push manifest list" "Sign the manifest list"
 }
 
-@test "ci.yaml runs no cosign itself, and the signing jobs run on a push only" {
+@test "the development signer uses the signing script on pushes" {
   assert_eq "no uncommented line of ci.yaml runs cosign sign or cosign verify" "" \
     "$(grep -nE '^[^#]*cosign (sign|verify)' "$CI_YAML")"
 

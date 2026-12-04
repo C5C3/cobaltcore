@@ -1,6 +1,6 @@
 ---
 name: prerelease-cobaltcore
-description: Publish pending component versions and cut a CobaltCore release candidate from its reviewed series branch.
+description: Use when cutting a CobaltCore distribution candidate from a release branch. Publish pending component versions and verify the generated bundle.
 ---
 
 # Cut a distribution candidate
@@ -14,31 +14,22 @@ authorized.
 
 ## Select component releases
 
-The [release catalog](../../../.github/actions/semantic-release/components.mjs)
-lists the owned components and their starting versions. Main pushes preview
-the pending versions. A candidate freezes each affected component at the
-highest bump accumulated on the selected series branch.
-A new component qualifies for its first release through changes in its own
-directory. Once a component has a `<name>-vX.Y.Z` tag, the
-[component planner](../../../.github/actions/semantic-release/components.mjs)
-selects commits that changed the operator module, shared Go or Helm code,
-shared Nix image inputs, or an imported sibling’s API or module files. The
-same selection drives its version and notes. A fix or performance change
-bumps patch, a feature bumps minor, and a breaking change bumps major. For
-example, a fix confined to Nova’s controller can release Nova alone. A
-change to Nova’s API can also release its consumer, the control-plane operator.
+Read the [release catalog](../../../.github/actions/semantic-release/components.mjs)
+at the series commit. The first candidate builds and signs every owned
+component at its configured starting version. An empty catalog entry starts
+at `0.1.0`. Each operator supplies a chart and controller image,
+`target-cluster-access` supplies a chart, and OpenBao uses upstream pins.
 
-Each owned operator supplies a chart and image at its component version.
-`target-cluster-access` supplies a chart only. Upstream dependencies such as
-OpenBao keep their publisher’s version and signing identity.
+For later candidates, the [component planner](../../../.github/actions/semantic-release/distribution-components.mjs)
+uses each component's own history. Multiple features in one component before
+a cut give it one minor bump. Shared build inputs can affect several components.
+The main-push preview reports pending versions. The candidate publishes new
+versions from the series commit and reuses signed digests for the others.
 
-The candidate workflow selects the artifacts for the release branch and
-generates its lock. For a fix that landed on main after branching, backport
-the original change to the series. Preserve its Conventional Commit subject,
-for example `fix(keycloak): correct federation login`. CI reuses the original
-signed digests for a matching published version and publishes new versions
-from the selected commit. For an OpenBao
-upgrade, update the deployment's chart version and digest on the series.
+For a fix that landed after branching, backport the original change to the
+series with its Conventional Commit subject. For an OpenBao upgrade, update
+the deployment's chart version and digest on the series. CI generates the
+component lock from the selected versions.
 
 ## Publish and validate
 
@@ -47,13 +38,14 @@ return its URL. Otherwise, when publication is requested, dispatch CI on the
 series branch after the changes have landed. For the first series:
 
 ```bash
-gh workflow run ci.yaml --ref release/0.1 -f distribution=candidate
+gh workflow run ci.yaml --repo C5C3/cobaltcore --ref release/0.1 -f distribution=candidate
 ```
 
 The planner analyzes distribution inputs since the preceding release. It
 bootstraps at `v0.0.0`, checks the planned series, and skips publication
-when there is no qualifying change. CI verifies the signed pins, renders the
-selected charts and attaches the installation inventory to the prerelease.
+when there is no qualifying change. For the first series, expect the GitHub
+prerelease `v0.1.0-rc.1`. CI verifies the signed pins, renders the selected
+charts, and attaches the lock, installation bundle, and verification files.
 For an interrupted upload, rerun the failed jobs of the original run.
 
 Record the RC tag and commit. Follow the prerelease’s `COMPONENTS.md` for

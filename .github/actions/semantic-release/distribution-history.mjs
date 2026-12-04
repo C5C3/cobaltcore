@@ -4,8 +4,6 @@
 // Filters commits for version bumps and release notes so distribution releases
 // reflect changes to the bundle and its installation inputs.
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { parse } from 'acorn'
 import { analyzeCommits } from '@semantic-release/commit-analyzer'
@@ -72,11 +70,6 @@ export const distributionHistory = {
     return bump && bootstrap ? 'minor' : bump
   },
   async generateNotes(_, context) {
-    if (context.env.RELEASE_MODE === 'stable' && context.env.CANDIDATE_TAG) {
-      // Promotion already verified and downloaded the candidate's notes.
-      // Reuse that text even if this branch has different release history.
-      return readFileSync(join(context.cwd, 'assets', 'RELEASE_NOTES.md'), 'utf8')
-    }
     const notes = await generateNotes(conventional, { ...context, commits: distributionCommits(context) })
     // The first RC already covers changes since stable. Later RCs also
     // need that full history for people upgrading directly from stable.

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 // SPDX-License-Identifier: Apache-2.0
 
-// Sets semantic-release rules for candidate and stable distribution releases.
-// Shared rules keep preview and publication on the selected series and commit.
+// Candidate versioning and GitHub release settings for the selected series.
+// Stable promotion takes its version and source directly from the tested RC.
 
 import { execFileSync } from 'node:child_process'
 
@@ -10,12 +10,11 @@ import { distributionHistory } from './.github/actions/semantic-release/distribu
 
 const branch = process.env.GITHUB_REF_NAME ?? execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim()
 const mode = process.env.RELEASE_MODE
-const series = /^(release|promote)\/(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(branch)
-// A promote/X.Y branch lets maintainers promote the tested RC commit after
-// release/X.Y has moved. A fresh candidate belongs on the release branch.
-if (!series || !['candidate', 'stable'].includes(mode) || (series[1] === 'promote' && mode !== 'stable')) {
-  throw new Error('Select a release/X.Y branch and candidate or stable. A promote/X.Y branch may only promote stable.')
+const series = /^release\/((?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(branch)
+if (!series || !['candidate', 'stable'].includes(mode)) {
+  throw new Error('Select a release/X.Y branch and candidate or stable.')
 }
+export const releaseSeries = series[1]
 
 const bootstrap = !execFileSync('git', ['tag', '--list', 'v0.1.0'], { encoding: 'utf8' }).trim()
 export const github = {
@@ -36,7 +35,7 @@ if (process.env.CANDIDATE_TAG) {
 }
 
 export default {
-  branches: mode === 'candidate' ? ['main', { name: branch, prerelease: 'rc', channel: 'rc' }] : [branch],
+  branches: ['main', { name: branch, prerelease: 'rc', channel: 'rc' }],
   tagFormat: 'v${version}',
   plugins: [
     [distributionHistory, { bootstrap }],
@@ -46,7 +45,7 @@ export default {
           throw new Error('The computed release commit differs from the selected workflow commit')
         }
         const base = nextRelease.version.split('-')[0]
-        if (!base.startsWith(series[2] + '.' + series[3] + '.') || (bootstrap && base !== '0.1.0')) {
+        if (!base.startsWith(releaseSeries + '.') || (bootstrap && base !== '0.1.0')) {
           throw new Error('Computed ' + nextRelease.version + ' outside the selected release series ' + branch)
         }
         if (process.env.EXPECTED_VERSION && nextRelease.version !== process.env.EXPECTED_VERSION) {
