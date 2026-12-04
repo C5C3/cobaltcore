@@ -25,7 +25,6 @@ MAKEFILE="$PROJECT_ROOT/Makefile"
   if [ -z "$hit" ]; then
     fail "no customManager.managerFilePatterns matches /Makefile\$/"
   fi
-  check_passed "customManager covers Makefile via $hit"
 }
 
 @test "GOFUMPT_VERSION regex captures the literal in Makefile" {

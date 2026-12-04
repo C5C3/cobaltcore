@@ -131,7 +131,7 @@ package_of() {
 
   require_tool perl
 
-  local pattern_lines flux_files matched f missed=0
+  local pattern_lines flux_files matched f
   pattern_lines="$(jq -r '.flux.managerFilePatterns[]' "$RENOVATE_FILE")"
   flux_files="$(cd "$PROJECT_ROOT" \
     && grep -rlE '^kind: Helm(Release|Repository)[[:space:]]*$' deploy/bases deploy/overlays/kind 2>/dev/null \
@@ -143,12 +143,8 @@ package_of() {
     while IFS= read -r f; do
       if ! grep -qxF -- "$f" <<<"$matched"; then
         soft fail "$f holds a HelmRelease or HelmRepository but matches no flux.managerFilePatterns entry"
-        missed=$((missed + 1))
       fi
     done <<<"$flux_files"
-    if [ "$missed" -eq 0 ]; then
-      check_passed "all $(grep -c . <<<"$flux_files") HelmRelease and HelmRepository files match a flux pattern"
-    fi
   fi
 
   # The lab Ceph has no kind overlay to inherit, so its HelmRelease and
@@ -157,9 +153,7 @@ package_of() {
   ceph="$(printf '%s\n' deploy/overlays/metal-stack/ceph/release.yaml deploy/overlays/metal-stack/ceph/source.yaml)"
   outside="$(cd "$PROJECT_ROOT" && find deploy/overlays/metal-stack deploy/examples -type f 2>/dev/null | sort)"
   strays="$(paths_matching "$pattern_lines" "$outside" | grep -vxF -- "$ceph" || true)"
-  if [ -z "$strays" ]; then
-    check_passed "no other file under deploy/overlays/metal-stack/ or deploy/examples/ matches a flux pattern"
-  else
+  if [ -n "$strays" ]; then
     while IFS= read -r f; do
       soft fail "$f is outside the shared and kind Flux trees but matches a flux pattern"
     done <<<"$strays"
@@ -204,7 +198,7 @@ package_of() {
       "helm" "$(jq -r '.versioning' <<<"$rule")"
   fi
 
-  local f value checked=0 bad=0 exact_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+  local f value checked=0 exact_re='^[0-9]+\.[0-9]+\.[0-9]+$'
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     while IFS= read -r value; do
@@ -212,18 +206,14 @@ package_of() {
       checked=$((checked + 1))
       if [ "$value" = "<missing>" ]; then
         soft fail "$f holds a HelmRelease with neither a chart version nor a chartRef"
-        bad=$((bad + 1))
       elif [[ ! "$value" =~ $exact_re && "$value" != ">="* ]]; then
         soft fail "$f spells its chart version \"$value\"; write x.y.z or >=X <Y, or Renovate skips it as invalid-value on an OCI source"
-        bad=$((bad + 1))
       fi
     done <<<"$(chart_versions "$f")"
   done <<<"$(helmrelease_files)"
 
   if [ "$checked" -eq 0 ]; then
     fail "no HelmRelease chart version found under deploy/bases/operators/ or deploy/overlays/kind/"
-  elif [ "$bad" -eq 0 ]; then
-    check_passed "all $checked HelmRelease chart versions are x.y.z or start with >="
   fi
 }
 
@@ -250,7 +240,7 @@ package_of() {
 @test "the flux manager is switched off for exactly the files a customManager reads" {
   require_tool jq perl
 
-  local flux_pats cm_pats disabled files both f missing=0 extra=0
+  local flux_pats cm_pats disabled files both f
   flux_pats="$(jq -r '.flux.managerFilePatterns[]?' "$RENOVATE_FILE")"
   cm_pats="$(jq -r '.customManagers[]?.managerFilePatterns[]?' "$RENOVATE_FILE")"
   disabled="$(jq -r "${FLUX_RULES}"' flux_rules
@@ -265,12 +255,8 @@ package_of() {
     while IFS= read -r f; do
       if ! grep -qxF -- "$f" <<<"$disabled"; then
         soft fail "$f is read by a customManager and by the flux manager; list it in the matchFileNames of the flux rule with enabled: false"
-        missing=$((missing + 1))
       fi
     done <<<"$both"
-    if [ "$missing" -eq 0 ]; then
-      check_passed "all $(grep -c . <<<"$both") files a customManager reads are switched off for the flux manager"
-    fi
   fi
 
   # The reverse direction: a listed file no customManager reads has no owner,
@@ -279,16 +265,10 @@ package_of() {
     [ -z "$f" ] && continue
     if ! grep -qxF -- "$f" <<<"$both"; then
       soft fail "$f is switched off for the flux manager but no customManager reads it, so no manager tracks its pins; drop it from the matchFileNames of the flux rule with enabled: false"
-      extra=$((extra + 1))
     fi
   done <<<"$disabled"
-  if [ "$extra" -eq 0 ]; then
-    check_passed "every file switched off for the flux manager is read by a customManager"
-  fi
 
-  if grep -qxF -- "deploy/bases/operators/releases/k-orc.yaml" <<<"$disabled"; then
-    check_passed "the K-ORC image uses its customManager instead of the flux manager"
-  else
+  if ! grep -qxF -- "deploy/bases/operators/releases/k-orc.yaml" <<<"$disabled"; then
     fail "deploy/bases/operators/releases/k-orc.yaml has overlapping flux and customManager ownership"
   fi
 

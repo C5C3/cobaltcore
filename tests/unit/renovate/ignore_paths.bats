@@ -45,7 +45,6 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
   ' <<<"$tracked")"
 
   if [ -z "$hidden" ]; then
-    check_passed "no ignorePaths entry hides a file that a customManager reads"
     return
   fi
   while IFS= read -r line; do

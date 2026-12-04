@@ -82,9 +82,7 @@ TOOLS=(
       if ($content =~ /$re/) { print $+{currentValue} // ""; }
     ')" || true
 
-    if [ -n "$captured" ]; then
-      check_passed "${env_var} → ${pkg_name} regex captures ${captured} in ${wf_file}"
-    else
+    if [ -z "$captured" ]; then
       soft fail "${env_var} regex did not match in ${wf_file}"
     fi
   done

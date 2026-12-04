@@ -59,9 +59,7 @@ TOOLS=(
       if ($content =~ /$re/) { print $+{currentValue} // ""; }
     ')" || true
 
-    if [ -n "$captured" ]; then
-      check_passed "${tool_var} → ${pkg_name} regex captures ${captured}"
-    else
+    if [ -z "$captured" ]; then
       soft fail "${tool_var} → ${pkg_name} regex did not match install-test-deps.sh"
     fi
   done
