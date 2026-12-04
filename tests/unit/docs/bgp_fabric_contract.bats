@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -27,19 +27,9 @@
 #
 # Runs under Bash 3.2.
 #
-# Usage: bash tests/unit/docs/bgp_fabric_contract_test.sh
+# Usage: bin/bats tests/unit/docs/bgp_fabric_contract.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
 
 PAGE="$PROJECT_ROOT/docs/reference/networking/bgp-fabric-contract.md"
 PAGE_DIR="$(dirname "$PAGE")"
@@ -48,34 +38,36 @@ CONTROLLER_DIR="$PROJECT_ROOT/operators/neutron/internal/controller"
 SIDEBAR="$PROJECT_ROOT/docs/.vitepress/sidebar.ts"
 LAB_DIR="$PROJECT_ROOT/tests/lab/bgp-fabric"
 
-if [[ ! -f "$PAGE" ]]; then
-  echo "FAIL: $PAGE does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$PAGE" ]] || fail "$PAGE does not exist"
 
-# The page with its line breaks folded, for phrases a rewrap may split.
-PAGE_FLAT="$(tr '\n' ' ' <"$PAGE")"
+  # The page with its line breaks folded, for phrases a rewrap may split.
+  PAGE_FLAT="$(tr '\n' ' ' <"$PAGE")"
+  export PAGE_FLAT
+}
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+# bats sets errexit but not pipefail. Without it, a sed or awk that fails in
+# front of the pipe of rendered or announced_rows would go unnoticed.
+setup() {
+  set -o pipefail
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # assert_page_says <description> <phrase>: the folded page contains <phrase>.
 # A failure prints the phrase, not the page.
 assert_page_says() {
   if [[ "$PAGE_FLAT" == *"$2"* ]]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
+    check_passed "$1"
   else
-    echo "  FAIL: $1"
     echo "    expected the page to contain: $2"
-    FAIL=$((FAIL + 1))
+    fail "$1"
   fi
 }
 
 # rendered <option> <go file>: the value reconcile_config.go renders for
 # <option>, a map entry "<option>": "<value>".
 rendered() {
-  sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" "$2" | head -n 1
+  sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" "$2" | sed -n 1p
 }
 
 # stated_max_header_size: the number after "`max_header_size` of " on the page.
@@ -127,9 +119,7 @@ permits() {
 }
 
 # --- Test 1: frontmatter ---
-test_page_opens_with_frontmatter() {
-  echo "Test: the page opens with frontmatter carrying title and quadrant"
-
+@test "the page opens with frontmatter carrying title and quadrant" {
   local front
   front="$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit } NR > 1 { print }' "$PAGE")"
   assert_contains "frontmatter starts on line 1 and carries the title" \
@@ -138,9 +128,7 @@ test_page_opens_with_frontmatter() {
 }
 
 # --- Test 2: max_header_size and the MTU numbers derived from it ---
-test_max_header_size_matches_the_operator() {
-  echo "Test: the page's max_header_size and MTU arithmetic match reconcile_config.go"
-
+@test "the page's max_header_size and MTU arithmetic match reconcile_config.go" {
   local n
   n="$(rendered max_header_size "$CONFIG_GO")"
   assert_not_empty "reconcile_config.go renders a max_header_size" "$n"
@@ -152,9 +140,9 @@ test_max_header_size_matches_the_operator() {
 
   local mtu
   for mtu in 1500 9000; do
-    assert_file_contains_fixed "the page states the tenant MTU of a $mtu-byte IPv4 node network" "$PAGE" \
+    soft assert_file_contains_fixed "the page states the tenant MTU of a $mtu-byte IPv4 node network" "$PAGE" \
       "| 4 | $mtu | 20 | $n | $((mtu - 20 - n)) |"
-    assert_file_contains_fixed "the page states the tenant MTU of a $mtu-byte IPv6 node network" "$PAGE" \
+    soft assert_file_contains_fixed "the page states the tenant MTU of a $mtu-byte IPv6 node network" "$PAGE" \
       "| 6 | $mtu | 40 | $n | $((mtu - 40 - n)) |"
   done
   assert_page_says "the page states both minimum node network MTUs" \
@@ -173,13 +161,11 @@ test_max_header_size_matches_the_operator() {
 }
 
 # --- Test 3: the operator and upstream facts the page cites ---
-test_page_cites_the_code_and_upstream() {
-  echo "Test: the page cites the operator and upstream facts, and the code still holds them"
-
+@test "the page cites the operator and upstream facts, and the code still holds them" {
   local phrase
   for phrase in ovn-encap-ip global_physnet_mtu path_mtu connected-as-host neutron-bgp-peer-bridges \
     "20001" "65000:20001" "::: warning"; do
-    assert_file_contains_fixed "the page names $phrase" "$PAGE" "$phrase"
+    soft assert_file_contains_fixed "the page names $phrase" "$PAGE" "$phrase"
   done
   assert_page_says "the page quotes the VLAN rejection in full" \
     "VLAN provider networks are not supported when the BGP service plugin is enabled. Only flat provider networks are supported."
@@ -201,17 +187,15 @@ test_page_cites_the_code_and_upstream() {
   # test that sets one through extraConfig renders nothing.
   local option
   for option in global_physnet_mtu path_mtu; do
-    assert_eq "the Neutron operator renders no $option (the page names spec.extraConfig as the lever)" "" \
+    soft assert_eq "the Neutron operator renders no $option (the page names spec.extraConfig as the lever)" "" \
       "$(option_renderers "$option" "$CONTROLLER_DIR")"
   done
 }
 
 # --- Test 4: the code imports resolve ---
-test_code_imports_resolve() {
-  echo "Test: both code imports resolve to files under tests/lab/bgp-fabric/"
-
+@test "both code imports resolve to files under tests/lab/bgp-fabric/" {
   local line target count=0
-  assert_file_not_contains "no import starts with @/, which cobaltcore.dev cannot resolve" "$PAGE" '^<<< @/'
+  assert_file_not_matches "no import starts with @/, which cobaltcore.dev cannot resolve" "$PAGE" '^<<< @/'
   while IFS= read -r line; do
     count=$((count + 1))
     # Strip the import prefix and a {lang}, {lines} or #region suffix.
@@ -220,11 +204,9 @@ test_code_imports_resolve() {
     target="${target%%#*}"
     target="${target%"${target##*[![:space:]]}"}"
     if [[ -f "$PAGE_DIR/$target" ]]; then
-      echo "  PASS: import $target exists"
-      PASS=$((PASS + 1))
+      check_passed "import $target exists"
     else
-      echo "  FAIL: import $target does not exist relative to the page"
-      FAIL=$((FAIL + 1))
+      soft fail "import $target does not exist relative to the page"
     fi
   done < <(grep '^<<< ' "$PAGE" || true)
   assert_eq "the page has two code imports" "2" "$count"
@@ -237,9 +219,7 @@ test_code_imports_resolve() {
 }
 
 # --- Test 5: sidebar and the pages that link the contract ---
-test_page_is_listed_and_linked() {
-  echo "Test: the sidebar lists the page and the four promising pages link it"
-
+@test "the sidebar lists the page and the four promising pages link it" {
   assert_file_contains_fixed "sidebar.ts lists the page" "$SIDEBAR" \
     "/reference/networking/bgp-fabric-contract"
 
@@ -247,21 +227,19 @@ test_page_is_listed_and_linked() {
   for p in docs/guides/neutron/create-a-provider-network.md docs/reference/neutron/index.md \
     docs/reference/ovn/index.md docs/architecture/index.md; do
     count="$(grep -c 'bgp-fabric-contract\.md' "$PROJECT_ROOT/$p" || true)"
-    assert_eq "$p links the contract once" "1" "$count"
+    soft assert_eq "$p links the contract once" "1" "$count"
   done
-  assert_file_not_contains "the provider-network guide no longer promises the page" \
+  assert_file_not_matches "the provider-network guide no longer promises the page" \
     "$PROJECT_ROOT/docs/guides/neutron/create-a-provider-network.md" "arrives with that work"
 }
 
 # --- Test 6: the run records ---
-test_run_records() {
-  echo "Test: the containerlab record has a row per assertion, the leaf-pair record is empty"
-
+@test "the containerlab record has a row per assertion, the leaf-pair record is empty" {
   local record leaf id
   record="$(section "#### containerlab")"
   assert_not_empty "the page has a containerlab run record" "$record"
   for id in A1 A2 A3 A4 A5 A6 A7; do
-    assert_contains "the containerlab record has a row for $id" "$record" "| $id |"
+    soft assert_contains "the containerlab record has a row for $id" "$record" "| $id |"
   done
   assert_contains "the record names the containerlab version" "$record" "with containerlab"
   assert_contains "the record names the FRR image digest" "$record" "quay.io/frrouting/frr@sha256:"
@@ -272,9 +250,7 @@ test_run_records() {
 }
 
 # --- Test 7: the address table drives node1's outbound filter ---
-test_address_table_drives_the_node_filter() {
-  echo "Test: node1's outbound prefix-lists permit exactly the ranges the address table announces"
-
+@test "node1's outbound prefix-lists permit exactly the ranges the address table announces" {
   local want
   want="$(announced_rows IPv4 32)"
   assert_not_empty "the address table announces IPv4 rows as /32" "$want"
@@ -283,19 +259,3 @@ test_address_table_drives_the_node_filter() {
   assert_not_empty "the address table announces IPv6 rows as /128" "$want"
   assert_eq "FABRIC-OUT-V6 permits the table's IPv6 rows as /128" "$want" "$(permits FABRIC-OUT-V6)"
 }
-
-# --- Run ---
-test_page_opens_with_frontmatter
-test_max_header_size_matches_the_operator
-test_page_cites_the_code_and_upstream
-test_code_imports_resolve
-test_page_is_listed_and_linked
-test_run_records
-test_address_table_drives_the_node_filter
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

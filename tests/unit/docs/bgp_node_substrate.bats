@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -22,19 +22,10 @@
 #
 # Runs under Bash 3.2.
 #
-# Usage: bash tests/unit/docs/bgp_node_substrate_test.sh
+# Usage: bin/bats tests/unit/docs/bgp_node_substrate.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 PAGE="$PROJECT_ROOT/docs/reference/networking/bgp-node-substrate.md"
 PAGE_DIR="$(dirname "$PAGE")"
@@ -43,37 +34,29 @@ SIDEBAR="$PROJECT_ROOT/docs/.vitepress/sidebar.ts"
 RELEASE="$PROJECT_ROOT/deploy/overlays/kind/frr-k8s/release.yaml"
 CLAB="$PROJECT_ROOT/tests/lab/bgp-fabric/bgp-fabric.clab.yml"
 
-if [[ ! -f "$PAGE" ]]; then
-  echo "FAIL: $PAGE does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$PAGE" ]] || fail "$PAGE does not exist"
 
-# The page with its line breaks folded, for phrases a rewrap may split.
-PAGE_FLAT="$(tr '\n' ' ' <"$PAGE")"
+  # The page with its line breaks folded, for phrases a rewrap may split.
+  PAGE_FLAT="$(tr '\n' ' ' <"$PAGE")"
+  export PAGE_FLAT
+}
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+# bats sets errexit but not pipefail. Without it, a sed that fails in front
+# of the paste of the section list would go unnoticed.
+setup() {
+  set -o pipefail
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # assert_page_says <description> <phrase>: the folded page contains <phrase>.
 assert_page_says() {
   if [[ "$PAGE_FLAT" == *"$2"* ]]; then
-    echo "  PASS: $1"
-    PASS=$((PASS + 1))
+    check_passed "$1"
   else
-    echo "  FAIL: $1"
     echo "    expected the page to contain: $2"
-    FAIL=$((FAIL + 1))
+    fail "$1"
   fi
-}
-
-# section <heading>: the lines after the heading line up to the next heading
-# of the same or a higher level.
-section() {
-  awk -v h="$1" '
-    $0 == h { on = 1; level = index(h, " "); next }
-    on && /^#+ / && index($0, " ") <= level { exit }
-    on { print }
-  ' "$PAGE"
 }
 
 # check_pins <page> <release> <clab>: prints one line per pin of <release>
@@ -95,9 +78,7 @@ check_pins() {
   done
 }
 
-test_page_opens_with_frontmatter_and_is_listed() {
-  echo "Test: frontmatter, sidebar entry and section order"
-
+@test "frontmatter, sidebar entry and section order" {
   local front
   front="$(head -n 4 "$PAGE")"
   assert_contains "frontmatter starts on line 1 and carries the title" \
@@ -113,22 +94,18 @@ title: BGP Node Substrate"
   assert_eq "the page has its eleven sections in order" "$want" "$got"
 }
 
-test_code_imports_resolve() {
-  echo "Test: the three code imports are page-relative and resolve"
-
+@test "the three code imports are page-relative and resolve" {
   local line target count=0
-  assert_file_not_contains "no import starts with @/, which cobaltcore.dev cannot resolve" "$PAGE" '^<<< @/'
+  assert_file_not_matches "no import starts with @/, which cobaltcore.dev cannot resolve" "$PAGE" '^<<< @/'
   while IFS= read -r line; do
     count=$((count + 1))
     target="${line#<<< }"
     target="${target%%\{*}"
     target="${target%"${target##*[![:space:]]}"}"
     if [[ "$target" == ../* && -f "$PAGE_DIR/$target" ]]; then
-      echo "  PASS: import $target is page-relative and exists"
-      PASS=$((PASS + 1))
+      check_passed "import $target is page-relative and exists"
     else
-      echo "  FAIL: import $target is not a page-relative path to an existing file"
-      FAIL=$((FAIL + 1))
+      soft fail "import $target is not a page-relative path to an existing file"
     fi
   done < <(grep '^<<< ' "$PAGE" || true)
   assert_eq "the page has three code imports" "3" "$count"
@@ -140,43 +117,37 @@ test_code_imports_resolve() {
     "<<< ../../../tests/lab/bgp-fabric/node1/frr.conf"
 }
 
-test_decisions_and_raw_snippet() {
-  echo "Test: D1 to D5, upstream's warning and the generated list names"
-
+@test "D1 to D5, upstream's warning and the generated list names" {
   local d
   for d in "D1, speaker." "D2, ownership." "D3, nodes that already run FRR." "D4, placement." "D5, hardware."; do
-    assert_contains "the decisions record $d" "$(section "## Decisions")" "**$d**"
+    soft assert_contains "the decisions record $d" "$(section "$PAGE" "## Decisions")" "**$d**"
   done
   assert_page_says "the page quotes upstream's warning verbatim" \
     "\"The RawConfig feature is UNSUPPORTED and intended ONLY FOR EXPERIMENTATION\""
   local list
   for list in fab1-fabric-allowed-ipv4 fab2-fabric-allowed-ipv4 fab1-fabric-allowed-ipv6 fab2-fabric-allowed-ipv6; do
-    assert_page_says "the page names the generated list $list" "\`$list\`"
+    soft assert_page_says "the page names the generated list $list" "\`$list\`"
   done
   assert_eq "the page has one callout box" "1" "$(grep -c '^::: ' "$PAGE")"
 }
 
-test_tables_and_record() {
-  echo "Test: the suite table S1 to S9, the hardware table H1 to H4 and an empty record"
-
+@test "the suite table S1 to S9, the hardware table H1 to H4 and an empty record" {
   local suite hardware record id
-  suite="$(section "## What the suite proves")"
+  suite="$(section "$PAGE" "## What the suite proves")"
   for id in S1 S2 S3 S4 S5 S6 S7 S8 S9; do
-    assert_contains "the suite table has a row for $id" "$suite" "| $id |"
+    soft assert_contains "the suite table has a row for $id" "$suite" "| $id |"
   done
-  hardware="$(section "## Hardware acceptance")"
+  hardware="$(section "$PAGE" "## Hardware acceptance")"
   for id in H1 H2 H3 H4; do
-    assert_contains "the hardware table has a row for $id" "$hardware" "| $id |"
+    soft assert_contains "the hardware table has a row for $id" "$hardware" "| $id |"
   done
-  record="$(section "### Hardware record")"
+  record="$(section "$PAGE" "### Hardware record")"
   assert_contains "the hardware record states that no run was taken" "$record" \
     "No hardware run has been recorded yet."
   assert_eq "the hardware record holds no table" "" "$(grep '^|' <<<"$record" || true)"
 }
 
-test_pins_match_the_manifests() {
-  echo "Test: the page names the pins of release.yaml and of the lab"
-
+@test "the page names the pins of release.yaml and of the lab" {
   assert_eq "every pin of release.yaml and the lab is on the page" "" \
     "$(check_pins "$PAGE" "$RELEASE" "$CLAB")"
 
@@ -189,25 +160,9 @@ test_pins_match_the_manifests() {
     "$(check_pins "$PAGE" "$TMP_ROOT/release.yaml" "$CLAB")"
 }
 
-test_contract_page_links_the_page() {
-  echo "Test: the contract page links the page and drops the deferral"
-
+@test "the contract page links the page and drops the deferral" {
   assert_eq "the contract page links bgp-node-substrate.md" "true" \
     "$(grep -q 'bgp-node-substrate\.md' "$CONTRACT" && echo true || echo false)"
-  assert_file_not_contains "the contract page no longer defers its CI job" "$CONTRACT" \
+  assert_file_not_matches "the contract page no longer defers its CI job" "$CONTRACT" \
     "that job belongs to #1362"
 }
-
-test_page_opens_with_frontmatter_and_is_listed
-test_code_imports_resolve
-test_decisions_and_raw_snippet
-test_tables_and_record
-test_pins_match_the_manifests
-test_contract_page_links_the_page
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
