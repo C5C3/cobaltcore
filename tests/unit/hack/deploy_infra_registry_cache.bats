@@ -208,6 +208,10 @@ STUB
   assert_contains "external-secrets proxy points at its vanity host" \
     "$log" "REGISTRY_PROXY_REMOTEURL=https://oci.external-secrets.io"
   assert_not_contains "no Zot config is mounted anymore" "$log" "/etc/zot/config.json"
+  # Without storage deletion the 7-day expiry of registry 2.8.3 fails on every
+  # blob and leaves it on the volume.
+  assert_contains "the proxies may delete the blobs their TTL expires" \
+    "$log" "REGISTRY_STORAGE_DELETE_ENABLED=true"
 
   # Persistent volumes are created with the same label so teardown can find them.
   assert_contains "a labelled volume is created" "$log" "docker volume create --label cobaltcore.registry-cache=true registry-cache-ghcr-data"
