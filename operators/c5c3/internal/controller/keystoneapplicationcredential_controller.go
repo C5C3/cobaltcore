@@ -485,8 +485,8 @@ func (r *KeystoneApplicationCredentialReconciler) reconcileDelete(
 ) (ctrl.Result, error) {
 	cpKey := orderControlPlaneKey(order.Spec.ControlPlaneRef, order.Namespace)
 	return orderTeardown(ctx, r.Client, oc, order, keystoneApplicationCredentialFinalizerName, cpKey,
-		func(ctx context.Context, childNS string) (int, error) {
-			return r.sweepKeystoneApplicationCredentialChildren(ctx, oc, order, cluster, cpKey, childNS)
+		func(ctx context.Context, childNS string, cp *c5c3v1alpha1.ControlPlane) (int, error) {
+			return r.sweepKeystoneApplicationCredentialChildren(ctx, oc, order, cluster, childNS, cp == nil)
 		})
 }
 
@@ -500,21 +500,15 @@ func (r *KeystoneApplicationCredentialReconciler) reconcileDelete(
 // with a finalizer. Once none is listed, the pass deletes the mint document and
 // the delivered Secret beside the order. With the ControlPlane gone K-ORC has
 // nothing left to reach Keystone with, so one pass issues every delete.
+// controlPlaneGone is the outcome of orderTeardown's plane read for this pass.
 func (r *KeystoneApplicationCredentialReconciler) sweepKeystoneApplicationCredentialChildren(
-	ctx context.Context, oc client.Client, order *c5c3v1alpha1.KeystoneApplicationCredential, cluster string,
-	cpKey client.ObjectKey, childNS string,
+	ctx context.Context, oc client.Client, order *c5c3v1alpha1.KeystoneApplicationCredential,
+	cluster, childNS string, controlPlaneGone bool,
 ) (int, error) {
 	ref := keystoneApplicationCredentialRef(order, cluster)
 	var credentials orcv1alpha1.ApplicationCredentialList
 	if err := r.List(ctx, &credentials, client.InNamespace(childNS), client.MatchingLabels(ref.childLabels())); err != nil {
 		return 0, fmt.Errorf("listing order %T: %w", &credentials, err)
-	}
-	controlPlaneGone := false
-	if err := r.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{}); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return 0, fmt.Errorf("fetching ControlPlane %s during teardown: %w", cpKey, err)
-		}
-		controlPlaneGone = true
 	}
 
 	secretPrefix := keystoneApplicationCredentialSecretPrefix(order, cluster)

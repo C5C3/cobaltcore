@@ -879,6 +879,34 @@ func TestKeystoneApplicationCredential_DeleteFailsOpenWithoutTheControlPlane(t *
 	g.Expect(kacGet(t, h)).To(BeNil(), "without a plane the finalizer is released at once")
 }
 
+// TestKeystoneApplicationCredential_DeleteFollowsTheTeardownsPlaneRead pins
+// the sweep to the ControlPlane read orderTeardown took: a plane created right
+// after that read does not make the sweep keep the mint document while the
+// teardown releases the finalizer fail-open.
+func TestKeystoneApplicationCredential_DeleteFollowsTheTeardownsPlaneRead(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+
+	order, seeded := kacDeletingOrder()
+	var deleted []string
+	funcs := planeGoneAtFirstRead()
+	funcs.Delete = kacDeleteRecorder(&deleted).Delete
+	h := newKACHarness(t, c5c3v1alpha1.ManagementCluster, funcs, nil,
+		append([]client.Object{order, kacControlPlane("")}, seeded...)...)
+	prefix := keystoneApplicationCredentialChildPrefix(order, "")
+
+	_, err := h.reconcile(ctx)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(deleted).To(Equal([]string{
+		prefix + "backup", prefix + "credential-v1", prefix + "secret-v1", prefix + "mint-cloud", prefix + "source",
+		"workflow-appcred-credentials",
+	}), "with the plane read as gone one pass issues every delete")
+	g.Expect(kacGet(t, h)).To(BeNil(), "with the plane read as gone the finalizer is released at once")
+	g.Expect(h.mgmt.Get(ctx, types.NamespacedName{Namespace: "default", Name: "cp"}, &c5c3v1alpha1.ControlPlane{})).
+		To(Succeed(), "the plane exists for every read after the first")
+}
+
 func TestKeystoneApplicationCredential_DeleteOfAFrozenOrderTearsDown(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
@@ -944,6 +972,18 @@ func TestKeystoneApplicationCredential_TeardownFailures(t *testing.T) {
 				},
 			},
 			wantErr: "deleting KeystoneApplicationCredential child",
+		},
+		{
+			name: "a failed ControlPlane read",
+			funcs: &interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*c5c3v1alpha1.ControlPlane); ok {
+						return boom
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			},
+			wantErr: "fetching ControlPlane default/cp during teardown",
 		},
 	}
 	for _, tc := range cases {
