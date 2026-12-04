@@ -4272,7 +4272,7 @@ No lab run of the failover suites is recorded yet.
 **Pinned by:** `tests/unit/hack/lab_failover.bats`,
 `tests/unit/ci/lab_failover_lib.bats`,
 `tests/unit/ci/lab_failover_suites.bats` and
-`tests/unit/docs/infrastructure_manifests_lab_failover_runs_test.sh`.
+`tests/unit/docs/infrastructure_manifests_lab_failover_runs.bats`.
 
 ### Lab dizzy stack
 

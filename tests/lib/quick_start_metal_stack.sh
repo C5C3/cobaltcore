@@ -6,7 +6,7 @@
 # The run-sequence commands of docs/quick-start-metal-stack.md, for the tests
 # that keep them on that page alone
 # (tests/unit/docs/quick_start_metal_stack_test.sh,
-# tests/unit/docs/sizing_calibration_lab_measurement_test.sh).
+# tests/unit/docs/sizing_calibration_lab_measurement.bats).
 #
 # Kept here so a change to the run sequence is edited once instead of once per
 # test.
