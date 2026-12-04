@@ -112,8 +112,9 @@ duration to their defaults itself.
 Each rotation creates a new credential generation N+1 beside the delivered
 generation N:
 
-1. The operator creates the successor in Keystone. The delivered Secret keeps
-   generation N while it is being created, and `CredentialReady` stays `True`.
+1. The operator creates generation N+1 in Keystone. The delivered Secret keeps
+   generation N while the successor is being created, and `CredentialReady`
+   stays `True`.
 2. Once K-ORC reports the successor Available, the order advances
    `status.credentialGeneration` to N+1, records generation N in
    `status.previousCredentialID`, and starts the previous credential's grace
