@@ -86,16 +86,22 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 }
 
 @test "assert_fails makes three checks on RC, STDERR and STDOUT" {
-  local ledger="$BATS_TEST_TMPDIR/ledger" file="tests/unit/lib/bats_family_helpers.bats"
   RC=1
   STDERR='::error::no pin'
   STDOUT=
-  export TEST_SHELL_CHECK_LOG="$ledger"
-  assert_fails "a missing pin" '::error::no pin'
-  unset TEST_SHELL_CHECK_LOG
+  run assert_fails "a missing pin" '::error::no pin'
+  assert_success
 
-  assert_equal "$(cat "$ledger")" "$(printf "$file\t%s\n" "a missing pin exits 1" \
-    "a missing pin prints the annotation" "a missing pin prints nothing on stdout")"
+  STDERR='::error::other'
+  run assert_fails "a missing pin" '::error::no pin'
+  assert_failure
+  assert_output --partial "a missing pin prints the annotation"
+
+  STDERR='::error::no pin'
+  STDOUT=x
+  run assert_fails "a missing pin" '::error::no pin'
+  assert_failure
+  assert_output --partial "a missing pin prints nothing on stdout"
 }
 
 @test "assert_fails fails for status 0" {

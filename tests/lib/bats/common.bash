@@ -10,9 +10,9 @@
 # It loads bats-support, bats-assert and bats-file, sets PROJECT_ROOT, and
 # defines the description-first assertions of the old tests/lib/assertions.sh
 # and assert_before as checks that end the test at the first failure, soft
-# for checks that go on, the check ledger hack/test-shell-parity.sh reads, a
-# default teardown, the skips for a missing tool, and trace_test_body and
-# mark_executed for the executed-script check of hack/test-shell.sh.
+# for checks that go on, a default teardown, the skips for a missing tool,
+# and trace_test_body and mark_executed for the executed-script check of
+# hack/test-shell.sh.
 # docs/contributing/shell-unit-tests.md describes the form.
 #
 # bats evaluates a test file once to count its tests and once per test, so
@@ -25,8 +25,6 @@
 #                         path, not through BATS_LIB_PATH, which bats always
 #                         sets, so a default could not be told from a
 #                         caller's value.
-#   TEST_SHELL_CHECK_LOG  file that every passed check appends a line to;
-#                         unset or empty, nothing is written
 #   TEST_SHELL_EXECUTED_LOG
 #                         trace of the executed-script check, which the
 #                         runner exports while that check runs
@@ -99,54 +97,23 @@ _common_fail() {
   return 1
 }
 
-# _common_ledger <description>
-# Appends "<test file relative to PROJECT_ROOT><tab><description>" to
-# TEST_SHELL_CHECK_LOG when it is set, with every tab and newline of the
-# description replaced by a space. A file that cannot be appended to fails
-# the check.
-_common_ledger() {
-  [ -n "${TEST_SHELL_CHECK_LOG:-}" ] || return 0
-  local description="$1" tab nl
-  tab="$(printf '\t')"
-  nl='
-'
-  description="${description//$tab/ }"
-  description="${description//$nl/ }"
-  if ! printf '%s\t%s\n' "${BATS_TEST_FILENAME#"$PROJECT_ROOT"/}" "$description" \
-    2>/dev/null >>"$TEST_SHELL_CHECK_LOG"; then
-    fail "common.bash: could not append to $TEST_SHELL_CHECK_LOG"
-    return 1
-  fi
-}
-
-# check_passed <description>
-# Records a passed check that a test made without one of the assertions, the
-# passing branch of a hand-written if.
-check_passed() {
-  _common_ledger "$1"
-}
-
 # ---------------------------------------------------------------------------
-# Assertions: the description first, the comparison of tests/lib/assertions.sh
-# unchanged, which had no assert_before. A passed one prints nothing and
-# returns 0; a failed one prints the description and its values and returns
-# 1, which ends the test.
+# Assertions: the description first and the pass rule of
+# tests/lib/assertions.sh, which had no assert_before. A passed one prints
+# nothing and returns 0; a failed one prints the description and its values
+# and returns 1, which ends the test.
 # ---------------------------------------------------------------------------
 
 # assert_eq <description> <expected> <actual>
 assert_eq() {
-  if [ "$2" = "$3" ]; then
-    _common_ledger "$1"
-  else
+  if ! [ "$2" = "$3" ]; then
     _common_fail "$1" expected "$2" actual "$3"
   fi
 }
 
 # assert_not_empty <description> <value>
 assert_not_empty() {
-  if [ -n "$2" ]; then
-    _common_ledger "$1"
-  else
+  if [ -z "$2" ]; then
     _common_fail "$1" expected 'a value that is not empty' actual "$2"
   fi
 }
@@ -154,45 +121,39 @@ assert_not_empty() {
 # assert_contains <description> <haystack> <needle>
 # The haystack holds the needle as a fixed string.
 assert_contains() {
-  if [[ "$2" == *"$3"* ]]; then
-    _common_ledger "$1"
-  else
+  if ! [[ "$2" == *"$3"* ]]; then
     _common_fail "$1" 'expected to contain' "$3" actual "$2"
   fi
 }
 
 # assert_not_contains <description> <haystack> <needle>
 assert_not_contains() {
-  if [[ "$2" != *"$3"* ]]; then
-    _common_ledger "$1"
-  else
+  if [[ "$2" == *"$3"* ]]; then
     _common_fail "$1" 'expected not to contain' "$3" actual "$2"
   fi
 }
 
 # assert_starts_with <description> <actual> <prefix>
 assert_starts_with() {
-  if [[ "$2" == "$3"* ]]; then
-    _common_ledger "$1"
-  else
+  if ! [[ "$2" == "$3"* ]]; then
     _common_fail "$1" 'expected to start with' "$3" actual "$2"
   fi
 }
 
+# The numeric checks below keep `if ! <test>`: a comparison of a value that
+# is no number errors and returns non-zero, which ! turns into a failure. The
+# inverted comparison would return non-zero as well and let the value pass.
+
 # assert_nonzero_exit <description> <status>
 assert_nonzero_exit() {
-  if [ "$2" -ne 0 ]; then
-    _common_ledger "$1"
-  else
+  if ! [ "$2" -ne 0 ]; then
     _common_fail "$1" expected 'a status other than 0' actual "$2"
   fi
 }
 
 # assert_gte <description> <actual> <minimum>
 assert_gte() {
-  if [[ "$2" -ge "$3" ]]; then
-    _common_ledger "$1"
-  else
+  if ! [[ "$2" -ge "$3" ]]; then
     _common_fail "$1" expected ">= $3" actual "$2"
   fi
 }
@@ -202,9 +163,7 @@ assert_gte() {
 # For the line numbers of two statements: an empty one, from a search that
 # found nothing, fails, and so does a value that is no number.
 assert_before() {
-  if [ -n "$2" ] && [ -n "$3" ] && [ "$2" -lt "$3" ] 2>/dev/null; then
-    _common_ledger "$1"
-  else
+  if ! { [ -n "$2" ] && [ -n "$3" ] && [ "$2" -lt "$3" ] 2>/dev/null; }; then
     _common_fail "$1" earlier "$2" later "$3"
   fi
 }
@@ -220,9 +179,7 @@ _common_file_exists() {
 # regular expression characters is matched as it is.
 assert_file_contains_fixed() {
   _common_file_exists "$1" "$2" || return 1
-  if grep -qF -- "$3" "$2"; then
-    _common_ledger "$1"
-  else
+  if ! grep -qF -- "$3" "$2"; then
     _common_fail "$1" file "$2" 'fixed string' "$3"
   fi
 }
@@ -232,9 +189,7 @@ assert_file_contains_fixed() {
 # which bats-file defines with the arguments file and expression.
 assert_file_matches() {
   _common_file_exists "$1" "$2" || return 1
-  if grep -q "$3" "$2"; then
-    _common_ledger "$1"
-  else
+  if ! grep -q "$3" "$2"; then
     _common_fail "$1" file "$2" 'expected to match' "$3"
   fi
 }
@@ -245,9 +200,7 @@ assert_file_matches() {
 # file fails.
 assert_file_not_matches() {
   _common_file_exists "$1" "$2" || return 1
-  if ! grep -q "$3" "$2"; then
-    _common_ledger "$1"
-  else
+  if grep -q "$3" "$2"; then
     _common_fail "$1" file "$2" 'expected not to match' "$3" \
       'matching lines' "$(grep -n "$3" "$2")"
   fi

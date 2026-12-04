@@ -99,14 +99,12 @@ filter_step() {
 }
 
 # fails_on <check> <file> — Run the check against <file> on a count of its
-# own, quietly and outside the check ledger, and echo how many of its
-# assertions failed. Every failed assertion calls fail once, which counts
-# here instead of ending the test; soft runs its check in place, so a failure
-# under it is counted too. Called inside $( ), where errexit is off, so every
-# assertion of the check runs.
+# own, quietly, and echo how many of its assertions failed. Every failed
+# assertion calls fail once, which counts here instead of ending the test;
+# soft runs its check in place, so a failure under it is counted too. Called
+# inside $( ), where errexit is off, so every assertion of the check runs.
 fails_on() {
   (
-    unset TEST_SHELL_CHECK_LOG
     fails="$BATS_TEST_TMPDIR/fails_on.count"
     : >"$fails"
     fail() { echo >>"$fails"; return 1; }

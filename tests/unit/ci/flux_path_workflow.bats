@@ -81,13 +81,12 @@ top_level_permissions() {
 }
 
 # fails_on <check> <file> — Run the check against <file> on counters of its
-# own, quietly, and echo how many of its assertions failed. Its passed checks
-# stay out of the check ledger, and fail, which every assertion of
-# tests/lib/bats/common.bash calls when it fails, counts instead of reporting.
-# Called in $( ), so errexit is off and the check runs to its end.
+# own, quietly, and echo how many of its assertions failed. fail, which every
+# assertion of tests/lib/bats/common.bash calls when it fails, counts instead
+# of reporting. Called in $( ), so errexit is off and the check runs to its
+# end.
 fails_on() {
   (
-    TEST_SHELL_CHECK_LOG=
     failed="$BATS_TEST_TMPDIR/fails_on.failed"
     : >"$failed"
     fail() {
