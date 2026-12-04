@@ -303,13 +303,13 @@ if [ "${NEW_TAG}" = "branch-main" ] && grep -qF 'sources/k-orc.yaml' "${DOCS}"; 
 elif grep -qF "commit \`${SRC_COMMIT}\`" "${DOCS}"; then
   pass "docs name commit ${SRC_COMMIT}"
 else
-  row="$(grep -nE 'GitRepository.*[(]commit' "${DOCS}" | head -1 | cut -c1-160 || true)"
+  row="$(grep -nE 'GitRepository.*[(]commit' "${DOCS}" | sed -n 1p | cut -c1-160 || true)"
   fail "docs do not name commit ${SRC_COMMIT} — ${row:-no K-ORC Source row found}"
 fi
 if grep -qF "${IMAGE_REPO}:${NEW_TAG}\`" "${DOCS}"; then
   pass "docs name image tag ${NEW_TAG}"
 else
-  row="$(grep -nF "${IMAGE_REPO}:" "${DOCS}" | head -1 | cut -c1-160 || true)"
+  row="$(grep -nF "${IMAGE_REPO}:" "${DOCS}" | sed -n 1p | cut -c1-160 || true)"
   fail "docs do not name ${IMAGE_REPO}:${NEW_TAG} — ${row:-no K-ORC Image row found}"
 fi
 
@@ -349,7 +349,7 @@ else
 
   hdr "Q3: ref.commit against upstream main"
   if main_row="$(changed_paths "${SRC_COMMIT}" main)"; then
-    main_status="$(printf '%s\n' "${main_row}" | head -1)"
+    main_status="$(head -1 <<<"${main_row}")"
     case "${main_status%% *}" in
       identical) pass "ref.commit is upstream main's HEAD" ;;
       ahead) pass "ref.commit is on upstream main; main is ${main_status#* } commit(s) ahead" ;;
@@ -367,7 +367,7 @@ else
   if [ -z "${GOMOD_COMMIT}" ] || [ "${GOMOD_COMMIT}" = "${SHORT12}" ]; then
     info "nothing to classify (go.mod and source agree, or go.mod carries no pseudo-version)"
   elif range="$(changed_paths "${GOMOD_COMMIT}" "${SRC_COMMIT}")"; then
-    rstatus="$(printf '%s\n' "${range}" | head -1)"
+    rstatus="$(head -1 <<<"${range}")"
     api_cfg="$(printf '%s\n' "${range}" | sed 1d | grep -E '^(api|config)/' || true)"
     if [ "${rstatus%% *}" != "ahead" ]; then
       fail "go.mod commit ${GOMOD_COMMIT} is not behind the source commit (compare status '${rstatus%% *}') — the operator compiles against an API the deployed CRDs do not carry"
@@ -407,7 +407,7 @@ if [ -n "${CANDIDATE}" ]; then
       C12="$(printf '%s' "${CAND}" | cut -c1-12)"
       info "${CAND}: $(printf '%s' "${cmeta}" | jq -r '"\(.commit.committer.date) — \(.commit.message | split("\n")[0])"')"
       if crow="$(changed_paths "${CAND}" main)"; then
-        cstatus="$(printf '%s\n' "${crow}" | head -1)"
+        cstatus="$(head -1 <<<"${crow}")"
         case "${cstatus%% *}" in
           identical) pass "candidate is upstream main's HEAD" ;;
           ahead) pass "candidate is on upstream main (${cstatus#* } commit(s) behind HEAD)" ;;
@@ -431,7 +431,7 @@ if [ -n "${CANDIDATE}" ]; then
       fi
 
       if range="$(changed_paths "${SRC_COMMIT}" "${CAND}")"; then
-        rstatus="$(printf '%s\n' "${range}" | head -1)"
+        rstatus="$(head -1 <<<"${range}")"
         files="$(printf '%s\n' "${range}" | sed 1d)"
         if [ "${rstatus%% *}" = "behind" ]; then
           # An older candidate: the files the move would revert are the ones

@@ -351,7 +351,7 @@ if [[ -n "${PR_NUM}" ]]; then
   fi
   RUN_ID="$(printf '%s\n' "${failed_links}" \
     | sed -nE 's#.*/actions/runs/([0-9]+)/job/[0-9]+.*#\1#p' \
-    | sort -rn | head -n 1)"
+    | sort -rn | sed -n 1p)"
   [[ -n "${RUN_ID}" ]] || die "could not extract a run id from the failed check links"
   info "newest failed run: ${RUN_ID}"
 fi

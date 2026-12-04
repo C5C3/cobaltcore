@@ -49,7 +49,7 @@ is_generated_go() {
   case "$(basename "${f}")" in
     zz_generated.*) return 0 ;;
   esac
-  head -10 "${f}" 2>/dev/null | grep -q 'Code generated .* DO NOT EDIT'
+  head -10 "${f}" 2>/dev/null | grep 'Code generated .* DO NOT EDIT' >/dev/null
 }
 
 # is_generated_yaml — controller-gen output from `make manifests`, detected by

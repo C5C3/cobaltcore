@@ -60,7 +60,7 @@ resolve_const() {
   local dir="$1" name="$2"
   grep -hE "^[[:space:]]*(const[[:space:]]+)?${name}[[:space:]]*=[[:space:]]*\"[A-Za-z]*Ready\"" "${dir}"/*.go 2>/dev/null \
     | sed -nE "s/.*${name}[[:space:]]*=[[:space:]]*\"([A-Za-z]*Ready)\".*/\1/p" \
-    | head -1
+    | sed -n 1p
 }
 
 # classify_non_condition — decide what a doc token that is NOT a condition
@@ -248,7 +248,7 @@ for op in "${OPERATORS[@]}"; do
         if grep -rqE "\"${t}\"|conditionType${t}\b|\b${t}\b" "${CONTROLLER_DIR}"; then
           info "${t} (doc) appears in ${op} code but not via the instrumentation map — confirm by hand"
         elif grep -qE "^${stem}[A-Za-z]+Ready$" <<<"${resolved_set}"; then
-          full=$(echo "${resolved_set}" | grep -E "^${stem}[A-Za-z]+Ready$" | head -1)
+          full=$(echo "${resolved_set}" | grep -E "^${stem}[A-Za-z]+Ready$" | sed -n 1p)
           info "${t} (doc) looks like a diagram abbreviation of ${full} — confirm by hand"
         elif grep -rqE "\"${t}\"" operators/*/internal/controller/ operators/*/api/ 2>/dev/null; then
           info "${t} (doc) is set by another operator — cross-reference, confirm by hand"

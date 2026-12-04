@@ -389,7 +389,7 @@ else
       elif git -C "${src}" apply --check --reverse "${REPO_ROOT}/${f}" > /dev/null 2>&1; then
         fail "${f}: already contained in ${svc} ${tag} or an earlier patch of ${d} (reverse-applies) — retire it"
       else
-        fail "${f}: does not apply to ${svc} ${tag}: $(printf '%s\n' "${err}" | head -2 | tr '\n' ' ')"
+        fail "${f}: does not apply to ${svc} ${tag}: $(head -2 <<<"${err}" | tr '\n' ' ')"
       fi
     done
   done

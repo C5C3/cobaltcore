@@ -76,7 +76,7 @@ frontmatter() {
 # fm_value <frontmatter> <key> — a scalar or folded (>-, |) value, joined with
 # single spaces.
 fm_value() {
-  printf '%s\n' "$1" | awk -v key="$2" '
+  awk -v key="$2" '
     $0 ~ "^" key ":" {
       sub("^" key ":[[:space:]]*", "")
       if ($0 ~ /^[>|]-?[[:space:]]*$/) { folded = 1; next }
@@ -86,7 +86,7 @@ fm_value() {
     folded && /^[A-Za-z0-9_-]+:/ { exit }
     folded { sub(/^[[:space:]]+/, ""); if (out != "") out = out " "; out = out $0 }
     END { if (folded) print out }
-  '
+  ' <<<"$1"
 }
 
 # code_spans <file> — fenced code lines and inline `code` spans, one per line.

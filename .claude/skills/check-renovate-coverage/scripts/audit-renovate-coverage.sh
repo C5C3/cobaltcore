@@ -479,7 +479,7 @@ if [[ "${have_jq}" -eq 1 ]]; then
     | select((.matchUpdateTypes // []) | index("major"))
     | select(.enabled == false)
     | "found"
-  ' "${RENOVATE}" | head -1)
+  ' "${RENOVATE}" | sed -n 1p)
   if [[ "${match}" == "found" ]]; then
     pass "source-refs.yaml has a major-bump-disable packageRule"
   else

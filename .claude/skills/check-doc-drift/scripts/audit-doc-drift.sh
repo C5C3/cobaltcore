@@ -34,7 +34,7 @@ hdr()  { echo; echo "=== $* ==="; }
 # D1 — Makefile OPERATORS default matches the operator modules under operators/
 # ---------------------------------------------------------------------------
 hdr "D1: Makefile OPERATORS default matches operator modules under operators/"
-makefile_ops=$(grep -E '^OPERATORS \?=' Makefile | head -1 | sed -E 's/^OPERATORS \?= *//' | tr ' ' '\n' | sort)
+makefile_ops=$(grep -E '^OPERATORS \?=' Makefile | sed -n 1p | sed -E 's/^OPERATORS \?= *//' | tr ' ' '\n' | sort)
 fs_ops=$(for d in operators/*/; do if [[ -f "${d}go.mod" ]]; then basename "${d}"; fi; done | sort)
 if diff <(echo "${makefile_ops}") <(echo "${fs_ops}") >/dev/null 2>&1; then
   pass "Makefile OPERATORS default matches operator modules (${fs_ops//$'\n'/, })"
@@ -86,7 +86,7 @@ if [[ -d docs ]]; then
   # leading class keeps product names like "c5c3-operator" out of the matches.
   grep -rEn --include='*.md' --exclude-dir=.vitepress \
     '(^|[^a-z0-9-])[0-9]+[- ](sub-condition|step|reconciler|operator|condition|phase|version)' \
-    docs/ 2>/dev/null | head -20 || true
+    docs/ 2>/dev/null | sed -n '1,20p' || true
 fi
 
 hdr "Inventory — FluxCD HelmReleases declared under deploy/"

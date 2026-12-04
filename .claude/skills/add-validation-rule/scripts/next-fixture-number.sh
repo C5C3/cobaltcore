@@ -88,7 +88,7 @@ report_corpus() {
   if [[ ! -f "${tst}" ]]; then
     fail "${tst} missing: nothing pins the fixture count or the chainsaw cross-reference"
   else
-    pinned=$(sed -n 's/^_EXPECTED_FIXTURE_COUNT = \([0-9][0-9]*\).*/\1/p' "${tst}" | head -1)
+    pinned=$(sed -n 's/^_EXPECTED_FIXTURE_COUNT = \([0-9][0-9]*\).*/\1/p' "${tst}" | sed -n 1p)
     if [[ -z "${pinned}" ]]; then
       info "${tst} carries no _EXPECTED_FIXTURE_COUNT pin"
     elif [[ "${pinned}" == "${declared}" ]]; then

@@ -112,12 +112,12 @@ done <<< "${fs_mods}"
 # W3 — go directive consistency
 # ---------------------------------------------------------------------------
 hdr "W3: 'go' directive matches across go.work and every member go.mod"
-workspace_go=$(grep -E '^go ' go.work | head -1 | awk '{print $2}')
+workspace_go=$(grep -E '^go ' go.work | sed -n 1p | awk '{print $2}')
 info "go.work go directive: ${workspace_go}"
 while IFS= read -r d; do
   [[ -z "${d}" ]] && continue
   [[ -f "${d}/go.mod" ]] || continue
-  mod_go=$(grep -E '^go ' "${d}/go.mod" | head -1 | awk '{print $2}')
+  mod_go=$(grep -E '^go ' "${d}/go.mod" | sed -n 1p | awk '{print $2}')
   if [[ "${mod_go}" == "${workspace_go}" ]]; then
     pass "${d}/go.mod go directive: ${mod_go}"
   else
@@ -132,7 +132,7 @@ hdr "W3b: 'toolchain' directive matches wherever one is declared"
 toolchains=""
 for f in go.work $(while IFS= read -r d; do [[ -n "${d}" ]] && echo "${d}/go.mod"; done <<< "${use_dirs}"); do
   [[ -f "${f}" ]] || continue
-  t=$(grep -E '^toolchain[[:space:]]' "${f}" | head -1 | awk '{print $2}' || true)
+  t=$(grep -E '^toolchain[[:space:]]' "${f}" | sed -n 1p | awk '{print $2}' || true)
   if [[ -n "${t}" ]]; then
     info "${f} toolchain ${t}"
     toolchains="${toolchains}${t}"$'\n'
@@ -165,7 +165,7 @@ for dep in "${SHARED_DEPS[@]}"; do
   done <<< "${use_dirs}"
   unique=$(printf '%s' "${versions}" | sort -u | grep -c . || true)
   if [[ "${unique}" -le 1 ]]; then
-    pass "${dep}: consistent across modules ($(printf '%s' "${versions}" | head -1))"
+    pass "${dep}: consistent across modules ($(printf '%s' "${versions}" | sed -n 1p))"
   else
     fail "${dep}: divergent versions —${holders} — pick one and run 'go get ${dep}@<v>' in each module, then 'go mod tidy'"
   fi
