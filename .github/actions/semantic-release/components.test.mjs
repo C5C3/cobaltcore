@@ -93,7 +93,7 @@ test('validate registered modules and charts in the repository catalog', () => {
 test('plan, record and recover releases for registered components', async t => {
   const {cwd, git, entry, write, commit, plan, pins, failure, github} = fixture(t)
   const names = ['c5c3-operator', 'keystone-operator', 'neutron-operator', 'nova-operator', 'ovn-operator', 'target-cluster-access']
-  const catalog = {defaultInitialVersion: '1.0.0', components: Object.fromEntries(names.map(name => [name, {}]))}
+  const catalog = {defaultInitialVersion: '1.0.0', components: Object.fromEntries(names.map(name => [name, components[name]]))}
   write(catalogPath, catalogModule(catalog))
   for (const name of names) {
     if (name === 'target-cluster-access') {
@@ -158,7 +158,11 @@ test('main accumulates changes and each candidate freezes only the affected comp
   const nova = 'nova-operator'
   const swift = 'swift-operator'
   const names = [nova, swift, chart]
-  write(catalogPath, catalogModule({defaultInitialVersion: '0.1.0', components: Object.fromEntries(names.map(n => [n, {}]))}))
+  write(catalogPath, catalogModule({defaultInitialVersion, components: {
+    [nova]: {paths: ['operators/nova'], sharedPaths: components[nova].sharedPaths},
+    [swift]: {paths: ['operators/swift'], sharedPaths: components[nova].sharedPaths},
+    [chart]: {paths: ['deploy/bases/target-cluster-access']},
+  }}))
   for (const op of ['nova', 'swift']) {
     write('operators/' + op + '/go.mod', 'module example/' + op)
     write('operators/' + op + '/helm/' + op + '-operator/Chart.yaml', 'name: ' + op + '-operator')
@@ -215,7 +219,7 @@ test('main accumulates changes and each candidate freezes only the affected comp
 
 test('register new components and publish their configured first versions', async t => {
   const {cwd, git, entry, write, commit, plan, pins, failure} = fixture(t)
-  const catalog = {defaultInitialVersion, components: {'target-cluster-access': {}}}
+  const catalog = {defaultInitialVersion, components: {'target-cluster-access': components['target-cluster-access']}}
   write(catalogPath, catalogModule(catalog))
   write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access\n')
   git('add', '.')
@@ -238,8 +242,10 @@ test('register new components and publish their configured first versions', asyn
   assert.deepEqual(JSON.parse(entry('inventory')), ['target-cluster-access'])
   assert.match(entry('pending'), /No pending component releases/)
 
-  catalog.components['defaulted-operator'] = {}
-  catalog.components['overridden-operator'] = {initialVersion: '0.4.2'}
+  catalog.components['defaulted-operator'] = {paths: ['operators/defaulted']}
+  catalog.components['overridden-operator'] = {
+    initialVersion: '0.4.2', paths: ['operators/overridden'], sharedPaths: ['internal/common'],
+  }
   write(catalogPath, catalogModule(catalog))
   git('add', catalogPath)
   git('commit', '-m', 'feat: register two operators')
@@ -274,17 +280,30 @@ test('register new components and publish their configured first versions', asyn
     ['defaulted-operator', '0.2.0'], ['overridden-operator', '0.4.3'],
   ])
 
-  catalog.components['draft-operator'] = {}
+  catalog.components['draft-operator'] = {
+    paths: ['operators/draft', 'deploy/draft'], sharedPaths: ['shared/draft'],
+  }
   write(catalogPath, catalogModule(catalog))
   git('add', catalogPath)
   git('commit', '-m', 'chore: register a scaffold')
+  commit('shared/draft/policy.yaml', 'fix: adjust a shared draft input')
   assert.doesNotMatch(entry('pending'), /draft-operator/)
   await assert.rejects(plan(), /No release-worthy history or published version for draft-operator/)
+  commit('deploy/draft/values.yaml', 'fix: correct draft install defaults')
+  const draft = (await plan()).planned.find(row => row.component === 'draft-operator')
+  assert.equal(draft.version, '0.2.0')
+  pins(draft.component, draft.version)
+  entry('record', draft.component, draft.version)
+  commit('shared/draft/policy.yaml', 'fix: correct the shared draft policy')
+  assert.match(entry('pending'), /draft-operator 0\.2\.1/)
 })
 
 test('reject invalid versions and missing or mismatched declared components', async t => {
   const {write, entry, failure} = fixture(t)
-  const catalog = {defaultInitialVersion: '1.0.0', components: {'example-operator': {}, 'target-cluster-access': {}}}
+  const example = {paths: ['operators/example']}
+  const catalog = {defaultInitialVersion: '1.0.0', components: {
+    'example-operator': example, 'target-cluster-access': components['target-cluster-access'],
+  }}
   const chart = 'operators/example/helm/example-operator/Chart.yaml'
   write('deploy/bases/target-cluster-access/Chart.yaml', 'name: target-cluster-access\n')
   write(catalogPath, catalogModule(catalog))
@@ -303,4 +322,14 @@ test('reject invalid versions and missing or mismatched declared components', as
   catalog.components['example-operator'].initialVersion = '1.2.3-rc.1'
   write(catalogPath, catalogModule(catalog))
   assert.match(failure('inventory'), /example-operator/)
+  delete example.initialVersion
+  for (const paths of [[], [''], ['../outside'], ['operators/example/**']]) {
+    example.paths = paths
+    write(catalogPath, catalogModule(catalog))
+    assert.match(failure('inventory'), /Invalid paths for example-operator/)
+  }
+  example.paths = ['operators/example']
+  example.sharedPaths = 'internal/common'
+  write(catalogPath, catalogModule(catalog))
+  assert.match(failure('inventory'), /Invalid sharedPaths for example-operator/)
 })

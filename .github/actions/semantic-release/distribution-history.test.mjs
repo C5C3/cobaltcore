@@ -35,7 +35,10 @@ async function fixture(t) {
   }
   installReleaseTools(cwd)
   write('.git/info/exclude', 'node_modules\n')
-  const catalog = {defaultInitialVersion: '0.1.0', components: {'keystone-operator': {}, 'target-cluster-access': {}}}
+  const catalog = {defaultInitialVersion: '0.1.0', components: {
+    'keystone-operator': {paths: ['operators/keystone'], sharedPaths: ['internal/common', 'shared/auth']},
+    'target-cluster-access': {paths: ['deploy/bases/target-cluster-access']},
+  }}
   write(catalogPath, catalogModule(catalog))
   write('package.json', JSON.stringify({ repository: 'https://github.com/example/release-fixture.git' }))
   write('operators/keystone/go.mod', 'module example/keystone')
@@ -55,6 +58,7 @@ test('distribution version and notes follow shipped component, workload and inst
   git('tag', 'v0.1.0-rc.1')
   const unrelated = commit('.github/workflows/ci.yaml', 'fix(ci): retry the build')
   const second = commit('releases/2026.1/source-refs.yaml', 'fix: select workload refs')
+  const shared = commit('shared/auth/policy.yaml', 'fix: correct shared policy')
   const breaking = commit('deploy/bases/operators/releases/barbican-operator.yaml', 'fix(barbican)!: require a new installation value')
   catalog.defaultInitialVersion = '0.2.0'
   const defaults = commit(catalogPath, 'fix(ci): change the default starting version', catalogModule(catalog))
@@ -66,6 +70,7 @@ test('distribution version and notes follow shipped component, workload and inst
   }
   assert.equal(await distributionHistory.analyzeCommits({}, context), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [first] }), 'patch')
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [shared] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({ bootstrap: true }, context), 'minor')
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [unrelated, defaults] }), null)
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [breaking] }), 'major')

@@ -16,9 +16,10 @@ authorized.
 
 Read the [release catalog](../../../.github/actions/semantic-release/components.mjs)
 at the series commit. The first candidate builds and signs every owned
-component at its configured starting version. An empty catalog entry starts
-at `0.1.0`. Each operator supplies a chart and controller image,
-`target-cluster-access` supplies a chart, and OpenBao uses upstream pins.
+component at its configured starting version. Entries without an
+`initialVersion` start at `0.1.0`. Each operator supplies a chart and
+controller image, `target-cluster-access` supplies a chart, and OpenBao uses
+upstream pins.
 
 For later candidates, the [component planner](../../../.github/actions/semantic-release/distribution-components.mjs)
 uses each component's own history. Multiple features in one component before

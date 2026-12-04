@@ -2613,17 +2613,24 @@ first candidate build uses `0.16.1` after its existing `0.16.0`. Once
 `.github/actions/semantic-release/components.mjs` lists the components that
 `.github/workflows/component-release.yaml` may publish. A new operator can be
 built and tested while its directory is unlisted. To enable releases, add its
-full chart name to `components`. An empty object inherits
-`defaultInitialVersion` (currently `0.1.0`). Set `initialVersion` on that
-entry to choose the exact first stable version. For example, adding these
-two entries to the exported `components` object would start them at
-`0.1.0` and `0.3.0` respectively.
+full chart name to `components`. List the files and directories it owns in
+`paths` as literal, repository-relative paths. A directory includes its entire
+subtree. Use `sharedPaths: sharedOperatorPaths` for the common Go, Helm and
+Nix inputs. The first version defaults to `0.1.0`. Set `initialVersion`
+to override it for a component.
 
 ```js
 export const components = {
   // Existing entries ...
-  'example-operator': {},
-  'preview-operator': { initialVersion: '0.3.0' },
+  'example-operator': {
+    paths: ['operators/example'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'preview-operator': {
+    initialVersion: '0.3.0',
+    paths: ['operators/preview'],
+    sharedPaths: sharedOperatorPaths,
+  },
 }
 ```
 
@@ -2640,17 +2647,15 @@ node .github/actions/semantic-release/components.mjs inventory
 
 | Component history at the selected commit | How CI chooses the version |
 | --- | --- |
-| First release | CI considers the component's own directory, including commits made before registration. A release-worthy commit triggers the configured starting version exactly. A scaffold containing only ordinary `chore` or `docs` commits waits. |
+| First release | CI considers all of the entry's `paths`, including commits made before registration. A release-worthy commit triggers the configured starting version exactly. A scaffold containing only ordinary `chore` or `docs` commits waits. |
 | Existing component tag | CI starts at the latest reachable `<component>-vX.Y.Z` and applies the highest matching Conventional Commit bump. A `fix` or `perf` gives a patch, a `feat` gives a minor, and a breaking change gives a major. Editing either starting-version setting has no effect on an existing tag history. |
 
-In `.github/actions/semantic-release/components.mjs`, `componentPaths()`
-lists the inputs for one component. In `distribution-components.mjs`,
-`planComponents()` selects commits that touched those paths since the last
-matching release. The highest Conventional Commit bump determines the
-pending version, and the same commits supply the notes. After
-the first tag, an operator's inputs include its module, shared Go code, the
-shared Helm library, selected Nix image inputs, and the API, `go.mod` and
-`go.sum` of locally replaced sibling operators. A fix confined to Nova's
+After the first tag, `planComponents()` selects commits that touched the
+component's `paths` or `sharedPaths` since the last matching release.
+For operators, it also reads local replacements from `go.mod` and includes
+each sibling's API, `go.mod` and `go.sum`. The distribution planner uses
+the same inputs. The highest Conventional Commit bump determines the
+pending version, and the same commits supply the notes. A fix confined to Nova's
 controller can release Nova alone. Changing Nova's API can also release the
 control-plane operator that imports it. Each uses its own last tag.
 

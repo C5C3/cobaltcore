@@ -9,29 +9,91 @@ import { appendFileSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-// Unreleased components with an empty entry start at this version.
+
+// New components can override this version in their catalog entry.
 export const defaultInitialVersion = '0.1.0'
 
+const sharedOperatorPaths = [
+  'internal/common',
+  'operators/shared/helm/operator-library',
+  'flake.nix',
+  'flake.lock',
+  'nix/lib/operator-image.nix',
+  'nix/lib/static-image.nix',
+  'nix/lib/image-defaults.nix',
+]
+
 // Existing GHCR packages start one patch above their last numbered release.
-// After the first candidate, each component follows its own Git tags.
+// Only paths owned by the component qualify it for its first release.
+// After its first tag, shared paths and locally imported APIs count too.
 export const components = {
-  'barbican-operator': { initialVersion: '0.8.1' },
-  'c5c3-operator': { initialVersion: '0.21.1' },
-  'cinder-operator': { initialVersion: '0.7.1' },
-  'glance-operator': { initialVersion: '0.8.1' },
-  'horizon-operator': { initialVersion: '0.9.1' },
-  'keystone-operator': { initialVersion: '0.16.1' },
-  'neutron-operator': { initialVersion: '0.8.1' },
-  'nova-operator': { initialVersion: '0.7.1' },
-  'ovn-operator': { initialVersion: '0.7.1' },
-  'placement-operator': { initialVersion: '0.8.1' },
-  'target-cluster-access': { initialVersion: '0.1.1' },
+  'barbican-operator': {
+    initialVersion: '0.8.1',
+    paths: ['operators/barbican'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'c5c3-operator': {
+    initialVersion: '0.21.1',
+    paths: ['operators/c5c3'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'cinder-operator': {
+    initialVersion: '0.7.1',
+    paths: ['operators/cinder'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'glance-operator': {
+    initialVersion: '0.8.1',
+    paths: ['operators/glance'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'horizon-operator': {
+    initialVersion: '0.9.1',
+    paths: ['operators/horizon'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'keystone-operator': {
+    initialVersion: '0.16.1',
+    paths: ['operators/keystone'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'neutron-operator': {
+    initialVersion: '0.8.1',
+    paths: ['operators/neutron'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'nova-operator': {
+    initialVersion: '0.7.1',
+    paths: ['operators/nova'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'ovn-operator': {
+    initialVersion: '0.7.1',
+    paths: ['operators/ovn'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'placement-operator': {
+    initialVersion: '0.8.1',
+    paths: ['operators/placement'],
+    sharedPaths: sharedOperatorPaths,
+  },
+  'target-cluster-access': {
+    initialVersion: '0.1.1',
+    paths: ['deploy/bases/target-cluster-access'],
+  },
 }
 
 export const target = 'target-cluster-access'
 export const isStableVersion = version => typeof version === 'string' &&
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
   version.split('.').every(part => Number.isSafeInteger(Number(part)))
+
+// Git history filtering and git ls-tree must read the same literal paths.
+function isPathList(paths) {
+  return Array.isArray(paths) && paths.every(path => typeof path === 'string' &&
+    !path.startsWith(':') && !/[*?\[\\]/u.test(path) &&
+    path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))
+}
 
 export function componentCatalog(cwd = '.') {
   if (!isStableVersion(defaultInitialVersion)) throw Error('Invalid defaultInitialVersion')
@@ -48,9 +110,13 @@ export function componentCatalog(cwd = '.') {
       throw Error('Invalid component name ' + name)
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
-        Object.keys(settings).some(key => key !== 'initialVersion') ||
+        Object.keys(settings).some(key => !['initialVersion', 'paths', 'sharedPaths'].includes(key)) ||
         (Object.hasOwn(settings, 'initialVersion') && !isStableVersion(settings.initialVersion))) {
       throw Error('Invalid settings or initialVersion for ' + name)
+    }
+    if (!isPathList(settings.paths) || !settings.paths.length) throw Error('Invalid paths for ' + name)
+    if (Object.hasOwn(settings, 'sharedPaths') && !isPathList(settings.sharedPaths)) {
+      throw Error('Invalid sharedPaths for ' + name)
     }
     if (name !== target && !existsSync(join(cwd, `operators/${name.slice(0, -9)}/go.mod`))) {
       throw Error('Missing operator module for ' + name)
@@ -67,19 +133,17 @@ function chartPath(name) {
 }
 
 export function componentPaths(name, cwd = '.') {
-  // target-cluster-access ships a chart only. Operators also depend on Go,
-  // the shared Helm library and the Nix files that build their images.
-  if (name === target) return [chartPath(name)]
+  const { paths, sharedPaths = [] } = components[name]
+  const inputs = [...paths, ...sharedPaths]
+  if (name === target) return inputs
   const dir = 'operators/' + name.slice(0, -9)
   const module = readFileSync(join(cwd, dir, 'go.mod'), 'utf8')
-  const paths = [dir, 'internal/common', 'operators/shared/helm/operator-library', 'flake.nix',
-    'flake.lock', 'nix/lib/operator-image.nix', 'nix/lib/static-image.nix', 'nix/lib/image-defaults.nix']
   for (const [, sibling] of module.matchAll(/^replace github\.com\/c5c3\/cobaltcore\/operators\/([a-z0-9-]+) => \.\.\/\1$/gm)) {
     // A local replacement pulls the sibling's API and module dependencies
     // into this build. Its private controller changes stay with the sibling.
-    paths.push(`operators/${sibling}/api`, `operators/${sibling}/go.mod`, `operators/${sibling}/go.sum`)
+    inputs.push(`operators/${sibling}/api`, `operators/${sibling}/go.mod`, `operators/${sibling}/go.sum`)
   }
-  return paths
+  return inputs
 }
 
 export const conventional = { parserOpts: {

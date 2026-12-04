@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import semver from 'semver'
 import { generateNotes } from '@semantic-release/release-notes-generator'
 import { analyzeCommits } from '@semantic-release/commit-analyzer'
-import { componentCatalog, componentPaths, conventional, isStableVersion, target } from './components.mjs'
+import { componentCatalog, componentPaths, components, conventional, isStableVersion, target } from './components.mjs'
 
 function componentHistory(git, from, to, paths) {
   const range = from ? from + '..' + to : to
@@ -45,7 +45,7 @@ async function planComponent(git, cwd, head, name, initial) {
     }
   }
   // Before registration, only a component's own commits qualify for its initial release.
-  const commits = componentHistory(git, since, head, previous ? paths : paths.slice(0, 1))
+  const commits = componentHistory(git, since, head, previous ? paths : components[name].paths)
   const context = { cwd, commits, logger: { log() {} }, options: { repositoryUrl: 'https://github.com/C5C3/cobaltcore' } }
   const bump = await analyzeCommits(conventional, context)
   if (!bump) return previous
