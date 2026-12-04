@@ -326,7 +326,7 @@ require_tool() {
 # Skips the test unless yq is the mikefarah one, whose expression language
 # the tests use.
 require_mikefarah_yq() {
-  command -v yq >/dev/null 2>&1 && yq --version 2>&1 | grep -q 'mikefarah' ||
+  command -v yq >/dev/null 2>&1 && yq --version 2>&1 | grep 'mikefarah' >/dev/null ||
     skip "mikefarah yq is not installed"
 }
 

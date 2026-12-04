@@ -58,7 +58,7 @@ setup() {
 
   local rendered
   if ! rendered="$(kustomize build "$KIND_BASE_DIR" 2>&1)"; then
-    echo "$rendered" | head -20
+    head -20 <<<"$rendered"
     fail "kustomize build $KIND_BASE_DIR failed"
   fi
 
@@ -85,9 +85,9 @@ setup() {
   # Nested OCIRepository inside spec.resources.
   local oci_kind oci_url
   oci_kind="$(printf '%s\n' "$rs" | yq -r \
-    '.spec.resources[] | select(.kind == "OCIRepository") | .kind' | head -n1)"
+    '.spec.resources[] | select(.kind == "OCIRepository") | .kind' | sed -n 1p)"
   oci_url="$(printf '%s\n' "$rs" | yq -r \
-    '.spec.resources[] | select(.kind == "OCIRepository") | .spec.url' | head -n1)"
+    '.spec.resources[] | select(.kind == "OCIRepository") | .spec.url' | sed -n 1p)"
 
   assert_eq "spec.resources contains an OCIRepository" "OCIRepository" "$oci_kind"
   assert_eq "OCIRepository spec.url points at the flux-operator chart" \
@@ -97,11 +97,11 @@ setup() {
   # Nested HelmRelease inside spec.resources.
   local hr_web_serveronly hr_install_crds hr_fullname_override
   hr_web_serveronly="$(printf '%s\n' "$rs" | yq -r \
-    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.web.serverOnly' | head -n1)"
+    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.web.serverOnly' | sed -n 1p)"
   hr_install_crds="$(printf '%s\n' "$rs" | yq -r \
-    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.installCRDs' | head -n1)"
+    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.installCRDs' | sed -n 1p)"
   hr_fullname_override="$(printf '%s\n' "$rs" | yq -r \
-    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.fullnameOverride' | head -n1)"
+    '.spec.resources[] | select(.kind == "HelmRelease") | .spec.values.fullnameOverride' | sed -n 1p)"
 
   assert_eq "HelmRelease spec.values.web.serverOnly is true" "true" "$hr_web_serveronly"
   assert_eq "HelmRelease spec.values.installCRDs is false" "false" "$hr_install_crds"
@@ -117,7 +117,7 @@ setup() {
 
   # Guard with || true so a missing line doesn't abort the script under pipefail.
   local raw
-  raw="$( { grep -E '^FLUX_OPERATOR_VERSION="v' "$DEPLOY_INFRA_SH" || true; } | head -n1)"
+  raw="$( { grep -E '^FLUX_OPERATOR_VERSION="v' "$DEPLOY_INFRA_SH" || true; } | sed -n 1p)"
   if [[ -z "$raw" ]]; then
     fail "no FLUX_OPERATOR_VERSION=\"v...\" line found in hack/deploy-infra.sh"
   fi
@@ -195,8 +195,8 @@ setup() {
   # Adjacency / ordering: flux-web.yaml must appear AFTER headlamp.yaml.
   # Guard with || true so a missing line doesn't abort the script under pipefail.
   local headlamp_line flux_web_line
-  headlamp_line="$( { grep -n '^[[:space:]]*-[[:space:]]*headlamp\.yaml[[:space:]]*$' "$KIND_KUSTOMIZATION" || true; } | head -n1 | cut -d: -f1)"
-  flux_web_line="$( { grep -n '^[[:space:]]*-[[:space:]]*flux-web\.yaml[[:space:]]*$' "$KIND_KUSTOMIZATION" || true; } | head -n1 | cut -d: -f1)"
+  headlamp_line="$( { grep -n '^[[:space:]]*-[[:space:]]*headlamp\.yaml[[:space:]]*$' "$KIND_KUSTOMIZATION" || true; } | sed -n 1p | cut -d: -f1)"
+  flux_web_line="$( { grep -n '^[[:space:]]*-[[:space:]]*flux-web\.yaml[[:space:]]*$' "$KIND_KUSTOMIZATION" || true; } | sed -n 1p | cut -d: -f1)"
 
   if [[ -z "$headlamp_line" || -z "$flux_web_line" ]]; then
     echo "    headlamp line: '${headlamp_line:-<none>}' flux-web line: '${flux_web_line:-<none>}'"
@@ -216,7 +216,7 @@ setup() {
 
   local rendered
   if ! rendered="$(kustomize build "$FLUX_SYSTEM_DIR" 2>&1)"; then
-    echo "$rendered" | head -20
+    head -20 <<<"$rendered"
     fail "kustomize build $FLUX_SYSTEM_DIR failed"
   fi
 

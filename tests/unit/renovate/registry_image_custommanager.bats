@@ -60,7 +60,7 @@ setup() {
   require_tool perl
 
   local line match_string
-  line="$(grep -E '^REGISTRY_CACHE_IMAGE=' "$DEPLOY_INFRA_FILE" | head -1)"
+  line="$(grep -E '^REGISTRY_CACHE_IMAGE=' "$DEPLOY_INFRA_FILE" | sed -n 1p)"
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
   assert_not_empty "REGISTRY_CACHE_IMAGE line present in hack/deploy-infra.sh" "$line"
 
@@ -90,11 +90,11 @@ setup() {
   major_rule="$(jq -c --arg p "$CACHE_PACKAGE" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index("hack/deploy-infra.sh")) != null
-             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
   minor_rule="$(jq -c --arg p "$CACHE_PACKAGE" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index("hack/deploy-infra.sh")) != null
-             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("minor")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$major_rule" ]; then
     fail "no packageRule scoping major updates for the ${CACHE_PACKAGE} cache image"

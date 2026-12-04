@@ -62,7 +62,7 @@ setup() {
   # Anchored on the key at the start of a line, so a header comment that names
   # the image can never stand in for the real line.
   local line match_string
-  line="$( { grep -E '^[[:space:]]*image: docker\.io/alpine/k8s' "$MANIFEST_FILE" || true; } | head -1)"
+  line="$( { grep -E '^[[:space:]]*image: docker\.io/alpine/k8s' "$MANIFEST_FILE" || true; } | sed -n 1p)"
   match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
   assert_not_empty "the runner image line is present in job.yaml" "$line"
 
@@ -105,11 +105,11 @@ setup() {
   disabled_rule="$(jq -c --arg p "$RUNNER_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("major")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
   patch_rule="$(jq -c --arg p "$RUNNER_PACKAGE" --arg f "$MANIFEST_PATH" '.packageRules[]
     | select(((.matchPackageNames // []) | index($p)) != null
              and ((.matchFileNames // []) | index($f)) != null
-             and ((.matchUpdateTypes // []) | index("patch")) != null)' "$RENOVATE_FILE" | head -1)"
+             and ((.matchUpdateTypes // []) | index("patch")) != null)' "$RENOVATE_FILE" | sed -n 1p)"
 
   if [ -z "$disabled_rule" ]; then
     fail "no packageRule scoping major updates for the soak runner image"

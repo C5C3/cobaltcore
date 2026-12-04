@@ -52,7 +52,7 @@ libvirt_manager() {
   jq -c '.customManagers[]
     | select(.datasourceTemplate == "docker")
     | select((.managerFilePatterns // []) | join(",") | contains("deploy/overlays/metal-stack/hypervisor/libvirt-daemonset"))' \
-    "$RENOVATE_FILE" | head -1
+    "$RENOVATE_FILE" | sed -n 1p
 }
 
 # libvirt_rule <selector> — the first packageRule for the libvirt image that
@@ -60,7 +60,7 @@ libvirt_manager() {
 libvirt_rule() {
   jq -c --arg p "$LIBVIRT_PACKAGE" ".packageRules[]
     | select(((.matchPackageNames // []) | index(\$p)) != null)
-    | select($1)" "$RENOVATE_FILE" | head -1
+    | select($1)" "$RENOVATE_FILE" | sed -n 1p
 }
 
 # bats sets errexit but not pipefail. Without it, a jq or grep that fails in
@@ -136,7 +136,7 @@ setup() {
   allowed="${allowed#/}"
   allowed="${allowed%/}"
   pinned_tag="$(grep -hoE 'image: ghcr\.io/c5c3/libvirt:[^@[:space:]]+' \
-    "$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor/libvirt-daemonset.yaml" | head -1 | sed 's/.*libvirt://')"
+    "$PROJECT_ROOT/deploy/overlays/metal-stack/hypervisor/libvirt-daemonset.yaml" | sed -n 1p | sed 's/.*libvirt://')"
 
   local version want got
   # The Docker-built keepers stay in GHCR as the lab's rollback target, but

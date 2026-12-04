@@ -37,7 +37,7 @@ render() {
 
   # No --load-restrictor: kubectl apply -k cannot pass one either.
   if ! RENDERED="$(kustomize build "$dir" 2>&1)"; then
-    echo "$RENDERED" | head -20
+    head -20 <<<"$RENDERED"
     soft fail "kustomize build $dir failed (default LoadRestrictionsRootOnly)"
     return 1
   fi
@@ -54,7 +54,7 @@ render() {
 # The value <expression> yields on the rendered object of <kind> named <name>.
 val() {
   printf '%s\n' "$RENDERED" |
-    yq -N -r "select(.kind == \"$1\" and .metadata.name == \"$2\") | $3" - | head -n 1
+    yq -N -r "select(.kind == \"$1\" and .metadata.name == \"$2\") | $3" - | sed -n 1p
 }
 
 # count_named <kind> <name>

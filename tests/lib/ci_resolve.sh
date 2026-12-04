@@ -34,7 +34,7 @@ CI_RESOLVE_DEFAULT_CANARY_OPERATOR="keystone"
 # so a scenario runs the resolver over the operator set CI hands it rather than
 # a copy that drifts.
 ci_all_operators() {
-  sed -n 's/^          ALL_OPERATORS: //p' "$CI_YAML" | head -1
+  sed -n 's/^          ALL_OPERATORS: //p' "$CI_YAML" | sed -n 1p
 }
 
 # resolve_output <output-key> <ref> <all-operators> [ENV=value ...]

@@ -19,5 +19,5 @@
 # string; nothing, with status 0, when no line holds it or the file is
 # missing. assert_before of common.bash fails on the empty value.
 line_of() {
-  grep -nF -- "$1" "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1
+  grep -nF -- "$1" "$DEPLOY_INFRA_SH" | sed -n 1p | cut -d: -f1
 }
