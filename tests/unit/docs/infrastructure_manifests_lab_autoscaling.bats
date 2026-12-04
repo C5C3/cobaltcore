@@ -171,9 +171,7 @@ hpa_json() {
   assert_eq "'### Lab autoscaling' occurs once" "1" "$count"
   line="$({ grep -xE '[0-9]+:### Lab autoscaling' <<<"$all" || true; } | sed -n 1p | cut -d: -f1)"
   controlplane="$({ grep -xE '[0-9]+:### Lab ControlPlane' <<<"$all" || true; } | sed -n 1p | cut -d: -f1)"
-  if [[ -n "$line" && -n "$controlplane" ]] && ((controlplane < line)); then
-    check_passed "the subsection sits on line $line, after line $controlplane"
-  else
+  if ! { [[ -n "$line" && -n "$controlplane" ]] && ((controlplane < line)); }; then
     fail "the subsection is missing or out of place (Lab ControlPlane '${controlplane}', Lab autoscaling '${line}')"
   fi
   next="$(awk -F: -v line="${line:-0}" '$1 > line { sub(/^[0-9]+:/, ""); print; exit }' <<<"$all")"

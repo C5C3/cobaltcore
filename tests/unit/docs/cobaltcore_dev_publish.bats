@@ -29,11 +29,10 @@ load '../../lib/bats/common'
 DOCS_DIR="${DOCS_DIR:-$PROJECT_ROOT/docs}"
 MANIFEST="$DOCS_DIR/.vitepress/publish.json"
 
-# record <ok 0|1> <description>: one passed check or one failed check.
+# record <ok 0|1> <description>: fails the test with <description> unless
+# <ok> is 1.
 record() {
-  if [[ "$1" -eq 1 ]]; then
-    check_passed "$2"
-  else
+  if ! [[ "$1" -eq 1 ]]; then
     fail "$2"
   fi
 }

@@ -45,9 +45,7 @@ setup() {
 # --- Test 1: primary section heading exists ---
 test_primary_section_heading() {
   echo "Test: '## Access Keystone from your local machine' heading exists"
-  if [[ -n "$access_line" ]]; then
-    check_passed "found at line $access_line"
-  else
+  if [[ -z "$access_line" ]]; then
     fail "'## Access Keystone from your local machine' heading not found"
   fi
 }
@@ -70,8 +68,6 @@ test_no_portforward_before_fallback() {
 
   if grep -q 'kubectl port-forward svc/keystone' <<<"$window"; then
     fail "'kubectl port-forward svc/keystone' found in the primary section (should be in Fallback only)"
-  else
-    check_passed "primary section does not use 'kubectl port-forward svc/keystone'"
   fi
 }
 
@@ -86,9 +82,7 @@ test_nip_io_explainer_present() {
   local window
   window="$(sed -n "${access_line},$((fallback_line - 1))p" "$QUICK_START")"
 
-  if grep -q 'nip.io' <<<"$window"; then
-    check_passed "primary section mentions nip.io"
-  else
+  if ! grep -q 'nip.io' <<<"$window"; then
     fail "primary section does not mention nip.io"
   fi
 }
@@ -96,9 +90,7 @@ test_nip_io_explainer_present() {
 # --- Test 4: `### Accept the self-signed certificate` subsection exists ---
 test_accept_self_signed_subsection() {
   echo "Test: '### Accept the self-signed certificate' subsection exists"
-  if [[ -n "$accept_line" ]]; then
-    check_passed "found at line $accept_line"
-  else
+  if [[ -z "$accept_line" ]]; then
     fail "'### Accept the self-signed certificate' heading not found"
   fi
 }
@@ -114,9 +106,7 @@ test_fallback_contains_portforward() {
   local fallback_tail
   fallback_tail="$(tail -n +"$fallback_line" "$QUICK_START")"
 
-  if grep -q 'kubectl port-forward svc/keystone' <<<"$fallback_tail"; then
-    check_passed "Fallback section contains the port-forward command"
-  else
+  if ! grep -q 'kubectl port-forward svc/keystone' <<<"$fallback_tail"; then
     fail "Fallback section does not contain 'kubectl port-forward svc/keystone'"
   fi
 }

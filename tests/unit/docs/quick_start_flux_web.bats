@@ -118,9 +118,7 @@ test_step_4a_positioned_before_step_4b() {
     fail "could not locate both Step 4a and Step 4b headings"
   fi
 
-  if (( step_4a_line < step_4b_line )); then
-    check_passed "Step 4a (line $step_4a_line) appears before Step 4b (line $step_4b_line)"
-  else
+  if ! (( step_4a_line < step_4b_line )); then
     fail "Step 4a (line $step_4a_line) must appear before Step 4b (line $step_4b_line)"
   fi
 }

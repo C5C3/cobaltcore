@@ -51,9 +51,7 @@ setup() {
 
 # assert_page_says <description> <phrase>: the folded page contains <phrase>.
 assert_page_says() {
-  if [[ "$PAGE_FLAT" == *"$2"* ]]; then
-    check_passed "$1"
-  else
+  if ! [[ "$PAGE_FLAT" == *"$2"* ]]; then
     echo "    expected the page to contain: $2"
     fail "$1"
   fi
@@ -102,9 +100,7 @@ title: BGP Node Substrate"
     target="${line#<<< }"
     target="${target%%\{*}"
     target="${target%"${target##*[![:space:]]}"}"
-    if [[ "$target" == ../* && -f "$PAGE_DIR/$target" ]]; then
-      check_passed "import $target is page-relative and exists"
-    else
+    if ! [[ "$target" == ../* && -f "$PAGE_DIR/$target" ]]; then
       soft fail "import $target is not a page-relative path to an existing file"
     fi
   done < <(grep '^<<< ' "$PAGE" || true)

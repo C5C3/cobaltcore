@@ -37,7 +37,6 @@ test_step_2b_table_row_present() {
   if ! grep -Eq '^\| 2b \|' "$QUICK_START"; then
     fail "no table row starting with '| 2b |' found"
   fi
-  check_passed "found a row starting with '| 2b |'"
 
   # Extract the single Step 2b row and confirm content.
   local row
@@ -61,9 +60,7 @@ test_step_2b_row_position() {
     fail "could not locate all of Step 2a / 2b / 3 table rows"
   fi
 
-  if (( line_2a < line_2b && line_2b < line_3 )); then
-    check_passed "2a (line $line_2a) < 2b (line $line_2b) < 3 (line $line_3)"
-  else
+  if ! (( line_2a < line_2b && line_2b < line_3 )); then
     fail "expected 2a < 2b < 3 (got 2a=$line_2a 2b=$line_2b 3=$line_3)"
   fi
 }
@@ -73,9 +70,7 @@ test_snapshot_lists_envoy_gateway() {
   echo "Test: 'What gets deployed' snapshot lists envoy-gateway-system  envoy-gateway-*  Ready"
 
   # Match the row across whitespace variations. Uses extended regex.
-  if grep -Eq 'envoy-gateway-system[[:space:]]+envoy-gateway-\*[[:space:]]+Ready' "$QUICK_START"; then
-    check_passed "snapshot contains the envoy-gateway-system entry"
-  else
+  if ! grep -Eq 'envoy-gateway-system[[:space:]]+envoy-gateway-\*[[:space:]]+Ready' "$QUICK_START"; then
     fail "snapshot missing 'envoy-gateway-system   envoy-gateway-*   Ready'"
   fi
 }

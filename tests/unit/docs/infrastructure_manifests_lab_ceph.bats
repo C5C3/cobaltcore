@@ -163,10 +163,8 @@ first_line() {
   cleanup="$(first_line "$TEARDOWN_SH" 'wait_for_ceph_cleanup_jobs_done "${nodes}"')"
   pvc="$(first_line "$TEARDOWN_SH" 'delete_and_wait "the PVCs in rook-ceph"')"
   operator="$(first_line "$TEARDOWN_SH" 'delete_and_wait "the Ceph operator overlay (HelmRelease and HelmRepository)"')"
-  if [[ -n "$mark" && -n "$deps" && -n "$cleanup" && -n "$pvc" && -n "$operator" ]] &&
-    ((mark < deps && deps < cleanup && cleanup < pvc && pvc < operator)); then
-    check_passed "teardown_ceph marks the CephCluster, deletes its dependents, waits for the cleanup, then deletes the claims and the operator"
-  else
+  if ! { [[ -n "$mark" && -n "$deps" && -n "$cleanup" && -n "$pvc" && -n "$operator" ]] &&
+    ((mark < deps && deps < cleanup && cleanup < pvc && pvc < operator)); }; then
     fail "teardown_ceph is out of the documented order (mark '${mark}', dependents '${deps}', cleanup '${cleanup}', claims '${pvc}', operator '${operator}')"
   fi
 

@@ -85,11 +85,10 @@ step_text() {
   '
 }
 
-# record <ok 0|1> <description>: one passed check or one failed check.
+# record <ok 0|1> <description>: fails the test with <description> unless
+# <ok> is 1.
 record() {
-  if [[ "$1" -eq 1 ]]; then
-    check_passed "$2"
-  else
+  if ! [[ "$1" -eq 1 ]]; then
     fail "$2"
   fi
 }

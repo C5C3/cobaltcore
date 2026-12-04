@@ -57,7 +57,6 @@ check_guide() {
   if ! grep -qE '^## Prerequisites[[:space:]]*$' "$file"; then
     fail "$name has no '## Prerequisites' heading"
   fi
-  check_passed "$name has a '## Prerequisites' heading"
 
   local prereq devstack
   prereq="$(section_body "$file" "Prerequisites")"
@@ -66,7 +65,6 @@ check_guide() {
   if [[ "$prereq" != *"::: info Devstack"* ]]; then
     fail "$name Prerequisites section has no '::: info Devstack' container"
   fi
-  check_passed "$name Prerequisites has a '::: info Devstack' container"
 
   devstack="$(devstack_container "$file")"
 
@@ -87,7 +85,6 @@ check_guide() {
   if ! grep -qE '^## Tested by[[:space:]]*$' "$file"; then
     fail "$name has no '## Tested by' heading"
   fi
-  check_passed "$name has a '## Tested by' heading"
 
   # (e) Tested by names at least one resolvable suite.
   local tested paths
@@ -101,9 +98,7 @@ check_guide() {
     local p
     while IFS= read -r p; do
       [[ -z "$p" ]] && continue
-      if [[ -f "$PROJECT_ROOT/$p/chainsaw-test.yaml" ]]; then
-        check_passed "$name tested-by suite $p resolves"
-      else
+      if ! [[ -f "$PROJECT_ROOT/$p/chainsaw-test.yaml" ]]; then
         soft fail "$name tested-by suite $p has no chainsaw-test.yaml"
       fi
     done <<< "$paths"
@@ -121,14 +116,10 @@ check_guide() {
     fi
     if [[ "$spec" == *"#"* ]]; then
       region="${spec#*#}"
-      if grep -qE "^# region ${region}\$" "$PROJECT_ROOT/$importfile" \
-        && grep -qE "^# endregion ${region}\$" "$PROJECT_ROOT/$importfile"; then
-        check_passed "$name code-import $importfile#$region resolves with balanced markers"
-      else
+      if ! { grep -qE "^# region ${region}\$" "$PROJECT_ROOT/$importfile" \
+        && grep -qE "^# endregion ${region}\$" "$PROJECT_ROOT/$importfile"; }; then
         soft fail "$name code-import $importfile#$region is missing '# region'/'# endregion $region' markers"
       fi
-    else
-      check_passed "$name code-import $importfile resolves (whole file)"
     fi
   done < <(grep -E '^<<< ' "$file")
 }

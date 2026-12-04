@@ -34,9 +34,7 @@ setup_file() {
 
 # --- Test 1: the Phases section exists ---
 @test "'## Phases' heading exists" {
-  if grep -qF -- '## Phases' "$UPGRADE_DOC"; then
-    check_passed "'## Phases' heading present"
-  else
+  if ! grep -qF -- '## Phases' "$UPGRADE_DOC"; then
     fail "$UPGRADE_DOC is missing the '## Phases' heading"
   fi
 }
@@ -58,8 +56,6 @@ setup_file() {
     fi
     previous="$line"
   done
-
-  check_passed "Expanding, Migrating, RollingUpdate, Contracting appear in flow order"
 }
 
 # --- Test 3: the rollout order literal ---
@@ -101,9 +97,7 @@ setup_file() {
 
   local key
   for key in '"openStackRelease"' '"image":{"tag"'; do
-    if grep -qF -- "$key" <<<"$recipe"; then
-      check_passed "the abort patch sets $key"
-    else
+    if ! grep -qF -- "$key" <<<"$recipe"; then
       soft fail "the abort patch does not set $key; reverting the release alone parks the CR on ImageReleaseMismatch"
     fi
   done
@@ -122,9 +116,7 @@ setup_file() {
   # under pressure, and a tag reverted alone leaves the new build running.
   local phrase
   for phrase in 'Digest-pinned image' 'revert "digest"'; do
-    if grep -qF -- "$phrase" <<<"$recipe"; then
-      check_passed "the abort recipe names '$phrase'"
-    else
+    if ! grep -qF -- "$phrase" <<<"$recipe"; then
       soft fail "the abort recipe does not name '$phrase'; a digest-pinned Cinder keeps running the new build"
     fi
   done

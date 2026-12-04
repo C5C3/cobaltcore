@@ -66,9 +66,7 @@ setup() {
     fail "missing anchor line(s); step2=${step2_line:-<none>} CRDs=${crds_line:-<none>} envoy=${envoy_line:-<none>} step3=${step3_line:-<none>}"
   fi
 
-  if (( step2_line < crds_line && crds_line < envoy_line && envoy_line < step3_line )); then
-    check_passed "item 2 (line $step2_line) < CRDs (line $crds_line) < Envoy CRDs (line $envoy_line) < item 3 (line $step3_line)"
-  else
+  if ! (( step2_line < crds_line && crds_line < envoy_line && envoy_line < step3_line )); then
     fail "expected item 2 < CRDs < Envoy CRDs < item 3 (got step2=$step2_line crds=$crds_line envoy=$envoy_line step3=$step3_line)"
   fi
 }
@@ -117,9 +115,7 @@ setup() {
     fail "could not locate admonition line and/or yaml block after the heading (adm=${admonition_line:-<none>} yaml=${yaml_line:-<none>})"
   fi
 
-  if (( heading_line < admonition_line && admonition_line < yaml_line )); then
-    check_passed "admonition (line $admonition_line) sits between heading ($heading_line) and yaml block ($yaml_line)"
-  else
+  if ! (( heading_line < admonition_line && admonition_line < yaml_line )); then
     fail "expected heading < admonition < yaml (got heading=$heading_line adm=$admonition_line yaml=$yaml_line)"
   fi
 }
