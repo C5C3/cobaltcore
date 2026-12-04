@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,19 +17,10 @@
 # figure does not draw is not reported. The fixture tests prove each message
 # on a scratch tree before the last test runs the check on the repository.
 #
-# Usage: bash tests/unit/docs/ci_image_publish_figure_test.sh
+# Usage: bin/bats tests/unit/docs/ci_image_publish_figure.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="ci-image-publish"
 JOBS="nix-flake-check nix-lock-check generate-matrix build-service-images
@@ -90,8 +81,9 @@ check_publish_figure() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. build-images.yaml
 # has two-space keys before `jobs:`, the seven jobs (one with a comment after
@@ -144,27 +136,18 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure and a workflow with every job report nothing"
-
+@test "a figure and a workflow with every job report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" \
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_missing_or_jobless_workflow_is_the_only_report() {
-  echo "Test: a missing workflow or one without a job is the only report"
-
+@test "a missing workflow or one without a job is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -176,9 +159,7 @@ test_missing_or_jobless_workflow_is_the_only_report() {
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair skips only the searches in that file"
-
+@test "a missing file of the pair skips only the searches in that file" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -188,9 +169,7 @@ test_missing_figure_file_skips_only_its_searches() {
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_job_missing_from_one_place_reports_exactly_its_line() {
-  echo "Test: a job missing from the drawio, the svg or the workflow reports exactly its line"
-
+@test "a job missing from the drawio, the svg or the workflow reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="merge-service-images"/d'
@@ -211,9 +190,7 @@ test_job_missing_from_one_place_reports_exactly_its_line() {
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_deeper_or_later_key_is_no_job() {
-  echo "Test: a key deeper than two spaces or after the jobs block is no job"
-
+@test "a key deeper than two spaces or after the jobs block is no job" {
   local root
   root="$(build_fixture)"
   rewrite "$root/build-images.yaml" 's/^  verify-service-images:/    verify-service-images:/'
@@ -229,9 +206,7 @@ test_deeper_or_later_key_is_no_job() {
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_label_must_be_its_own_element() {
-  echo "Test: a job that only stands inside a longer label is reported"
-
+@test "a job that only stands inside a longer label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#value="verify-service-images"#value="verify-service-images job"#'
@@ -241,9 +216,7 @@ test_label_must_be_its_own_element() {
     "$(check_publish_figure "$root/build-images.yaml" "$root/diagrams")"
 }
 
-test_repository_figure_names_every_job() {
-  echo "Test: the repository's image publish figure draws jobs of build-images.yaml"
-
+@test "the repository's image publish figure draws jobs of build-images.yaml" {
   local workflow="$PROJECT_ROOT/.github/workflows/build-images.yaml"
   local copy
   assert_eq "no problems in docs/diagrams" "" \
@@ -257,21 +230,3 @@ test_repository_figure_names_every_job() {
   assert_eq "a copy without verify-service-images" "not in svg: verify-service-images" \
     "$(check_publish_figure "$workflow" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_or_jobless_workflow_is_the_only_report
-test_missing_figure_file_skips_only_its_searches
-test_job_missing_from_one_place_reports_exactly_its_line
-test_deeper_or_later_key_is_no_job
-test_label_must_be_its_own_element
-test_repository_figure_names_every_job
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

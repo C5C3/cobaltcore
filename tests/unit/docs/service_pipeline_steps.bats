@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -29,20 +29,12 @@
 # REFERENCE_DOCS overrides the directory the pages are read from (default:
 # docs/reference), so a check can run on a scratch copy of the pages.
 #
-# Usage: bash tests/unit/docs/service_pipeline_steps_test.sh
+# Usage: bin/bats tests/unit/docs/service_pipeline_steps.bats
 
-set -uo pipefail
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 REFERENCE_DOCS="${REFERENCE_DOCS:-$PROJECT_ROOT/docs/reference}"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
 
 # pipeline_steps <controller.go> [parallel]: the step names in call order, one
 # per line; with parallel, only those of the parallel-group members. Every
@@ -334,8 +326,9 @@ check_pipeline_figure() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 HEADING="## Pipeline"
 
@@ -491,27 +484,18 @@ check_fixture_figure() {
   check_pipeline_figure "$1/controller.go" "$1/figure" "$1/page.md"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a table, a block and a figure that follow the controller report nothing"
-
+@test "a table, a block and a figure that follow the controller report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check_fixture "$root")"
   assert_eq "no figure problems" "" "$(check_fixture_figure "$root")"
 }
 
-test_steps_are_read_from_every_entry_form() {
-  echo "Test: a step entry is read inline, over several lines and with its fields in any order"
-
+@test "a step entry is read inline, over several lines and with its fields in any order" {
   local root
   root="$(build_fixture)"
   assert_eq "every named step in call order" "Alpha
@@ -529,27 +513,21 @@ Delta" "$(pipeline_steps "$root/controller.go" parallel)"
     "$(check_fixture "$root")"
 }
 
-test_missing_controller_is_the_only_report() {
-  echo "Test: a controller path that is no file is the only report"
-
+@test "a controller path that is no file is the only report" {
   local root
   root="$(build_fixture)"
   assert_eq "no controller" "no controller: $root/missing.go" \
     "$(check_pipeline "$root/missing.go" "$root/page.md" "$HEADING" yes)"
 }
 
-test_controller_without_steps_is_the_only_report() {
-  echo "Test: a controller without a step entry is the only report"
-
+@test "a controller without a step entry is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" '/Name:/d'
   assert_eq "no steps" "no steps in $root/controller.go" "$(check_fixture "$root")"
 }
 
-test_unresolved_constant_is_reported_and_the_rest_compared() {
-  echo "Test: a step constant without a string is reported, and the other steps are still compared"
-
+@test "a step constant without a string is reported, and the other steps are still compared" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" '/stepBeta *= /d'
@@ -563,9 +541,7 @@ step table of $root/page.md $HEADING, entry 3: Delta, want Gamma" \
     "$(check_fixture "$root")"
 }
 
-test_missing_page_or_section_is_the_only_report() {
-  echo "Test: a page path that is no file, or a page without the heading, is the only report"
-
+@test "a page path that is no file, or a page without the heading, is the only report" {
   local root
   root="$(build_fixture)"
   assert_eq "no page" "no page: $root/missing.md" \
@@ -575,9 +551,7 @@ test_missing_page_or_section_is_the_only_report() {
   assert_eq "no section" "no section: $HEADING in $root/page.md" "$(check_fixture "$root")"
 }
 
-test_missing_step_table_still_checks_the_block() {
-  echo "Test: a section without a step table is reported, and its block is still checked"
-
+@test "a section without a step table is reported, and its block is still checked" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| Step |/| Name |/'
@@ -590,9 +564,7 @@ pipeline block of $root/page.md $HEADING, entry 2: Gamma, want Beta" \
     "$(check_fixture "$root")"
 }
 
-test_missing_block_is_reported_only_when_expected() {
-  echo "Test: a section without a fenced block is reported only when a block is expected"
-
+@test "a section without a fenced block is reported only when a block is expected" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^```/,/^```/d'
@@ -601,9 +573,7 @@ test_missing_block_is_reported_only_when_expected() {
   assert_eq "no block expected" "" "$(check_fixture "$root" no)"
 }
 
-test_table_drift_is_reported_at_its_entry() {
-  echo "Test: a row the table leaves out or adds is reported at its entry"
-
+@test "a row the table leaves out or adds is reported at its entry" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| Delta |/d'
@@ -624,9 +594,7 @@ test_table_drift_is_reported_at_its_entry() {
     "$(check_fixture "$root")"
 }
 
-test_block_drift_is_reported_at_its_entry() {
-  echo "Test: a name the block leaves out or swaps is reported at its entry"
-
+@test "a name the block leaves out or swaps is reported at its entry" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/└─ Delta /└─ /'
@@ -641,9 +609,7 @@ test_block_drift_is_reported_at_its_entry() {
     "$(check_fixture "$root")"
 }
 
-test_counts_follow_the_controller() {
-  echo "Test: a count sentence that follows the controller reports nothing, over a line break and in any case"
-
+@test "a count sentence that follows the controller reports nothing, over a line break and in any case" {
   local root
   root="$(build_fixture)"
   assert_eq "sequential steps and parallel members" "" \
@@ -655,9 +621,7 @@ test_counts_follow_the_controller() {
   assert_eq "a number past twenty stays in digits" "21" "$(number_word 21)"
 }
 
-test_count_drift_is_reported_with_the_sentence_it_wants() {
-  echo "Test: a count the controller outgrew is reported with the sentence the page lacks"
-
+@test "a count the controller outgrew is reported with the sentence the page lacks" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" '/{Name: "Epsilon"/i\
@@ -682,9 +646,7 @@ test_count_drift_is_reported_with_the_sentence_it_wants() {
     "$(check_count "$root/controller.go" "$root/missing.md" '{steps} steps run in all')"
 }
 
-test_figure_drift_is_reported_where_it_is() {
-  echo "Test: a step the drawio, the svg or the alt text leaves out is reported for that place"
-
+@test "a step the drawio, the svg or the alt text leaves out is reported for that place" {
   local root
   root="$(build_fixture)"
   rewrite "$root/figure.drawio" '/value="Zeta"/d'
@@ -701,9 +663,7 @@ not in the alt text: Zeta" "$(check_fixture_figure "$root")"
 not in svg: Alpha" "$(check_fixture_figure "$root")"
 }
 
-test_missing_figure_file_or_image_is_reported() {
-  echo "Test: a missing figure file or image is reported, and the other places are still searched"
-
+@test "a missing figure file or image is reported, and the other places are still searched" {
   local root
   root="$(build_fixture)"
   rm "$root/figure.svg"
@@ -721,12 +681,10 @@ not in drawio: Gamma" "$(check_fixture_figure "$root")"
     "$(check_pipeline_figure "$root/controller.go" "$root/figure" "$root/missing.md")"
 }
 
-test_repository_pipelines_follow_their_controllers() {
-  echo "Test: the pipeline lists of the reconciler pages follow their controllers"
-
+@test "the pipeline lists of the reconciler pages follow their controllers" {
   local controller page heading block
   while IFS='|' read -r controller page heading block; do
-    assert_eq "$page $heading follows $controller" "" \
+    soft assert_eq "$page $heading follows $controller" "" \
       "$(check_pipeline "$PROJECT_ROOT/operators/$controller" "$REFERENCE_DOCS/$page" "$heading" "$block")"
   done <<'EOF'
 keystone/internal/controller/keystone_controller.go|keystone/keystone-reconciler.md|## Reconciliation Flow|no
@@ -744,12 +702,10 @@ ovn/internal/controller/ovnchassis_controller.go|ovn/ovn-reconciler.md|### OVNCh
 EOF
 }
 
-test_repository_counts_follow_their_controllers() {
-  echo "Test: the step and sub-condition counts of the pages follow their controllers"
-
+@test "the step and sub-condition counts of the pages follow their controllers" {
   local controller page phrase
   while IFS='|' read -r controller page phrase; do
-    assert_eq "$page counts \"$phrase\" of $controller" "" \
+    soft assert_eq "$page counts \"$phrase\" of $controller" "" \
       "$(check_count "$PROJECT_ROOT/operators/$controller" "$REFERENCE_DOCS/$page" "$phrase")"
   done <<'EOF'
 keystone/internal/controller/keystone_controller.go|keystone/index.md|{conditions} typed sub-conditions
@@ -783,12 +739,10 @@ ovn/internal/controller/ovnchassis_controller.go|ovn/ovn-reconciler.md|an `OVNCh
 EOF
 }
 
-test_repository_figures_follow_their_controllers() {
-  echo "Test: every reconciler pipeline figure follows its controller"
-
+@test "every reconciler pipeline figure follows its controller" {
   local controller figure page
   while IFS='|' read -r controller figure page; do
-    assert_eq "$figure names every step of $controller" "" \
+    soft assert_eq "$figure names every step of $controller" "" \
       "$(check_pipeline_figure "$PROJECT_ROOT/operators/$controller" \
         "$PROJECT_ROOT/docs/diagrams/$figure" "$REFERENCE_DOCS/$page")"
   done <<'EOF'
@@ -806,31 +760,3 @@ ovn/internal/controller/ovncentral_controller.go|compute-ovncentral-pipeline|ovn
 ovn/internal/controller/ovnchassis_controller.go|compute-ovnchassis-pipeline|ovn/ovn-reconciler.md
 EOF
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_steps_are_read_from_every_entry_form
-test_missing_controller_is_the_only_report
-test_controller_without_steps_is_the_only_report
-test_unresolved_constant_is_reported_and_the_rest_compared
-test_missing_page_or_section_is_the_only_report
-test_missing_step_table_still_checks_the_block
-test_missing_block_is_reported_only_when_expected
-test_table_drift_is_reported_at_its_entry
-test_block_drift_is_reported_at_its_entry
-test_counts_follow_the_controller
-test_count_drift_is_reported_with_the_sentence_it_wants
-test_figure_drift_is_reported_where_it_is
-test_missing_figure_file_or_image_is_reported
-test_repository_pipelines_follow_their_controllers
-test_repository_counts_follow_their_controllers
-test_repository_figures_follow_their_controllers
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

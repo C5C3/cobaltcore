@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -16,19 +16,10 @@
 # per line and nothing for a consistent tree. The fixture tests prove each
 # check on a scratch tree before the last test runs it on the repository.
 #
-# Usage: bash tests/unit/docs/chaos_suite_inventory_test.sh
+# Usage: bin/bats tests/unit/docs/chaos_suite_inventory.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 # shellcheck source=tests/lib/ci_yaml.sh
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
@@ -183,8 +174,9 @@ check_chaos_suites() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. suites/ holds
 # three suites. The workflow runs them in two legs, with a comment line that
@@ -251,11 +243,6 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # check <root>: run check_chaos_suites on a fixture tree.
 check() {
   check_chaos_suites "$1/suites" "$1/ci.yaml" "$1/page.md"
@@ -265,17 +252,13 @@ check() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a page and a matrix that name every suite report nothing"
-
+@test "a page and a matrix that name every suite report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_directory_without_a_suite_is_the_only_report() {
-  echo "Test: a suites directory that is missing or holds no suite is the only report"
-
+@test "a suites directory that is missing or holds no suite is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -286,9 +269,7 @@ test_directory_without_a_suite_is_the_only_report() {
   assert_eq "directories without chainsaw-test.yaml" "no suite under $root/suites" "$(check "$root")"
 }
 
-test_missing_workflow_is_the_only_report() {
-  echo "Test: a workflow path that is not a file is the only report"
-
+@test "a workflow path that is not a file is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -298,9 +279,7 @@ test_missing_workflow_is_the_only_report() {
     "$(check_chaos_suites "$root/suites" "$root/suites" "$root/page.md")"
 }
 
-test_workflow_without_the_matrix_is_the_only_report() {
-  echo "Test: a workflow without the e2e-chaos matrix is the only report"
-
+@test "a workflow without the e2e-chaos matrix is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -313,9 +292,7 @@ test_workflow_without_the_matrix_is_the_only_report() {
   assert_eq "a job without a leg" "no e2e-chaos matrix in $root/ci.yaml" "$(check "$root")"
 }
 
-test_missing_page_is_the_only_report() {
-  echo "Test: a page that does not exist is the only report"
-
+@test "a page that does not exist is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -323,9 +300,7 @@ test_missing_page_is_the_only_report() {
   assert_eq "absent page" "missing $root/page.md" "$(check "$root")"
 }
 
-test_page_without_the_table_is_the_only_report() {
-  echo "Test: a page without the inventory table is the only report"
-
+@test "a page without the inventory table is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| Suite |/d'
@@ -337,18 +312,14 @@ test_page_without_the_table_is_the_only_report() {
   assert_eq "a table outside the section" "no inventory table in $root/page.md" "$(check "$root")"
 }
 
-test_suite_without_a_row() {
-  echo "Test: a suite without a row is reported"
-
+@test "a suite without a row is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| \[gamma-pod-kill\]/d'
   assert_eq "the row of gamma-pod-kill removed" "suite without a row: gamma-pod-kill" "$(check "$root")"
 }
 
-test_row_without_a_suite() {
-  echo "Test: a row whose suite has no directory is reported"
-
+@test "a row whose suite has no directory is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| beta-network-partition |.*$/&\
@@ -356,9 +327,7 @@ test_row_without_a_suite() {
   assert_eq "a row of delta-pod-kill added" "row without a suite: delta-pod-kill" "$(check "$root")"
 }
 
-test_first_cell_without_a_link() {
-  echo "Test: a first cell that is no link counts by its text"
-
+@test "a first cell that is no link counts by its text" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| beta-network-partition |/| beta-network |/'
@@ -367,9 +336,7 @@ test_first_cell_without_a_link() {
     "$(check "$root")"
 }
 
-test_suite_without_a_section() {
-  echo "Test: a suite without a section is reported"
-
+@test "a suite without a section is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^### beta-network-partition$/d'
@@ -377,18 +344,14 @@ test_suite_without_a_section() {
     "suite without a section: beta-network-partition" "$(check "$root")"
 }
 
-test_suite_in_no_leg() {
-  echo "Test: a suite that no matrix entry lists is reported"
-
+@test "a suite that no matrix entry lists is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/ci.yaml" '\#^              tests/e2e-chaos/gamma-pod-kill$#d'
   assert_eq "gamma-pod-kill in no leg" "suite in no leg: gamma-pod-kill" "$(check "$root")"
 }
 
-test_suite_in_two_legs() {
-  echo "Test: a suite that two matrix entries list is reported with both"
-
+@test "a suite that two matrix entries list is reported with both" {
   local root
   root="$(build_fixture)"
   rewrite "$root/ci.yaml" 's#^              tests/e2e-chaos/beta-network-partition$#&\
@@ -397,9 +360,7 @@ test_suite_in_two_legs() {
     "suite in two legs: alpha-pod-kill: pod, network" "$(check "$root")"
 }
 
-test_leg_lists_a_missing_suite() {
-  echo "Test: a matrix token without a suite directory is reported"
-
+@test "a matrix token without a suite directory is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/ci.yaml" 's#^              tests/e2e-chaos/beta-network-partition$#&\
@@ -415,9 +376,7 @@ test_leg_lists_a_missing_suite() {
     "leg lists a missing suite: network: zeta-outage" "$(check "$root")"
 }
 
-test_comment_line_token_does_not_count() {
-  echo "Test: a token on a comment line of the matrix does not count"
-
+@test "a token on a comment line of the matrix does not count" {
   local root
   root="$(build_fixture)"
   rewrite "$root/ci.yaml" '\#^              tests/e2e-chaos/gamma-pod-kill$#d'
@@ -428,9 +387,7 @@ test_comment_line_token_does_not_count() {
   assert_eq "gamma-pod-kill only in comments" "suite in no leg: gamma-pod-kill" "$(check "$root")"
 }
 
-test_wrong_suite_count() {
-  echo "Test: a sentence that counts the suites wrongly is reported with its line"
-
+@test "a sentence that counts the suites wrongly is reported with its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/The 3 chaos test suites/The 4 chaos test suites/'
@@ -442,9 +399,7 @@ All 2 test suites run on kind./'
     "$(check "$root")"
 }
 
-test_repository_page_and_matrix_name_every_suite() {
-  echo "Test: the repository's chaos page and e2e-chaos matrix name every suite"
-
+@test "the repository's chaos page and e2e-chaos matrix name every suite" {
   local suites="$PROJECT_ROOT/tests/e2e-chaos"
   local workflow="$PROJECT_ROOT/.github/workflows/ci.yaml"
   local page="$PROJECT_ROOT/docs/reference/testing/chaos-e2e-tests.md"
@@ -461,30 +416,3 @@ test_repository_page_and_matrix_name_every_suite() {
     "suite without a row: glance-garage-outage" \
     "$(check_chaos_suites "$suites" "$workflow" "$copy/chaos-e2e-tests.md")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_directory_without_a_suite_is_the_only_report
-test_missing_workflow_is_the_only_report
-test_workflow_without_the_matrix_is_the_only_report
-test_missing_page_is_the_only_report
-test_page_without_the_table_is_the_only_report
-test_suite_without_a_row
-test_row_without_a_suite
-test_first_cell_without_a_link
-test_suite_without_a_section
-test_suite_in_no_leg
-test_suite_in_two_legs
-test_leg_lists_a_missing_suite
-test_comment_line_token_does_not_count
-test_wrong_suite_count
-test_repository_page_and_matrix_name_every_suite
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

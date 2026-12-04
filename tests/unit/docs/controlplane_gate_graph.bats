@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -18,19 +18,10 @@
 # lacks is not reported. The fixture tests prove each check on a scratch tree
 # before the last test runs it on the repository.
 #
-# Usage: bash tests/unit/docs/controlplane_gate_graph_test.sh
+# Usage: bin/bats tests/unit/docs/controlplane_gate_graph.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="controlplane-gate-graph"
 
@@ -95,8 +86,9 @@ check_gate_graph() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. The controller
 # stub defines three condition constants, one of them with a trailing
@@ -140,27 +132,18 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure that names every condition reports nothing"
-
+@test "a figure that names every condition reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" \
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_missing_controller_is_the_only_report() {
-  echo "Test: a controller path that is not a file is the only report"
-
+@test "a controller path that is not a file is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -170,9 +153,7 @@ test_missing_controller_is_the_only_report() {
     "$(check_gate_graph "$root/diagrams" "$root/diagrams")"
 }
 
-test_missing_or_empty_slice_is_the_only_report() {
-  echo "Test: a controller without subConditionTypes entries is the only report"
-
+@test "a controller without subConditionTypes entries is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -187,9 +168,7 @@ test_missing_or_empty_slice_is_the_only_report() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_unresolved_constant_keeps_checking_the_rest() {
-  echo "Test: an entry without a string definition is reported and the others are still checked"
-
+@test "an entry without a string definition is reported and the others are still checked" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller.go" '/conditionTypeAlphaReady = /d'
@@ -199,9 +178,7 @@ test_unresolved_constant_keeps_checking_the_rest() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair skips only the searches in that file"
-
+@test "a missing file of the pair skips only the searches in that file" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -220,9 +197,7 @@ test_missing_figure_file_skips_only_its_searches() {
 
 # BetaReady is the //nolint constant and DeltaReady the quoted entry, so these
 # also prove that both resolve to their bare value.
-test_missing_value_reports_exactly_its_line() {
-  echo "Test: a value missing from one file reports exactly its line"
-
+@test "a value missing from one file reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="BetaReady"/d'
@@ -235,9 +210,7 @@ test_missing_value_reports_exactly_its_line() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_svg_label_must_be_its_own_text_element() {
-  echo "Test: a value that only stands inside a longer svg label is reported"
-
+@test "a value that only stands inside a longer svg label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.svg" 's#>GammaReady<#>GammaReady and more<#'
@@ -245,9 +218,7 @@ test_svg_label_must_be_its_own_text_element() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_drawio_label_must_be_its_own_cell() {
-  echo "Test: a value that only stands inside a longer drawio label is reported"
-
+@test "a value that only stands inside a longer drawio label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#value="GammaReady"#value="GammaReady and more"#'
@@ -255,9 +226,7 @@ test_drawio_label_must_be_its_own_cell() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_extra_figure_label_is_not_reported() {
-  echo "Test: a label the figure has and the slice lacks is not reported"
-
+@test "a label the figure has and the slice lacks is not reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.svg" 's#^</svg>$#<text x="0" y="0">EpsilonReady</text></svg>#'
@@ -266,9 +235,7 @@ test_extra_figure_label_is_not_reported() {
     "$(check_gate_graph "$root/controller.go" "$root/diagrams")"
 }
 
-test_repository_figure_names_every_condition() {
-  echo "Test: the repository's gate graph names every condition of subConditionTypes"
-
+@test "the repository's gate graph names every condition of subConditionTypes" {
   local controller="$PROJECT_ROOT/operators/c5c3/internal/controller/controlplane_controller.go"
   local copy
   assert_eq "no problems in docs/diagrams" "" \
@@ -282,24 +249,3 @@ test_repository_figure_names_every_condition() {
   assert_eq "a copy without NovaReady" "not in svg: NovaReady" \
     "$(check_gate_graph "$controller" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_controller_is_the_only_report
-test_missing_or_empty_slice_is_the_only_report
-test_unresolved_constant_keeps_checking_the_rest
-test_missing_figure_file_skips_only_its_searches
-test_missing_value_reports_exactly_its_line
-test_svg_label_must_be_its_own_text_element
-test_drawio_label_must_be_its_own_cell
-test_extra_figure_label_is_not_reported
-test_repository_figure_names_every_condition
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

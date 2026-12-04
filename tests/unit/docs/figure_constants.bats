@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -17,19 +17,10 @@
 # lists is not reported. The fixture tests prove each check on a scratch tree
 # before the last test runs it on the repository.
 #
-# Usage: bash tests/unit/docs/figure_constants_test.sh
+# Usage: bin/bats tests/unit/docs/figure_constants.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 # One row per restated constant: <figure>|<Go file>|<constant>|<label>. The Go
 # file is relative to the repository root. The constant is a Go constant's
@@ -133,8 +124,9 @@ check_figure_constants() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 FIXTURE_ROWS="\
 fig|op/a.go|mountBase|%s/{md5}
@@ -206,27 +198,18 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure that names every constant reports nothing"
-
+@test "a figure that names every constant reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" \
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_missing_go_file_is_the_only_report_of_its_row() {
-  echo "Test: a Go file that is missing is the only report of its row"
-
+@test "a Go file that is missing is the only report of its row" {
   local root
   root="$(build_fixture)"
   rm "$root/op/b.go"
@@ -236,9 +219,7 @@ test_missing_go_file_is_the_only_report_of_its_row() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_missing_constant_is_the_only_report_of_its_row() {
-  echo "Test: a constant the Go file no longer defines is the only report of its row"
-
+@test "a constant the Go file no longer defines is the only report of its row" {
   local root
   root="$(build_fixture)"
   rewrite "$root/op/a.go" 's/^const mountBase = /const mountBasePath = /'
@@ -246,9 +227,7 @@ test_missing_constant_is_the_only_report_of_its_row() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair is reported once and the other file is still searched"
-
+@test "a missing file of the pair is reported once and the other file is still searched" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/fig.drawio"
@@ -260,9 +239,7 @@ test_missing_figure_file_skips_only_its_searches() {
 
 # volumeName is the padded constant with a trailing comment, so this also
 # proves that its value is read past the padding and without the comment.
-test_changed_value_is_reported_in_both_files() {
-  echo "Test: a value changed in the Go file is reported in both files"
-
+@test "a value changed in the Go file is reported in both files" {
   local root
   root="$(build_fixture)"
   rewrite "$root/op/a.go" 's/"staging"/"import-staging"/'
@@ -271,9 +248,7 @@ test_changed_value_is_reported_in_both_files() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_value_outside_its_label_is_reported() {
-  echo "Test: a value the figure prints only outside its label is reported"
-
+@test "a value the figure prints only outside its label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/fig.drawio" 's/emptyDir staging/emptyDir scratch/'
@@ -281,9 +256,7 @@ test_value_outside_its_label_is_reported() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_value_renamed_to_a_prefix_is_reported() {
-  echo "Test: a value renamed to a prefix of the printed name is reported"
-
+@test "a value renamed to a prefix of the printed name is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/op/a.go" 's/"staging"/"stag"/'
@@ -292,9 +265,7 @@ test_value_renamed_to_a_prefix_is_reported() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_value_renamed_to_a_suffix_is_reported() {
-  echo "Test: a value renamed to a suffix of the printed name is reported"
-
+@test "a value renamed to a suffix of the printed name is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/op/a.go" 's#"/var/lib/svc/mnt"#"svc/mnt"#'
@@ -305,9 +276,7 @@ test_value_renamed_to_a_suffix_is_reported() {
 
 # backupBase takes the value of mountBase, so its row comes out with the label
 # the figure prints for mountBase.
-test_label_two_rows_share_is_needed_once_per_row() {
-  echo "Test: a label two rows of a figure come out with is needed once per row"
-
+@test "a label two rows of a figure come out with is needed once per row" {
   local root rows
   root="$(build_fixture)"
   printf 'package controller\n\nconst backupBase = "/var/lib/svc/mnt"\n' >"$root/op/c.go"
@@ -330,9 +299,7 @@ test_label_two_rows_share_is_needed_once_per_row() {
 
 # Interval's marker sits above a validation marker, so this also proves the
 # value is read across the rest of the field's comment block.
-test_default_marker_row_reads_the_marker() {
-  echo "Test: a default: row reads the kubebuilder default above the field"
-
+@test "a default: row reads the kubebuilder default above the field" {
   local root
   root="$(build_fixture)"
   assert_eq "the marker's value in its label" "" \
@@ -346,9 +313,7 @@ test_default_marker_row_reads_the_marker() {
 
 # GracePeriod's marker sits in the block above Interval's, so the field line
 # between them has to clear it.
-test_missing_default_marker_is_the_only_report_of_its_row() {
-  echo "Test: a field without a default marker is the only report of its row"
-
+@test "a field without a default marker is the only report of its row" {
   local root
   root="$(build_fixture)"
   rewrite "$root/op/types.go" '/+kubebuilder:default="720h"/d'
@@ -356,9 +321,7 @@ test_missing_default_marker_is_the_only_report_of_its_row() {
     "$(check_figure_constants "$root" "$root/diagrams" "$FIXTURE_ROWS")"
 }
 
-test_repository_figures_name_every_constant() {
-  echo "Test: the repository's figures name every constant FIGURE_CONSTANTS lists"
-
+@test "the repository's figures name every constant FIGURE_CONSTANTS lists" {
   local copy figure
   assert_eq "no problems in docs/diagrams" "" \
     "$(check_figure_constants "$PROJECT_ROOT" "$PROJECT_ROOT/docs/diagrams" "$FIGURE_CONSTANTS")"
@@ -374,26 +337,3 @@ test_repository_figures_name_every_constant() {
     "not in svg: service-cinder-nfs-mounts: driver nfs.csi.k8s.io:" \
     "$(check_figure_constants "$PROJECT_ROOT" "$copy" "$FIGURE_CONSTANTS")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_go_file_is_the_only_report_of_its_row
-test_missing_constant_is_the_only_report_of_its_row
-test_missing_figure_file_skips_only_its_searches
-test_changed_value_is_reported_in_both_files
-test_value_outside_its_label_is_reported
-test_value_renamed_to_a_prefix_is_reported
-test_value_renamed_to_a_suffix_is_reported
-test_label_two_rows_share_is_needed_once_per_row
-test_default_marker_row_reads_the_marker
-test_missing_default_marker_is_the_only_report_of_its_row
-test_repository_figures_name_every_constant
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

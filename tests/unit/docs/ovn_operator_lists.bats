@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,19 +20,10 @@
 # when the pages agree with the code. The fixture tests prove each check on a
 # scratch tree before the last test runs it on the repository.
 #
-# Usage: bash tests/unit/docs/ovn_operator_lists_test.sh
+# Usage: bin/bats tests/unit/docs/ovn_operator_lists.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 METRICS_GUIDE="guides/ovn/enable-ovn-operator-metrics.md"
 CENTRAL_PAGE="reference/ovn/ovn-central-crd.md"
@@ -161,8 +152,9 @@ check_ovn_lists() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. controller/
 # holds a map of five keys in two blocks, one with a comment line, and two
@@ -222,27 +214,18 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: pages that restate every list report nothing"
-
+@test "pages that restate every list report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" \
     "$(check_ovn_lists "$root/controller" "$root/docs")"
 }
 
-test_word_number_reads_one_to_twenty() {
-  echo "Test: word_number reads the words one to twenty and nothing else"
-
+@test "word_number reads the words one to twenty and nothing else" {
   assert_eq "one" "1" "$(word_number one)"
   assert_eq "fifteen" "15" "$(word_number fifteen)"
   assert_eq "twenty" "20" "$(word_number twenty)"
@@ -250,9 +233,7 @@ test_word_number_reads_one_to_twenty() {
   assert_eq "a capital" "" "$(word_number Six)"
 }
 
-test_missing_sources_are_reported() {
-  echo "Test: a missing source file or page is reported instead of its comparison"
-
+@test "a missing source file or page is reported instead of its comparison" {
   local root
   root="$(build_fixture)"
   rm "$root/controller/instrumentation.go" "$root/controller/ovnchassis_controller.go"
@@ -267,9 +248,7 @@ test_missing_sources_are_reported() {
     "$(check_ovn_lists "$root/controller" "$root/docs")"
 }
 
-test_lists_without_entries_are_reported() {
-  echo "Test: a map, a slice, a sentence or a row that is not found is reported"
-
+@test "a map, a slice, a sentence or a row that is not found is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller/instrumentation.go" 's/^var subReconcilerConditionTypes/var other/'
@@ -287,9 +266,7 @@ test_lists_without_entries_are_reported() {
 }
 
 # shellcheck disable=SC2016 # the page's literal text, not expanded here
-test_name_drift_reports_exactly_its_line() {
-  echo "Test: a step name on one side only reports exactly its line"
-
+@test "a step name on one side only reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/controller/instrumentation.go" 's/^\(	"ClientSecret": .*\)$/\1\
@@ -307,9 +284,7 @@ test_name_drift_reports_exactly_its_line() {
 # The fixture has a backticked word after the full stop of the sentence and
 # one in the next paragraph. Without the full stop the sentence runs on to the
 # next one.
-test_sentence_ends_at_its_full_stop() {
-  echo "Test: only the sentence up to its full stop is read"
-
+@test "only the sentence up to its full stop is read" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$METRICS_GUIDE" 's/one\. The backup pair/one, the backup pair/'
@@ -317,9 +292,7 @@ test_sentence_ends_at_its_full_stop() {
     "$(check_ovn_lists "$root/controller" "$root/docs")"
 }
 
-test_count_drift_reports_exactly_its_line() {
-  echo "Test: a number word that disagrees with its list reports exactly its line"
-
+@test "a number word that disagrees with its list reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/docs/$METRICS_GUIDE" 's/carries five values/carries four values/'
@@ -342,9 +315,7 @@ test_count_drift_reports_exactly_its_line() {
 }
 
 # shellcheck disable=SC2016 # the page's literal text, not expanded here
-test_repository_pages_restate_the_lists() {
-  echo "Test: the repository's OVN pages restate the operator's lists"
-
+@test "the repository's OVN pages restate the operator's lists" {
   local controller="$PROJECT_ROOT/operators/ovn/internal/controller"
   local copy
   assert_eq "no problems in docs/" "" \
@@ -363,22 +334,3 @@ test_repository_pages_restate_the_lists() {
     "AllReady count: ${CENTRAL_PAGE##*/} says seven, centralSubConditionTypes has 8"$'\n'"not in the metrics guide: ChassisVPA" \
     "$(check_ovn_lists "$controller" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_word_number_reads_one_to_twenty
-test_missing_sources_are_reported
-test_lists_without_entries_are_reported
-test_name_drift_reports_exactly_its_line
-test_sentence_ends_at_its_full_stop
-test_count_drift_reports_exactly_its_line
-test_repository_pages_restate_the_lists
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

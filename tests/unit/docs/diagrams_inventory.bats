@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -19,19 +19,10 @@
 # A missing file is left to `npm run docs:build`, which fails on an image
 # it cannot resolve.
 #
-# Usage: bash tests/unit/docs/diagrams_inventory_test.sh
+# Usage: bin/bats tests/unit/docs/diagrams_inventory.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 INVENTORY_PAGE="contributing/architecture-diagrams.md"
 
@@ -198,8 +189,9 @@ check_diagrams() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent docs tree and print its root. Two figure
 # pairs, alpha embedded at depth 0 and beta at depth 2, and an example embed
@@ -234,11 +226,6 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # append_after <file> <line-prefix> <line>: add a line after every line that
 # starts with the prefix.
 append_after() {
@@ -250,9 +237,7 @@ append_after() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_tree_reports_nothing() {
-  echo "Test: a consistent tree, with embeds at depth 0 and 2, reports nothing"
-
+@test "a consistent tree, with embeds at depth 0 and 2, reports nothing" {
   local root
   root="$(build_fixture)"
   assert_file_contains_fixed "depth-0 embed spelled ./diagrams/" \
@@ -263,9 +248,7 @@ test_consistent_tree_reports_nothing() {
 }
 
 # Without its fence the example embed counts, so the fence is what hides it.
-test_fenced_example_embed_is_ignored() {
-  echo "Test: an embed inside a fenced code block is ignored"
-
+@test "an embed inside a fenced code block is ignored" {
   local root
   root="$(build_fixture)"
   rewrite "$root/$INVENTORY_PAGE" '/^```/d'
@@ -274,9 +257,7 @@ test_fenced_example_embed_is_ignored() {
     "$(check_diagrams "$root")"
 }
 
-test_empty_diagrams_directory_without_rows_reports_nothing() {
-  echo "Test: an empty diagrams directory and an inventory without rows report nothing"
-
+@test "an empty diagrams directory and an inventory without rows report nothing" {
   local root
   root="$(mktemp -d "$TMP_ROOT/empty.XXXXXX")"
   mkdir -p "$root/diagrams" "$root/contributing"
@@ -285,16 +266,12 @@ test_empty_diagrams_directory_without_rows_reports_nothing() {
   assert_eq "no problems" "" "$(check_diagrams "$root")"
 }
 
-test_missing_docs_root_is_the_only_report() {
-  echo "Test: a docs root that does not exist is the only report"
-
+@test "a docs root that does not exist is the only report" {
   assert_eq "one line" "no docs root: $TMP_ROOT/absent" \
     "$(check_diagrams "$TMP_ROOT/absent")"
 }
 
-test_missing_diagrams_directory_is_the_only_report() {
-  echo "Test: a missing diagrams directory is the only report"
-
+@test "a missing diagrams directory is the only report" {
   local root
   root="$(build_fixture)"
   rm -rf "$root/diagrams"
@@ -302,9 +279,7 @@ test_missing_diagrams_directory_is_the_only_report() {
     "$(check_diagrams "$root")"
 }
 
-test_missing_inventory_section_is_the_only_report() {
-  echo "Test: a missing inventory section or conventions page is the only report"
-
+@test "a missing inventory section or conventions page is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/$INVENTORY_PAGE" '/^## Inventory$/d'
@@ -317,9 +292,7 @@ test_missing_inventory_section_is_the_only_report() {
     "$(check_diagrams "$root")"
 }
 
-test_each_drift_reports_exactly_its_line() {
-  echo "Test: each drift reports exactly its own line"
-
+@test "each drift reports exactly its own line" {
   local root inv
 
   root="$(build_fixture)"
@@ -406,9 +379,7 @@ test_each_drift_reports_exactly_its_line() {
   assert_eq "HTML image" "html image: index.md:4" "$(check_diagrams "$root")"
 }
 
-test_parser_edges_report_nothing() {
-  echo "Test: other links in a row, self-links, rows after the inventory and other fences report nothing"
-
+@test "other links in a row, self-links, rows after the inventory and other fences report nothing" {
   local root inv
 
   root="$(build_fixture)"
@@ -436,28 +407,6 @@ test_parser_edges_report_nothing() {
   assert_eq "tilde and indented fences" "" "$(check_diagrams "$root")"
 }
 
-test_repository_docs_are_consistent() {
-  echo "Test: docs/ figures, inventory and embeds are consistent"
-
+@test "docs/ figures, inventory and embeds are consistent" {
   assert_eq "no problems in docs/" "" "$(check_diagrams "$PROJECT_ROOT/docs")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_tree_reports_nothing
-test_fenced_example_embed_is_ignored
-test_empty_diagrams_directory_without_rows_reports_nothing
-test_missing_docs_root_is_the_only_report
-test_missing_diagrams_directory_is_the_only_report
-test_missing_inventory_section_is_the_only_report
-test_each_drift_reports_exactly_its_line
-test_parser_edges_report_nothing
-test_repository_docs_are_consistent
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

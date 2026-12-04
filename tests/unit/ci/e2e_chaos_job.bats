@@ -25,7 +25,7 @@
 # are pinned by resolve_changes_scenarios.bats,
 # change_classes_wiring.bats and create_kind_cluster_wiring.bats, the
 # controlplane entry by controlplane_chaos_matrix.bats, and every suite
-# sitting in exactly one entry by tests/unit/docs/chaos_suite_inventory_test.sh.
+# sitting in exactly one entry by tests/unit/docs/chaos_suite_inventory.bats.
 #
 # Usage: bin/bats tests/unit/ci/e2e_chaos_job.bats
 

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -24,19 +24,10 @@
 # The fixture tests prove each check on a scratch tree before the last test
 # runs it on the repository.
 #
-# Usage: bash tests/unit/docs/ci_stage_overview_test.sh
+# Usage: bin/bats tests/unit/docs/ci_stage_overview.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="ci-stage-overview"
 TABLE_HEADER='| Job | Stage | `needs` |'
@@ -256,8 +247,9 @@ check_ci_jobs() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 FIXTURE_LABELS=(changes test test-shell build publish
   "Change detection" Gates Checks "Every event" "Image build" Publish)
@@ -347,11 +339,6 @@ EOF
   printf '%s\n' "$root"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # check <root>: run check_ci_jobs on a fixture tree.
 check() {
   check_ci_jobs "$1/ci.yaml" "$1/page.md" "$1/diagrams"
@@ -361,17 +348,13 @@ check() {
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a table and a figure that match the workflow report nothing"
-
+@test "a table and a figure that match the workflow report nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_missing_workflow_is_the_only_report() {
-  echo "Test: a workflow path that is not a file is the only report"
-
+@test "a workflow path that is not a file is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -381,9 +364,7 @@ test_missing_workflow_is_the_only_report() {
     "$(check_ci_jobs "$root/diagrams" "$root/page.md" "$root/diagrams")"
 }
 
-test_workflow_without_a_job_is_the_only_report() {
-  echo "Test: a workflow without a job key is the only report"
-
+@test "a workflow without a job key is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -396,18 +377,14 @@ test_workflow_without_a_job_is_the_only_report() {
   assert_eq "a jobs: line without a key" "no job in $root/ci.yaml" "$(check "$root")"
 }
 
-test_missing_page_is_the_only_report() {
-  echo "Test: a page that does not exist is the only report"
-
+@test "a page that does not exist is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md" "$root/diagrams/$FIGURE.svg"
   assert_eq "absent page" "missing $root/page.md" "$(check "$root")"
 }
 
-test_page_without_the_table_is_the_only_report() {
-  echo "Test: a page without the job table is the only report"
-
+@test "a page without the job table is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -419,18 +396,14 @@ test_page_without_the_table_is_the_only_report() {
   assert_eq "a table outside the section" "no job table in $root/page.md" "$(check "$root")"
 }
 
-test_job_without_a_row() {
-  echo "Test: a job of the workflow without a row is reported"
-
+@test "a job of the workflow without a row is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| `test-shell` |/d'
   assert_eq "the row of test-shell removed" "job without a row: test-shell" "$(check "$root")"
 }
 
-test_row_without_a_job() {
-  echo "Test: a row whose job the workflow does not define is reported"
-
+@test "a row whose job the workflow does not define is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^| \[`publish`\].*$#&\
@@ -438,9 +411,7 @@ test_row_without_a_job() {
   assert_eq "a row of deploy added" "row without a job: deploy" "$(check "$root")"
 }
 
-test_needs_lists_compare_names_and_order() {
-  echo "Test: a table that names other needs, or the same in another order, is reported"
-
+@test "a table that names other needs, or the same in another order, is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#`changes`, `test` |$#`changes`, `lint` |#'
@@ -453,9 +424,7 @@ test_needs_lists_compare_names_and_order() {
     'needs differs: build: workflow "changes, test", table "test, changes"' "$(check "$root")"
 }
 
-test_job_without_needs_reads_as_none() {
-  echo "Test: a job without a needs: line matches none and nothing else"
-
+@test "a job without a needs: line matches none and nothing else" {
   local root
   root="$(build_fixture)"
   assert_eq "changes against none" "" "$(check "$root")"
@@ -465,9 +434,7 @@ test_job_without_needs_reads_as_none() {
     'needs differs: changes: workflow "", table "test"' "$(check "$root")"
 }
 
-test_scalar_needs_reads_as_one_name() {
-  echo "Test: a scalar needs: reads as its one name"
-
+@test "a scalar needs: reads as its one name" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^\(| \[`publish`\](\#publish) | Publish |\) `build` |$#\1 none |#'
@@ -475,9 +442,7 @@ test_scalar_needs_reads_as_one_name() {
     'needs differs: publish: workflow "build", table ""' "$(check "$root")"
 }
 
-test_block_list_needs_is_unreadable() {
-  echo "Test: a block-list needs: is reported as unreadable and not compared"
-
+@test "a block-list needs: is reported as unreadable and not compared" {
   local root
   root="$(build_fixture)"
   rewrite "$root/ci.yaml" 's#^    needs: build$#    needs:\
@@ -490,9 +455,7 @@ test_block_list_needs_is_unreadable() {
   assert_eq "a block list after a comment" "unreadable needs: publish" "$(check "$root")"
 }
 
-test_missing_label_reports_its_file() {
-  echo "Test: a job missing from one file of the pair reports that file"
-
+@test "a job missing from one file of the pair reports that file" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="publish"/d'
@@ -505,9 +468,7 @@ test_missing_label_reports_its_file() {
     "not in the figure: publish ($FIGURE.svg)" "$(check "$root")"
 }
 
-test_label_inside_a_longer_label_counts_as_missing() {
-  echo "Test: a job that only stands inside a longer label is reported"
-
+@test "a job that only stands inside a longer label is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="test"/d'
@@ -517,9 +478,7 @@ test_label_inside_a_longer_label_counts_as_missing() {
     "$(check "$root")"
 }
 
-test_extra_figure_label_is_not_reported() {
-  echo "Test: a label the figure has and the workflow lacks is not reported"
-
+@test "a label the figure has and the workflow lacks is not reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.svg" 's#^</svg>$#<text x="0" y="0">deploy</text></svg>#'
@@ -527,9 +486,7 @@ test_extra_figure_label_is_not_reported() {
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair is reported beside the other lines"
-
+@test "a missing file of the pair is reported beside the other lines" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -540,18 +497,14 @@ test_missing_figure_file_skips_only_its_searches() {
     "$(check "$root")"
 }
 
-test_empty_stage_cell() {
-  echo "Test: a row with an empty stage cell is reported"
-
+@test "a row with an empty stage cell is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^\(| \[`test`\](\#test) |\) Gates |#\1 |#'
   assert_eq "test without a stage" "no stage: test" "$(check "$root")"
 }
 
-test_stage_missing_from_the_figure() {
-  echo "Test: a stage the figure does not carry is reported with its file"
-
+@test "a stage the figure does not carry is reported with its file" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^\(| \[`publish`\](\#publish) |\) Publish |#\1 Release |#'
@@ -560,9 +513,7 @@ test_stage_missing_from_the_figure() {
     "$(check "$root")"
 }
 
-test_gates_are_the_needs_of_the_image_build() {
-  echo "Test: a job the image build needs outside Gates, or a gate it does not need, is reported"
-
+@test "a job the image build needs outside Gates, or a gate it does not need, is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^| `test-shell` | Every event |#| `test-shell` | Checks |#'
@@ -583,9 +534,7 @@ test_gates_are_the_needs_of_the_image_build() {
     'stage differs: test: needed by build, table "Change detection"' "$(check "$root")"
 }
 
-test_table_without_an_image_build_row() {
-  echo "Test: a table without a row in the stage Image build is reported"
-
+@test "a table without a row in the stage Image build is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#| Image build |#| E2E image build |#'
@@ -594,9 +543,7 @@ test_table_without_an_image_build_row() {
   assert_eq "the stage renamed in the table and the figure" "no Image build row" "$(check "$root")"
 }
 
-test_checks_are_needed_by_no_job() {
-  echo "Test: a check that another job needs is reported"
-
+@test "a check that another job needs is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^| `test-shell` | Every event |#| `test-shell` | Checks |#'
@@ -606,9 +553,7 @@ test_checks_are_needed_by_no_job() {
     'stage differs: test-shell: needed by publish, table "Checks"' "$(check "$root")"
 }
 
-test_duplicate_row() {
-  echo "Test: a second row of a job is reported"
-
+@test "a second row of a job is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#^| \[`publish`\].*$#&\
@@ -616,9 +561,7 @@ test_duplicate_row() {
   assert_eq "two rows of publish" "duplicate row: publish" "$(check "$root")"
 }
 
-test_row_out_of_workflow_order() {
-  echo "Test: rows out of the workflow order are reported once"
-
+@test "rows out of the workflow order are reported once" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| \[`test`\]/{
@@ -635,9 +578,7 @@ d
   assert_eq "publish moved to the top" "row out of workflow order: changes after publish" "$(check "$root")"
 }
 
-test_job_without_a_section() {
-  echo "Test: a job without a section under ## Jobs is reported"
-
+@test "a job without a section under ## Jobs is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^### test-shell$/d'
@@ -647,9 +588,7 @@ test_job_without_a_section() {
   assert_eq "the heading under the next ## section" "job without a section: test-shell" "$(check "$root")"
 }
 
-test_wrong_job_count() {
-  echo "Test: a sentence that counts the jobs wrongly is reported with its line"
-
+@test "a sentence that counts the jobs wrongly is reported with its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's#defines 5 jobs#defines 6 jobs#'
@@ -657,9 +596,7 @@ test_wrong_job_count() {
     "$root/page.md:3: says 6 jobs, the workflow defines 5" "$(check "$root")"
 }
 
-test_repository_table_and_figure_match_the_workflow() {
-  echo "Test: the repository's job table and stage figure match ci.yaml"
-
+@test "the repository's job table and stage figure match ci.yaml" {
   local workflow="$PROJECT_ROOT/.github/workflows/ci.yaml"
   local page="$PROJECT_ROOT/docs/reference/ci-cd/ci-workflow.md"
   local copy
@@ -675,39 +612,3 @@ test_repository_table_and_figure_match_the_workflow() {
     "not in the figure: review-markers ($FIGURE.svg)" \
     "$(check_ci_jobs "$workflow" "$page" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_workflow_is_the_only_report
-test_workflow_without_a_job_is_the_only_report
-test_missing_page_is_the_only_report
-test_page_without_the_table_is_the_only_report
-test_job_without_a_row
-test_row_without_a_job
-test_needs_lists_compare_names_and_order
-test_job_without_needs_reads_as_none
-test_scalar_needs_reads_as_one_name
-test_block_list_needs_is_unreadable
-test_missing_label_reports_its_file
-test_label_inside_a_longer_label_counts_as_missing
-test_extra_figure_label_is_not_reported
-test_missing_figure_file_skips_only_its_searches
-test_empty_stage_cell
-test_stage_missing_from_the_figure
-test_gates_are_the_needs_of_the_image_build
-test_table_without_an_image_build_row
-test_checks_are_needed_by_no_job
-test_duplicate_row
-test_row_out_of_workflow_order
-test_job_without_a_section
-test_wrong_job_count
-test_repository_table_and_figure_match_the_workflow
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

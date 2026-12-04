@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -26,19 +26,10 @@
 # fixture tests prove each check on a scratch tree before the last test runs
 # it on the repository.
 #
-# Usage: bash tests/unit/docs/deploy_overlay_table_test.sh
+# Usage: bin/bats tests/unit/docs/deploy_overlay_table.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 TAB="$(printf '\t')"
 FIGURE="deploy-overlay-inheritance"
@@ -207,8 +198,9 @@ check_overlay_table() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. deploy/base has a
 # resources: list of one file, deploy/overlay lists ../base, a file and a
@@ -291,35 +283,24 @@ check() {
   check_overlay_table "$1" "$1/page.md" "$1/diagrams"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a table that lists every directory with its bases reports nothing"
-
+@test "a table that lists every directory with its bases reports nothing" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check "$root")"
 }
 
-test_directory_without_a_row() {
-  echo "Test: a directory with a kustomization.yaml and no row is reported"
-
+@test "a directory with a kustomization.yaml and no row is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" '/^| `deploy\/solo` |/d'
   assert_eq "solo has no row" "directory without a row: deploy/solo" "$(check "$root")"
 }
 
-test_row_without_a_directory() {
-  echo "Test: a row for a directory without a kustomization.yaml is reported"
-
+@test "a row for a directory without a kustomization.yaml is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `deploy\/solo` |.*/&\
@@ -328,9 +309,7 @@ test_row_without_a_directory() {
     "row without a kustomization.yaml: deploy/plain" "$(check "$root")"
 }
 
-test_wrong_base() {
-  echo "Test: a row that names another base is reported"
-
+@test "a row that names another base is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `deploy\/overlay` | `deploy\/base` |/| `deploy\/overlay` | `deploy\/solo` |/'
@@ -348,9 +327,7 @@ test_wrong_base() {
     'base differs: deploy/solo: kustomization "none", table "deploy/base"' "$(check "$root")"
 }
 
-test_two_bases_compare_sorted() {
-  echo "Test: two bases compare as a sorted list"
-
+@test "two bases compare as a sorted list" {
   local root
   root="$(build_fixture)"
   rewrite "$root/deploy/overlay/kustomization.yaml" 's#^  - ../plain$#  - ../solo#'
@@ -363,9 +340,7 @@ test_two_bases_compare_sorted() {
     "$(check "$root")"
 }
 
-test_file_entry_is_no_base() {
-  echo "Test: a resources entry that names a file is no base"
-
+@test "a resources entry that names a file is no base" {
   local root
   root="$(build_fixture)"
   : >"$root/deploy/base/release.yaml"
@@ -373,18 +348,14 @@ test_file_entry_is_no_base() {
   assert_eq "a file in the base directory" "" "$(check "$root")"
 }
 
-test_empty_applier() {
-  echo "Test: a row with an empty third cell is reported"
-
+@test "a row with an empty third cell is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| `deploy\/solo` | none | nothing on its own |/| `deploy\/solo` | none | |/'
   assert_eq "no applier" "no applier: deploy/solo" "$(check "$root")"
 }
 
-test_directory_missing_from_the_figure() {
-  echo "Test: a directory that a file of the figure does not name is reported for that file"
-
+@test "a directory that a file of the figure does not name is reported for that file" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's/value="solo: nothing on its own"/value="nothing on its own"/'
@@ -404,9 +375,7 @@ test_directory_missing_from_the_figure() {
     "not in the figure: deploy/solo ($FIGURE.drawio)" "$(check "$root")"
 }
 
-test_label_without_a_directory() {
-  echo "Test: a label that is a path to no directory is reported"
-
+@test "a label that is a path to no directory is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" 's#value="deploy/plain"#value="deploy/gone"#'
@@ -419,9 +388,7 @@ test_label_without_a_directory() {
   assert_eq "a sentence with a path" "" "$(check "$root")"
 }
 
-test_no_kustomization_is_the_only_report() {
-  echo "Test: a tree without a kustomization.yaml under deploy/ is the only report"
-
+@test "a tree without a kustomization.yaml under deploy/ is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -432,9 +399,7 @@ test_no_kustomization_is_the_only_report() {
   assert_eq "no deploy directory" "no kustomization.yaml under $root/deploy" "$(check "$root")"
 }
 
-test_missing_page_is_the_only_report() {
-  echo "Test: a missing page is the only report"
-
+@test "a missing page is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/page.md"
@@ -442,9 +407,7 @@ test_missing_page_is_the_only_report() {
   assert_eq "no page" "missing $root/page.md" "$(check "$root")"
 }
 
-test_page_without_table_is_the_only_report() {
-  echo "Test: a page without the overlay table is the only report"
-
+@test "a page without the overlay table is the only report" {
   local root
   root="$(build_fixture)"
   rewrite "$root/page.md" 's/^| Directory | Base | Applied by |$/| Directory | Base |/'
@@ -457,9 +420,7 @@ test_page_without_table_is_the_only_report() {
     "$(check "$root")"
 }
 
-test_missing_figure_file_is_the_only_report() {
-  echo "Test: a missing file of the figure is the only report"
-
+@test "a missing file of the figure is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -471,9 +432,7 @@ test_missing_figure_file_is_the_only_report() {
   assert_eq "no svg" "missing $root/diagrams/$FIGURE.svg" "$(check "$root")"
 }
 
-test_repository_table_matches_the_tree() {
-  echo "Test: the repository's overlay table and figure match the kustomizations under deploy/"
-
+@test "the repository's overlay table and figure match the kustomizations under deploy/" {
   local page="$PROJECT_ROOT/docs/reference/infrastructure/e2e-deployment.md"
   local diagrams="$PROJECT_ROOT/docs/diagrams"
   local copy
@@ -495,28 +454,3 @@ test_repository_table_matches_the_tree() {
   assert_eq "a figure copy without vpa" "not in the figure: deploy/overlays/kind/vpa ($FIGURE.svg)" \
     "$(check_overlay_table "$PROJECT_ROOT" "$page" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_directory_without_a_row
-test_row_without_a_directory
-test_wrong_base
-test_two_bases_compare_sorted
-test_file_entry_is_no_base
-test_empty_applier
-test_directory_missing_from_the_figure
-test_label_without_a_directory
-test_no_kustomization_is_the_only_report
-test_missing_page_is_the_only_report
-test_page_without_table_is_the_only_report
-test_missing_figure_file_is_the_only_report
-test_repository_table_matches_the_tree
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

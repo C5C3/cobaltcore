@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -20,19 +20,10 @@
 # fixture tests prove each check on a scratch tree before the last test runs
 # it on the repository.
 #
-# Usage: bash tests/unit/docs/service_upgrade_phases_figure_test.sh
+# Usage: bin/bats tests/unit/docs/service_upgrade_phases_figure.bats
 
-set -uo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/doc_fixture'
 
 FIGURE="service-upgrade-phases"
 
@@ -91,8 +82,9 @@ check_upgrade_figure() {
 # Fixture
 # ---------------------------------------------------------------------------
 
-TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+setup() {
+  TMP_ROOT="$BATS_TEST_TMPDIR"
+}
 
 # build_fixture: write a consistent tree and print its root. The types stub
 # defines the four phases, one of them padded the way gofmt aligns a shorter
@@ -162,26 +154,17 @@ check_fixture() {
   check_upgrade_figure "$1/types.go" "$1/database" "$1/diagrams"
 }
 
-# rewrite <file> <sed-script>: apply a sed script in place (BSD and GNU sed).
-rewrite() {
-  sed "$2" "$1" >"$1.tmp" && mv "$1.tmp" "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 
-test_consistent_fixture_reports_nothing() {
-  echo "Test: a figure that names every phase and reason reports nothing, three reasons in one label"
-
+@test "a figure that names every phase and reason reports nothing, three reasons in one label" {
   local root
   root="$(build_fixture)"
   assert_eq "no problems" "" "$(check_fixture "$root")"
 }
 
-test_missing_types_file_is_the_only_report() {
-  echo "Test: a types path that is not a file is the only report"
-
+@test "a types path that is not a file is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.svg"
@@ -189,9 +172,7 @@ test_missing_types_file_is_the_only_report() {
     "$(check_upgrade_figure "$root/absent.go" "$root/database" "$root/diagrams")"
 }
 
-test_types_without_phases_is_the_only_report() {
-  echo "Test: a types file without a phase constant is the only report"
-
+@test "a types file without a phase constant is the only report" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -200,9 +181,7 @@ test_types_without_phases_is_the_only_report() {
     "$(check_fixture "$root")"
 }
 
-test_missing_figure_file_skips_only_its_searches() {
-  echo "Test: a missing file of the pair skips only the searches in that file"
-
+@test "a missing file of the pair skips only the searches in that file" {
   local root
   root="$(build_fixture)"
   rm "$root/diagrams/$FIGURE.drawio"
@@ -214,9 +193,7 @@ test_missing_figure_file_skips_only_its_searches() {
 
 # Migrating is the padded phase with a trailing comment, and DBSyncFailed is
 # read from flow.go, so this also proves both are read.
-test_missing_label_reports_exactly_its_line() {
-  echo "Test: a phase or a reason missing from one file reports exactly its line"
-
+@test "a phase or a reason missing from one file reports exactly its line" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="Migrating"/d'
@@ -232,9 +209,7 @@ test_missing_label_reports_exactly_its_line() {
     "$(check_fixture "$root")"
 }
 
-test_code_change_without_label_is_reported() {
-  echo "Test: a phase added, a reason renamed or a reason constant gone is reported"
-
+@test "a phase added, a reason renamed or a reason constant gone is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/types.go" 's/^)$/	UpgradePhaseVerifying UpgradePhase = "Verifying"\
@@ -252,9 +227,7 @@ test_code_change_without_label_is_reported() {
   assert_eq "a reason constant gone" "no constant: ReasonDBSyncInProgress" "$(check_fixture "$root")"
 }
 
-test_label_must_hold_the_value_as_a_word() {
-  echo "Test: a value that only stands inside a longer word is reported"
-
+@test "a value that only stands inside a longer word is reported" {
   local root
   root="$(build_fixture)"
   rewrite "$root/diagrams/$FIGURE.drawio" '/value="RollingUpdate"/d'
@@ -264,9 +237,7 @@ test_label_must_hold_the_value_as_a_word() {
     "$(check_fixture "$root")"
 }
 
-test_repository_figure_names_every_phase_and_reason() {
-  echo "Test: the repository's upgrade phases figure names every UpgradePhase and every reason it draws"
-
+@test "the repository's upgrade phases figure names every UpgradePhase and every reason it draws" {
   local types="$PROJECT_ROOT/internal/common/types/types.go"
   local database="$PROJECT_ROOT/internal/common/database"
   local copy
@@ -281,22 +252,3 @@ test_repository_figure_names_every_phase_and_reason() {
   assert_eq "a copy without ContractFailed" "not in svg: ContractFailed" \
     "$(check_upgrade_figure "$types" "$database" "$copy")"
 }
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
-test_consistent_fixture_reports_nothing
-test_missing_types_file_is_the_only_report
-test_types_without_phases_is_the_only_report
-test_missing_figure_file_skips_only_its_searches
-test_missing_label_reports_exactly_its_line
-test_code_change_without_label_is_reported
-test_label_must_hold_the_value_as_a_word
-test_repository_figure_names_every_phase_and_reason
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
