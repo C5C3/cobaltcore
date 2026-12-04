@@ -491,7 +491,11 @@ func (r *KeystoneApplicationCredentialReconciler) reconcileDelete(
 }
 
 // sweepKeystoneApplicationCredentialChildren issues the deletes of every child
-// the order owns in two phases and reports how many are still listed.
+// the order owns in two phases and reports how many are still listed. The mint
+// document is kept on the count of credentials the pass issued a delete for,
+// one already being deleted included, and that count is part of the report. A
+// pass that keeps the mint document therefore reports at least 1, and
+// orderTeardown releases the finalizer only after a pass took the second phase.
 //
 // While a K-ORC ApplicationCredential is listed, the pass deletes the
 // PushSecret (its deletionPolicy removes the OpenBao path), every credential
@@ -506,22 +510,23 @@ func (r *KeystoneApplicationCredentialReconciler) sweepKeystoneApplicationCreden
 	cluster, childNS string, controlPlaneGone bool,
 ) (int, error) {
 	ref := keystoneApplicationCredentialRef(order, cluster)
-	var credentials orcv1alpha1.ApplicationCredentialList
-	if err := r.List(ctx, &credentials, client.InNamespace(childNS), client.MatchingLabels(ref.childLabels())); err != nil {
-		return 0, fmt.Errorf("listing order %T: %w", &credentials, err)
+	remaining, err := sweepOrderList(ctx, r.Client, order, ref, childNS, &esov1alpha1.PushSecretList{}, nil, nil)
+	if err != nil {
+		return 0, err
 	}
+	credentials, err := sweepOrderList(ctx, r.Client, order, ref, childNS,
+		&orcv1alpha1.ApplicationCredentialList{}, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	remaining += credentials
 
 	secretPrefix := keystoneApplicationCredentialSecretPrefix(order, cluster)
 	secretsFirst := func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), secretPrefix) }
-	credentialListed := slices.ContainsFunc(credentials.Items, func(ac orcv1alpha1.ApplicationCredential) bool {
-		return ownsOrderChild(&ac, order, ref)
-	})
-	holdMint := credentialListed && !controlPlaneGone
+	holdMint := credentials > 0 && !controlPlaneGone
 	mintCloud := keystoneApplicationCredentialMintCloudName(order, cluster)
 
-	remaining, err := sweepOrderLists(ctx, r.Client, order, ref, childNS,
-		orderSweep{list: &esov1alpha1.PushSecretList{}},
-		orderSweep{list: &orcv1alpha1.ApplicationCredentialList{}},
+	secrets, err := sweepOrderLists(ctx, r.Client, order, ref, childNS,
 		orderSweep{list: &corev1.SecretList{}, first: secretsFirst, skip: func(obj client.Object) bool {
 			return holdMint && obj.GetName() == mintCloud
 		}},
@@ -529,6 +534,7 @@ func (r *KeystoneApplicationCredentialReconciler) sweepKeystoneApplicationCreden
 	if err != nil {
 		return 0, err
 	}
+	remaining += secrets
 	if holdMint {
 		return remaining, nil
 	}

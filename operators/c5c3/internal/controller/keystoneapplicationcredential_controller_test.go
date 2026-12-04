@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -860,6 +861,94 @@ func TestKeystoneApplicationCredential_DeleteRunsInTwoPhases(t *testing.T) {
 	g.Expect(kacLabelled(t, h.mgmt)).To(BeZero())
 }
 
+// TestKeystoneApplicationCredential_DeleteHoldsWhenTheCredentialGoesMidPass
+// lets K-ORC finish its Keystone delete right after the pass's first
+// ApplicationCredential read, as on the playground on 2026-12-02 (#1928). The
+// pass that keeps the mint document counts the credential it decided that on,
+// so the finalizer is held until a pass has removed the mint document and the
+// delivered Secret.
+func TestKeystoneApplicationCredential_DeleteHoldsWhenTheCredentialGoesMidPass(t *testing.T) {
+	cases := []struct {
+		name      string
+		withMint  bool
+		wantPass2 func(prefix string) []string
+	}{
+		{
+			name: "the mint document is listed", withMint: true,
+			wantPass2: func(prefix string) []string { return []string{prefix + "mint-cloud", "workflow-appcred-credentials"} },
+		},
+		{
+			name:      "the mint document is already gone",
+			wantPass2: func(string) []string { return []string{"workflow-appcred-credentials"} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+
+			order, seeded := kacDeletingOrder()
+			prefix := keystoneApplicationCredentialChildPrefix(order, "")
+			credentialKey := types.NamespacedName{Namespace: "default", Name: prefix + "credential-v1"}
+			delivered := types.NamespacedName{Namespace: kuTestNamespace, Name: "workflow-appcred-credentials"}
+			keep := map[string]bool{credentialKey.Name: true, delivered.Name: true, prefix + "mint-cloud": tc.withMint}
+			objs := []client.Object{order, kacControlPlane("")}
+			for _, obj := range seeded {
+				if obj.GetName() == credentialKey.Name {
+					// K-ORC is deleting it and still holds its finalizer.
+					obj.SetDeletionTimestamp(ptr.To(metav1.Now()))
+				}
+				if keep[obj.GetName()] {
+					objs = append(objs, obj)
+				}
+			}
+
+			var deleted []string
+			var credentialGone atomic.Bool
+			funcs := kacDeleteRecorder(&deleted)
+			funcs.List = func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if err := cl.List(ctx, list, opts...); err != nil {
+					return err
+				}
+				if _, ok := list.(*orcv1alpha1.ApplicationCredentialList); !ok || !credentialGone.CompareAndSwap(false, true) {
+					return nil
+				}
+				// K-ORC drops its finalizer, and the deleting credential leaves.
+				credential := &orcv1alpha1.ApplicationCredential{}
+				if err := cl.Get(ctx, credentialKey, credential); err != nil {
+					return err
+				}
+				credential.Finalizers = nil
+				return cl.Update(ctx, credential)
+			}
+			h := newKACHarness(t, c5c3v1alpha1.ManagementCluster, funcs, nil, objs...)
+
+			result, err := h.reconcile(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: korcRequeueAfter}))
+			g.Expect(deleted).To(Equal([]string{prefix + "credential-v1"}),
+				"the pass that saw the credential keeps the mint document and the delivered Secret")
+			g.Expect(kacGet(t, h).Finalizers).To(ContainElement(keystoneApplicationCredentialFinalizerName))
+			err = h.mgmt.Get(ctx, credentialKey, &orcv1alpha1.ApplicationCredential{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the credential left between the pass's reads")
+
+			deleted = nil
+			result, err = h.reconcile(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: korcRequeueAfter}))
+			g.Expect(deleted).To(Equal(tc.wantPass2(prefix)))
+			g.Expect(kacGet(t, h).Finalizers).To(ContainElement(keystoneApplicationCredentialFinalizerName))
+
+			_, err = h.reconcile(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(kacGet(t, h)).To(BeNil(), "the order is gone once nothing it owns is listed")
+			g.Expect(kacLabelled(t, h.mgmt)).To(BeZero())
+			err = h.mgmt.Get(ctx, delivered, &corev1.Secret{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the delivered Secret is deleted")
+		})
+	}
+}
+
 func TestKeystoneApplicationCredential_DeleteFailsOpenWithoutTheControlPlane(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -960,6 +1049,18 @@ func TestKeystoneApplicationCredential_TeardownFailures(t *testing.T) {
 				},
 			},
 			wantErr: "listing order *v1alpha1.ApplicationCredentialList",
+		},
+		{
+			name: "a failed Secret list",
+			funcs: &interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*corev1.SecretList); ok {
+						return boom
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			},
+			wantErr: "listing order *v1.SecretList",
 		},
 		{
 			name: "a failed delete",
