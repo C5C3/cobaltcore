@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -27,19 +27,10 @@
 # Subsections run from their heading to the next heading of any level, fenced
 # code included. INFRA_MANIFESTS_DOC overrides the page.
 #
-# Usage: bash tests/unit/docs/infrastructure_manifests_lab_failover_runs_test.sh
+# Usage: bin/bats tests/unit/docs/infrastructure_manifests_lab_failover_runs.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 DOC="${INFRA_MANIFESTS_DOC:-$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md}"
 CHAOS_DOC="$PROJECT_ROOT/docs/reference/testing/chaos-e2e-tests.md"
@@ -50,32 +41,24 @@ LF_DIR="$PROJECT_ROOT/tests/lab-failover"
 PLACEHOLDER="No lab run of the failover suites is recorded yet."
 RESULT_HEADER="| Suite | Verdict | Observed failures (worst stream) | Observed recovery | Component back after | Finding or issue |"
 
-if [[ ! -f "$DOC" ]]; then
-  echo "FAIL: $DOC does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$DOC" ]] || fail "$DOC does not exist"
 
-# headings prints "<line>:<text>" for every heading outside fenced code.
-headings() {
-  awk '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
-    !fenced && /^#+ / { print NR ":" $0 }
-  ' "$DOC"
+  RUNS="$(subsection "$DOC" '#### Lab failover runs')"
+  export RUNS
+  SCENARIOS="$(scenarios)"
+  export SCENARIOS
 }
 
-# subsection prints the lines below the heading $1, fenced code included, up
-# to the next heading of any level outside fenced code.
-subsection() {
-  awk -v heading="$1" '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced }
-    !fenced && /^#+ / { if (inside) exit; if ($0 == heading) { inside = 1; next } }
-    inside { print }
-  ' "$DOC"
+# bats sets errexit but not pipefail. Without it, an awk that fails in front
+# of the tr that joins the lab CR's comment would go unnoticed.
+setup() {
+  set -o pipefail
 }
 
 # line_of_heading <heading> — the line of the first heading with that text.
 line_of_heading() {
-  { grep -xE "[0-9]+:$1" <<<"$(headings)" || true; } | head -n 1 | cut -d: -f1
+  { grep -xE "[0-9]+:$1" <<<"$(headings "$DOC")" || true; } | sed -n 1p | cut -d: -f1
 }
 
 # scenarios — the LF_SCENARIOS of hack/lab-failover.sh, one per line.
@@ -114,31 +97,24 @@ record_state() {
   fi
 }
 
-RUNS="$(subsection '#### Lab failover runs')"
-SCENARIOS="$(scenarios)"
-
 # --- Test 1: the subsection's place ---
-test_position() {
-  echo "Test: '#### Lab failover runs' occurs once, between the fault runs and the dizzy stack"
+@test "'#### Lab failover runs' occurs once, between the fault runs and the dizzy stack" {
   local count line faults dizzy
-  count="$(grep -cxE '[0-9]+:#### Lab failover runs' <<<"$(headings)" || true)"
+  count="$(grep -cxE '[0-9]+:#### Lab failover runs' <<<"$(headings "$DOC")" || true)"
   assert_eq "'#### Lab failover runs' occurs once" "1" "$count"
   line="$(line_of_heading '#### Lab failover runs')"
   faults="$(line_of_heading '#### Lab fault runs')"
   dizzy="$(line_of_heading '### Lab dizzy stack')"
   if [[ -n "$line" && -n "$faults" && -n "$dizzy" ]] && ((faults < line && line < dizzy)); then
-    echo "  PASS: the subsection sits on line $line, between line $faults and line $dizzy"
-    PASS=$((PASS + 1))
+    check_passed "the subsection sits on line $line, between line $faults and line $dizzy"
   else
-    echo "  FAIL: the subsection is missing or out of place (fault runs '${faults}', failover runs '${line}', dizzy stack '${dizzy}')"
-    FAIL=$((FAIL + 1))
+    fail "the subsection is missing or out of place (fault runs '${faults}', failover runs '${line}', dizzy stack '${dizzy}')"
   fi
   assert_not_empty "the subsection has a body" "$RUNS"
 }
 
 # --- Test 2: the scenario table ---
-test_scenario_table() {
-  echo "Test: the scenario table names the suites of hack/lab-failover.sh in its order"
+@test "the scenario table names the suites of hack/lab-failover.sh in its order" {
   local rows
   assert_eq "the script names eleven scenarios" "11" "$(grep -c . <<<"$SCENARIOS")"
   rows="$(table_rows "$RUNS" "| Suite | Target | Fault | Streams | Fault check in the window | Recovery check, bound from fault-end | Estimated budget |")"
@@ -151,15 +127,14 @@ test_scenario_table() {
 }
 
 # --- Test 3: the runbook ---
-test_runbook() {
-  echo "Test: the subsection names the make targets, the variables and the teardown order"
+@test "the subsection names the make targets, the variables and the teardown order" {
   local item
   for item in lab-failover-preflight lab-failover-up lab-failover-run lab-failover-down; do
-    assert_contains "it names make $item" "$RUNS" "make $item"
+    soft assert_contains "it names make $item" "$RUNS" "make $item"
   done
   for item in LAB_FAILOVER_CONTEXT LAB_FAILOVER_GO_AHEAD LAB_FAILOVER_MIN_FREE_MEMORY LAB_FAILOVER_RUN \
     LAB_FAILOVER_SCENARIOS; do
-    assert_contains "the variables table has $item" "$RUNS" "| \`$item\` |"
+    soft assert_contains "the variables table has $item" "$RUNS" "| \`$item\` |"
   done
   assert_contains "down runs before make teardown-infra" "$(tr '\n' ' ' <<<"$RUNS")" \
     'so run `make lab-failover-down` before `EXTERNAL_CLUSTER=true make teardown-infra`'
@@ -168,19 +143,16 @@ test_runbook() {
 }
 
 # --- Test 4: the record ---
-test_record() {
-  echo "Test: the subsection holds the placeholder or the record, and the budget lines agree"
+@test "the subsection holds the placeholder or the record, and the budget lines agree" {
   local state rows suite env wrong=""
   assert_eq "a text with both is refused" "both" \
     "$(record_state "$(printf '%s\n' "$PLACEHOLDER" 'The run of 2026-10-20 ran the eleven suites.')")"
   assert_eq "a text with neither is refused" "neither" "$(record_state 'The run is pending.')"
   state="$(record_state "$RUNS")"
   if [[ "$state" == "placeholder" || "$state" == "record" ]]; then
-    echo "  PASS: the subsection holds the $state"
-    PASS=$((PASS + 1))
+    check_passed "the subsection holds the $state"
   else
-    echo "  FAIL: the subsection holds $state of the placeholder and a 'The run of YYYY-MM-DD' line"
-    FAIL=$((FAIL + 1))
+    fail "the subsection holds $state of the placeholder and a 'The run of YYYY-MM-DD' line"
   fi
   rows="$(table_rows "$RUNS" "$RESULT_HEADER")"
   if [[ "$state" == "record" ]]; then
@@ -202,16 +174,14 @@ test_record() {
 }
 
 # --- Test 5: the chaos reference ---
-test_chaos_page() {
-  echo "Test: the chaos reference names the lab failover suites and links the subsection"
+@test "the chaos reference names the lab failover suites and links the subsection" {
   assert_file_contains_fixed "it names tests/lab-failover/" "$CHAOS_DOC" 'The suites under `tests/lab-failover/` are lab-only'
   assert_file_contains_fixed "it links the subsection" "$CHAOS_DOC" \
     '[Lab failover runs](../infrastructure/infrastructure-manifests.md#lab-failover-runs)'
 }
 
 # --- Test 6: the capacity sentences ---
-test_capacity() {
-  echo "Test: both capacity sentences name forge and newforge"
+@test "both capacity sentences name forge and newforge" {
   local row comment
   row="$(grep -F '| `spec.sizing.profile` | `Minimal` |' "$DOC" || true)"
   assert_contains "the Lab ControlPlane row names forge at 128 GiB" "$row" 'a worker of `forge` with 16 CPUs and 128 GiB'
@@ -221,17 +191,3 @@ test_capacity() {
   assert_contains "the lab CR names forge at 128 GiB" "$comment" "a worker of forge   # offers 16 CPUs and 128 GiB"
   assert_contains "the lab CR names newforge at 29.9 GiB" "$comment" "a worker of newforge 15.9 CPUs and 29.9 GiB   # allocatable"
 }
-
-test_position
-test_scenario_table
-test_runbook
-test_record
-test_chaos_page
-test_capacity
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

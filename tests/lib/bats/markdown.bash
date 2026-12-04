@@ -83,7 +83,8 @@ section_body() {
 
 # count_lines <text> <line>
 # Prints how many lines of the text equal the line once their leading blanks
-# are cut.
+# are cut. The line reaches awk through the environment, so a backslash in it
+# stays one.
 count_lines() {
   want="$2" awk '{ sub(/^[[:space:]]+/, "") } $0 == ENVIRON["want"] { n++ } END { print n + 0 }' <<<"$1"
 }

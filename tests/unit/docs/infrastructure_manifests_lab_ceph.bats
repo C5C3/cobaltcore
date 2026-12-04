@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -25,72 +25,45 @@
 # Subsections run from their heading to the next heading of any level,
 # fenced code included. INFRA_MANIFESTS_DOC overrides the page.
 #
-# Usage: bash tests/unit/docs/infrastructure_manifests_lab_ceph_test.sh
+# Usage: bin/bats tests/unit/docs/infrastructure_manifests_lab_ceph.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 DOC="${INFRA_MANIFESTS_DOC:-$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md}"
 CEPH_DIR="$PROJECT_ROOT/deploy/overlays/metal-stack/ceph"
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 TEARDOWN_SH="$PROJECT_ROOT/hack/teardown-infra.sh"
 
-if [[ ! -f "$DOC" ]]; then
-  echo "FAIL: $DOC does not exist"
-  exit 1
-fi
+setup_file() {
+  [[ -f "$DOC" ]] || fail "$DOC does not exist"
 
-# headings prints "<line>:<text>" for every heading outside fenced code.
-headings() {
-  awk '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
-    !fenced && /^#+ / { print NR ":" $0 }
-  ' "$DOC"
+  SECTION="$(subsection "$DOC" '### Lab Ceph')"
+  export SECTION
+  # The numbered list of the teardown, one line per sub-step.
+  TEARDOWN="$(awk '/^\*\*Teardown\.\*\*/ { f = 1 } f && /^\*\*What the pods change/ { exit } f' <<<"$SECTION" |
+    awk '/^[0-9]+\. / { if (item != "") print item; item = $0; next } item != "" && /^   / { sub(/^ +/, " "); item = item $0 } END { if (item != "") print item }')"
+  export TEARDOWN
 }
 
-# subsection prints the lines below the heading $1, fenced code included, up
-# to the next heading of any level outside fenced code.
-subsection() {
-  awk -v heading="$1" '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced }
-    !fenced && /^#+ / { if (inside) exit; if ($0 == heading) { inside = 1; next } }
-    inside { print }
-  ' "$DOC"
-}
-
-# count_lines <text> <line> prints how many lines of <text> are <line> once
-# their leading whitespace is stripped.
-count_lines() {
-  want="$2" awk '{ sub(/^[[:space:]]+/, "") } $0 == ENVIRON["want"] { n++ } END { print n + 0 }' <<<"$1"
+# bats sets errexit but not pipefail. Without it, a grep or find that fails
+# in front of a pipe, such as the one of first_line, would go unnoticed.
+setup() {
+  set -o pipefail
 }
 
 # first_line <file> <fixed string> prints the number of the first line of
 # <file> that holds <fixed string>, empty when none does.
 first_line() {
-  grep -nF -- "$2" "$1" | head -n 1 | cut -d: -f1
+  grep -nF -- "$2" "$1" | sed -n 1p | cut -d: -f1
 }
 
-SECTION="$(subsection '### Lab Ceph')"
-# The numbered list of the teardown, one line per sub-step.
-TEARDOWN="$(awk '/^\*\*Teardown\.\*\*/ { f = 1 } f && /^\*\*What the pods change/ { exit } f' <<<"$SECTION" |
-  awk '/^[0-9]+\. / { if (item != "") print item; item = $0; next } item != "" && /^   / { sub(/^ +/, " "); item = item $0 } END { if (item != "") print item }')"
-
 # --- Test 1: the place ---
-test_position() {
-  echo "Test: '### Lab Ceph' sits once between '### Lab NFS stack' and '### Lab Chaos Mesh'"
+@test "'### Lab Ceph' sits once between '### Lab NFS stack' and '### Lab Chaos Mesh'" {
   local all before after
-  all="$(headings)"
+  all="$(headings "$DOC")"
   assert_eq "'### Lab Ceph' occurs once" "1" "$(grep -cxE '[0-9]+:### Lab Ceph' <<<"$all" || true)"
-  before="$(grep -B1 -xE '[0-9]+:### Lab Ceph' <<<"$all" | head -n 1 | sed 's/^[0-9]*://')"
+  before="$(grep -B1 -xE '[0-9]+:### Lab Ceph' <<<"$all" | sed -n 1p | sed 's/^[0-9]*://')"
   after="$(grep -A1 -xE '[0-9]+:### Lab Ceph' <<<"$all" | tail -n 1 | sed 's/^[0-9]*://')"
   assert_eq "the heading before it is '### Lab NFS stack'" "### Lab NFS stack" "$before"
   assert_eq "the heading after it is '### Lab Chaos Mesh'" "### Lab Chaos Mesh" "$after"
@@ -98,8 +71,7 @@ test_position() {
 
 # --- Test 2: the files ---
 # shellcheck disable=SC2016 # the page's literal backticks, not expanded here
-test_files() {
-  echo "Test: the Files line names every file of ceph/ and ceph/cluster/ and no other"
+@test "the Files line names every file of ceph/ and ceph/cluster/ and no other" {
   local files named
   files="$(cd "$PROJECT_ROOT" && find deploy/overlays/metal-stack/ceph -type f -name '*.yaml' | sort)"
   named="$(awk '/^\*\*Files:\*\*/ { f = 1 } f && /^$/ { exit } f' <<<"$SECTION" |
@@ -110,8 +82,7 @@ test_files() {
 
 # --- Test 3: the commands ---
 # shellcheck disable=SC2016,SC1003 # the page's literal lines, not expanded here
-test_commands() {
-  echo "Test: the section holds the deploy, toolbox, rotation and teardown commands, and never prints a key"
+@test "the section holds the deploy, toolbox, rotation and teardown commands, and never prints a key" {
   local line
   assert_contains "the deploy command" "$SECTION" \
     'EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true make deploy-infra'
@@ -125,7 +96,7 @@ test_commands() {
     "kubectl -n openstack get secret ceph-client-cinder -o jsonpath='{.data.userKey}' | base64 -d | sha256sum" \
     'kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph auth get-key client.cinder | sha256sum' \
     'kubectl -n rook-ceph patch cephclient cinder-backup --type merge \'; do
-    assert_eq "the section holds '$line' once" "1" "$(count_lines "$SECTION" "$line")"
+    soft assert_eq "the section holds '$line' once" "1" "$(count_lines "$SECTION" "$line")"
   done
   # A transcript of these commands ends up in issues and PR bodies.
   assert_eq "every command that reads a key prints its digest" "" \
@@ -136,8 +107,7 @@ test_commands() {
 
 # --- Test 4: the names and their sources ---
 # shellcheck disable=SC2016 # the sources' literal text, not expanded here
-test_names_from_sources() {
-  echo "Test: each name the section uses comes from its source"
+@test "each name the section uses comes from its source" {
   local chart image tools timeout keys
   chart="$(awk '/^      version: / { gsub(/"/, "", $2); print $2; exit }' "$CEPH_DIR/release.yaml")"
   assert_not_empty "release.yaml pins a chart version" "$chart"
@@ -152,13 +122,13 @@ test_names_from_sources() {
 
   local path role
   for path in ceph/client-cinder ceph/client-cinder-backup; do
-    assert_file_contains_fixed "keys-push.yaml writes ${path}" "$CEPH_DIR/cluster/keys-push.yaml" "remoteKey: ${path}"
-    assert_file_contains_fixed "keys-pull.yaml reads ${path}" "$CEPH_DIR/cluster/keys-pull.yaml" "key: ${path}"
-    assert_contains "the section names ${path}" "$SECTION" "\`${path}\`"
+    soft assert_file_contains_fixed "keys-push.yaml writes ${path}" "$CEPH_DIR/cluster/keys-push.yaml" "remoteKey: ${path}"
+    soft assert_file_contains_fixed "keys-pull.yaml reads ${path}" "$CEPH_DIR/cluster/keys-pull.yaml" "key: ${path}"
+    soft assert_contains "the section names ${path}" "$SECTION" "\`${path}\`"
   done
   for role in push-ceph-keys:keys-push.yaml read-ceph-keys:keys-pull.yaml; do
-    assert_file_contains_fixed "${role#*:} authenticates as ${role%%:*}" "$CEPH_DIR/cluster/${role#*:}" "role: ${role%%:*}"
-    assert_contains "the section names the role ${role%%:*}" "$SECTION" "\`${role%%:*}\`"
+    soft assert_file_contains_fixed "${role#*:} authenticates as ${role%%:*}" "$CEPH_DIR/cluster/${role#*:}" "role: ${role%%:*}"
+    soft assert_contains "the section names the role ${role%%:*}" "$SECTION" "\`${role%%:*}\`"
   done
 
   timeout="$(sed -n 's/^CEPH_TIMEOUT="\${CEPH_TIMEOUT:-\([0-9]*\)}"$/\1/p' "$DEPLOY_INFRA_SH")"
@@ -183,8 +153,7 @@ test_names_from_sources() {
 
 # --- Test 5: the teardown sub-steps ---
 # shellcheck disable=SC2016 # the page's and the script's literal text, not expanded here
-test_teardown_steps() {
-  echo "Test: the teardown is six sub-steps in the order of teardown_ceph"
+@test "the teardown is six sub-steps in the order of teardown_ceph" {
   assert_eq "the teardown has six numbered sub-steps" "1 2 3 4 5 6" \
     "$(grep -oE '^[0-9]+\.' <<<"$TEARDOWN" | tr -d '.' | paste -sd' ' -)"
 
@@ -196,11 +165,9 @@ test_teardown_steps() {
   operator="$(first_line "$TEARDOWN_SH" 'delete_and_wait "the Ceph operator overlay (HelmRelease and HelmRepository)"')"
   if [[ -n "$mark" && -n "$deps" && -n "$cleanup" && -n "$pvc" && -n "$operator" ]] &&
     ((mark < deps && deps < cleanup && cleanup < pvc && pvc < operator)); then
-    echo "  PASS: teardown_ceph marks the CephCluster, deletes its dependents, waits for the cleanup, then deletes the claims and the operator"
-    PASS=$((PASS + 1))
+    check_passed "teardown_ceph marks the CephCluster, deletes its dependents, waits for the cleanup, then deletes the claims and the operator"
   else
-    echo "  FAIL: teardown_ceph is out of the documented order (mark '${mark}', dependents '${deps}', cleanup '${cleanup}', claims '${pvc}', operator '${operator}')"
-    FAIL=$((FAIL + 1))
+    fail "teardown_ceph is out of the documented order (mark '${mark}', dependents '${deps}', cleanup '${cleanup}', claims '${pvc}', operator '${operator}')"
   fi
 
   assert_contains "sub-step 1 renders ceph/cluster/" "$(grep '^1\. ' <<<"$TEARDOWN" || true)" 'renders `ceph/cluster/`'
@@ -215,17 +182,3 @@ test_teardown_steps() {
   assert_contains "sub-step 6 deletes the render of ceph/" "$(grep '^6\. ' <<<"$TEARDOWN" || true)" \
     'render of `ceph/` without its Namespace'
 }
-
-# --- Run ---
-test_position
-test_files
-test_commands
-test_names_from_sources
-test_teardown_steps
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0

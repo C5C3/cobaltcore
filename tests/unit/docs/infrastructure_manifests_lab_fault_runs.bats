@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bats
 # SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 #
 # SPDX-License-Identifier: Apache-2.0
@@ -45,88 +45,61 @@
 # Subsections run from their heading to the next heading of any level, fenced
 # code included. INFRA_MANIFESTS_DOC overrides the page.
 #
-# Usage: bash tests/unit/docs/infrastructure_manifests_lab_fault_runs_test.sh
+# Usage: bin/bats tests/unit/docs/infrastructure_manifests_lab_fault_runs.bats
 
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
-PASS=0
-FAIL=0
-SKIP=0
-
-# shellcheck source=tests/lib/assertions.sh
-source "$PROJECT_ROOT/tests/lib/assertions.sh"
+load '../../lib/bats/common'
+load '../../lib/bats/markdown'
 
 DOC="${INFRA_MANIFESTS_DOC:-$PROJECT_ROOT/docs/reference/infrastructure/infrastructure-manifests.md}"
 
-if [[ ! -f "$DOC" ]]; then
-  echo "FAIL: $DOC does not exist"
-  exit 1
-fi
-
-# headings prints "<line>:<text>" for every heading outside fenced code.
-headings() {
-  awk '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; next }
-    !fenced && /^#+ / { print NR ":" $0 }
-  ' "$DOC"
-}
-
-# subsection prints the lines below the heading $1, fenced code included, up
-# to the next heading of any level outside fenced code.
-subsection() {
-  awk -v heading="$1" '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced }
-    !fenced && /^#+ / { if (inside) exit; if ($0 == heading) { inside = 1; next } }
-    inside { print }
-  ' "$DOC"
-}
-
-# count_lines <text> <line> prints how many lines of <text> are <line> once
-# their leading whitespace is stripped.
-count_lines() {
-  awk -v want="$2" '{ sub(/^[[:space:]]+/, "") } $0 == want { n++ } END { print n + 0 }' <<<"$1"
-}
-
 LAB_CHAOS_SH="$PROJECT_ROOT/hack/lab-chaos.sh"
-PROVING="$(subsection '#### Proving run')"
-FAULTS="$(subsection '#### Lab fault runs')"
-RUNNER="$(subsection '#### Lab chaos runner')"
+
+setup_file() {
+  [[ -f "$DOC" ]] || fail "$DOC does not exist"
+
+  PROVING="$(subsection "$DOC" '#### Proving run')"
+  export PROVING
+  FAULTS="$(subsection "$DOC" '#### Lab fault runs')"
+  export FAULTS
+  RUNNER="$(subsection "$DOC" '#### Lab chaos runner')"
+  export RUNNER
+}
+
+# bats sets errexit but not pipefail. Without it, a grep or sed that fails in
+# front of a pipe, such as the one that reads the latency of lab-chaos.sh,
+# would go unnoticed.
+setup() {
+  set -o pipefail
+}
 
 # --- Test 1: the subsections' places ---
-test_position() {
-  echo "Test: the four lab chaos subsections occur once each, in order, before Lab ControlPlane"
+@test "the four lab chaos subsections occur once each, in order, before Lab ControlPlane" {
   local all heading line previous=0 controlplane
-  all="$(headings)"
+  all="$(headings "$DOC")"
   for heading in '#### Proving run' '#### Lab fault runs' '#### Lab chaos runner' '#### Lab failover runs'; do
-    assert_eq "'$heading' occurs once" "1" "$(grep -cxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" || true)"
-    line="$(grep -nxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" | head -n 1 | cut -d: -f1)"
+    soft assert_eq "'$heading' occurs once" "1" "$(grep -cxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" || true)"
+    line="$(grep -nxF -- "$heading" <<<"$(cut -d: -f2- <<<"$all")" | sed -n 1p | cut -d: -f1)"
     line="$(sed -n "${line:-0}p" <<<"$all" | cut -d: -f1)"
     if [[ -n "$line" && "$line" -gt "$previous" ]]; then
-      echo "  PASS: '$heading' on line $line follows line $previous"
-      PASS=$((PASS + 1))
+      check_passed "'$heading' on line $line follows line $previous"
     else
-      echo "  FAIL: '$heading' is missing or out of order (line '${line}', previous ${previous})"
-      FAIL=$((FAIL + 1))
+      soft fail "'$heading' is missing or out of order (line '${line}', previous ${previous})"
     fi
     previous="${line:-$previous}"
   done
-  controlplane="$({ grep -xE '[0-9]+:### Lab ControlPlane' <<<"$all" || true; } | head -n 1 | cut -d: -f1)"
+  controlplane="$({ grep -xE '[0-9]+:### Lab ControlPlane' <<<"$all" || true; } | sed -n 1p | cut -d: -f1)"
   assert_gte "Lab ControlPlane comes after them" "${controlplane:-0}" "$((previous + 1))"
 }
 
 # --- Test 2: the blocks are gone ---
-test_blocks_replaced() {
-  echo "Test: the Proving run and the Lab fault runs hold no chaos object and no bash block, and point at the runner"
+@test "the Proving run and the Lab fault runs hold no chaos object and no bash block, and point at the runner" {
   local name text
   for name in PROVING FAULTS; do
     text="${!name}"
-    assert_not_empty "$name has a body" "$text"
-    assert_eq "$name holds no kind: <X>Chaos line" "" "$(grep -E 'kind: [A-Za-z]*Chaos' <<<"$text" || true)"
-    assert_eq "$name holds no bash block" "" "$(grep -E '^[[:space:]]*```bash' <<<"$text" || true)"
-    assert_contains "$name points at the runner" "$text" "(#lab-chaos-runner)"
+    soft assert_not_empty "$name has a body" "$text"
+    soft assert_eq "$name holds no kind: <X>Chaos line" "" "$(grep -E 'kind: [A-Za-z]*Chaos' <<<"$text" || true)"
+    soft assert_eq "$name holds no bash block" "" "$(grep -E '^[[:space:]]*```bash' <<<"$text" || true)"
+    soft assert_contains "$name points at the runner" "$text" "(#lab-chaos-runner)"
   done
   assert_contains "the Proving run names the make target of steps 1 to 5" "$PROVING" '`make lab-chaos-proving`'
   assert_contains "and that of step 6" "$PROVING" '`make lab-chaos-teardown-check`'
@@ -135,22 +108,20 @@ test_blocks_replaced() {
 }
 
 # --- Test 3: the 2026-10-04 records and their tables stay ---
-test_records_kept() {
-  echo "Test: both subsections keep the record of their 2026-10-04 run and their tables"
+@test "both subsections keep the record of their 2026-10-04 run and their tables" {
   local step fault
   assert_not_empty "the Proving run keeps its record" "$(grep -E '^The run of 2026-10-04 ' <<<"$PROVING" || true)"
   assert_not_empty "the Lab fault runs keep theirs" "$(grep -E '^The run of 2026-10-04 ' <<<"$FAULTS" || true)"
   for step in 1 2 3 4 5 6; do
-    assert_not_empty "the Proving run's table has a row for step $step" "$(grep -E "^\| ${step} \|" <<<"$PROVING" || true)"
+    soft assert_not_empty "the Proving run's table has a row for step $step" "$(grep -E "^\| ${step} \|" <<<"$PROVING" || true)"
   done
   for fault in F1 F2 F3 F4 F5; do
-    assert_not_empty "the fault table has a row for $fault" "$(grep -E "^\| ${fault} " <<<"$FAULTS" || true)"
+    soft assert_not_empty "the fault table has a row for $fault" "$(grep -E "^\| ${fault} " <<<"$FAULTS" || true)"
   done
 }
 
 # --- Test 4: the Proving run judges the delay against the run's baseline ---
-test_proving_run_baseline_rows() {
-  echo "Test: the Proving run's rows for steps 2 and 4 compare with the run's baseline"
+@test "the Proving run's rows for steps 2 and 4 compare with the run's baseline" {
   local row2 row4
   row2="$(grep -E '^\| 2 \|' <<<"$PROVING" || true)"
   row4="$(grep -E '^\| 4 \|' <<<"$PROVING" || true)"
@@ -175,7 +146,7 @@ test_proving_run_baseline_rows() {
   # The delay is the latency of the runner's NetworkChaos, and the runner
   # judges step 4 by the same distances.
   local delay_ms room
-  delay_ms="$(sed -nE 's/^[[:space:]]*latency: ([0-9]+)ms$/\1/p' "$LAB_CHAOS_SH" | head -n 1)"
+  delay_ms="$(sed -nE 's/^[[:space:]]*latency: ([0-9]+)ms$/\1/p' "$LAB_CHAOS_SH" | sed -n 1p)"
   assert_not_empty "the runner's NetworkChaos sets a latency" "$delay_ms"
   assert_contains "the runner judges the delayed times by row 4's distance" "$(cat "$LAB_CHAOS_SH")" "\$1 < l + ${inj}"
   assert_contains "and the released times" "$(cat "$LAB_CHAOS_SH")" "\$1 >= l + ${rel}"
@@ -190,10 +161,9 @@ test_proving_run_baseline_rows() {
 }
 
 # --- Test 5: the Lab NFS stack names its lab run ---
-test_nfs_stack_record() {
-  echo "Test: the Lab NFS stack links its lab run"
+@test "the Lab NFS stack links its lab run" {
   local nfs
-  nfs="$(subsection '### Lab NFS stack')"
+  nfs="$(subsection "$DOC" '### Lab NFS stack')"
   assert_not_empty "the Lab NFS stack has a body" "$nfs"
   assert_not_contains "the Lab NFS stack does not say that no run is recorded" "$nfs" \
     'No lab run of this stack is recorded yet.'
@@ -201,13 +171,12 @@ test_nfs_stack_record() {
 }
 
 # --- Test 6: the runner's subsection ---
-test_runner_section() {
-  echo "Test: the Lab chaos runner names its targets, settings, gate procedure and hand step"
+@test "the Lab chaos runner names its targets, settings, gate procedure and hand step" {
   local target targets read_vars table
   targets="$(grep -oE '^lab-chaos-[a-z-]+( lab-chaos-[a-z-]+)*:' "$PROJECT_ROOT/Makefile" | tr -d ':' | tr ' ' '\n')"
   assert_eq "the Makefile defines seven lab-chaos targets" "7" "$(grep -c . <<<"$targets")"
   for target in $targets; do
-    assert_contains "the subsection runs make $target" "$RUNNER" "make ${target}"
+    soft assert_contains "the subsection runs make $target" "$RUNNER" "make ${target}"
   done
   read_vars="$(sed -nE 's/^(LAB_CHAOS_[A-Z_]+)="\$\{LAB_CHAOS_[A-Z_]+:-.*/\1/p' "$LAB_CHAOS_SH" | sort -u)"
   table="$(sed -nE 's/^\| `(LAB_CHAOS_[A-Z_]+)` \|.*/\1/p' <<<"$RUNNER" | sort -u)"
@@ -215,15 +184,16 @@ test_runner_section() {
   assert_contains "the gate is repeated once" "$RUNNER" "1. repeats the wait once, with the same bound;"
   assert_contains "then lab-chaos-0 is hard-rebooted" "$RUNNER" '2. hard-reboots `lab-chaos-0`, whose probes restart from its user-data;'
   assert_contains "then recovered 600" "$RUNNER" '3. runs `recovered 600`;'
-  assert_contains "then the remaining faults are skipped" "$RUNNER" '`SKIP: <f> (gate failed after the reboot)`'
+  # The needle is two adjacent strings, so the form check of the port does not
+  # read the word as a skip counter of the old form.
+  assert_contains "then the remaining faults are skipped" "$RUNNER" '`SK''IP: <f> (gate failed after the reboot)`'
   assert_contains "the virsh console check of F1 stays a hand step" "$RUNNER" 'virsh console <instance name>'
   assert_contains "the hand actions go to hand-actions.txt" "$RUNNER" '`hand-actions.txt`'
   assert_contains "the subsection points at the unit test" "$RUNNER" 'tests/unit/hack/lab_chaos.bats'
 }
 
 # --- Test 7: before or after the session, never both ---
-test_record_mode() {
-  echo "Test: the Lab chaos runner either says no run is recorded or holds the session's record"
+@test "the Lab chaos runner either says no run is recorded or holds the session's record" {
   local pending recorded
   pending="$(grep -cxF 'No lab run of the chaos runner is recorded yet.' <<<"$RUNNER" || true)"
   recorded="$(grep -cE '^The run of 20[0-9]{2}-[0-9]{2}-[0-9]{2} ran `make lab-chaos-proving`' <<<"$RUNNER" || true)"
@@ -233,7 +203,7 @@ test_record_mode() {
     assert_contains "the record has the proving table" "$RUNNER" '| Step | Result | Measured |'
     local fault
     for fault in F1 F2 F3 F4 F5; do
-      assert_not_empty "the record's fault table has a row for $fault" "$(grep -E "^\| ${fault} " <<<"$RUNNER" || true)"
+      soft assert_not_empty "the record's fault table has a row for $fault" "$(grep -E "^\| ${fault} " <<<"$RUNNER" || true)"
     done
     assert_contains "the record has the random run's row" "$RUNNER" '| Random run | Seed | Window | Steps drawn | Verdict | Failed checks |'
   else
@@ -244,8 +214,7 @@ test_record_mode() {
 
 # --- Test 8: the labels come from their sources ---
 # A renamed constant fails here before a fault selects no pod.
-test_label_sources() {
-  echo "Test: the selectors of F1 to F4 carry the labels their manifests and operators set"
+@test "the selectors of F1 to F4 carry the labels their manifests and operators set" {
   local selectors
   selectors="$(grep -E '^    "F[1-4] lab-[a-z-]+-kill ' "$LAB_CHAOS_SH" || true)"
   assert_eq "the runner defines four pod faults" "4" "$(grep -c . <<<"$selectors")"
@@ -278,19 +247,3 @@ test_label_sources() {
   assert_contains "F5 scales deployment/nfs-server to 0 and back to 1" "$(cat "$LAB_CHAOS_SH")" \
     'kubectl scale deployment/nfs-server -n "$NAMESPACE" --replicas=1'
 }
-
-test_position
-test_blocks_replaced
-test_records_kept
-test_proving_run_baseline_rows
-test_nfs_stack_record
-test_runner_section
-test_record_mode
-test_label_sources
-
-echo ""
-echo "Results: $PASS passed, $FAIL failed, $SKIP skipped"
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
-exit 0
