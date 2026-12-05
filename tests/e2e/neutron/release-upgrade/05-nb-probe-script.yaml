@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The script the Northbound probe of this suite runs inside the OVN image, after
+# spec.bgp switched on the ovn-bgp service plugin at 2026.2.
+#
+# It lives in a ConfigMap rather than in the `kubectl run --overrides` payload so
+# it stays a reviewable, shellcheck-able shell script instead of a JSON-escaped
+# one-liner. The probe pod mounts it at /probe and the client certificate the
+# OVNCentral published at /certs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutron-release-upgrade-nb-probe
+  namespace: openstack
+data:
+  probe.sh: |
+    #!/bin/bash
+    # Waits until the Logical_Router bgp-lr-main exists in the Northbound
+    # database. The periodic workers of the ovn-bgp plugin create it at start,
+    # without any chassis, so its presence says the plugin the operator
+    # rendered was loaded and wrote its topology.
+    #
+    # NB_ADDRESS arrives as an environment variable.
+    set -u
+
+    # The client keypair and the CA the database authenticates peers against.
+    readonly CERT=(-p /certs/tls.key -c /certs/tls.crt -C /certs/ca.crt)
+
+    # Only a connection-level failure is retried. A TLS failure reports a
+    # certificate, an SSL routine or a protocol error instead, and retrying it
+    # would burn the budget on a misconfiguration that cannot resolve itself.
+    readonly RETRYABLE='Connection refused|Connection timed out|Network is unreachable|No route to host|Host is unreachable|Name or service not known|timeout exceeded'
+
+    # 60 rounds of 5 seconds: the workers start with the rollout the patch
+    # triggers, and their first pass follows a few seconds later.
+    readonly ATTEMPTS=60
+    readonly INTERVAL=5
+
+    attempt=0
+    while [ "${attempt}" -lt "${ATTEMPTS}" ]; do
+      attempt=$((attempt + 1))
+      out="$(ovn-nbctl --db="${NB_ADDRESS}" "${CERT[@]}" --timeout=10 \
+        --bare --columns=name find Logical_Router name=bgp-lr-main 2>&1)"
+      rc=$?
+      if [ "${rc}" -ne 0 ]; then
+        if grep -Eq "${RETRYABLE}" <<< "${out}"; then
+          echo "retry ${attempt}/${ATTEMPTS}: northbound database not reachable yet: ${out}"
+          sleep "${INTERVAL}"
+          continue
+        fi
+        echo "FAIL: ovn-nbctl exited ${rc}: ${out}"
+        exit 1
+      fi
+      if [ "${out}" = "bgp-lr-main" ]; then
+        echo "PROBE-OK: Logical_Router bgp-lr-main exists"
+        exit 0
+      fi
+      echo "retry ${attempt}/${ATTEMPTS}: no Logical_Router bgp-lr-main yet"
+      sleep "${INTERVAL}"
+    done
+
+    echo "FAIL: no Logical_Router bgp-lr-main after ${ATTEMPTS} attempts"
+    ovn-nbctl --db="${NB_ADDRESS}" "${CERT[@]}" --timeout=10 lr-list 2>&1 || true
+    exit 1

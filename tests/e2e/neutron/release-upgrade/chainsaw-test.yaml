@@ -21,6 +21,13 @@
 #   (5) The API Deployment flips to the :2026.2 image and the single-replica
 #       rollout converges
 #   (6) The steady-state db-sync Job re-runs on the :2026.2 image
+#   (7) At 2026.1 the webhook rejects a patch adding spec.bgp and spec.mtu,
+#       because the ovn-bgp service plugin exists from 2026.2 on
+#   (8) At 2026.2 the same patch is accepted: BGPReady reports
+#       BGPPluginEnabled, the CR returns to Ready=True/AllReady, and the
+#       rendered neutron.conf loads ovn-bgp with the [bgp] VRF ids 42 and 10
+#   (9) The plugin's periodic workers create the Logical_Router bgp-lr-main
+#       in the suite's Northbound database
 #
 # The db-migrate phase is asserted like the other two even though Neutron has no
 # data-migration command: the operator runs neutron-db-manage current there so
@@ -113,11 +120,26 @@ spec:
           done
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
-  # ── Step 3: Patch release + image tag to trigger the upgrade ────────────
+  # ── Step 3: spec.bgp is rejected at 2026.1 ──────────────────────────────
+  # neutron 28 ships no ovn-bgp service plugin, so the webhook refuses the block
+  # on spec.openStackRelease 2026.1. Both MTUs are in the patch, so the release
+  # is the only violation, and the rejected patch leaves the CR unchanged for
+  # the upgrade below.
+  - name: reject-bgp-at-2026-1
+    try:
+    - patch:
+        file: 04-patch-bgp.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bgp')): true
+            (contains($error, 'exist from OpenStack 2026.2 on')): true
+            (contains($error, 'spec.openStackRelease is 2026.1')): true
+  # ── Step 4: Patch release + image tag to trigger the upgrade ────────────
   - try:
     - patch:
         file: 03-patch-upgrade.yaml
-  # ── Step 4: Assert the upgrade completes through expand-migrate-contract ─
+  # ── Step 5: Assert the upgrade completes through expand-migrate-contract ─
   - try:
     # Gate on the settled end state first: installedRelease is promoted to
     # 2026.2 only after the contract phase, and the fresh post-upgrade db-sync
@@ -246,3 +268,181 @@ spec:
           done
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
+  # ── Step 6: spec.bgp is accepted at 2026.2 ──────────────────────────────
+  # The same patch now passes the webhook. BGPReady=True/BGPPluginEnabled is
+  # asserted first: it is set only once the operator rendered a configuration
+  # that loads the plugin, so the Ready=True/AllReady that follows belongs to
+  # the new generation rather than to the one before the patch.
+  - name: enable-bgp-at-2026-2
+    try:
+    - patch:
+        file: 04-patch-bgp.yaml
+    - assert:
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: Neutron
+          metadata:
+            name: neutron-release-upgrade
+            namespace: openstack
+          status:
+            bgpTopologyPresent: true
+            (conditions[?type == 'BGPReady']):
+            - status: "True"
+              reason: BGPPluginEnabled
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: neutron-release-upgrade
+            namespace: openstack
+          status:
+            (availableReplicas > `0`): true
+            (updatedReplicas == replicas): true
+    - assert:
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: Neutron
+          metadata:
+            name: neutron-release-upgrade
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    # The API pods read the ConfigMap their config volume names. The plugin
+    # list and the [bgp] section come from spec.bgp, the two MTUs from
+    # spec.mtu. The name is polled because the Deployment moves to the new
+    # ConfigMap with the rollout the patch triggers.
+    - script:
+        timeout: 3m
+        content: |
+          set -eu
+          CONF=/tmp/neutron-release-upgrade.conf
+          ML2=/tmp/neutron-release-upgrade-ml2.ini
+          DEADLINE=$(( $(date +%s) + 150 ))
+          while :; do
+            CM=$(kubectl get deploy neutron-release-upgrade -n openstack \
+              -o 'jsonpath={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')
+            kubectl get cm "$CM" -n openstack -o 'jsonpath={.data.neutron\.conf}' > "$CONF"
+            if grep -Fxq 'service_plugins = ovn-router,ovn-bgp' "$CONF"; then
+              break
+            fi
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "ERROR: $CM renders no service_plugins = ovn-router,ovn-bgp"
+              grep -n 'service_plugins' "$CONF" || true
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl get cm "$CM" -n openstack -o 'jsonpath={.data.ml2_conf\.ini}' > "$ML2"
+          for line in '[bgp]' 'main_router_vrf_id = 42' 'chassis_router_vrf_id = 10' \
+            'global_physnet_mtu = 9000'; do
+            if ! grep -Fxq "$line" "$CONF"; then
+              echo "ERROR: $CM neutron.conf carries no line '$line'"
+              exit 1
+            fi
+          done
+          grep -Fxq 'path_mtu = 1500' "$ML2"
+          echo "OK: $CM loads ovn-bgp with the VRF ids 42 and 10 and renders both MTUs"
+    catch:
+    - script:
+        content: |
+          echo "=== Neutron CR status ==="
+          kubectl get neutron neutron-release-upgrade -n $NAMESPACE -o yaml 2>&1 | tail -80 || true
+          echo "=== neutron-operator pod logs ==="
+          kubectl logs -n neutron-system -l app.kubernetes.io/name=neutron-operator --all-containers --tail=80 2>&1 || true
+          echo "=== Rendered neutron.conf ==="
+          CM=$(kubectl get deploy neutron-release-upgrade -n $NAMESPACE -o 'jsonpath={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}' 2>/dev/null || true)
+          kubectl get cm "$CM" -n $NAMESPACE -o 'jsonpath={.data.neutron\.conf}' 2>&1 || true
+          echo "=== Neutron pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -l app.kubernetes.io/instance=neutron-release-upgrade -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
+  # ── Step 7: bgp-lr-main exists in the Northbound database ───────────────
+  # The probe runs ovn-nbctl inside the OVN image with the client certificate
+  # the operator mirrored for this Neutron. It reads its verdict from the pod
+  # log after a terminal phase rather than from an attached stream: `kubectl run
+  # -i` carries only what the container writes after the attach is established,
+  # so a probe that reaches its sentinel first would leave the captured output
+  # empty. That costs --rm, and the finally block removes the pod instead.
+  - name: bgp-lr-main-in-nb
+    try:
+    - apply:
+        file: 05-nb-probe-script.yaml
+    - script:
+        timeout: 7m
+        shell: bash
+        content: |
+          set -euo pipefail
+          POD=neutron-release-upgrade-nb-probe
+          NB="$(kubectl get ovncentral neutron-release-upgrade-ovn -n "$NAMESPACE" \
+            -o jsonpath='{.status.northbound.internalDbAddress}')"
+          test -n "$NB"
+          # The image comes from the running StatefulSet, so no fixture in this
+          # suite has to spell the OVN tag the operator resolved.
+          IMG="$(kubectl get sts neutron-release-upgrade-ovn-nb -n "$NAMESPACE" \
+            -o jsonpath='{.spec.template.spec.containers[0].image}')"
+          test -n "$IMG"
+
+          OVERRIDES="$(cat <<JSON
+          {
+            "apiVersion": "v1",
+            "spec": {
+              "volumes": [
+                {"name": "certs", "secret": {"secretName": "neutron-release-upgrade-ovn-client"}},
+                {"name": "probe", "configMap": {"name": "neutron-release-upgrade-nb-probe"}}
+              ],
+              "containers": [
+                {
+                  "name": "${POD}",
+                  "image": "${IMG}",
+                  "command": ["bash", "/probe/probe.sh"],
+                  "env": [{"name": "NB_ADDRESS", "value": "${NB}"}],
+                  "volumeMounts": [
+                    {"name": "certs", "mountPath": "/certs", "readOnly": true},
+                    {"name": "probe", "mountPath": "/probe", "readOnly": true}
+                  ]
+                }
+              ]
+            }
+          }
+          JSON
+          )"
+          kubectl run "$POD" -n "$NAMESPACE" --image="$IMG" --restart=Never \
+            --overrides="$OVERRIDES"
+
+          # Poll for a terminal phase rather than for Succeeded alone: a probe
+          # that fails ends in Failed, and waiting only for Succeeded would burn
+          # the step timeout and throw away the log that says why. The sentinel
+          # below, not the phase, is the verdict.
+          phase=""
+          for _ in $(seq 1 180); do
+            phase="$(kubectl get pod "$POD" -n "$NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+            case "${phase}" in Succeeded|Failed) break ;; esac
+            sleep 2
+          done
+          OUT="$(kubectl logs -n "$NAMESPACE" "$POD" 2>&1 || true)"
+          echo "${OUT}"
+          echo "pod phase: ${phase:-<none>}"
+          echo "${OUT}" | grep -q 'PROBE-OK'
+          echo "OK: Logical_Router bgp-lr-main exists in the northbound database"
+    catch:
+    - script:
+        content: |
+          echo "=== Probe pod ==="
+          kubectl describe pod neutron-release-upgrade-nb-probe -n $NAMESPACE 2>&1 | tail -30 || true
+          kubectl logs neutron-release-upgrade-nb-probe -n $NAMESPACE 2>&1 || true
+          echo "=== neutron-ovn-maintenance and worker pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -l app.kubernetes.io/instance=neutron-release-upgrade -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=80 2>&1 | grep -i -E 'bgp|error|traceback' || true
+          done
+    finally:
+    - script:
+        content: |
+          kubectl delete pod neutron-release-upgrade-nb-probe -n $NAMESPACE \
+            --ignore-not-found --wait=false 2>&1 || true
