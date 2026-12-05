@@ -291,6 +291,20 @@ type OVNFabricSpec struct {
 	// +optional
 	// +kubebuilder:default={}
 	BFD OVNFabricBFDSpec `json:"bfd,omitempty"`
+
+	// ProviderPhysicalNetwork names the entry of spec.bridgeMappings whose
+	// bridge is the interconnect bridge of the one flat provider network, and
+	// its presence attaches Neutron's ovn-bgp agent extension to the chassis.
+	// Every node with a row in fabric.nodes then gets one <bridge>:<bridge>
+	// entry per peer bridge appended to ovn-bridge-mappings, and the keys
+	// neutron-bgp-peer-bridges and neutron-bgp-interconnect-bridge that the
+	// extension reads. Removing the field removes both keys and the peer
+	// entries, and resets the flow table of every peer bridge and of the
+	// former interconnect bridge to one priority=0,actions=NORMAL flow.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	ProviderPhysicalNetwork string `json:"providerPhysicalNetwork,omitempty"`
 }
 
 // OVNFabricVRFSpec names the fabric VRF device and its routing table.

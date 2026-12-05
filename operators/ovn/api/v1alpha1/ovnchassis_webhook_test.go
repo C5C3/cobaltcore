@@ -731,3 +731,94 @@ func TestOVNChassisValidateCreate_FabricAccepted(t *testing.T) {
 		})
 	}
 }
+
+// Each case breaks one rule of validateProviderPhysicalNetwork on a chassis
+// that maps physnet1 onto br-ex and names it as the provider network. The
+// last two cases show that the rules hold only while the field is set: the
+// same mappings admit without it.
+func TestOVNChassisValidateCreate_ProviderPhysicalNetwork(t *testing.T) {
+	tests := []struct {
+		name     string
+		mutate   func(*OVNChassis)
+		wantPath string
+		wantMsg  string
+	}{
+		{
+			name: "a provider network no mapping carries",
+			mutate: func(c *OVNChassis) {
+				c.Spec.Fabric.ProviderPhysicalNetwork = "physnet2"
+			},
+			wantPath: "spec.fabric.providerPhysicalNetwork",
+			wantMsg:  `Not found: "physnet2"`,
+		},
+		{
+			name: "a provider network without spec.bridgeMappings",
+			mutate: func(c *OVNChassis) {
+				c.Spec.BridgeMappings = nil
+			},
+			wantPath: "spec.fabric.providerPhysicalNetwork",
+			wantMsg:  `Not found: "physnet1"`,
+		},
+		{
+			name: "a mapping onto a peer bridge",
+			mutate: func(c *OVNChassis) {
+				c.Spec.BridgeMappings = append(c.Spec.BridgeMappings,
+					OVNBridgeMapping{PhysicalNetwork: "physnet2", Bridge: "br-fab2"})
+			},
+			wantPath: "spec.bridgeMappings[1].bridge",
+			wantMsg:  "a bridge mapping cannot take a fabric peer bridge",
+		},
+		{
+			name: "a physical network named as a peer bridge",
+			mutate: func(c *OVNChassis) {
+				c.Spec.Fabric.Uplinks[0].Bridge = "physnet2"
+				c.Spec.BridgeMappings = append(c.Spec.BridgeMappings,
+					OVNBridgeMapping{PhysicalNetwork: "physnet2", Bridge: "br-other"})
+			},
+			wantPath: "spec.bridgeMappings[1].physicalNetwork",
+			wantMsg:  "a physical network cannot carry the name of a fabric peer bridge",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			w := &OVNChassisWebhook{}
+
+			obj := validOVNChassis()
+			obj.Spec.BridgeMappings = []OVNBridgeMapping{{PhysicalNetwork: "physnet1", Bridge: "br-ex"}}
+			obj.Spec.Fabric = validFabric()
+			obj.Spec.Fabric.ProviderPhysicalNetwork = "physnet1"
+			tt.mutate(obj)
+
+			_, err := w.ValidateCreate(context.Background(), obj)
+			g.Expect(err).To(gomega.HaveOccurred())
+			g.Expect(err.Error()).To(gomega.ContainSubstring(tt.wantPath + ": "))
+			g.Expect(err.Error()).To(gomega.ContainSubstring(tt.wantMsg))
+
+			// Without the field none of these shapes is rejected.
+			obj.Spec.Fabric.ProviderPhysicalNetwork = ""
+			_, err = w.ValidateCreate(context.Background(), obj)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+		})
+	}
+
+	t.Run("a provider network a mapping carries", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validOVNChassis()
+		obj.Spec.BridgeMappings = []OVNBridgeMapping{
+			{PhysicalNetwork: "physnet1", Bridge: "br-ex"},
+			{PhysicalNetwork: "physnet2", Bridge: "br-vlan"},
+		}
+		obj.Spec.Fabric = validFabric()
+		obj.Spec.Fabric.ProviderPhysicalNetwork = "physnet1"
+
+		_, err := (&OVNChassisWebhook{}).ValidateCreate(context.Background(), obj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+
+	t.Run("no fabric block", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(validateProviderPhysicalNetwork(nil, nil, nil)).To(gomega.BeEmpty())
+	})
+}

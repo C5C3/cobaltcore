@@ -15,9 +15,11 @@
 # webhook message is asserted only where the rule has no schema counterpart:
 # the duplicate bridge (the +listMapKey covers the network side only), the two
 # three maxUnavailable shapes (an int-or-string field carries no marker), the
-# metadata.name bound, which comes from the name of a child object, and the
+# metadata.name bound, which comes from the name of a child object, the
 # thirteen spec.fabric rules of validateFabric, each of which compares two
-# fields or reads a value as an address or a prefix.
+# fields or reads a value as an address or a prefix, and the three rules of
+# validateProviderPhysicalNetwork, which compare spec.fabric with
+# spec.bridgeMappings.
 #
 # The test runs in an ephemeral namespace: the fixtures reference an OVNCentral
 # that does not exist there, which admission deliberately tolerates (GitOps
@@ -522,3 +524,45 @@ spec:
             ($error != null): true
             (contains($error, 'spec.fabric.uplinks[0].bridge')): true
             (contains($error, 'the name is taken by the fabric VRF device')): true
+  # A provider physical network that names no bridge mapping must be
+  # rejected by the validating webhook.
+  - try:
+    - apply:
+        file: 49-fabric-provider-physical-network-unknown.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.fabric.providerPhysicalNetwork')): true
+            (contains($error, 'Not found')): true
+            (contains($error, 'physnet2')): true
+  # A provider physical network on a chassis without bridge mappings must
+  # be rejected by the validating webhook.
+  - try:
+    - apply:
+        file: 50-fabric-provider-physical-network-without-bridge-mappings.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.fabric.providerPhysicalNetwork')): true
+            (contains($error, 'Not found')): true
+            (contains($error, 'physnet1')): true
+  # A bridge mapping onto a peer bridge must be rejected by the validating
+  # webhook once the provider physical network is set.
+  - try:
+    - apply:
+        file: 51-fabric-bridge-mapping-on-uplink-bridge.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bridgeMappings[1].bridge')): true
+            (contains($error, 'a bridge mapping cannot take a fabric peer bridge')): true
+  # A physical network named as a peer bridge must be rejected by the
+  # validating webhook once the provider physical network is set.
+  - try:
+    - apply:
+        file: 52-fabric-physical-network-named-as-uplink-bridge.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bridgeMappings[1].physicalNetwork')): true
+            (contains($error, 'a physical network cannot carry the name of a fabric peer bridge')): true

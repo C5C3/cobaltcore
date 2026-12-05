@@ -115,6 +115,16 @@ VALID_FABRIC_ADVERTISE = "    advertiseVRFIDs: [42]"
 
 VALID_FABRIC_LEARN = "    learnVRFIDs: [10]"
 
+# The provider-network fixtures map physnet1 onto br-ex and name it in
+# spec.fabric.providerPhysicalNetwork.
+VALID_BRIDGE_MAPPINGS = (
+    "  bridgeMappings:\n"
+    "  - physicalNetwork: physnet1\n"
+    "    bridge: br-ex\n"
+)
+
+PROVIDER_PHYSNET1 = "    providerPhysicalNetwork: physnet1"
+
 
 def fabric(
     *,
@@ -126,6 +136,7 @@ def fabric(
     advertise: str = VALID_FABRIC_ADVERTISE,
     learn: str = VALID_FABRIC_LEARN,
     bfd: str = "",
+    provider: str = "",
 ) -> str:
     """Render a spec.fabric block for the {extra} placeholder.
 
@@ -135,7 +146,7 @@ def fabric(
     parts = ["  fabric:", vrf, uplinks, mtu]
     if nodes:
         parts += ["    nodes:", nodes]
-    parts += [ranges, advertise, learn, bfd]
+    parts += [ranges, advertise, learn, bfd, provider]
     return "\n".join(part for part in parts if part) + "\n"
 
 
@@ -748,6 +759,53 @@ FIXTURES: tuple[Fixture, ...] = (
             "    - interface: fab1\n"
             "      bridge: fabric"
         )),
+    ),
+    Fixture(
+        filename="49-fabric-provider-physical-network-unknown.yaml",
+        comment=(
+            "A spec.fabric.providerPhysicalNetwork that names no entry of\n"
+            "spec.bridgeMappings is rejected by the validating webhook alone: the\n"
+            "entry's bridge is the interconnect bridge the agent extension reads."
+        ),
+        extra=VALID_BRIDGE_MAPPINGS + fabric(provider="    providerPhysicalNetwork: physnet2"),
+    ),
+    Fixture(
+        filename="50-fabric-provider-physical-network-without-bridge-mappings.yaml",
+        comment=(
+            "A spec.fabric.providerPhysicalNetwork on a chassis without\n"
+            "spec.bridgeMappings is rejected by the validating webhook alone: no\n"
+            "mapping can name the interconnect bridge."
+        ),
+        extra=fabric(provider=PROVIDER_PHYSNET1),
+    ),
+    Fixture(
+        filename="51-fabric-bridge-mapping-on-uplink-bridge.yaml",
+        comment=(
+            "A spec.bridgeMappings entry onto a fabric peer bridge is rejected by\n"
+            "the validating webhook while spec.fabric.providerPhysicalNetwork is\n"
+            "set: the node maps every peer bridge under its own name."
+        ),
+        extra=(
+            VALID_BRIDGE_MAPPINGS
+            + "  - physicalNetwork: physnet2\n"
+            "    bridge: br-fab2\n"
+            + fabric(provider=PROVIDER_PHYSNET1)
+        ),
+    ),
+    Fixture(
+        filename="52-fabric-physical-network-named-as-uplink-bridge.yaml",
+        comment=(
+            "A spec.bridgeMappings physicalNetwork that carries the name of a\n"
+            "fabric peer bridge is rejected by the validating webhook while\n"
+            "spec.fabric.providerPhysicalNetwork is set: the peer entry\n"
+            "<bridge>:<bridge> would map that name a second time."
+        ),
+        extra=(
+            VALID_BRIDGE_MAPPINGS
+            + "  - physicalNetwork: br-fab2\n"
+            "    bridge: br-other\n"
+            + fabric(provider=PROVIDER_PHYSNET1)
+        ),
     ),
 )
 
