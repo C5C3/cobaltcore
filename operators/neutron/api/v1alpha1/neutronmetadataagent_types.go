@@ -139,6 +139,24 @@ type NeutronMetadataAgentSpec struct {
 	// +optional
 	Logging *LoggingSpec `json:"logging,omitempty"`
 
+	// BGP switches the agent to neutron-ovn-agent with the metadata and ovn-bgp
+	// extensions. The ovn-bgp extension programs the OpenFlow flows that steer
+	// the traffic of the announced addresses from the fabric peer bridges into
+	// OVN, and it reads the Northbound database for it, so the agent then also
+	// connects to the Northbound database of the central the chassis attaches
+	// to. The process opens the metadata proxy socket only once that connection
+	// is up, so an agent pod that starts while the Northbound database is
+	// unreachable serves no metadata on its node until the database answers;
+	// without the block, metadata needs the Southbound database alone. The
+	// presence of the block is the switch, and it needs
+	// spec.fabric.providerPhysicalNetwork on the referenced OVNChassis. The
+	// extension exists from OpenStack 2026.2 on, so the webhook admits the
+	// block only on 2026.2 or later. One agent per node: neutron-ovn-agent
+	// removes the registration of the metadata agent at start, so the
+	// DaemonSet switches its command rather than adding a container.
+	// +optional
+	BGP *NeutronMetadataAgentBGPSpec `json:"bgp,omitempty"`
+
 	// TargetClusterRef names the registered target cluster that receives this
 	// agent's children. The CR itself stays on the management cluster, and so do
 	// its status and its finalizers. When omitted, the children are created on the
@@ -158,6 +176,12 @@ type NeutronMetadataAgentSpec struct {
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 }
+
+// NeutronMetadataAgentBGPSpec switches the agent to neutron-ovn-agent with the
+// ovn-bgp extension. It carries no field: the extension reads its bridges off
+// the Open_vSwitch row of the node, where the ovn-operator writes them, and its
+// routers' VRF ids are the Neutron CR's.
+type NeutronMetadataAgentBGPSpec struct{}
 
 // OVNChassisRef names an OVNChassis in the agent's own namespace. The reference
 // is deliberately namespace-local: the agent pods mount the chassis's runtime

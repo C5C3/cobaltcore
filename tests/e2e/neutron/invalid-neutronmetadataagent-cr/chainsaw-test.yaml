@@ -15,7 +15,8 @@
 # answered by the schema and the assertions below quote the schema message. The
 # webhook message is asserted only where the rule has no schema counterpart: the
 # two spec.extraConfig checks (the map is preserve-unknown-fields, which CEL
-# cannot constrain) and the metadata.name bound, which comes from a label value.
+# cannot constrain), the metadata.name bound, which comes from a label value,
+# and the release rule of spec.bgp.
 #
 # The test runs in an ephemeral namespace: the fixtures reference an OVNChassis
 # that does not exist there, which admission deliberately tolerates (GitOps
@@ -224,3 +225,23 @@ spec:
             ($error != null): true
             (contains($error, 'openStackRelease')): true
             (contains($error, 'must be 2026.1 or later')): true
+  # spec.bgp on 2026.1 must be rejected by the validating webhook
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 18-bgp-below-2026-2.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bgp')): true
+            (contains($error, 'exist from OpenStack 2026.2 on')): true
+  # spec.extraConfig setting [ovn] ovn_nb_connection must be rejected by the
+  # validating webhook.
+  - try:
+    - apply:
+        file: 19-extraconfig-ovn-nb-connection.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'ovn_nb_connection is managed via spec.chassisRef')): true
+            (contains($error, 'points the ovn-bgp extension at routers of another deployment')): true

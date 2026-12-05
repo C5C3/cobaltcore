@@ -118,8 +118,10 @@ const metadataSecretHashAnnotation = "neutron.c5c3.io/metadata-secret-hash"
 // An empty OVN_SB_CONNECTION is a rendering fault no wait repairs, so the gate
 // exits 1 on it.
 //
-// The queries go through ovsdb-client rather than ovs-vsctl: the neutron image
-// ships the OVS Python client and not the ovs-vsctl binary.
+// The queries go through ovsdb-client, which reads the local database and,
+// with the client keypair, the Southbound one; ovs-vsctl speaks only the Open
+// vSwitch schema. The image carries ovs-vsctl and ovs-ofctl too, which the
+// ovn-bgp extension of neutron-ovn-agent runs.
 const waitForChassisScript = `if [ -z "${OVN_SB_CONNECTION:-}" ]; then
   echo "OVN_SB_CONNECTION is not set" >&2
   exit 1
@@ -241,11 +243,8 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 		// named capability does not cover.
 		SecurityContext: agentSecurityContext(),
 		Resources:       resources,
-		Command: []string{
-			"neutron-ovn-metadata-agent",
-			"--config-file", path.Join(neutronConfigMountPath, metadataAgentConfigFile),
-		},
-		Env: agentEnv(cr),
+		Command:         agentCommand(cr),
+		Env:             agentEnv(cr),
 		// Readiness is the proxy socket rather than the process: an agent that has
 		// not opened it yet answers no instance, and must not count as a node the
 		// rollout may move on from.
@@ -367,6 +366,19 @@ func agentSecurityContext() *corev1.SecurityContext {
 	sc.RunAsUser = ptr.To(int64(0))
 	sc.RunAsNonRoot = ptr.To(false)
 	return sc
+}
+
+// agentCommand is the container command: neutron-ovn-metadata-agent, or with
+// spec.bgp neutron-ovn-agent with the metadata and ovn-bgp extensions. One
+// process serves the node either way, because neutron-ovn-agent removes the
+// metadata agent's registration from Chassis_Private at start. The metadata
+// extension opens the same proxy socket, so the readiness probe stays.
+func agentCommand(cr *neutronv1alpha1.NeutronMetadataAgent) []string {
+	binary := "neutron-ovn-metadata-agent"
+	if cr.Spec.BGP != nil {
+		binary = "neutron-ovn-agent"
+	}
+	return []string{binary, "--config-file", path.Join(neutronConfigMountPath, agentConfigFile(cr))}
 }
 
 // agentEnv is the environment of the agent container: the two credentials that

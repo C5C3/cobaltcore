@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -110,7 +111,7 @@ func (w *NeutronMetadataAgentWebhook) ValidateCreate(_ context.Context, obj *Neu
 	createErrs = append(createErrs, validateMetadataAgentNameLength(obj.Name)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
-	return warnings, w.validate(obj, createErrs)
+	return warnings, w.validate(obj, nil, createErrs)
 }
 
 // validateMetadataAgentNameLength bounds metadata.name by the label value it
@@ -143,6 +144,14 @@ func validateMetadataAgentNameLength(name string) field.ErrorList {
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
 // admitted with a warning, so an unrelated edit never wedges the CR.
+//
+// A Rejected owned key the update carries over from the stored extraConfig with
+// the same value is admitted with a warning. The four [ovn] ovn_nb_* keys became
+// Rejected with spec.bgp while the option catalog admitted them before, and
+// refusing them on every update, the finalizer removal on delete included,
+// would leave such an agent with no update to remove them through. An update
+// whose object carries spec.bgp refuses them like a new value, because the
+// agent then renders the four keys and the override would replace them.
 func (w *NeutronMetadataAgentWebhook) ValidateUpdate(_ context.Context, oldObj, newObj *NeutronMetadataAgent) (admission.Warnings, error) {
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
@@ -169,20 +178,39 @@ func (w *NeutronMetadataAgentWebhook) ValidateUpdate(_ context.Context, oldObj, 
 		))
 	}
 
+	// With spec.bgp the operator renders the [ovn] ovn_nb_* keys for the
+	// ovn-bgp extension and an extraConfig value wins over its own, so a carried
+	// override of one of them is kept only while the block is absent. Every
+	// other carried key stays carried.
+	carried := oldObj.Spec.ExtraConfig
+	if newObj.Spec.BGP != nil && carried["ovn"] != nil {
+		carried = maps.Clone(carried)
+		carried["ovn"] = maps.Clone(carried["ovn"])
+		for _, key := range []string{"ovn_nb_connection", "ovn_nb_private_key", "ovn_nb_certificate", "ovn_nb_ca_cert"} {
+			delete(carried["ovn"], key)
+		}
+	}
+	warnings = append(warnings, carriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, carried, MetadataAgentOwnedConfigKeys)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(newObj, updateErrs)
+	return warnings, w.validate(newObj, carried, updateErrs)
 }
 
 // validate runs all validation rules against the NeutronMetadataAgent spec,
 // accumulating every violation so users see the full list in one admission
-// response. extra carries the errors accumulated by the caller (the extraConfig
-// option-catalog check, on create the metadata.name bound, and on update the
-// targetClusterRef and chassisRef immutability checks) so they aggregate into the
-// single Invalid error alongside the rest.
-func (w *NeutronMetadataAgentWebhook) validate(a *NeutronMetadataAgent, extra field.ErrorList) error {
+// response. oldExtraConfig is the stored object's spec.extraConfig on an update,
+// without the four [ovn] ovn_nb_* keys once the new object sets spec.bgp, and
+// nil on create (see validateExtraConfigShape). extra
+// carries the errors accumulated by the caller (the extraConfig option-catalog
+// check, on create the metadata.name bound, and on update the targetClusterRef
+// and chassisRef immutability checks) so they aggregate into the single Invalid
+// error alongside the rest.
+func (w *NeutronMetadataAgentWebhook) validate(
+	a *NeutronMetadataAgent, oldExtraConfig map[string]map[string]string, extra field.ErrorList,
+) error {
 	specPath := field.NewPath("spec")
 
 	allErrs := validation.TargetClusterRef(specPath.Child("targetClusterRef"), a.Spec.TargetClusterRef)
@@ -205,6 +233,12 @@ func (w *NeutronMetadataAgentWebhook) validate(a *NeutronMetadataAgent, extra fi
 	// present. It is the webhook twin of the CEL rule on commonv1.MessagingSpec.
 	if a.Spec.Messaging != nil {
 		allErrs = append(allErrs, validation.MessagingXOR(specPath.Child("messaging"), a.Spec.Messaging)...)
+	}
+
+	// The ovn-bgp agent extension exists from 2026.2 on; the rule and its
+	// message are the Neutron CR's.
+	if a.Spec.BGP != nil {
+		allErrs = append(allErrs, ValidateBGPRelease(specPath.Child("bgp"), a.Spec.OpenStackRelease)...)
 	}
 
 	if a.Spec.NovaMetadata != nil {
@@ -282,7 +316,7 @@ func (w *NeutronMetadataAgentWebhook) validate(a *NeutronMetadataAgent, extra fi
 	allErrs = append(allErrs, validateLogging(
 		specPath.Child("logging"), a.Spec.Logging, "neutron_ovn_metadata_agent.ini")...)
 	allErrs = append(allErrs, validateExtraConfigShape(
-		specPath, a.Spec.ExtraConfig, nil, MetadataAgentOwnedConfigKeys)...)
+		specPath, a.Spec.ExtraConfig, oldExtraConfig, MetadataAgentOwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 

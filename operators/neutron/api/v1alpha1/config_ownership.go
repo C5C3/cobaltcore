@@ -198,6 +198,8 @@ var MetadataAgentOwnedConfigKeys = []config.OwnedKey{
 
 	// [agent]
 	{Section: "agent", Key: "root_helper", OwnedBy: "operator-computed", Impact: "the agent starts privsep-helper through this command; sudo drops /var/lib/openstack/bin from PATH, so the oslo default of sudo finds no privsep-helper and the agent provisions no network"},
+	// extensions is rendered only while spec.bgp is set, for neutron-ovn-agent.
+	{Section: "agent", Key: "extensions", OwnedBy: "spec.bgp", Impact: "the list carries the metadata extension, which answers 169.254.169.254, and ovn-bgp, which steers the announced addresses into OVN; dropping either loses that half on every node"},
 
 	// [ovs] / [ovn] — the two databases the agent reads.
 	{Section: "ovs", Key: "ovsdb_connection", Rejected: true, OwnedBy: "spec.chassisRef", Impact: "the agent reads the local OVS database over the socket the chassis pods share; another address points it at a node whose ports it is not answering for"},
@@ -205,6 +207,12 @@ var MetadataAgentOwnedConfigKeys = []config.OwnedKey{
 	{Section: "ovn", Key: "ovn_sb_private_key", Rejected: true, OwnedBy: "operator-computed", Impact: "the operator mounts the client keypair the OVNCentral issuer signed; another path names a file the pod does not carry, and the connection falls back to no client identity"},
 	{Section: "ovn", Key: "ovn_sb_certificate", Rejected: true, OwnedBy: "operator-computed", Impact: "the operator mounts the client keypair the OVNCentral issuer signed; another path names a file the pod does not carry, and the connection falls back to no client identity"},
 	{Section: "ovn", Key: "ovn_sb_ca_cert", Rejected: true, OwnedBy: "operator-computed", Impact: "the CA bundle is what verifies the database endpoint; another path either fails the handshake or trusts a server the operator did not provision"},
+	// The Northbound half is rendered only while spec.bgp is set, for the
+	// ovn-bgp extension, and is Rejected on the same terms as the Southbound one.
+	{Section: "ovn", Key: "ovn_nb_connection", Rejected: true, OwnedBy: "spec.chassisRef", Impact: "the connection string is resolved from the OVNCentral the referenced chassis registers with; another address points the ovn-bgp extension at routers of another deployment"},
+	{Section: "ovn", Key: "ovn_nb_private_key", Rejected: true, OwnedBy: "operator-computed", Impact: "the operator mounts the client keypair the OVNCentral issuer signed; another path names a file the pod does not carry, and the connection falls back to no client identity"},
+	{Section: "ovn", Key: "ovn_nb_certificate", Rejected: true, OwnedBy: "operator-computed", Impact: "the operator mounts the client keypair the OVNCentral issuer signed; another path names a file the pod does not carry, and the connection falls back to no client identity"},
+	{Section: "ovn", Key: "ovn_nb_ca_cert", Rejected: true, OwnedBy: "operator-computed", Impact: "the CA bundle is what verifies the database endpoint; another path either fails the handshake or trusts a server the operator did not provision"},
 
 	// [oslo_messaging_notifications] / [oslo_messaging_rabbit] — rendered only
 	// while spec.messaging is set, registered unconditionally.

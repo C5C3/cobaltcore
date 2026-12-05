@@ -71,6 +71,24 @@ spec:
               another set of nodes, where the local OVS databases carry none of the ports it
               was answering for.
             properties:
+              bgp:
+                description: |-
+                  BGP switches the agent to neutron-ovn-agent with the metadata and ovn-bgp
+                  extensions. The ovn-bgp extension programs the OpenFlow flows that steer
+                  the traffic of the announced addresses from the fabric peer bridges into
+                  OVN, and it reads the Northbound database for it, so the agent then also
+                  connects to the Northbound database of the central the chassis attaches
+                  to. The process opens the metadata proxy socket only once that connection
+                  is up, so an agent pod that starts while the Northbound database is
+                  unreachable serves no metadata on its node until the database answers;
+                  without the block, metadata needs the Southbound database alone. The
+                  presence of the block is the switch, and it needs
+                  spec.fabric.providerPhysicalNetwork on the referenced OVNChassis. The
+                  extension exists from OpenStack 2026.2 on, so the webhook admits the
+                  block only on 2026.2 or later. One agent per node: neutron-ovn-agent
+                  removes the registration of the metadata agent at start, so the
+                  DaemonSet switches its command rather than adding a container.
+                type: object
               chassisRef:
                 description: |-
                   ChassisRef names the OVNChassis this agent runs alongside. The agent reads

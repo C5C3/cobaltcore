@@ -22,7 +22,7 @@ Three long-running processes carry the service, plus the per-node agent:
 | uWSGI on `neutron.wsgi.api` | the `{name}` Deployment of a `Neutron` | The REST API on port 9696. The image ships no entry script, so uWSGI loads the module directly, and the configuration reaches it through `OS_NEUTRON_CONFIG_DIR` and `OS_NEUTRON_CONFIG_FILES` |
 | `neutron-periodic-workers` | the `{name}-periodic-workers` Deployment | The recurring maintenance tasks of the ML2 plugin |
 | `neutron-ovn-maintenance-worker` | the `{name}-ovn-maintenance-worker` Deployment | Reconciles the Northbound model against the Neutron database |
-| `neutron-ovn-metadata-agent` | the `{name}-metadata-agent` DaemonSet of a `NeutronMetadataAgent` | Answers the 169.254.169.254 requests of the instances on its node |
+| `neutron-ovn-metadata-agent` | the `{name}-metadata-agent` DaemonSet of a `NeutronMetadataAgent` | Answers the 169.254.169.254 requests of the instances on its node. With `spec.bgp` the DaemonSet runs `neutron-ovn-agent` instead, whose `metadata` extension answers the same requests and whose `ovn-bgp` extension wires the node's BGP bridges |
 
 `neutron-rpc-server` is absent from that list. Nothing in this deployment
 consumes RPC, so the process has no work, and at `rpc_workers = 0` it exits 0 on
@@ -109,9 +109,13 @@ this operator implements.
   connection, one channel, four durable quorum queues and three exchanges, and
   those queues outlive the process that declared them.
 
-BGP is out of scope here and tracked in its own meta,
-[#899](https://github.com/C5C3/cobaltcore/issues/899), and the fabric side is
-written down in the [BGP Fabric Contract](../networking/bgp-fabric-contract.md).
+From OpenStack 2026.2 on, `spec.bgp` on a `Neutron` loads the `ovn-bgp`
+service plugin and `spec.bgp` on a `NeutronMetadataAgent` runs the agent
+extension of the same name. Neither adds a BGP speaker: the plugin builds the
+routers in the Northbound database, ovn-controller installs their routes into
+VRFs on each node, and frr-k8s announces them with the FRRConfiguration the OVN
+operator generates from the `OVNChassis` fabric. The fabric side is written down
+in the [BGP Fabric Contract](../networking/bgp-fabric-contract.md).
 
 ## Owned resources
 

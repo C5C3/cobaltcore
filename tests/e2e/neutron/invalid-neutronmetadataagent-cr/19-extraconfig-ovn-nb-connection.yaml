@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# spec.extraConfig setting [ovn] ovn_nb_connection is rejected by the
+# validating webhook. The key is Rejected because the operator resolves it
+# from the OVNCentral the chassis registers with while spec.bgp is set, and
+# another address points the ovn-bgp extension at routers of another
+# deployment.
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: NeutronMetadataAgent
+metadata:
+  name: neutron-metadata-agent
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.1"
+  chassisRef:
+    name: ovn-chassis
+  extraConfig:
+    ovn:
+      ovn_nb_connection: "ssl:1.2.3.4:6641"

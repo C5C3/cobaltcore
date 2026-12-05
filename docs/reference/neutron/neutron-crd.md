@@ -640,6 +640,10 @@ the block is set:
 | `spec.bgp needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU` | `field.Required` on `spec.mtu.nodeNetwork` |
 | `must differ from mainRouterVRFID: one VRF cannot both announce the provider routes and learn the leaf defaults` | `field.Invalid` on `spec.bgp.chassisRouterVRFID` when the two ids are equal, compared with their defaults resolved, so `mainRouterVRFID: 10` alone is rejected too |
 
+The release rule is exported as `ValidateBGPRelease`, and the
+[`NeutronMetadataAgent`](./neutron-metadata-agent-crd.md#webhook-rules) webhook
+runs it on its own `spec.bgp`, so both kinds answer with the same message.
+
 `spec.extraConfig` is a preserve-unknown-fields map CEL cannot constrain, so
 every guard on it is the webhook's alone:
 
