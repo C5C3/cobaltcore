@@ -23,6 +23,24 @@ source "$SCRIPT_DIR/../lib/build_tools.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
+# run_python_in_image runs a Python program with the image's venv and prints
+# its stdout and stderr together.
+run_python_in_image() {
+  docker run --rm "$IMAGE" sh -c 'exec "$@" 2>&1' sh \
+    /var/lib/openstack/bin/python -c "$1"
+}
+
+# bgp_patches_expected reports whether the image is a neutron 29 one, the
+# first release that has the ovn-bgp agent extension and with it the two
+# patches/neutron/2026.2 patches the tests below drive. An image of an older
+# release carries neither, and its tests print a SKIP instead.
+bgp_patches_expected() {
+  local version
+  version=$(run_python_in_image \
+    'import importlib.metadata as m; print(m.version("neutron"))' | tail -n 1) || version=""
+  [[ "$version" == 29.* ]]
+}
+
 # --- Test 1: neutron-db-manage console script runs ---
 test_neutron_db_manage_help() {
   echo "Test: neutron-db-manage --help succeeds"
@@ -232,6 +250,86 @@ test_uwsgi_runnable() {
   assert_uwsgi_max_fd
 }
 
+# --- Test 13: the binaries of the ovn-bgp agent extension are callable ---
+test_ovn_agent_binaries() {
+  echo "Test: neutron-ovn-agent, ovs-ofctl and ovs-vsctl run"
+  # A NeutronMetadataAgent with spec.bgp runs neutron-ovn-agent in place of
+  # neutron-ovn-metadata-agent. Its ovn-bgp extension writes the flows of the
+  # BGP bridges through ovs-ofctl and reads them through ovs-vsctl
+  # (neutron/agent/common/ovs_lib.py), so both have to resolve on PATH too.
+  local output exit_code=0
+  output=$(docker run --rm "$IMAGE" neutron-ovn-agent --help 2>&1) || exit_code=$?
+  assert_eq "neutron-ovn-agent --help exits 0" "0" "$exit_code"
+  assert_contains "neutron-ovn-agent prints its usage" "$output" "usage: neutron-ovn-agent"
+
+  exit_code=0
+  output=$(docker run --rm "$IMAGE" ovs-ofctl --version 2>&1) || exit_code=$?
+  assert_eq "ovs-ofctl --version exits 0" "0" "$exit_code"
+  assert_contains "ovs-ofctl names Open vSwitch" "$output" "Open vSwitch"
+
+  exit_code=0
+  output=$(docker run --rm "$IMAGE" ovs-vsctl --version 2>&1) || exit_code=$?
+  assert_eq "ovs-vsctl --version exits 0" "0" "$exit_code"
+  assert_contains "ovs-vsctl names Open vSwitch" "$output" "Open vSwitch"
+}
+
+# --- Test 14: a peer bridge in a VRF sends the VRF addresses to the host ---
+test_bgp_patch_vrf_host_flows() {
+  echo "Test: the host flows of a BGP peer bridge cover its VRF device's addresses"
+  # patches/neutron/2026.2/0001-count-the-vrf-addresses-of-a-peer-bridge-as-host-addresses.patch.
+  # br-fab1 is enslaved to the VRF device vrf-fabric, which holds the fabric
+  # loopback 192.0.2.1 and 2001:db8::1; br-plain has no master. Without the
+  # patch neither bridge sends an address of the VRF device to the host, and
+  # the loopback stops answering once the flows are in.
+  if ! bgp_patches_expected; then
+    echo "  SKIP: the ovn-bgp patches exist for neutron 29 (2026.2) only"
+    return
+  fi
+  local output="" exit_code=0
+  output=$(run_python_in_image \
+    'from unittest import mock
+
+from neutron.agent.linux import ip_lib
+from neutron.agent.ovn.extensions.bgp import bridge
+
+
+def devices_info(namespace, ifname=None, index=None):
+    if ifname == "br-fab1":
+        return [{"name": "br-fab1", "index": 7, "master_index": 5}]
+    if ifname == "br-plain":
+        return [{"name": "br-plain", "index": 8}]
+    if index == 5:
+        return [{"name": "vrf-fabric", "index": 5, "kind": "vrf"}]
+    return []
+
+
+def devices_with_ip(namespace=None, name=None, scope=None):
+    if name == "vrf-fabric" and scope == "global":
+        return [{"cidr": "192.0.2.1/32"}, {"cidr": "2001:db8::1/128"}]
+    return []
+
+
+mock.patch.object(bridge.ovs_lib, "OVSBridge").start()
+mock.patch.object(ip_lib, "get_devices_info", side_effect=devices_info).start()
+mock.patch.object(ip_lib, "get_devices_with_ip", side_effect=devices_with_ip).start()
+for prop, value in (("nic_ofport", 1), ("patch_port_ofport", 2),
+                    ("lrp_mac", "fa:16:3e:00:00:01")):
+    mock.patch.object(bridge.BGPChassisBridge, prop, new_callable=mock.PropertyMock,
+                      return_value=value).start()
+for name in ("br-fab1", "br-plain"):
+    flows = bridge.BGPChassisBridge(mock.Mock(hostdev_ips=[]), name)._get_flows_for_host_ips()
+    hosts = [f.split("dst=")[1].split(" ")[0] for f in flows
+             if "nw_dst=" in f or ("ipv6_dst=" in f and "fe80::" not in f)]
+    print(name, " ".join(sorted(hosts)) or "-")' 2>&1) || exit_code=$?
+  assert_eq "the driven flow computation exits 0" "0" "$exit_code"
+  # The two result lines alone: an image may warn on stderr at import, as
+  # 2026.2 does about eventlet.
+  assert_contains "br-fab1 sends the VRF loopback to the host" \
+    "$(grep '^br-fab1 ' <<< "$output")" "br-fab1 192.0.2.1 2001:db8::1"
+  assert_contains "br-plain sends no VRF address to the host" \
+    "$(grep '^br-plain ' <<< "$output")" "br-plain -"
+}
+
 # --- Run all tests ---
 echo "=== neutron container verification tests ==="
 echo "Image: $IMAGE"
@@ -259,6 +357,10 @@ echo ""
 test_no_build_tools_in_final_image
 echo ""
 test_uwsgi_runnable
+echo ""
+test_ovn_agent_binaries
+echo ""
+test_bgp_patch_vrf_host_flows
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
