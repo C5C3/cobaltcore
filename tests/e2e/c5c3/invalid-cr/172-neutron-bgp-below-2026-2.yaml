@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.neutron.bgp on a 2026.1 ControlPlane. The ovn-bgp service plugin and
+# agent extension exist from neutron 29.0.0 (2026.2) on, and the block is
+# projected onto the Neutron child unchanged, where the child's webhook would
+# reject it on every pass. validateNeutron runs the child's rules through
+# neutronv1alpha1.ValidateBGP (webhook-only). Both MTUs are set, so the release
+# floor is the only violation.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-neutron-bgp-below-2026-2
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      secretRef:
+        name: bus-url
+  services:
+    keystone:
+      mode: Managed
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+      bgp: {}
+      mtu:
+        physicalNetwork: 9000
+        nodeNetwork: 1500
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

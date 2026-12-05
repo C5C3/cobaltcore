@@ -8581,6 +8581,100 @@ func TestValidateCreate_RejectsNeutronImageNeitherTagNorDigest(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("at least one of image.tag or image.digest must be set"))
 }
 
+// TestValidateNeutron_BGPRules pins the mirror of the Neutron child's spec.bgp
+// rules on spec.services.neutron: the ControlPlane projects bgp and mtu
+// unchanged, so a block the child rejects must not be admitted here, or the
+// projection fails to apply the Neutron on every pass. The messages name the
+// ControlPlane's bgp path. Neither the MTU requirement nor the VRF-id rule has
+// a schema twin, so the webhook answers for both on a cluster too.
+func TestValidateNeutron_BGPRules(t *testing.T) {
+	bgpControlPlane := func() *ControlPlane {
+		cp := neutronControlPlane()
+		cp.Spec.OpenStackRelease = neutronv1alpha1.BGPFirstRelease.Raw
+		cp.Spec.Services.Neutron.BGP = &neutronv1alpha1.NeutronBGPSpec{}
+		cp.Spec.Services.Neutron.MTU = &neutronv1alpha1.NeutronMTUSpec{
+			PhysicalNetwork: ptr.To[int32](9000),
+			NodeNetwork:     ptr.To[int32](1500),
+		}
+		return cp
+	}
+
+	rejections := []struct {
+		name    string
+		mutate  func(cp *ControlPlane)
+		wantSub []string
+	}{
+		{
+			name:   "a release before the first with the ovn-bgp plugin",
+			mutate: func(cp *ControlPlane) { cp.Spec.OpenStackRelease = "2026.1" },
+			wantSub: []string{
+				"spec.services.neutron.bgp: Forbidden",
+				"the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is 2026.1",
+			},
+		},
+		{
+			name:   "no mtu block",
+			mutate: func(cp *ControlPlane) { cp.Spec.Services.Neutron.MTU = nil },
+			wantSub: []string{
+				"spec.services.neutron.mtu.physicalNetwork: Required value: spec.services.neutron.bgp needs the MTU of the provider network",
+				"spec.services.neutron.mtu.nodeNetwork: Required value: spec.services.neutron.bgp needs the MTU of the node network",
+			},
+		},
+		{
+			name:   "the node network MTU unset",
+			mutate: func(cp *ControlPlane) { cp.Spec.Services.Neutron.MTU.NodeNetwork = nil },
+			wantSub: []string{
+				"spec.services.neutron.mtu.nodeNetwork: Required value: spec.services.neutron.bgp needs the MTU of the node network",
+			},
+		},
+		{
+			name: "two equal VRF ids",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Neutron.BGP.MainRouterVRFID = ptr.To[int64](10)
+			},
+			wantSub: []string{
+				"spec.services.neutron.bgp.chassisRouterVRFID: Invalid value: 10: must differ from mainRouterVRFID",
+			},
+		},
+	}
+	for _, tc := range rejections {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := bgpControlPlane()
+			tc.mutate(cp)
+
+			_, err := (&ControlPlaneWebhook{}).ValidateCreate(context.Background(), cp)
+			g.Expect(err).To(HaveOccurred())
+			for _, sub := range tc.wantSub {
+				g.Expect(err.Error()).To(ContainSubstring(sub))
+			}
+		})
+	}
+
+	accepted := []struct {
+		name   string
+		mutate func(cp *ControlPlane)
+	}{
+		{name: "bgp with both MTUs on 2026.2", mutate: func(*ControlPlane) {}},
+		{name: "bgp on a later release", mutate: func(cp *ControlPlane) { cp.Spec.OpenStackRelease = "2027.1" }},
+		{name: "mtu without bgp on 2026.1", mutate: func(cp *ControlPlane) {
+			cp.Spec.OpenStackRelease = "2026.1"
+			cp.Spec.Services.Neutron.BGP = nil
+			cp.Spec.Services.Neutron.MTU.NodeNetwork = nil
+		}},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := bgpControlPlane()
+			tc.mutate(cp)
+
+			_, err := (&ControlPlaneWebhook{}).ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+}
+
 // TestValidateCreate_RejectsNeutronCredentialsModeOverrideDynamicOnDedicated is
 // the neutron mirror of the keystone dedicated-database rejection: the override
 // retargets the shared database the service does not use, and a dedicated

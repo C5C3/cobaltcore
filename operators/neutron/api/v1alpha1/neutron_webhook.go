@@ -323,7 +323,7 @@ func (w *NeutronWebhook) validate(
 		))
 	}
 
-	allErrs = append(allErrs, validateBGP(specPath, n.Spec.OpenStackRelease, n.Spec.BGP, n.Spec.MTU)...)
+	allErrs = append(allErrs, ValidateBGP(specPath, n.Spec.OpenStackRelease, n.Spec.BGP, n.Spec.MTU)...)
 
 	// The OVN control plane is what the ML2/OVN mechanism driver writes the
 	// logical network model into, so a Neutron without one has nothing to
@@ -751,14 +751,18 @@ func validateOVNDBSync(fldPath *field.Path, s *OVNDBSyncSpec) field.ErrorList {
 	return errs
 }
 
-// validateBGP runs the rules of spec.bgp, all of them only while the block is
-// set. The release rule reads spec.openStackRelease rather than
-// status.installedRelease, so an update that sets the block and moves the
-// release to 2026.2 together is admitted. Both spec.mtu fields are required,
-// because the fabric contract fixes both numbers and an unset path_mtu sizes
-// the Geneve networks from the provider network's MTU. The two VRF ids must
-// differ, compared with their defaults resolved.
-func validateBGP(specPath *field.Path, openStackRelease string, bgp *NeutronBGPSpec, mtu *NeutronMTUSpec) field.ErrorList {
+// ValidateBGP runs the rules of the bgp block under specPath, all of them only
+// while the block is set. The release rule reads spec.openStackRelease rather
+// than status.installedRelease, so an update that sets the block and moves the
+// release to 2026.2 together is admitted. Both mtu fields beside the block are
+// required, because the fabric contract fixes both numbers and an unset
+// path_mtu sizes the Geneve networks from the provider network's MTU. The two
+// VRF ids must differ, compared with their defaults resolved.
+//
+// The ControlPlane webhook runs it on spec.services.neutron, whose bgp and mtu
+// blocks are projected onto this CR unchanged, so both webhooks apply one rule
+// set; the messages name the bgp path they were called with.
+func ValidateBGP(specPath *field.Path, openStackRelease string, bgp *NeutronBGPSpec, mtu *NeutronMTUSpec) field.ErrorList {
 	if bgp == nil {
 		return nil
 	}
@@ -767,12 +771,12 @@ func validateBGP(specPath *field.Path, openStackRelease string, bgp *NeutronBGPS
 
 	mtuPath := specPath.Child("mtu")
 	if mtu == nil || mtu.PhysicalNetwork == nil {
-		errs = append(errs, field.Required(mtuPath.Child("physicalNetwork"),
-			"spec.bgp needs the MTU of the provider network, which the fabric contract fixes"))
+		errs = append(errs, field.Required(mtuPath.Child("physicalNetwork"), fmt.Sprintf(
+			"%s needs the MTU of the provider network, which the fabric contract fixes", bgpPath)))
 	}
 	if mtu == nil || mtu.NodeNetwork == nil {
-		errs = append(errs, field.Required(mtuPath.Child("nodeNetwork"),
-			"spec.bgp needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU"))
+		errs = append(errs, field.Required(mtuPath.Child("nodeNetwork"), fmt.Sprintf(
+			"%s needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU", bgpPath)))
 	}
 
 	if mainRouter, chassisRouter := bgp.EffectiveVRFIDs(); mainRouter == chassisRouter {

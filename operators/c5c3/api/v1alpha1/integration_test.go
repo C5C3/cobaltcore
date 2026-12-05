@@ -33,6 +33,7 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/testutil"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
+	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
 // --- Helpers ---
@@ -609,6 +610,64 @@ func TestIntegration_CRD_CELOnly_ControlPlaneNovaConsoleProxy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := stamp(novaControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-nova-"))
 			cp.Spec.Services.Nova.ConsoleProxy = &ServiceNovaConsoleProxySpec{Enabled: tc.enabled, Gateway: novaGateway()}
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+}
+
+// TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
+// ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
+// defaults 42 and 10, and the id and MTU bounds of the child's schema. Without
+// them a value the child's schema rejects would pass the ControlPlane and fail
+// the projection on every pass. The release floor,
+// the MTU requirement and the VRF-id inequality are webhook-only, so this
+// schema admits bgp on 2026.1.
+func TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	t.Run("defaults", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := stamp(neutronControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-neutron-bgp-"))
+		cp.Spec.Services.Neutron.BGP = &neutronv1alpha1.NeutronBGPSpec{}
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+		g.Expect(cp.Spec.Services.Neutron.BGP.MainRouterVRFID).To(Equal(ptr.To[int64](42)))
+		g.Expect(cp.Spec.Services.Neutron.BGP.ChassisRouterVRFID).To(Equal(ptr.To[int64](10)))
+	})
+
+	for _, tc := range []struct {
+		name    string
+		bgp     *neutronv1alpha1.NeutronBGPSpec
+		mtu     *neutronv1alpha1.NeutronMTUSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name: "main-0", bgp: &neutronv1alpha1.NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](0)},
+			wantSub: "spec.services.neutron.bgp.mainRouterVRFID in body should be greater than or equal to 1",
+		},
+		{
+			name: "chassis-4294967296", bgp: &neutronv1alpha1.NeutronBGPSpec{ChassisRouterVRFID: ptr.To[int64](4294967296)},
+			wantSub: "spec.services.neutron.bgp.chassisRouterVRFID in body should be less than or equal to 4294967295",
+		},
+		{
+			name: "physical-67", mtu: &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](67)},
+			wantSub: "spec.services.neutron.mtu.physicalNetwork in body should be greater than or equal to 68",
+		},
+		{
+			name: "node-65536", mtu: &neutronv1alpha1.NeutronMTUSpec{NodeNetwork: ptr.To[int32](65536)},
+			wantSub: "spec.services.neutron.mtu.nodeNetwork in body should be less than or equal to 65535",
+		},
+		{
+			name: "boundaries",
+			bgp:  &neutronv1alpha1.NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](4294967295), ChassisRouterVRFID: ptr.To[int64](1)},
+			mtu:  &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](68), NodeNetwork: ptr.To[int32](65535)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(neutronControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-neutron-bgp-"))
+			cp.Spec.Services.Neutron.BGP = tc.bgp
+			cp.Spec.Services.Neutron.MTU = tc.mtu
 			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
 		})
 	}

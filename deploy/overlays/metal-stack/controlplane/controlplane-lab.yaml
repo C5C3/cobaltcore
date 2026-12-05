@@ -95,8 +95,9 @@ spec:
       ovn:
         centralRef:
           name: controlplane-ovn
-      # Lab setting. Tenant networks are Geneve, and Neutron 27.0.3 computes
-      # their MTU as global_physnet_mtu minus 20 (the IPv4 header, get_mtu in
+      # Lab setting, rendered as [DEFAULT] global_physnet_mtu. Tenant networks
+      # are Geneve, and with [ml2] path_mtu unset Neutron computes their MTU
+      # as global_physnet_mtu minus 20 (the IPv4 header, get_mtu in
       # neutron/plugins/ml2/drivers/type_tunnel.py) minus [ml2_type_geneve]
       # max_header_size, which the Neutron operator owns at 38
       # (operators/neutron/internal/controller/reconcile_config.go). Every
@@ -106,11 +107,10 @@ spec:
       # the node network (its encapsulation address is the pod's status.hostIP),
       # whose uplinks lan0 and lan1 carry 9000. 1460 is a bound that holds
       # without a path-MTU measurement between the two racks, and nothing has
-      # measured it yet. The value is a string: extraConfig is
-      # map[string]map[string]string.
-      extraConfig:
-        DEFAULT:
-          global_physnet_mtu: "1460"
+      # measured it yet. nodeNetwork stays unset: the lab runs no BGP fabric,
+      # so no provider network runs a larger MTU than the tunnels.
+      mtu:
+        physicalNetwork: 1460
     cinder:
       gateway:
         parentRef:

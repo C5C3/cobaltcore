@@ -785,7 +785,7 @@ deploy/overlays/metal-stack/
 ├── controlplane/                   The quick start's OVNCentral and ControlPlane CR (#1141), applied by hand
 │   ├── kustomization.yaml          Lists the two manifests below
 │   ├── ovncentral.yaml             OVNCentral controlplane-ovn, as on the quick-start page
-│   └── controlplane-lab.yaml       ControlPlane controlplane with its cinder block on the lab Ceph, plus global_physnet_mtu, consoleProxy and hypervisorOperator; hostnames on 127-0-0-1.nip.io, which the quick start replaces
+│   └── controlplane-lab.yaml       ControlPlane controlplane with its cinder block on the lab Ceph, plus mtu.physicalNetwork, consoleProxy and hypervisorOperator; hostnames on 127-0-0-1.nip.io, which the quick start replaces
 ├── controlplane-nfs/               The NFS variant of controlplane/, applied by hand in Part 3 of the quick start
 │   └── kustomization.yaml          References ../controlplane/; a JSON patch adds nfs1 beside ceph1
 ├── dizzy/                          The dizzy metrics stack (#1225), applied under WITH_DIZZY=true
