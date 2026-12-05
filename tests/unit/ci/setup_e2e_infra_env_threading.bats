@@ -156,9 +156,7 @@ setup_step_keys() {
   assert_eq "the files under .github/workflows set the key twice in all" "2" \
     "$(cat "$workflows_dir"/*.y*ml | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
 
-  if grep -qx WITH_REGISTRY_CACHE <<<"$(threaded_keys)"; then
-    check_passed "setup-e2e-infra threads WITH_REGISTRY_CACHE to make deploy-infra"
-  else
+  if ! grep -qx WITH_REGISTRY_CACHE <<<"$(threaded_keys)"; then
     fail "setup-e2e-infra does not thread WITH_REGISTRY_CACHE to make deploy-infra"
   fi
 }

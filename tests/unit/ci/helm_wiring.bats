@@ -3,15 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify the workflows push every Helm chart through hack/ci-helm-push.sh, and
-# that every azure/setup-helm step installs the HELM_VERSION pin.
-#
-# A bare `helm push` fails the job whenever ghcr.io 404s the manifest helm has
-# just uploaded and fetches back to tag it, as in runs 39266486878
-# (helm-push (horizon)) and 39922685226 (helm-push (placement)): the manifest
-# lands, the chart version keeps pointing at the previous push, and the job is
-# red. A push step added later with a plain `helm push` brings that back, and
-# only on main, where no pull request run shows it first.
+# Verify that workflows use a pinned Helm CLI and avoid bare helm push.
 #
 # A setup-helm step without `version:` installs whatever helm release is newest
 # when the job starts, so the push path above could change under a run with no
@@ -28,19 +20,9 @@ CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 # shellcheck source=tests/lib/ci_yaml.sh
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
-@test "helm-push and helm-push-target-cluster push through hack/ci-helm-push.sh" {
-  local job step
-  for job in helm-push helm-push-target-cluster; do
-    step="$(job_step "$job" "Package and push Helm chart")"
-    soft assert_not_empty "$job has a Package and push Helm chart step" "$step"
-    soft assert_contains "$job pushes through hack/ci-helm-push.sh" "$step" \
-      'hack/ci-helm-push.sh '
-  done
-}
-
 @test "no workflow or composite action runs helm push directly" {
   local bare
-  bare="$(grep -rnE '^[^#]*\bhelm push\b' "$PROJECT_ROOT/.github" | sed "s|^$PROJECT_ROOT/||")"
+  bare="$(grep --exclude-dir=node_modules -rnE '^[^#]*\bhelm push\b' "$PROJECT_ROOT/.github" | sed "s|^$PROJECT_ROOT/||")"
   assert_eq "no uncommented helm push under .github/" "" "$bare"
 }
 
@@ -65,7 +47,7 @@ setup_helm_versions() {
   local versions count
   versions="$(setup_helm_versions)"
   count="$(printf '%s\n' "$versions" | grep -c . | tr -d ' ')"
-  assert_gte "the workflows have setup-helm steps" "$count" 5
+  assert_gte "the workflows have setup-helm steps" "$count" 3
   assert_eq "every setup-helm step passes version: \${{ env.HELM_VERSION }}" \
     '${{ env.HELM_VERSION }}' "$(printf '%s\n' "$versions" | sort -u)"
   local ci_helm f

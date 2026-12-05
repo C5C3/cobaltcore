@@ -431,11 +431,7 @@ assert_mirror_patch() {
   assert_eq "the second attempt gets the same file" "$first" "$second"
   assert_mirror_patch "the first attempt's config carries the patch" "$STUB_DIR/state/config-1.yaml"
   assert_mirror_patch "the second attempt's config carries the patch" "$STUB_DIR/state/config-2.yaml"
-  if [ -e "$first" ]; then
-    assert_eq "the rendered config is removed on exit" "gone" "still there: $first"
-  else
-    check_passed "the rendered config is removed on exit"
-  fi
+  assert_not_exists "$first"
   assert_tmpdir_empty "$tmp"
 }
 

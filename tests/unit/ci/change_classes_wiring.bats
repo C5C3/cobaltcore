@@ -509,7 +509,6 @@ zizmor_rules() {
 
 ZIZMOR_RULES="self-repository commented disable: true
 cache-poisoning commented ignore: - ci.yaml
-superfluous-actions commented ignore: - ci.yaml
 dangerous-triggers commented ignore: - operator-upgrade.yaml"
 
 @test "the zizmor job pins and verifies the binary it installs" {
@@ -535,14 +534,14 @@ dangerous-triggers commented ignore: - operator-upgrade.yaml"
     "$(grep -E '^    if:' <<<"$(job_block actionlint)")" "$(grep -E '^    if:' <<<"$block")"
 }
 
-@test "zizmor.yml accepts the four finding classes, each under its reason, and nothing else" {
-  assert_eq "the four rules, each with a comment" \
+@test "zizmor.yml accepts the three finding classes, each under its reason, and nothing else" {
+  assert_eq "the three rules, each with a comment" \
     "$ZIZMOR_RULES" "$(zizmor_rules "$PROJECT_ROOT/.github/zizmor.yml")"
 
   local copy="$BATS_TEST_TMPDIR/zizmor.yml"
   cp "$PROJECT_ROOT/.github/zizmor.yml" "$copy"
   printf '  unpinned-uses:\n    disable: true\n' >>"$copy"
-  assert_contains "a fifth rule without a reason shows" "$(zizmor_rules "$copy")" \
+  assert_contains "an extra rule without a reason shows" "$(zizmor_rules "$copy")" \
     "unpinned-uses uncommented disable: true"
 }
 

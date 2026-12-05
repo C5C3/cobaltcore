@@ -102,6 +102,7 @@ sources under [`docs/`](docs/):
 
 ## Contributing
 
+See the [contributor guidelines](CONTRIBUTING.md) for commit subjects, release candidates, and stable promotion.
 The [contributing section](docs/contributing/adding-a-new-operator.md) covers onboarding a new operator or
 OpenStack release, dependency management, the guide conventions, and the
 [Nix development environment](docs/contributing/nix-dev-environment.md). Documentation prose

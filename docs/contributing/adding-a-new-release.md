@@ -8,6 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Adding a New Release
 
+To publish a versioned bundle of the CobaltCore operators, follow the
+[distribution release guide](./releasing-cobaltcore.md).
+
 This checklist captures everything a new OpenStack release (e.g. `2026.2`)
 touches. Most of the machinery auto-discovers release directories. The CI
 build/test matrices scan `releases/*/` (`hack/ci-generate-build-matrix.sh`),

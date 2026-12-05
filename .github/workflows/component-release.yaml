@@ -1,0 +1,164 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+# SPDX-License-Identifier: Apache-2.0
+
+name: Component releases
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+env:
+  HELM_VERSION: v4.3.1
+
+jobs:
+  pending:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - run: npm ci --prefix .github/actions/semantic-release --ignore-scripts --no-audit --no-fund
+      - name: Preview pending component versions
+        run: node .github/actions/semantic-release/components.mjs pending
+
+  plan:
+    # Forks can use the same branch names. Only upstream candidates publish to ghcr.io/c5c3.
+    if: github.repository == 'C5C3/cobaltcore' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      planned: ${{ steps.plan.outputs.planned }}
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+      - name: Prepare pending component builds and recover recorded releases
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/actions/semantic-release/components.mjs plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/registry-login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/setup-nix
+      - uses: ./.github/actions/build-nix-image
+        with:
+          attribute: ${{ matrix.component }}-image
+          image-name: ghcr.io/c5c3/${{ matrix.component }}
+          push-by-digest: 'true'
+          manifest-format: oci
+          artifact-name: component-${{ matrix.component }}-${{ matrix.arch }}
+          vulnix-artifact-name: component-vulnix-${{ matrix.component }}-${{ matrix.arch }}
+
+  publish:
+    needs: [plan, build]
+    # Missing native digests fail just the affected component. Chart-only
+    # releases and operators whose two builds succeeded can still publish.
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.planned != '[]'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.planned) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+      VERSION: ${{ matrix.version }}
+      SOURCE: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: ./.github/actions/setup-docker-registry
+        with:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          setup-buildx: 'false'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Install registry client
+        run: go install github.com/regclient/regclient/cmd/regctl@v0.9.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.component != 'target-cluster-access'
+        with:
+          pattern: component-${{ matrix.component }}-*
+          path: digests
+      - name: Run the component unit suite
+        if: matrix.component != 'target-cluster-access'
+        run: make test-operator OPERATOR="${COMPONENT%-operator}"
+      - name: Package and render the standalone chart
+        run: |
+          if [[ "$COMPONENT" == target-cluster-access ]]; then
+            make helm-package-target-cluster CHART_VERSION="$VERSION" CHART_APP_VERSION="$VERSION"
+            helm lint "$COMPONENT-$VERSION.tgz" --set 'namespaces[0]=test'
+            helm template test "$COMPONENT-$VERSION.tgz" --set 'namespaces[0]=test' > /dev/null
+          else
+            make helm-package OPERATOR="${COMPONENT%-operator}" CHART_VERSION="$VERSION" CHART_APP_VERSION="$VERSION"
+            helm lint "$COMPONENT-$VERSION.tgz"
+            helm template test "$COMPONENT-$VERSION.tgz" > /dev/null
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+      - name: Check the planned source against the dispatched commit
+        run: test "$SOURCE" = "$GITHUB_SHA" && test "$SOURCE" = "$(git rev-parse HEAD)"
+      - name: Publish and verify immutable artifacts
+        env:
+          # Fulcio identifies the reusable signing job in its certificate.
+          COSIGN_WORKFLOW_REF: ${{ github.repository }}/.github/workflows/component-release.yaml@${{ github.ref }}
+        run: /usr/bin/python3 hack/ci-component-artifacts.py publish "$COMPONENT" "$VERSION" "$SOURCE" digests
+      - name: Record component tag and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_COMMITTER_NAME: ${{ github.actor }}
+          GIT_COMMITTER_EMAIL: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+        run: node .github/actions/semantic-release/components.mjs record "$COMPONENT" "$VERSION"

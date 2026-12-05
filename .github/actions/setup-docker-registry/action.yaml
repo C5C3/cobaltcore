@@ -4,15 +4,13 @@
 
 # Composite action encapsulating the Docker buildx + registry login +
 # cosign installation sequence shared across build-images workflow jobs and
-# the three publish jobs of ci.yaml (merge-operator-images, helm-push,
-# helm-push-target-cluster).
+# the operator image and distribution release jobs.
 
 name: Setup Docker registry
 description: >
   Optionally configure Docker Buildx, authenticate to a container registry,
   and optionally install cosign for image and chart signing. Called by the
-  build-images workflow jobs and by the merge-operator-images, helm-push
-  and helm-push-target-cluster jobs of ci.yaml.
+  image build and release workflows.
 
 inputs:
   registry:

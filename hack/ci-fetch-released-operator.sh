@@ -8,13 +8,8 @@
 # from.
 #
 # The suite's baseline.yaml pins one chart version V. The chart is
-# oci://${REGISTRY}/c5c3/charts/<op>-operator at V, pushed by the helm-push
-# job; charts are never pruned. The image is ${REGISTRY}/c5c3/<op>-operator:V:
-# merge-operator-images tags every operator image it publishes from main with
-# the operator's Chart.yaml version, and hack/ghcr-prune-stale-versions.py
-# keeps that tag. While V is the version the checkout's Chart.yaml names, main
-# still publishes it, so its chart and image move with every push until
-# Chart.yaml moves past V; the script prints a notice in that case.
+# oci://${REGISTRY}/c5c3/charts/<op>-operator at V, paired with the component
+# image ${REGISTRY}/c5c3/<op>-operator:V. Both version tags are immutable.
 #
 # The pulled chart is untarred under _output/operator-upgrade/<op>-operator,
 # and the operator image is loaded into the kind cluster so the baseline install
@@ -81,14 +76,6 @@ IMAGE_REF="${REGISTRY}/c5c3/${OPERATOR}-operator:${VERSION}"
 OUT_DIR="_output/operator-upgrade"
 CHART_DIR="${OUT_DIR}/${OPERATOR}-operator"
 
-# A pin that main still publishes is not a fixed baseline yet.
-CURRENT_VERSION="$("${READ_VERSION_SH}" "operators/${OPERATOR}/helm/${OPERATOR}-operator/Chart.yaml")"
-if [[ "${VERSION}" == "${CURRENT_VERSION}" ]]; then
-  echo "::notice::baseline ${OPERATOR}-operator ${VERSION} is the version main still publishes; its chart and image move with every push until Chart.yaml moves past ${VERSION}"
-else
-  echo "Baseline ${OPERATOR}-operator ${VERSION} is frozen (main publishes ${CURRENT_VERSION:-<none>})"
-fi
-
 # ---------------------------------------------------------------------------
 # 2. Pull the pinned chart from GHCR
 # ---------------------------------------------------------------------------
@@ -122,7 +109,7 @@ echo "Pulling released operator image ${IMAGE_REF}..."
 if ! docker_out="$(docker pull "${IMAGE_REF}" 2>&1)"; then
   echo "${docker_out}"
   if grep -qE 'not found|manifest unknown' <<<"${docker_out}"; then
-    echo "::error::${IMAGE_REF} does not exist; main tags every operator image it publishes with its chart version since #1495, so pin a version main has published since"
+    echo "::error::${IMAGE_REF} does not exist; pin a published component version"
   else
     echo "::error::failed to pull ${IMAGE_REF} — is the operator image published to GHCR yet?"
   fi
