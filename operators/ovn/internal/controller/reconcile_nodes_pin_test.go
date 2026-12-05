@@ -72,6 +72,7 @@ const pinChassisScriptsConfigMapGolden = `data:
     set -eu
     f="/etc/ovn-chassis/nodes/${NODE_NAME}"
     until [ -f "$f" ]; do sleep 5; done
+    PEER_BRIDGE_MAPPINGS=""
     # shellcheck source=/dev/null
     . "$f"
     until ovs-vsctl --timeout=5 --no-wait show >/dev/null 2>&1; do sleep 2; done
@@ -79,7 +80,8 @@ const pinChassisScriptsConfigMapGolden = `data:
       external_ids:system-id="${SYSTEM_ID}" external_ids:hostname="${NODE_NAME}" \
       external_ids:ovn-encap-type="${ENCAP_TYPE}" external_ids:ovn-encap-ip="${NODE_IP}" \
       external_ids:ovn-remote="${OVN_REMOTE}" external_ids:ovn-remote-probe-interval="${OVN_REMOTE_PROBE_INTERVAL_MS}"
-    if [ -n "${BRIDGE_MAPPINGS}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${BRIDGE_MAPPINGS}"
+    mappings="${BRIDGE_MAPPINGS}${PEER_BRIDGE_MAPPINGS:+${BRIDGE_MAPPINGS:+,}${PEER_BRIDGE_MAPPINGS}}"
+    if [ -n "${mappings}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${mappings}"
     else ovs-vsctl --timeout=15 remove open . external_ids ovn-bridge-mappings; fi
     if [ "${GATEWAY}" = "true" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-cms-options=enable-chassis-as-gw
     else ovs-vsctl --timeout=15 remove open . external_ids ovn-cms-options; fi
@@ -131,6 +133,7 @@ const pinChassisScriptsConfigMapGolden = `data:
     f="/etc/ovn-chassis/nodes/${NODE_NAME}"
     until [ -f "$f" ]; do sleep 5; done
     FABRIC_VRF="" FABRIC_TABLE="" FABRIC_MTU="" FABRIC_UPLINKS="" FABRIC_LOOPBACK_V4="" FABRIC_LOOPBACK_V6=""
+    FABRIC_INTERCONNECT_BRIDGE=""
     # shellcheck source=/dev/null
     . "$f"
     until ovs-vsctl --timeout=5 --no-wait show >/dev/null 2>&1; do sleep 2; done
@@ -153,6 +156,44 @@ const pinChassisScriptsConfigMapGolden = `data:
          ! ip -d link show dev "$FABRIC_VRF" | grep -q ' vrf table '; then
         echo "ERROR: ${FABRIC_VRF} exists on ${NODE_NAME} and is not the VRF the fabric script created" >&2; exit 1
       fi
+    fi
+    # The detach of Neutron's ovn-bgp agent extension, also when the interconnect
+    # bridge moves. The transaction that removes the keys records their bridges,
+    # and the record goes once the flows of those bridges are reset.
+    old_ic="$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"')"
+    if [ -n "$old_ic" ] && [ "$old_ic" != "$FABRIC_INTERCONNECT_BRIDGE" ]; then
+      old_peers="$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"')"
+      $V set open . external_ids:c5c3-fabric-bgp-reset="${old_peers:+${old_peers},}${old_ic}" \
+        -- remove open . external_ids neutron-bgp-peer-bridges -- remove open . external_ids neutron-bgp-interconnect-bridge
+    fi
+    pending="$($V --if-exists get open . external_ids:c5c3-fabric-bgp-reset | tr -d '"')"
+    if [ -n "$pending" ]; then
+      # A resync pass of the extension that read the keys before they went can
+      # still write its flows. A pass nothing holds up is over within its 5-second
+      # interval. A bridge the keys name again is live: a concurrent run attached it.
+      sleep 6
+      live=",$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"'),$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"'),"
+      for br in ${pending//,/ }; do
+        case "$live" in *",$br,"*) continue ;; esac
+        if $V br-exists "$br"; then
+          echo "priority=0,actions=NORMAL" | ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 replace-flows "$br" -
+        fi
+      done
+      # A pass held up for longer, such as one whose ovs-ofctl calls retry against
+      # a restarting ovs-vswitchd, writes after the reset. Then the run fails and
+      # the record stays, so the next run resets again.
+      sleep 6
+      live=",$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"'),$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"'),"
+      for br in ${pending//,/ }; do
+        case "$live" in *",$br,"*) continue ;; esac
+        if $V br-exists "$br"; then
+          flows="$(ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 dump-flows --no-stats "$br")"
+          if [ "$(grep -c 'actions=' <<< "$flows" || true)" -ne 1 ]; then
+            echo "ERROR: bridge $br carries flows again after its reset on ${NODE_NAME}" >&2; exit 1
+          fi
+        fi
+      done
+      $V remove open . external_ids c5c3-fabric-bgp-reset
     fi
     want_bridges=" "
     for u in ${FABRIC_UPLINKS//,/ }; do want_bridges="${want_bridges}${u#*:} "; done
@@ -194,7 +235,7 @@ const pinChassisScriptsConfigMapGolden = `data:
     done
     ip addr replace "${FABRIC_LOOPBACK_V4}/32" dev "$FABRIC_VRF"
     ip -6 addr replace "${FABRIC_LOOPBACK_V6}/128" dev "$FABRIC_VRF"
-    mapping=""
+    mapping="" peers=""
     for u in ${FABRIC_UPLINKS//,/ }; do
       nic="${u%%:*}" br="${u#*:}"
       $V --may-exist add-br "$br" -- set bridge "$br" external_ids:c5c3-fabric=true \
@@ -216,8 +257,13 @@ const pinChassisScriptsConfigMapGolden = `data:
       ip link set "$nic" up
       ip link set "$br" up
       mapping="${mapping:+${mapping},}${br}=${br}"
+      peers="${peers:+${peers},}${br}"
     done
     $V set open . external_ids:dynamic-routing-port-mapping="$mapping"
+    if [ -n "$FABRIC_INTERCONNECT_BRIDGE" ]; then
+      $V set open . external_ids:neutron-bgp-peer-bridges="$peers" \
+        external_ids:neutron-bgp-interconnect-bridge="$FABRIC_INTERCONNECT_BRIDGE"
+    fi
   host-prepare.sh: |
     #!/bin/bash
     set -eu

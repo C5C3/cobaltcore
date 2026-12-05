@@ -24,7 +24,13 @@ The ovn-operator prepares the chassis. For every node with a row in
 `spec.fabric.nodes` it creates the fabric VRF with the fabric loopbacks, one OVS
 peer bridge per uplink and the key `external_ids:dynamic-routing-port-mapping`
 of the node's `Open_vSwitch` row, and for every such node that runs frr-k8s it
-writes the node's `FRRConfiguration`.
+writes the node's `FRRConfiguration`. With `spec.fabric.providerPhysicalNetwork`
+it also writes the keys Neutron's `ovn-bgp` agent extension reads on that row,
+`external_ids:neutron-bgp-peer-bridges` and
+`external_ids:neutron-bgp-interconnect-bridge`, and appends one
+`<bridge>:<bridge>` entry per peer bridge to `external_ids:ovn-bridge-mappings`.
+It is the only writer of those keys
+([OVNChassis CRD](../ovn/ovn-chassis-crd.md#node-contract)).
 
 The CMS writes every router and port option on this page. They are columns of
 `Logical_Router` and `Logical_Router_Port` rows in the Northbound database, and

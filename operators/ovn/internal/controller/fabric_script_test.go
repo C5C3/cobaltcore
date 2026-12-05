@@ -16,8 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// fabricScriptStubs stand in for ip, ovs-vsctl and sleep while the fabric node
-// script runs. Shell functions shadow the PATH lookup, so the script reaches
+// fabricScriptStubs stand in for ip, ovs-vsctl, ovs-ofctl and sleep while the
+// fabric node script runs. Shell functions shadow the PATH lookup, so the script reaches
 // them with its arguments intact and nothing has to be laid down on a node.
 //
 // The stubs keep a small model of the node under FAKE: a file per link under
@@ -31,13 +31,30 @@ import (
 // netdev with its accept_ra and disable_ipv6 files unless NO_BRIDGE_NETDEV is
 // set, add-port refuses a port another bridge holds as ovs-vsctl does, and ip
 // link add answers as a kernel without the vrf module does when NO_VRF_MODULE
-// is set.
+// is set. ovs-ofctl replace-flows writes the flows it reads from stdin to
+// ovs/br/<bridge>/flows, dump-flows prints that file, and both fail as an
+// unreachable switch does when OFCTL_FAIL is set. With RESYNC_IN_FLIGHT=<n>
+// set, removing neutron-bgp-peer-bridges starts a resync pass of the ovn-bgp
+// agent extension that read the two neutron-bgp keys just before they went. The
+// pass writes resyncBundle to every bridge the keys named during the n-th call
+// of sleep from then on: 1 is a pass that ends within the detach's wait, 2 one
+// that outlasts it.
 //
 // Every call is recorded to CALL_LOG, and ip link set ... up also records the
 // device's accept_ra and disable_ipv6 at that moment, which is what the
 // ordering assertions read.
 const fabricScriptStubs = `log() { printf '%s\n' "$*" >> "$CALL_LOG"; }
-sleep() { log "sleep $*"; }
+sleep() {
+  log "sleep $*"
+  if [ ! -f "$FAKE/resync/left" ]; then return 0; fi
+  local left br
+  left=$(( $(cat "$FAKE/resync/left") - 1 ))
+  if [ "$left" -gt 0 ]; then echo "$left" > "$FAKE/resync/left"; return 0; fi
+  for br in $(cat "$FAKE/resync/bridges"); do
+    if [ -d "$FAKE/ovs/br/$br" ]; then printf '%s\n' "` + resyncBundle + `" > "$FAKE/ovs/br/$br/flows"; fi
+  done
+  rm -rf "$FAKE/resync"
+}
 mklink() {
   local tmp="$FAKE/tmp.$$.$RANDOM"
   printf '%s\n' "$2" > "$tmp"
@@ -128,12 +145,22 @@ ovs_cmd() {
   get)
     local key="${4#external_ids:}"
     if [ -f "$FAKE/ovs/open/$key" ]; then printf '"%s"\n' "$(cat "$FAKE/ovs/open/$key")"; fi ;;
-  remove) rm -f "$FAKE/ovs/open/$5" ;;
+  remove)
+    if [ -n "${RESYNC_IN_FLIGHT:-}" ] && [ "$5" = neutron-bgp-peer-bridges ]; then
+      mkdir -p "$FAKE/resync"
+      tr ',' ' ' < "$FAKE/ovs/open/neutron-bgp-peer-bridges" > "$FAKE/resync/bridges"
+      cat "$FAKE/ovs/open/neutron-bgp-interconnect-bridge" >> "$FAKE/resync/bridges"
+      echo "$RESYNC_IN_FLIGHT" > "$FAKE/resync/left"
+    fi
+    rm -f "$FAKE/ovs/open/$5" ;;
   set)
     case "$2" in
     open)
-      local kv="${4#external_ids:}" tmp="$FAKE/tmp.$$.$RANDOM"
-      printf '%s\n' "${kv#*=}" > "$tmp"; mv "$tmp" "$FAKE/ovs/open/${kv%%=*}" ;;
+      local kv tmp="$FAKE/tmp.$$.$RANDOM"; shift 3
+      for kv in "$@"; do
+        kv="${kv#external_ids:}"
+        printf '%s\n' "${kv#*=}" > "$tmp"; mv "$tmp" "$FAKE/ovs/open/${kv%%=*}"
+      done ;;
     bridge) touch "$FAKE/ovs/br/$3/marked" ;;
     port) local port; for port in "$FAKE"/ovs/br/*/"port-$3"; do if [ -e "$port" ]; then echo marked > "$port"; fi; done ;;
     interface) printf '%s\n' "${4#mtu_request=}" > "$FAKE/ovs/br/$3/mtu_request" ;;
@@ -158,6 +185,18 @@ ovs_cmd() {
   esac
   return 0
 }
+ovs-ofctl() {
+  local flows=""
+  case " $* " in *" replace-flows "*) flows="$(cat)" ;; esac
+  log "ovs-ofctl $* <<< $flows"
+  if [ "$1" = -O ]; then shift 2; fi
+  if [ -n "${OFCTL_FAIL:-}" ]; then echo "ovs-ofctl: $2: failed to connect to socket" >&2; return 1; fi
+  case "$1" in
+  replace-flows) printf '%s\n' "$flows" > "$FAKE/ovs/br/$2/flows" ;;
+  dump-flows) cat "$FAKE/ovs/br/$3/flows" ;;
+  *) echo "stub: unknown ovs-ofctl command: $*" >&2; return 1 ;;
+  esac
+}
 ovs-vsctl() {
   log "ovs-vsctl $*"
   local a cmd=""
@@ -171,6 +210,11 @@ ovs-vsctl() {
   return 0
 }
 `
+
+// resyncBundle is what a resync pass of the ovn-bgp agent extension leaves on a
+// bridge: its bundle goes in with ovs-ofctl add-flows, next to the one flow of
+// a plain bridge.
+const resyncBundle = "priority=0,actions=NORMAL\npriority=100,arp,actions=NORMAL"
 
 // fabricScriptRun defines the stubs and sources the script the rig wrote to
 // FABRIC_SCRIPT, which is fabricNodeScript with its two node paths pointed at
@@ -323,6 +367,13 @@ func (r *fabricRig) read(rel string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(content))
+}
+
+// write sets one file of the model node, as a run of the script would leave it.
+func (r *fabricRig) write(t *testing.T, rel, content string) {
+	t.Helper()
+	NewGomegaWithT(t).Expect(os.WriteFile(filepath.Join(r.dir, rel), []byte(content+"\n"),
+		fabricRigFileMode)).To(Succeed())
 }
 
 // exists reports whether one path of the model node exists.
@@ -683,6 +734,330 @@ func TestFabricScript_ConcurrentRunsConverge(t *testing.T) {
 		g.Expect(exitCode(t, second.Wait())).To(Equal(0), readCalls(t, filepath.Join(logs, "second")))
 		g.Expect(rig.state(t)).To(Equal(want))
 	}
+}
+
+// testAttachedNodeFabric is testNodeFabric of a chassis whose
+// providerPhysicalNetwork names the mapping onto br-ex.
+func testAttachedNodeFabric() *nodeFabric {
+	f := testNodeFabric()
+	f.interconnectBridge = "br-ex"
+	f.peerBridgeMappings = "br-fab1:br-fab1,br-fab2:br-fab2"
+	return f
+}
+
+// An attached node gets the two keys the ovn-bgp agent extension reads, the
+// peer bridges in uplink order and the interconnect bridge, and no flow is
+// touched: programming the bridges is the extension's job.
+func TestFabricScript_WritesNeutronBGPKeys(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+
+	code, stderr, calls := rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(rig.read("ovs/open/neutron-bgp-peer-bridges")).To(Equal("br-fab1,br-fab2"))
+	g.Expect(rig.read("ovs/open/neutron-bgp-interconnect-bridge")).To(Equal("br-ex"))
+	g.Expect(rig.read("ovs/open/dynamic-routing-port-mapping")).To(Equal("br-fab1=br-fab1,br-fab2=br-fab2"))
+	g.Expect(calls).NotTo(ContainSubstring("ovs-ofctl"))
+}
+
+// A fabric node of a chassis without providerPhysicalNetwork gets neither key
+// and no flow reset, so its row stays as the fabric alone writes it.
+func TestFabricScript_WithoutInterconnectBridgeWritesNoNeutronBGPKeys(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testNodeFabric())
+
+	code, stderr, calls := rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(rig.exists("ovs/open/neutron-bgp-peer-bridges")).To(BeFalse())
+	g.Expect(rig.exists("ovs/open/neutron-bgp-interconnect-bridge")).To(BeFalse())
+	g.Expect(calls).NotTo(ContainSubstring("ovs-ofctl"))
+}
+
+// Detaching the chassis from Neutron resets the flow table of every peer bridge
+// and of the interconnect bridge to the one flow of a plain bridge, then
+// removes both keys. The fabric itself stays, and a second run finds nothing
+// left to reset.
+func TestFabricScript_DetachResetsBridgeFlows(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	rig.writeEntry(t, testNodeFabric())
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	for _, br := range []string{"br-fab1", "br-fab2", "br-ex"} {
+		g.Expect(calls).To(ContainSubstring(
+			"ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 replace-flows "+
+				br+" - <<< priority=0,actions=NORMAL\n"), br)
+		g.Expect(rig.read("ovs/br/"+br+"/flows")).To(Equal("priority=0,actions=NORMAL"), br)
+	}
+	g.Expect(rig.exists("ovs/open/neutron-bgp-peer-bridges")).To(BeFalse())
+	g.Expect(rig.exists("ovs/open/neutron-bgp-interconnect-bridge")).To(BeFalse())
+	g.Expect(rig.exists("ovs/br/br-fab1/marked")).To(BeTrue(), "the detach leaves the fabric in place")
+	before := rig.state(t)
+
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(calls).NotTo(ContainSubstring("ovs-ofctl"))
+	g.Expect(rig.state(t)).To(Equal(before))
+}
+
+// A resync pass of the extension that read the keys just before the detach
+// removed them writes its flows while the detach waits. The reset comes after
+// that, so every bridge the keys named still ends as a plain bridge, and the
+// record of the bridges to reset is gone.
+func TestFabricScript_DetachOutlastsAResyncPassInFlight(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	rig.writeEntry(t, testNodeFabric())
+	code, stderr, calls = rig.run(t, "RESYNC_IN_FLIGHT=1")
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	for _, br := range []string{"br-fab1", "br-fab2", "br-ex"} {
+		g.Expect(rig.read("ovs/br/"+br+"/flows")).To(Equal("priority=0,actions=NORMAL"), br+"\n"+calls)
+	}
+	g.Expect(calls).To(ContainSubstring("sleep 6\n"))
+	g.Expect(rig.exists("ovs/open/c5c3-fabric-bgp-reset")).To(BeFalse())
+}
+
+// A resync pass held up for longer than the wait, such as one whose ovs-ofctl
+// calls retry against a restarting ovs-vswitchd, writes its flows after the
+// reset. The check after the second wait finds them, so the run fails and
+// keeps the record, and the next run resets the bridges again.
+func TestFabricScript_ResyncPassOutlastingTheWaitFailsTheDetach(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	rig.writeEntry(t, testNodeFabric())
+	code, stderr, calls = rig.run(t, "RESYNC_IN_FLIGHT=2")
+
+	g.Expect(code).NotTo(Equal(0), calls)
+	g.Expect(stderr).To(ContainSubstring("ERROR: bridge br-fab1 carries flows again after its reset on " + fabricTestNode))
+	g.Expect(rig.read("ovs/br/br-fab1/flows")).To(Equal(resyncBundle))
+	g.Expect(rig.read("ovs/open/c5c3-fabric-bgp-reset")).To(Equal("br-fab1,br-fab2,br-ex"))
+
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	for _, br := range []string{"br-fab1", "br-fab2", "br-ex"} {
+		g.Expect(rig.read("ovs/br/"+br+"/flows")).To(Equal("priority=0,actions=NORMAL"), br)
+	}
+	g.Expect(rig.exists("ovs/open/c5c3-fabric-bgp-reset")).To(BeFalse())
+}
+
+// The init container and an apply Job can run the script on one node at the
+// same moment. A run that read the record of a detach before the other run
+// dropped it and attached again finds the keys naming some of the recorded
+// bridges once its wait is over. It resets and checks only the bridges the keys
+// no longer name, so the flows the extension programs on the live ones stay,
+// and it drops the record.
+func TestFabricScript_PendingResetLeavesTheBridgesTheKeysNameAgain(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	moved := testAttachedNodeFabric()
+	moved.interconnectBridge = "br-vlan"
+	rig.writeEntry(t, moved)
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+	// The other run moved the interconnect bridge from br-ex to br-vlan, and
+	// the extension programmed the peer bridges again after its attach. br-ex
+	// carries flows too, so the run shows it still resets a recorded bridge the
+	// keys no longer name.
+	rig.write(t, "ovs/open/c5c3-fabric-bgp-reset", "br-fab1,br-fab2,br-ex")
+	for _, br := range []string{"br-fab1", "br-fab2", "br-ex"} {
+		rig.write(t, "ovs/br/"+br+"/flows", resyncBundle)
+	}
+
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(rig.read("ovs/br/br-ex/flows")).To(Equal("priority=0,actions=NORMAL"))
+	for _, br := range []string{"br-fab1", "br-fab2"} {
+		g.Expect(rig.read("ovs/br/"+br+"/flows")).To(Equal(resyncBundle), br+"\n"+calls)
+	}
+	g.Expect(rig.exists("ovs/open/c5c3-fabric-bgp-reset")).To(BeFalse())
+	g.Expect(rig.read("ovs/open/neutron-bgp-peer-bridges")).To(Equal("br-fab1,br-fab2"))
+	g.Expect(rig.read("ovs/open/neutron-bgp-interconnect-bridge")).To(Equal("br-vlan"))
+}
+
+// Moving providerPhysicalNetwork to another mapping moves the interconnect
+// bridge. The run detaches first, removing both keys, so the extension stops
+// resyncing the old bridge, and resetting the old interconnect bridge and the
+// peer bridges after a resync pass in flight wrote its flows. It attaches at
+// its end, so the keys name the new bridge and br-ex is a plain bridge again.
+func TestFabricScript_MovedInterconnectBridgeResetsTheOldOne(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	moved := testAttachedNodeFabric()
+	moved.interconnectBridge = "br-vlan"
+	rig.writeEntry(t, moved)
+	code, stderr, calls = rig.run(t, "RESYNC_IN_FLIGHT=1")
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	reset := strings.Index(calls, "replace-flows br-ex - <<< priority=0,actions=NORMAL\n")
+	removed := strings.Index(calls, "remove open . external_ids neutron-bgp-peer-bridges")
+	written := strings.Index(calls, "external_ids:neutron-bgp-interconnect-bridge=br-vlan")
+	g.Expect(reset).To(BeNumerically(">=", 0), calls)
+	g.Expect(written).To(BeNumerically(">", removed), calls)
+	g.Expect(rig.read("ovs/br/br-ex/flows")).To(Equal("priority=0,actions=NORMAL"))
+	g.Expect(rig.read("ovs/open/neutron-bgp-interconnect-bridge")).To(Equal("br-vlan"))
+	g.Expect(rig.read("ovs/open/neutron-bgp-peer-bridges")).To(Equal("br-fab1,br-fab2"))
+	before := rig.state(t)
+
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(calls).NotTo(ContainSubstring("ovs-ofctl"), "a second run finds the keys in place")
+	g.Expect(rig.state(t)).To(Equal(before))
+}
+
+// The teardown of an attached node resets the flows before it deletes the
+// marked bridges, so the interconnect bridge, which outlives the teardown, ends
+// as a plain bridge too.
+func TestFabricScript_TeardownResetsBeforeDeletingBridges(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	rig.writeEntry(t, nil)
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	reset := strings.Index(calls, "replace-flows br-fab1 ")
+	deleted := strings.Index(calls, "del-br br-fab1")
+	g.Expect(reset).To(BeNumerically(">=", 0), calls)
+	g.Expect(deleted).To(BeNumerically(">", reset), calls)
+	g.Expect(rig.read("ovs/br/br-ex/flows")).To(Equal("priority=0,actions=NORMAL"))
+	g.Expect(rig.exists("ovs/br/br-fab1")).To(BeFalse())
+	g.Expect(rig.exists("ovs/open/neutron-bgp-interconnect-bridge")).To(BeFalse())
+}
+
+// A reset that fails fails the run and keeps the record of the bridges to
+// reset, although both keys are gone, so the next run of the script tries the
+// reset again instead of forgetting the bridges.
+func TestFabricScript_ResetFailureFailsTheScript(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+	rig.writeEntry(t, testAttachedNodeFabric())
+	code, stderr, calls := rig.run(t)
+	g.Expect(code).To(Equal(0), stderr+calls)
+
+	rig.writeEntry(t, testNodeFabric())
+	code, stderr, _ = rig.run(t, "OFCTL_FAIL=1")
+
+	g.Expect(code).NotTo(Equal(0))
+	g.Expect(stderr).To(ContainSubstring("failed to connect to socket"))
+	g.Expect(rig.exists("ovs/open/neutron-bgp-interconnect-bridge")).To(BeFalse())
+	g.Expect(rig.read("ovs/open/c5c3-fabric-bgp-reset")).To(Equal("br-fab1,br-fab2,br-ex"))
+
+	code, stderr, calls = rig.run(t)
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	for _, br := range []string{"br-fab1", "br-fab2", "br-ex"} {
+		g.Expect(rig.read("ovs/br/"+br+"/flows")).To(Equal("priority=0,actions=NORMAL"), br)
+	}
+	g.Expect(rig.exists("ovs/open/c5c3-fabric-bgp-reset")).To(BeFalse())
+}
+
+// runApplyNode runs applyNodeScript against the rig, with the node values the
+// ovn-controller pod's environment carries, after writing entry as the node's
+// file. It returns the exit code, the stderr and the calls of the run.
+func (r *fabricRig) runApplyNode(t *testing.T, entry nodeEntry) (int, string, string) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	g.Expect(os.WriteFile(filepath.Join(r.dir, "nodes", fabricTestNode),
+		[]byte(entry.render()), fabricRigFileMode)).To(Succeed())
+	from := "/etc/ovn-chassis/nodes/"
+	g.Expect(strings.Count(applyNodeScript, from)).To(Equal(1))
+	path := filepath.Join(t.TempDir(), "apply-node.sh")
+	g.Expect(os.WriteFile(path, []byte(strings.ReplaceAll(applyNodeScript, from,
+		filepath.Join(r.dir, "nodes")+"/")), fabricRigFileMode)).To(Succeed())
+	return r.run(t, "FABRIC_SCRIPT="+path, "NODE_IP=10.0.0.5",
+		"OVN_REMOTE=ssl:192.0.2.10:6642", "OVN_REMOTE_PROBE_INTERVAL_MS=60000")
+}
+
+// The peer entries follow the spec's own mappings in ovn-bridge-mappings, and
+// stand alone when the spec maps nothing. A node without the Neutron
+// attachment keeps the spec's mappings, and a node with neither has the key
+// removed rather than set to the empty string ovs-vsctl refuses.
+func TestApplyNodeScript_AppendsPeerBridgeMappings(t *testing.T) {
+	tests := []struct {
+		name     string
+		mappings string
+		fabric   *nodeFabric
+		want     string
+	}{
+		{
+			name: "spec mappings and peers", mappings: "physnet1:br-ex", fabric: testAttachedNodeFabric(),
+			want: "physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2",
+		},
+		{
+			name: "spec mappings without the attachment", mappings: "physnet1:br-ex", fabric: testNodeFabric(),
+			want: "physnet1:br-ex",
+		},
+		{name: "spec mappings without a fabric row", mappings: "physnet1:br-ex", want: "physnet1:br-ex"},
+		{name: "peers only", fabric: testAttachedNodeFabric(), want: "br-fab1:br-fab1,br-fab2:br-fab2"},
+		{name: "neither"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			rig := newFabricRig(t)
+
+			code, stderr, calls := rig.runApplyNode(t, nodeEntry{
+				systemID: testFixedSystemID, bridgeMappings: tt.mappings, encapType: "geneve", fabric: tt.fabric,
+			})
+
+			g.Expect(code).To(Equal(0), stderr+calls)
+			if tt.want == "" {
+				g.Expect(rig.exists("ovs/open/ovn-bridge-mappings")).To(BeFalse())
+				g.Expect(calls).To(ContainSubstring("remove open . external_ids ovn-bridge-mappings"))
+				return
+			}
+			g.Expect(rig.read("ovs/open/ovn-bridge-mappings")).To(Equal(tt.want))
+			g.Expect(rig.read("ovs/open/system-id")).To(Equal(testFixedSystemID))
+		})
+	}
+}
+
+// The add-br loop of applyNodeScript creates the bridges of the spec's own
+// mappings only. A peer bridge is created and marked by fabricNodeScript, the
+// one script that also deletes it.
+func TestApplyNodeScript_DoesNotCreatePeerBridges(t *testing.T) {
+	g := NewGomegaWithT(t)
+	rig := newFabricRig(t)
+
+	code, stderr, calls := rig.runApplyNode(t, nodeEntry{
+		systemID: testFixedSystemID, bridgeMappings: "physnet1:br-ex", encapType: "geneve",
+		fabric: testAttachedNodeFabric(),
+	})
+
+	g.Expect(code).To(Equal(0), stderr+calls)
+	g.Expect(calls).To(ContainSubstring("add-br br-ex\n"))
+	g.Expect(calls).NotTo(ContainSubstring("add-br br-fab1"))
+	g.Expect(calls).NotTo(ContainSubstring("add-br br-fab2"))
+	g.Expect(rig.exists("ovs/br/br-fab1")).To(BeFalse())
 }
 
 // routeProbeScriptStub stands in for ovn-sbctl: each list answers with the

@@ -62,7 +62,7 @@ therefore binds every chassis-bearing node, gateway nodes included.
 | C4 | Announcements and filters | Announces `/32` and `/128` host routes from the announceable ranges only; accepts `0.0.0.0/0` and `::/0` only | Accepts the same host routes, at most 8192 per session; originates the default toward the node |
 | C5 | Failover | BFD 300 ms × 3 on every session; `maximum-paths 2` | BFD 300 ms × 3 on every node session |
 | C6 | MTU | MTU 9000 on both uplinks; `global_physnet_mtu` 9000; `[ml2] path_mtu` at the node network's MTU | MTU 9000 on node ports; at least 9050 on every fabric link that carries VXLAN (9070 over an IPv6 underlay) |
-| C7 | Provider networks | One flat provider network per deployment, over OVS peer bridges that own the two uplinks | A plain unnumbered neighbour on each node port |
+| C7 | Provider networks | One flat provider network per deployment, mapped to an interconnect bridge, beside OVS peer bridges that own the two uplinks | A plain unnumbered neighbour on each node port |
 | C9 | Deployment VRF | Nothing: a node is no VTEP | One deployment VRF per deployment on every leaf, one L3VNI from 20000 to 29999, route target `<fabric ASN>:<L3VNI>`, a route distinguisher per leaf |
 | C10 | Host isolation | Uplinks, loopback, sessions and the leaf defaults in the fabric VRF; no fabric route in the main table | The node sessions live in the deployment VRF, never in the leaf's default VRF |
 
@@ -234,12 +234,17 @@ The Neutron operator renders `type_drivers = geneve,flat`
 (`reconcile_config.go`), so a VLAN network has no type driver to resolve
 against even without the plugin.
 
-The provider network's physical network maps to the OVS peer bridges that own
-the two uplinks, one bridge per uplink. That is the shape the upstream agent
-extension expects: it reads the bridges from
+The provider network's physical network maps to the interconnect bridge, and
+each OVS peer bridge that owns an uplink is mapped under its own name, one
+bridge per uplink: `physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2`. That is
+the shape the upstream agent extension expects: it reads the peer bridges from
 `external_ids:neutron-bgp-peer-bridges` on the `Open_vSwitch` row, each with
-the NIC and a patch port to `br-int` (neutron 29.0.0,
-`neutron/agent/ovn/extensions/bgp/events.py` and `bridge.py`). FRR peers over
+the NIC and a patch port to `br-int`, and the interconnect bridge from
+`external_ids:neutron-bgp-interconnect-bridge` (neutron 29.0.0,
+`neutron/agent/ovn/extensions/bgp/events.py` and `bridge.py`). The ovn-operator
+writes both keys and the mappings once `spec.fabric.providerPhysicalNetwork`
+names the provider network's entry of `spec.bridgeMappings`
+([OVNChassis CRD](../ovn/ovn-chassis-crd.md#node-contract)). FRR peers over
 the bridge's own interface inside the fabric VRF, as the upstream reference
 `devstack/etc/frr_with_bfd/frr.conf` peers on `br-bgp-0` and `br-bgp-1`. The
 per-chassis router's port toward each peer switch carries no address

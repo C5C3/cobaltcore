@@ -144,10 +144,18 @@ fi
 // container. A chassis with no mappings is the ordinary case, so the key gets
 // the same treatment ovn-cms-options already gets below, and a mapping list
 // emptied in the spec is cleared from the node rather than left behind.
+//
+// PEER_BRIDGE_MAPPINGS holds the <bridge>:<bridge> entries of the fabric peer
+// bridges, which a node gets while spec.fabric.providerPhysicalNetwork is set.
+// They follow the spec's own mappings in ovn-bridge-mappings, because Neutron's
+// ovn-bgp agent extension restores them whenever the key lacks one, and that
+// rewrite moves the patch ports of every mapped bridge. They stay out of the
+// add-br loop: a peer bridge is fabricNodeScript's to create and to mark.
 const applyNodeScript = `#!/bin/bash
 set -eu
 f="/etc/ovn-chassis/nodes/${NODE_NAME}"
 until [ -f "$f" ]; do sleep 5; done
+PEER_BRIDGE_MAPPINGS=""
 # shellcheck source=/dev/null
 . "$f"
 until ovs-vsctl --timeout=5 --no-wait show >/dev/null 2>&1; do sleep 2; done
@@ -155,7 +163,8 @@ ovs-vsctl --timeout=15 set open . \
   external_ids:system-id="${SYSTEM_ID}" external_ids:hostname="${NODE_NAME}" \
   external_ids:ovn-encap-type="${ENCAP_TYPE}" external_ids:ovn-encap-ip="${NODE_IP}" \
   external_ids:ovn-remote="${OVN_REMOTE}" external_ids:ovn-remote-probe-interval="${OVN_REMOTE_PROBE_INTERVAL_MS}"
-if [ -n "${BRIDGE_MAPPINGS}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${BRIDGE_MAPPINGS}"
+mappings="${BRIDGE_MAPPINGS}${PEER_BRIDGE_MAPPINGS:+${BRIDGE_MAPPINGS:+,}${PEER_BRIDGE_MAPPINGS}}"
+if [ -n "${mappings}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${mappings}"
 else ovs-vsctl --timeout=15 remove open . external_ids ovn-bridge-mappings; fi
 if [ "${GATEWAY}" = "true" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-cms-options=enable-chassis-as-gw
 else ovs-vsctl --timeout=15 remove open . external_ids ovn-cms-options; fi
@@ -327,6 +336,35 @@ ovn-sbctl --db="${SB_ADDR}" -p ` + ovnTLSDir + `/tls.key -c ` + ovnTLSDir + `/tl
 // entry without FABRIC_ keys is the teardown: the marked bridges, the recorded
 // VRF and the port mapping go, and the NICs stay.
 //
+// FABRIC_INTERCONNECT_BRIDGE attaches Neutron's ovn-bgp agent extension: the
+// script writes external_ids:neutron-bgp-peer-bridges, the uplink bridges in
+// spec order, and external_ids:neutron-bgp-interconnect-bridge after the
+// bridges exist. An entry without it while the row still carries the second
+// key is the detach, and an entry naming another bridge than the key, after
+// providerPhysicalNetwork or its bridge mapping moved, is a detach followed by
+// the attach at the end of the run. The extension programs the peer bridges
+// and the interconnect bridge and nothing removes its flows, so the detach
+// resets the flow table of each of those bridges that still exists to the one
+// priority=0,actions=NORMAL flow of a plain bridge. The extension resyncs the
+// bridges the keys name every 5 seconds and reads the keys once per pass, so a
+// pass that read them before they went can write its flows back over a reset.
+// The detach therefore removes both keys first, which is also why a move
+// removes them rather than overwriting them at the end, waits 6 seconds, and
+// resets after that. Nothing bounds how long one pass runs: the extension
+// retries an ovs-ofctl call that cannot reach the switch for up to 10 seconds,
+// so a pass that began as ovs-vswitchd restarted can write after the reset. The
+// detach waits 6 more seconds and checks that every bridge it reset carries one
+// flow, and a bridge with another count fails the run. The dump is captured into
+// a variable first, so a dump that fails fails the run under set -e instead of
+// counting as no flow. The transaction that removes the keys records the
+// bridges in external_ids:c5c3-fabric-bgp-reset on the Open_vSwitch row, and
+// the record goes after the check, so a failed reset or check is retried by the
+// next run. A recorded bridge the keys name again is neither reset nor checked:
+// a concurrent run attached it after its own reset, and the extension programs
+// it again. The reset runs before the teardown deletes the marked bridges. The
+// OpenFlow versions are listed because ovs-ofctl negotiates only the versions
+// it is told, and a bridge restricted to a later one would refuse the default.
+//
 // The init container and an apply Job can run the script on one node at the
 // same moment, so every step either sets a state or tolerates that the other
 // run was first: the VRF name is recorded before the device is created, so a
@@ -354,6 +392,7 @@ set -eu
 f="/etc/ovn-chassis/nodes/${NODE_NAME}"
 until [ -f "$f" ]; do sleep 5; done
 FABRIC_VRF="" FABRIC_TABLE="" FABRIC_MTU="" FABRIC_UPLINKS="" FABRIC_LOOPBACK_V4="" FABRIC_LOOPBACK_V6=""
+FABRIC_INTERCONNECT_BRIDGE=""
 # shellcheck source=/dev/null
 . "$f"
 until ovs-vsctl --timeout=5 --no-wait show >/dev/null 2>&1; do sleep 2; done
@@ -376,6 +415,44 @@ if [ -n "$FABRIC_VRF" ] && ip link show dev "$FABRIC_VRF" >/dev/null 2>&1; then
      ! ip -d link show dev "$FABRIC_VRF" | grep -q ' vrf table '; then
     echo "ERROR: ${FABRIC_VRF} exists on ${NODE_NAME} and is not the VRF the fabric script created" >&2; exit 1
   fi
+fi
+# The detach of Neutron's ovn-bgp agent extension, also when the interconnect
+# bridge moves. The transaction that removes the keys records their bridges,
+# and the record goes once the flows of those bridges are reset.
+old_ic="$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"')"
+if [ -n "$old_ic" ] && [ "$old_ic" != "$FABRIC_INTERCONNECT_BRIDGE" ]; then
+  old_peers="$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"')"
+  $V set open . external_ids:c5c3-fabric-bgp-reset="${old_peers:+${old_peers},}${old_ic}" \
+    -- remove open . external_ids neutron-bgp-peer-bridges -- remove open . external_ids neutron-bgp-interconnect-bridge
+fi
+pending="$($V --if-exists get open . external_ids:c5c3-fabric-bgp-reset | tr -d '"')"
+if [ -n "$pending" ]; then
+  # A resync pass of the extension that read the keys before they went can
+  # still write its flows. A pass nothing holds up is over within its 5-second
+  # interval. A bridge the keys name again is live: a concurrent run attached it.
+  sleep 6
+  live=",$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"'),$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"'),"
+  for br in ${pending//,/ }; do
+    case "$live" in *",$br,"*) continue ;; esac
+    if $V br-exists "$br"; then
+      echo "priority=0,actions=NORMAL" | ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 replace-flows "$br" -
+    fi
+  done
+  # A pass held up for longer, such as one whose ovs-ofctl calls retry against
+  # a restarting ovs-vswitchd, writes after the reset. Then the run fails and
+  # the record stays, so the next run resets again.
+  sleep 6
+  live=",$($V --if-exists get open . external_ids:neutron-bgp-peer-bridges | tr -d '"'),$($V --if-exists get open . external_ids:neutron-bgp-interconnect-bridge | tr -d '"'),"
+  for br in ${pending//,/ }; do
+    case "$live" in *",$br,"*) continue ;; esac
+    if $V br-exists "$br"; then
+      flows="$(ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 dump-flows --no-stats "$br")"
+      if [ "$(grep -c 'actions=' <<< "$flows" || true)" -ne 1 ]; then
+        echo "ERROR: bridge $br carries flows again after its reset on ${NODE_NAME}" >&2; exit 1
+      fi
+    fi
+  done
+  $V remove open . external_ids c5c3-fabric-bgp-reset
 fi
 want_bridges=" "
 for u in ${FABRIC_UPLINKS//,/ }; do want_bridges="${want_bridges}${u#*:} "; done
@@ -417,7 +494,7 @@ for a in $(ip -o addr show dev "$FABRIC_VRF" scope global | awk '{print $4}'); d
 done
 ip addr replace "${FABRIC_LOOPBACK_V4}/32" dev "$FABRIC_VRF"
 ip -6 addr replace "${FABRIC_LOOPBACK_V6}/128" dev "$FABRIC_VRF"
-mapping=""
+mapping="" peers=""
 for u in ${FABRIC_UPLINKS//,/ }; do
   nic="${u%%:*}" br="${u#*:}"
   $V --may-exist add-br "$br" -- set bridge "$br" external_ids:c5c3-fabric=true \
@@ -439,8 +516,13 @@ for u in ${FABRIC_UPLINKS//,/ }; do
   ip link set "$nic" up
   ip link set "$br" up
   mapping="${mapping:+${mapping},}${br}=${br}"
+  peers="${peers:+${peers},}${br}"
 done
 $V set open . external_ids:dynamic-routing-port-mapping="$mapping"
+if [ -n "$FABRIC_INTERCONNECT_BRIDGE" ]; then
+  $V set open . external_ids:neutron-bgp-peer-bridges="$peers" \
+    external_ids:neutron-bgp-interconnect-bridge="$FABRIC_INTERCONNECT_BRIDGE"
+fi
 `
 
 // routeProbeScript counts the rows of the Southbound Advertised_Route and
@@ -490,13 +572,21 @@ type nodeEntry struct {
 // nodeFabric is the rendered fabric assignment of one node. uplinks is the
 // comma-separated list of interface:bridge pairs in spec order, and the two
 // loopbacks are the addresses as netip prints them.
+//
+// interconnectBridge and peerBridgeMappings carry the Neutron attachment of
+// spec.fabric.providerPhysicalNetwork and are empty without it.
+// interconnectBridge is the bridge of the named mapping, and
+// peerBridgeMappings is one <bridge>:<bridge> entry per uplink bridge in spec
+// order, which applyNodeScript appends to ovn-bridge-mappings.
 type nodeFabric struct {
-	vrf        string
-	table      int64
-	mtu        int32
-	uplinks    string
-	loopbackV4 string
-	loopbackV6 string
+	vrf                string
+	table              int64
+	mtu                int32
+	uplinks            string
+	loopbackV4         string
+	loopbackV6         string
+	interconnectBridge string
+	peerBridgeMappings string
 }
 
 // renderedNodes maps a node name to the entry rendered for it. It is keyed by
@@ -513,6 +603,11 @@ type renderedNodes map[string]nodeEntry
 // six FABRIC_ keys are written only for a node with a fabric assignment, so the
 // entry of a chassis without spec.fabric renders as it always has, and an entry
 // without them is what fabricNodeScript tears the fabric devices down for.
+// PEER_BRIDGE_MAPPINGS and FABRIC_INTERCONNECT_BRIDGE are written only for a
+// fabric node of a chassis with spec.fabric.providerPhysicalNetwork, so the
+// entry of a fabric chassis without it, and its hash, stay as they were, and
+// an entry without FABRIC_INTERCONNECT_BRIDGE is what fabricNodeScript removes
+// the Neutron keys for.
 func (e nodeEntry) render() string {
 	out := "SYSTEM_ID=" + e.systemID + "\n" +
 		"GATEWAY=" + strconv.FormatBool(e.gateway) + "\n" +
@@ -525,6 +620,10 @@ func (e nodeEntry) render() string {
 			"FABRIC_UPLINKS=" + f.uplinks + "\n" +
 			"FABRIC_LOOPBACK_V4=" + f.loopbackV4 + "\n" +
 			"FABRIC_LOOPBACK_V6=" + f.loopbackV6 + "\n"
+		if f.interconnectBridge != "" {
+			out += "PEER_BRIDGE_MAPPINGS=" + f.peerBridgeMappings + "\n" +
+				"FABRIC_INTERCONNECT_BRIDGE=" + f.interconnectBridge + "\n"
+		}
 	}
 	if e.leaving {
 		out += "LEAVING=true\n"
@@ -706,7 +805,7 @@ func renderNodeEntries(cr *ovnv1alpha1.OVNChassis, nodes []corev1.Node, live map
 			hostname:       cmp.Or(node.Labels[corev1.LabelHostname], node.Name),
 		}
 		if row, ok := fabricRows[node.Name]; ok {
-			if entry.fabric = renderNodeFabric(cr.Spec.Fabric, row); entry.fabric != nil {
+			if entry.fabric = renderNodeFabric(cr.Spec.Fabric, cr.Spec.BridgeMappings, row); entry.fabric != nil {
 				entry.asn = row.ASN
 			}
 		}
@@ -840,7 +939,13 @@ func fabricNodeRows(fabric *ovnv1alpha1.OVNFabricSpec) map[string]ovnv1alpha1.OV
 // only an address netip parsed and printed again may reach it. The schema
 // formats reject such a value at admission, so a nil here leaves a node
 // unattached rather than failing the pass.
-func renderNodeFabric(fabric *ovnv1alpha1.OVNFabricSpec, row ovnv1alpha1.OVNFabricNode) *nodeFabric {
+//
+// The Neutron attachment is rendered when spec.fabric.providerPhysicalNetwork
+// names an entry of mappings, which the webhook requires; a name no entry
+// carries renders no attachment.
+func renderNodeFabric(fabric *ovnv1alpha1.OVNFabricSpec, mappings []ovnv1alpha1.OVNBridgeMapping,
+	row ovnv1alpha1.OVNFabricNode,
+) *nodeFabric {
 	v4, err := netip.ParseAddr(row.LoopbackIPv4)
 	if err != nil || !v4.Is4() {
 		return nil
@@ -850,10 +955,12 @@ func renderNodeFabric(fabric *ovnv1alpha1.OVNFabricSpec, row ovnv1alpha1.OVNFabr
 		return nil
 	}
 	uplinks := make([]string, 0, len(fabric.Uplinks))
+	peers := make([]string, 0, len(fabric.Uplinks))
 	for _, uplink := range fabric.Uplinks {
 		uplinks = append(uplinks, uplink.Interface+":"+uplink.Bridge)
+		peers = append(peers, uplink.Bridge+":"+uplink.Bridge)
 	}
-	return &nodeFabric{
+	rendered := &nodeFabric{
 		vrf:        fabric.VRF.Name,
 		table:      fabric.VRF.Table,
 		mtu:        fabric.MTU,
@@ -861,6 +968,16 @@ func renderNodeFabric(fabric *ovnv1alpha1.OVNFabricSpec, row ovnv1alpha1.OVNFabr
 		loopbackV4: v4.String(),
 		loopbackV6: v6.String(),
 	}
+	if fabric.ProviderPhysicalNetwork != "" {
+		for _, m := range mappings {
+			if m.PhysicalNetwork == fabric.ProviderPhysicalNetwork {
+				rendered.interconnectBridge = m.Bridge
+				rendered.peerBridgeMappings = strings.Join(peers, ",")
+				break
+			}
+		}
+	}
+	return rendered
 }
 
 // renderBridgeMappings renders spec.bridgeMappings into the comma-separated
