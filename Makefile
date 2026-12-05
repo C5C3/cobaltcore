@@ -1090,7 +1090,7 @@ e2e-orders-multicluster:
 	chainsaw test --config tests/e2e-orders-multicluster/chainsaw-config.yaml tests/e2e-orders-multicluster/
 
 .PHONY: e2e-ovn-overlay
-# e2e-ovn-overlay runs the three suites under tests/e2e-ovn-overlay/ on a
+# e2e-ovn-overlay runs the four suites under tests/e2e-ovn-overlay/ on a
 # multi-node kind cluster (hack/kind-config-multinode.yaml), in directory
 # order:
 #   - default-spread loads the first worker with a ballast Pod, applies an
@@ -1106,14 +1106,20 @@ e2e-orders-multicluster:
 #     a network namespace on the first to the port on the second, and asserts
 #     the Southbound database bound the port and registered two Geneve tunnel
 #     endpoints.
+#   - neutron-bgp-floating-ip attaches Keystone, Neutron 2026.2 with spec.bgp
+#     and the agent with spec.bgp to the first worker's fabric, follows a
+#     floating IP and a provider port to both FRR peers, kills ovs-vswitchd,
+#     runs the ten OVN BGP API tests of neutron-tempest-plugin through
+#     hack/ci-run-tempest.sh, and detaches Neutron, the agent and the chassis.
 # The suites live OUTSIDE tests/e2e/ because every suite there runs against the
 # single-node hack/kind-config.yaml cluster that `make e2e` sweeps, where every
 # pod lands on one node and no packet would ever enter a tunnel, and which
 # carries no frr-k8s.
 #
-# The three preflights are kept separate so a kubectl/cluster reachability
-# failure is not conflated with a single-node cluster or with a cluster deployed
-# without the frr-k8s overlay. See review pattern
+# The four preflights are kept separate so a kubectl/cluster reachability
+# failure is not conflated with a single-node cluster, with a cluster deployed
+# without the frr-k8s overlay, or with one missing the keystone- and
+# neutron-operators the Neutron suite needs. See review pattern
 # .planwerk/review_patterns/distinguish-collapsed-failure-modes-in-preflight-checks.md
 # This target satisfies the CI-to-Makefile parity expected by
 # .planwerk/review_patterns/maintain-ci-to-makefile-parity-for-new-jobs.md so
@@ -1122,16 +1128,20 @@ e2e-orders-multicluster:
 # geneve-datapath labels and unlabels the workers itself. What the suites ask of
 # the cluster is that the ovn-operator is deployed (`OPERATOR=ovn
 # IMAGE_REPO=ghcr.io/c5c3/ovn-operator NAMESPACE=ovn-system
-# hack/ci-deploy-operator.sh`) and that two schedulable nodes exist. default-spread
-# wants exactly two, neither with a topology.kubernetes.io/zone label, and its
-# first step fails otherwise. The chassis pods need the openvswitch and geneve
-# modules on the host, which `WITH_OVN_KERNEL_MODULES=true` loads at deploy time,
-# and fabric-advertised-route needs frr-k8s (`WITH_FRR_K8S=true`) and the vrf
-# module, which its first `ip link add ... type vrf` loads.
+# hack/ci-deploy-operator.sh`), the keystone- and neutron-operators the same
+# way in keystone-system and neutron-system, and that two schedulable nodes
+# exist. The Neutron suite also runs Tempest from ghcr.io/c5c3/tempest:2026.2
+# on the host's docker. default-spread wants exactly two, neither with a
+# topology.kubernetes.io/zone label, and its first step fails otherwise. The
+# chassis pods need the openvswitch and geneve modules on the host, which
+# `WITH_OVN_KERNEL_MODULES=true` loads at deploy time, and the two fabric
+# suites need frr-k8s (`WITH_FRR_K8S=true`) and the vrf module, which the
+# first `ip link add ... type vrf` loads.
 e2e-ovn-overlay:
 	@kubectl version --request-timeout=2s >/dev/null 2>&1 || { echo 'kubectl is not configured or no cluster is reachable' >&2; exit 1; }
 	@[ "$$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o name | wc -l | tr -d ' ')" -ge 2 ] || { echo 'the overlay suite needs a multi-node cluster; run KIND_CONFIG=hack/kind-config-multinode.yaml make deploy-infra first' >&2; exit 1; }
 	@kubectl get daemonset frr-k8s -n frr-k8s-system >/dev/null 2>&1 || { echo 'frr-k8s is not deployed; the fabric suite needs it: run KIND_CONFIG=hack/kind-config-multinode.yaml WITH_OVN_KERNEL_MODULES=true WITH_FRR_K8S=true make deploy-infra first' >&2; exit 1; }
+	@kubectl get deployment keystone-operator -n keystone-system >/dev/null 2>&1 && kubectl get deployment neutron-operator -n neutron-system >/dev/null 2>&1 || { echo 'the Neutron BGP suite needs the keystone- and neutron-operators; deploy each with OPERATOR=<op> IMAGE_REPO=ghcr.io/c5c3/<op>-operator NAMESPACE=<op>-system hack/ci-deploy-operator.sh first' >&2; exit 1; }
 	chainsaw test --config tests/e2e-ovn-overlay/chainsaw-config.yaml tests/e2e-ovn-overlay/
 
 .PHONY: e2e-bgp-fabric
