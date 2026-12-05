@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Patch that attaches the Neutron to the BGP fabric. spec.bgp switches on the
+# ovn-bgp service plugin, which exists from neutron 29.0.0 (2026.2) on, and the
+# webhook admits it only together with both spec.mtu fields. The suite applies it
+# twice: at 2026.1 the webhook rejects it, and after the walk to 2026.2 it is
+# accepted. The empty block takes the VRF-id defaults 42 and 10.
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: Neutron
+metadata:
+  name: neutron-release-upgrade
+  namespace: openstack
+spec:
+  bgp: {}
+  mtu:
+    physicalNetwork: 9000
+    nodeNetwork: 1500
