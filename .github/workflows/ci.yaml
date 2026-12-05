@@ -29,9 +29,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/c5c3
   # Pin tool versions for CI reproducibility (single source of truth).
-  CONTROLLER_GEN_VERSION: v0.22.0
+  CONTROLLER_GEN_VERSION: v0.23.0
   GOFUMPT_VERSION: v0.12.0
-  GOLANGCI_LINT_VERSION: v2.14.0
+  GOLANGCI_LINT_VERSION: v2.15.0
   # The helm of every azure/setup-helm job. Unpinned, a helm release would change
   # how helm-push talks to ghcr.io without a commit. Renovate bumps it without
   # automerge: helm-push runs only after a merge.
