@@ -258,9 +258,10 @@ var validLogLevels = map[string]struct{}{
 
 // ValidateBGPRelease rejects a BGP block on a release before BGPFirstRelease,
 // with a Forbidden on fldPath that names the first release and the one found.
-// The NeutronMetadataAgent webhook and the ControlPlane webhook run it on their
-// own spec.bgp, so the three messages agree. A release that does not parse is
-// left to the rules of spec.openStackRelease.
+// The NeutronMetadataAgent webhook runs it on its own spec.bgp, and ValidateBGP
+// on the bgp block of a Neutron or of a ControlPlane's spec.services.neutron,
+// so the three messages agree. A release that does not parse is left to the
+// rules of spec.openStackRelease.
 func ValidateBGPRelease(fldPath *field.Path, openStackRelease string) field.ErrorList {
 	rel, err := release.ParseRelease(openStackRelease)
 	if err != nil || rel.AtLeast(BGPFirstRelease.Year, BGPFirstRelease.Minor) {

@@ -14,8 +14,9 @@
 #      files.
 #   2. The render is two objects, OVNCentral controlplane-ovn and ControlPlane
 #      controlplane, both in openstack.
-#   3. The rendered ControlPlane carries the lab settings: global_physnet_mtu
-#      as the string "1460", an empty hypervisorOperator map, the Minimal
+#   3. The rendered ControlPlane carries the lab settings: mtu.physicalNetwork
+#      as the integer 1460 and no extraConfig global_physnet_mtu, an empty
+#      hypervisorOperator map, the Minimal
 #      profile, the console proxy on openstack-gw for
 #      nova-console.127-0-0-1.nip.io, and no profileRef, metadataGateway or
 #      storageClassName. No service sets publicEndpoint, and every gateway
@@ -185,13 +186,17 @@ controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
 @test "the rendered ControlPlane carries the lab settings" {
   render "$CONTROLPLANE_DIR" || return
 
-  local mtu='.spec.services.neutron.extraConfig.DEFAULT.global_physnet_mtu'
-  assert_eq "neutron global_physnet_mtu is 1460" "1460" \
+  local mtu='.spec.services.neutron.mtu.physicalNetwork'
+  assert_eq "neutron mtu.physicalNetwork is 1460" "1460" \
     "$(val ControlPlane controlplane "$mtu")"
-  # extraConfig is map[string]map[string]string: an unquoted 1460 is an int
-  # the API server rejects.
-  assert_eq "neutron global_physnet_mtu is a string" '!!str' \
+  # mtu.physicalNetwork is an integer field: a quoted "1460" is a string the
+  # API server rejects.
+  assert_eq "neutron mtu.physicalNetwork is an integer" '!!int' \
     "$(val ControlPlane controlplane "$mtu | tag")"
+  # The MTU moved out of extraConfig, where the Neutron operator now owns
+  # global_physnet_mtu and warns on an override.
+  assert_eq "no extraConfig global_physnet_mtu is left" "null" \
+    "$(val ControlPlane controlplane '.spec.services.neutron.extraConfig.DEFAULT.global_physnet_mtu')"
   assert_eq "nova hypervisorOperator is a map" '!!map' \
     "$(val ControlPlane controlplane '.spec.services.nova.hypervisorOperator | tag')"
   assert_eq "nova hypervisorOperator is empty" "0" \
@@ -234,7 +239,7 @@ controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
   local tmp="$BATS_TEST_TMPDIR"
 
   compare_block "$tmp" '# controlplane.yaml' "$CONTROLPLANE_DIR/controlplane-lab.yaml" \
-    'del(.spec.services.neutron.extraConfig) | del(.spec.services.nova.hypervisorOperator) | del(.spec.services.nova.consoleProxy) | del(.spec.services.cinder)' \
+    'del(.spec.services.neutron.mtu) | del(.spec.services.nova.hypervisorOperator) | del(.spec.services.nova.consoleProxy) | del(.spec.services.cinder)' \
     'del(.spec.services[].publicEndpoint)'
   compare_block "$tmp" '# block-storage.yaml' "$CONTROLPLANE_DIR/controlplane-lab.yaml" \
     '{"cinder": .spec.services.cinder} | del(.cinder.backends) | del(.cinder.backupBackend)' \

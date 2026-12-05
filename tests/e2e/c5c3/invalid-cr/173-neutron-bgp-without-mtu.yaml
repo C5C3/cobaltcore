@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.neutron.bgp without services.neutron.mtu on 2026.2. The fabric
+# contract fixes both MTUs, and an unset path_mtu sizes the Geneve networks from
+# the provider network's MTU, so the child's webhook requires both fields beside
+# spec.bgp; the mirror in validateNeutron rejects the ControlPlane first
+# (webhook-only). The release is 2026.2, so the missing MTUs are the only
+# violation.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-neutron-bgp-without-mtu
+spec:
+  openStackRelease: "2026.2"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      secretRef:
+        name: bus-url
+  services:
+    keystone:
+      mode: Managed
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+      bgp: {}
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

@@ -1444,6 +1444,54 @@ func TestReconcileNeutron_GatewayNilClears(t *testing.T) {
 	g.Expect(nn.Spec.Gateway).To(BeNil(), "clearing the gateway must tear the HTTPRoute down")
 }
 
+// TestReconcileNeutron_ProjectsBGPAndMTU covers the two blocks the BGP
+// attachment needs: both reach the child unchanged, and clearing them takes
+// them off the child rather than pinning the last projected values. Without
+// spec.bgp the child's operator removes the bgp-* Northbound rows, and without
+// spec.mtu neutron falls back to its own MTU defaults.
+func TestReconcileNeutron_ProjectsBGPAndMTU(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := neutronControlPlane()
+	cp.Spec.OpenStackRelease = neutronv1alpha1.BGPFirstRelease.Raw
+	cp.Spec.Services.Neutron.BGP = &neutronv1alpha1.NeutronBGPSpec{
+		MainRouterVRFID:    ptr.To[int64](42),
+		ChassisRouterVRFID: ptr.To[int64](10),
+	}
+	cp.Spec.Services.Neutron.MTU = &neutronv1alpha1.NeutronMTUSpec{
+		PhysicalNetwork: ptr.To[int32](9000),
+		NodeNetwork:     ptr.To[int32](1500),
+	}
+	r := newNeutronTestReconciler(t, cp)
+	ctx := context.Background()
+
+	_, err := r.reconcileNeutron(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	nn := getProjectedNeutron(t, r.Client, cp)
+	g.Expect(nn.Spec.BGP).To(Equal(&neutronv1alpha1.NeutronBGPSpec{
+		MainRouterVRFID:    ptr.To[int64](42),
+		ChassisRouterVRFID: ptr.To[int64](10),
+	}))
+	g.Expect(nn.Spec.MTU).To(Equal(&neutronv1alpha1.NeutronMTUSpec{
+		PhysicalNetwork: ptr.To[int32](9000),
+		NodeNetwork:     ptr.To[int32](1500),
+	}))
+
+	// The lab's shape: the provider network MTU alone, without the fabric.
+	cp.Spec.Services.Neutron.BGP = nil
+	cp.Spec.Services.Neutron.MTU = &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460)}
+	_, err = r.reconcileNeutron(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	nn = getProjectedNeutron(t, r.Client, cp)
+	g.Expect(nn.Spec.BGP).To(BeNil(), "clearing bgp must take spec.bgp off the child")
+	g.Expect(nn.Spec.MTU).To(Equal(&neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460)}))
+
+	cp.Spec.Services.Neutron.MTU = nil
+	_, err = r.reconcileNeutron(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNeutron(t, r.Client, cp).Spec.MTU).To(BeNil(),
+		"clearing mtu must take spec.mtu off the child")
+}
+
 func TestReconcileNeutron_ReplicasOverrideAndRevert(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()

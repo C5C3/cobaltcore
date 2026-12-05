@@ -290,7 +290,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// outside the cluster. [securitygroup] enable_security_group is what
 			// makes the mechanism driver write the ACLs a port's security groups
 			// describe, so disabling it leaves every instance port reachable from
-			// every other.
+			// every other. The two [bgp] VRF ids belong to services.neutron.bgp: an
+			// id outside the VRF lists of the OVNChassis announces nothing.
 			//
 			// A Rejected key an update carries over unchanged is reported rather than
 			// forbidden. [nova] password became Rejected when the neutron operator

@@ -16,6 +16,7 @@ import (
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
+	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
 // +kubebuilder:object:root=true
@@ -1865,6 +1866,24 @@ type ServiceNeutronSpec struct {
 	// port into an OVN Northbound database, so a Neutron with no central to
 	// address would park unready for as long as it exists.
 	OVN NeutronOVNSpec `json:"ovn"`
+
+	// BGP attaches the network service to the BGP fabric: it is projected onto
+	// the Neutron child's spec.bgp, which switches on the ovn-bgp service
+	// plugin. The validating webhook admits it only on spec.openStackRelease
+	// 2026.2 or later, only together with both mtu fields, and only with two
+	// different VRF ids, the rules the Neutron webhook applies to the child.
+	// Removing the block takes spec.bgp off the child, whose operator then
+	// removes the Northbound rows the plugin created. The NeutronMetadataAgent
+	// and OVNChassis that complete the attachment are not projected.
+	// +optional
+	BGP *neutronv1alpha1.NeutronBGPSpec `json:"bgp,omitempty"`
+
+	// MTU sets the two MTUs the network service derives every network MTU
+	// from, projected onto the Neutron child's spec.mtu. It is independent of
+	// bgp: a node network or provider network with another MTU than 1500 needs
+	// it with or without the fabric.
+	// +optional
+	MTU *neutronv1alpha1.NeutronMTUSpec `json:"mtu,omitempty"`
 
 	// DedicatedBackingServices opts the network service out of the
 	// ControlPlane-wide shared instances declared in spec.infrastructure and gives

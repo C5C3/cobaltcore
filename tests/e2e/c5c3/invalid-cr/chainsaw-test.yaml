@@ -1520,6 +1520,31 @@ spec:
             (contains($error, 'spec.services.horizon.extraConfig[CACHES]')): true
             (contains($error, 'CACHES must not be set in extraConfig while')): true
             (contains($error, 'spec.services.horizon.session.backend')): true
+    # services.neutron.bgp below 2026.2, without mtu, and with equal VRF ids:
+    # the Neutron child's rules on the projected block, mirrored by
+    # validateNeutron through neutronv1alpha1.ValidateBGP (webhook-only).
+    - apply:
+        file: 172-neutron-bgp-below-2026-2.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.neutron.bgp')): true
+            (contains($error, 'the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on')): true
+    - apply:
+        file: 173-neutron-bgp-without-mtu.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.neutron.mtu.physicalNetwork')): true
+            (contains($error, 'needs the MTU of the provider network, which the fabric contract fixes')): true
+            (contains($error, 'spec.services.neutron.mtu.nodeNetwork')): true
+    - apply:
+        file: 174-neutron-bgp-vrf-ids-equal.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.neutron.bgp.chassisRouterVRFID')): true
+            (contains($error, 'must differ from mainRouterVRFID')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

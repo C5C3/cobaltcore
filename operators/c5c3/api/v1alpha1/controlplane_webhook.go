@@ -1489,7 +1489,8 @@ func warnDevelopmentBarbicanSecretStore(cp *ControlPlane) admission.Warnings {
 // schema admission (the gateway hostname shape, the image tag-or-digest rule,
 // and the name of the OVNCentral reference) and adds the rules the CRD schema
 // cannot express: the public endpoint's origin shape and its agreement with the
-// gateway (validateNeutronPublicEndpoint).
+// gateway (validateNeutronPublicEndpoint), and the child's rules on the bgp and
+// mtu blocks (neutronv1alpha1.ValidateBGP), none of which the schema carries.
 //
 // The shared message bus the projected child cannot come up without is checked
 // by validateMessagingConsumers, which the caller runs directly after this
@@ -1542,6 +1543,13 @@ func validateNeutron(cp *ControlPlane) field.ErrorList {
 		allErrs = append(allErrs, field.Required(nnPath.Child("ovn", "centralRef", "name"),
 			"must be set: it names the OVNCentral the projected Neutron programs"))
 	}
+
+	// The bgp and mtu blocks reach the child unchanged, so the child's rules
+	// run here on them: the release floor (spec.openStackRelease at
+	// neutronv1alpha1.BGPFirstRelease or later), both MTUs, and two different
+	// VRF ids. Without the mirror a ControlPlane admits a block the child
+	// rejects, and the projection fails to apply the Neutron on every pass.
+	allErrs = append(allErrs, neutronv1alpha1.ValidateBGP(nnPath, cp.Spec.OpenStackRelease, nn.BGP, nn.MTU)...)
 
 	return allErrs
 }

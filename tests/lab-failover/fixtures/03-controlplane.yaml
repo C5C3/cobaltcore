@@ -63,9 +63,8 @@ spec:
       ovn:
         centralRef:
           name: cp-ha-ovn
-      extraConfig:
-        DEFAULT:
-          global_physnet_mtu: "1460"
+      mtu:
+        physicalNetwork: 1460
     cinder:
       # The Secrets garage-s3-credentials and ceph-client-cinder are copies
       # of the lab's, which `hack/lab-failover.sh up` makes in openstack-ha.

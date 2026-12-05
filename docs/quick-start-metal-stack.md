@@ -54,7 +54,7 @@ The lab assumes a cluster of this shape:
 | cgroup v2 | probe, `== cgroup` |
 | `/var/lib` on a volume with room for the instance disks (192 GiB on the surveyed node) | probe, `== disks` |
 | No `libvirtd`, `qemu-system-x86_64` or `ovs-vswitchd` on the host | probe, `== host os / binaries` |
-| A pod-network MTU of 1460 or more, the value of `global_physnet_mtu` | probe, `== nics`, the `cali*` lines |
+| A pod-network MTU of 1460 or more, the value of `mtu.physicalNetwork` | probe, `== nics`, the `cali*` lines |
 | A default StorageClass, which every volume of the stack binds to, and no DaemonSet `kube-system/node-local-dns` | Step 1 of `EXTERNAL_CLUSTER=true make deploy-infra` exits 1 otherwise |
 | Room in that class for nine 100Gi raw block volumes and one 10Gi Ceph monitor volume in the checked-in three-worker setup, from a provisioner that serves `volumeMode: Block`; for another worker count, set `storageClassDeviceSets[].count` in `deploy/overlays/metal-stack/ceph/cluster/cluster.yaml` to three per worker and size the class accordingly | the Ceph wait of the deploy in Step 3, which exits 1 otherwise |
 | Only with the optional `WITH_NFS=true` of Part 3: room in that class for a 100Gi volume, the claim `nfs-server-exports` of the NFS server | the `nfs-server` rollout wait of the deploy, which exits 1 otherwise |
@@ -261,8 +261,9 @@ advertises URLs any client resolves. It adds four settings for the lab:
 
 - `sizing.profile: Minimal` gives every component one replica and the database
   a 512Mi volume, which a worker carries beside its servers.
-- `global_physnet_mtu: "1460"` matches the pod network's MTU, so Neutron gives
-  every tenant network an MTU of 1402 after the IPv4 and Geneve headers.
+- `mtu.physicalNetwork: 1460` matches the pod network's MTU. The Neutron
+  operator renders it as `global_physnet_mtu`, so Neutron gives every tenant
+  network an MTU of 1402 after the IPv4 and Geneve headers.
 - `hypervisorOperator: {}` provisions the Keystone account of the hypervisor
   operator and the Secret `controlplane-nova-hypervisor-operator-auth` it logs
   in with in Part 2.

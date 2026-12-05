@@ -3412,6 +3412,65 @@ FIXTURES: tuple[Fixture, ...] = (
             "            BACKEND: django.core.cache.backends.locmem.LocMemCache\n"
         ),
     ),
+    Fixture(
+        filename="172-neutron-bgp-below-2026-2.yaml",
+        comment=(
+            "services.neutron.bgp on a 2026.1 ControlPlane. The ovn-bgp service plugin and\n"
+            "agent extension exist from neutron 29.0.0 (2026.2) on, and the block is\n"
+            "projected onto the Neutron child unchanged, where the child's webhook would\n"
+            "reject it on every pass. validateNeutron runs the child's rules through\n"
+            "neutronv1alpha1.ValidateBGP (webhook-only). Both MTUs are set, so the release\n"
+            "floor is the only violation."
+        ),
+        name="cp-neutron-bgp-below-2026-2",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        neutron=(
+            VALID_NEUTRON
+            + "      bgp: {}\n"
+            + "      mtu:\n"
+            + "        physicalNetwork: 9000\n"
+            + "        nodeNetwork: 1500\n"
+        ),
+    ),
+    Fixture(
+        filename="173-neutron-bgp-without-mtu.yaml",
+        comment=(
+            "services.neutron.bgp without services.neutron.mtu on 2026.2. The fabric\n"
+            "contract fixes both MTUs, and an unset path_mtu sizes the Geneve networks from\n"
+            "the provider network's MTU, so the child's webhook requires both fields beside\n"
+            "spec.bgp; the mirror in validateNeutron rejects the ControlPlane first\n"
+            "(webhook-only). The release is 2026.2, so the missing MTUs are the only\n"
+            "violation."
+        ),
+        name="cp-neutron-bgp-without-mtu",
+        release="2026.2",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        neutron=VALID_NEUTRON + "      bgp: {}\n",
+    ),
+    Fixture(
+        filename="174-neutron-bgp-vrf-ids-equal.yaml",
+        comment=(
+            "services.neutron.bgp.mainRouterVRFID 10 equals the chassisRouterVRFID the schema\n"
+            "defaults to 10. One VRF cannot both announce the provider routes and learn the\n"
+            "leaf defaults, so the child's webhook rejects equal ids, and the mirror in\n"
+            "validateNeutron rejects the ControlPlane first (webhook-only). Release and MTUs\n"
+            "are valid, so the equal ids are the only violation."
+        ),
+        name="cp-neutron-bgp-vrf-ids-equal",
+        release="2026.2",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        neutron=(
+            VALID_NEUTRON
+            + "      bgp:\n"
+            + "        mainRouterVRFID: 10\n"
+            + "      mtu:\n"
+            + "        physicalNetwork: 9000\n"
+            + "        nodeNetwork: 1500\n"
+        ),
+    ),
     # --- transition wave H: Cinder entry type freeze
     #     (Test: c5c3-invalid-cr-cinder-type-freeze) ---
     Fixture(

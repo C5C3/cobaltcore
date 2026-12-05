@@ -13,6 +13,7 @@ import (
 	barbicanapiv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	glanceapiv1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	apiv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
+	neutronapiv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -3338,6 +3339,16 @@ func (in *ServiceNeutronSpec) DeepCopyInto(out *ServiceNeutronSpec) {
 		}
 	}
 	out.OVN = in.OVN
+	if in.BGP != nil {
+		in, out := &in.BGP, &out.BGP
+		*out = new(neutronapiv1alpha1.NeutronBGPSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.MTU != nil {
+		in, out := &in.MTU, &out.MTU
+		*out = new(neutronapiv1alpha1.NeutronMTUSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices
 		*out = new(NeutronDedicatedBackingServicesSpec)

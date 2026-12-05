@@ -4796,6 +4796,36 @@ spec:
                       previously-projected Neutron child unless the ControlPlane carries the
                       annotation c5c3.io/allow-neutron-deletion: "true".
                     properties:
+                      bgp:
+                        description: |-
+                          BGP attaches the network service to the BGP fabric: it is projected onto
+                          the Neutron child's spec.bgp, which switches on the ovn-bgp service
+                          plugin. The validating webhook admits it only on spec.openStackRelease
+                          2026.2 or later, only together with both mtu fields, and only with two
+                          different VRF ids, the rules the Neutron webhook applies to the child.
+                          Removing the block takes spec.bgp off the child, whose operator then
+                          removes the Northbound rows the plugin created. The NeutronMetadataAgent
+                          and OVNChassis that complete the attachment are not projected.
+                        properties:
+                          chassisRouterVRFID:
+                            default: 10
+                            description: |-
+                              ChassisRouterVRFID renders [bgp] chassis_router_vrf_id: the VRF of the
+                              per-chassis routers, which learn the leaf defaults.
+                            format: int64
+                            maximum: 4294967295
+                            minimum: 1
+                            type: integer
+                          mainRouterVRFID:
+                            default: 42
+                            description: |-
+                              MainRouterVRFID renders [bgp] main_router_vrf_id: the VRF of the router
+                              whose routes the node announces.
+                            format: int64
+                            maximum: 4294967295
+                            minimum: 1
+                            type: integer
+                        type: object
                       databaseCredentialsMode:
                         description: |-
                           DatabaseCredentialsMode overrides spec.infrastructure.database.credentialsMode
@@ -5193,6 +5223,34 @@ spec:
                         - message: at least one of image.tag or image.digest must
                             be set
                           rule: has(self.tag) || has(self.digest)
+                      mtu:
+                        description: |-
+                          MTU sets the two MTUs the network service derives every network MTU
+                          from, projected onto the Neutron child's spec.mtu. It is independent of
+                          bgp: a node network or provider network with another MTU than 1500 needs
+                          it with or without the fabric.
+                        properties:
+                          nodeNetwork:
+                            description: |-
+                              NodeNetwork renders [ml2] path_mtu into ml2_conf.ini: the MTU of the
+                              node network the Geneve tunnels run over. A Geneve network gets it
+                              minus the tunnel overhead. Unset, neutron takes global_physnet_mtu for
+                              it, which overstates the tunnel MTU whenever the physical networks run a
+                              larger MTU than the node network.
+                            format: int32
+                            maximum: 65535
+                            minimum: 68
+                            type: integer
+                          physicalNetwork:
+                            description: |-
+                              PhysicalNetwork renders [DEFAULT] global_physnet_mtu into neutron.conf:
+                              the MTU of every physical network, which a flat provider network takes
+                              as its own.
+                            format: int32
+                            maximum: 65535
+                            minimum: 68
+                            type: integer
+                        type: object
                       namespace:
                         description: |-
                           Namespace places the network service, and the backing services, secret

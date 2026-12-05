@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.neutron.bgp.mainRouterVRFID 10 equals the chassisRouterVRFID the schema
+# defaults to 10. One VRF cannot both announce the provider routes and learn the
+# leaf defaults, so the child's webhook rejects equal ids, and the mirror in
+# validateNeutron rejects the ControlPlane first (webhook-only). Release and MTUs
+# are valid, so the equal ids are the only violation.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-neutron-bgp-vrf-ids-equal
+spec:
+  openStackRelease: "2026.2"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      secretRef:
+        name: bus-url
+  services:
+    keystone:
+      mode: Managed
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+      bgp:
+        mainRouterVRFID: 10
+      mtu:
+        physicalNetwork: 9000
+        nodeNetwork: 1500
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password
