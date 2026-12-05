@@ -1,0 +1,282 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Leave complete BGP mapping keys of another writer alone
+
+The ovn-bgp agent extension writes two keys of the local Open_vSwitch
+row from neutron-bgp-peer-bridges: ovn-bridge-mappings, with one
+`<bridge>:<bridge>` entry per peer bridge beside the entries it found,
+and dynamic-routing-port-mapping. `LocalOVSEvent.run` in
+neutron/agent/ovn/extensions/bgp/events.py writes both on every event
+it handles. `UpdateLocalOVSEvent` matches only when the entries of
+ovn-bridge-mappings differ from the desired ones, but
+`CreateLocalOVSEvent` matches at every agent start once the peer bridge
+key exists. Each start therefore rewrites both keys, complete or not:
+the bridge mappings in sorted order, the port mapping in the form
+`<bridge>:<bridge>` and in the iteration order of a Python set.
+
+In CobaltCore OpenStack the OVN operator writes both keys, and issue
+#1364 decided that it is the only writer of that row. It renders the
+entries of spec.bridgeMappings first and the peer bridges after them,
+and the port mapping as `<bridge>=<bridge>`, a form ovn-controller
+reads as well. On the rig of that issue's suite the node carried
+`physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2` and
+`br-fab1=br-fab1,br-fab2=br-fab2` until the agent started, and
+`br-fab1:br-fab1,br-fab2:br-fab2,physnet1:br-ex` and
+`br-fab2:br-fab2,br-fab1:br-fab1` two seconds later, so the value on a
+node depended on which of the two wrote last. The patch ports kept
+their OpenFlow port numbers across such a rewrite and the floating IP
+kept answering: the patch is about the single writer, not about a
+data-plane fault.
+
+`LocalOVSEvent.run` now writes ovn-bridge-mappings only when its
+entries, compared as a sorted list, differ from the desired ones, and
+dynamic-routing-port-mapping only when its entries, read as
+`(port, interface)` pairs with either separator by the new
+`_get_port_mappings`, differ from one pair per peer bridge. A key
+that lacks an entry, carries one too many, a malformed one, or a port
+mapped to another interface is written as before. The call of
+`set_chassis_bgp_bridges` is unchanged. One case writes less than
+before: without a peer bridge and without a port mapping the empty key
+is no longer created. The match of `UpdateLocalOVSEvent` is unchanged,
+so an update that leaves the bridge mappings complete still repairs no
+port mapping, as upstream.
+
+Tests: GetPortMappingsTestCase and LocalOVSEventRunTestCase in
+neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py cover both
+separators, complete keys in the operator's and in the extension's
+form and order, missing keys, each key incomplete beside the complete
+other, a malformed bridge mapping, a port mapped to another interface,
+the port mapping of a removed peer bridge, and no peer bridge. No
+upstream unit test pins the rewrite. The functional tests in
+neutron/tests/functional/agent/ovn/extensions/bgp/test_events.py, which
+the unit run does not collect, all start from incomplete keys and keep
+their expectations.
+
+Proof: tests/container-images/verify_neutron.sh asserts in the built
+image that the start event writes neither key when both are complete
+in the operator's form, and writes both when the peer bridges are
+missing from them.
+
+Applies to neutron 29.0.0 (2026.2). It touches no file of patches 0001
+and 0002. No 2026.1 twin: neutron 28 has no ovn-bgp agent extension.
+
+Upstream status: not yet proposed.
+
+diff --git a/neutron/agent/ovn/extensions/bgp/events.py b/neutron/agent/ovn/extensions/bgp/events.py
+index c30e362f7c..1b13c4bf94 100644
+--- a/neutron/agent/ovn/extensions/bgp/events.py
++++ b/neutron/agent/ovn/extensions/bgp/events.py
+@@ -13,6 +13,8 @@
+ #    License for the specific language governing permissions and limitations
+ #    under the License.
+ 
++import re
++
+ from oslo_log import log
+ from ovsdbapp.backend.ovs_idl import event as row_event
+ 
+@@ -54,6 +56,17 @@ def _get_ovn_bridge_mappings(row):
+     return result
+ 
+ 
++def _get_port_mappings(row):
++    """Get the dynamic routing port mapping as sorted (port, iface) tuples.
++
++    ovn-controller reads an entry as 'port=iface' and as 'port:iface'.
++    """
++    return sorted(
++        tuple(re.split('[=:]', mapping, maxsplit=1))
++        for mapping in _get_external_ids_list(
++            row, constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING))
++
++
+ def _get_interconnect_bridge_name(idl):
+     """Read neutron-bgp-interconnect-bridge from the IDL."""
+     ovs_row = next(iter(idl.tables['Open_vSwitch'].rows.values()))
+@@ -104,17 +117,27 @@ class LocalOVSEvent(BGPAgentEvent):
+     def run(self, event, row, old):
+         bgp_mappings, desired_bridge_mappings = (
+             self._get_desired_mappings(row, old))
+-        ovsdb.set_ovn_bridge_mapping(
+-            self.agent_api.ovs_idl, desired_bridge_mappings)
+-        if bgp_mappings:
+-            port_mappings_str = ','.join(bgp_mappings.values())
+-        else:
+-            port_mappings_str = ''
+-        self.agent_api.ovs_idl.db_set(
+-            'Open_vSwitch', '.',
+-            external_ids={
+-                constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING: port_mappings_str}
+-        ).execute(check_error=True)
++        # A deployment tool can own both keys. A key that holds exactly the
++        # desired entries keeps the value that tool wrote, whatever the
++        # order of the entries and the form of a port mapping.
++        current_bridge_mappings = sorted(
++            _get_external_ids_list(row, 'ovn-bridge-mappings'))
++        if desired_bridge_mappings != current_bridge_mappings:
++            ovsdb.set_ovn_bridge_mapping(
++                self.agent_api.ovs_idl, desired_bridge_mappings)
++        desired_port_mappings = sorted(
++            (bridge, bridge) for bridge in bgp_mappings)
++        if desired_port_mappings != _get_port_mappings(row):
++            if bgp_mappings:
++                port_mappings_str = ','.join(bgp_mappings.values())
++            else:
++                port_mappings_str = ''
++            self.agent_api.ovs_idl.db_set(
++                'Open_vSwitch', '.',
++                external_ids={
++                    constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING:
++                        port_mappings_str}
++            ).execute(check_error=True)
+         bgp_bridge_names = sorted(_get_bgp_peer_bridges(row))
+         self.bgp_agent.set_chassis_bgp_bridges(bgp_bridge_names)
+ 
+diff --git a/neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py b/neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py
+index a2cf7e209c..228cf8f01d 100644
+--- a/neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py
++++ b/neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py
+@@ -13,6 +13,8 @@
+ #    License for the specific language governing permissions and limitations
+ #    under the License.
+ 
++from unittest import mock
++
+ from neutron.agent.ovn.extensions.bgp import events
+ from neutron.services.bgp import constants
+ from neutron.tests import base
+@@ -173,3 +175,133 @@ class GetOvnBridgeMappingsTestCase(base.BaseTestCase):
+             'br-ex': 'net1:br-ex',
+             'br-data': 'net2:br-data',
+         }, result)
++
++
++class GetPortMappingsTestCase(base.BaseTestCase):
++
++    def test_reads_both_separators(self):
++        row = _FakeRow({constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING:
++                        'br-bgp-2=br-bgp-2, br-bgp-1:br-bgp-1'})
++        self.assertEqual(
++            [('br-bgp-1', 'br-bgp-1'), ('br-bgp-2', 'br-bgp-2')],
++            events._get_port_mappings(row))
++
++    def test_missing_key_returns_empty(self):
++        self.assertEqual([], events._get_port_mappings(_FakeRow({})))
++
++    def test_entry_without_separator_is_kept_as_it_is(self):
++        row = _FakeRow(
++            {constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING: 'br-bgp-1'})
++        self.assertEqual([('br-bgp-1',)], events._get_port_mappings(row))
++
++
++class LocalOVSEventRunTestCase(base.BaseTestCase):
++
++    def setUp(self):
++        super().setUp()
++        self.bgp_agent = mock.Mock()
++        self.agent_api = mock.MagicMock()
++        self.agent_api.__getitem__.return_value = self.bgp_agent
++        self.set_bridge_mapping = mock.patch.object(
++            events.ovsdb, 'set_ovn_bridge_mapping').start()
++        self.event = events.CreateLocalOVSEvent(self.agent_api)
++
++    def _run(self, bridge_mappings=None, port_mappings=None,
++             peer_bridges='br-bgp-1,br-bgp-2'):
++        external_ids = {constants.AGENT_BGP_PEER_BRIDGES: peer_bridges}
++        if bridge_mappings is not None:
++            external_ids['ovn-bridge-mappings'] = bridge_mappings
++        if port_mappings is not None:
++            external_ids[constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING] = (
++                port_mappings)
++        self.event.run(self.event.ROW_CREATE, _FakeRow(external_ids), None)
++
++    def _assert_port_mappings_written(self, expected):
++        self.agent_api.ovs_idl.db_set.assert_called_once_with(
++            'Open_vSwitch', '.', external_ids=mock.ANY)
++        written = self.agent_api.ovs_idl.db_set.call_args.kwargs[
++            'external_ids'][constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING]
++        self.assertEqual(expected, sorted(written.split(',')))
++
++    def _assert_chassis_bgp_bridges(self, expected):
++        self.bgp_agent.set_chassis_bgp_bridges.assert_called_once_with(
++            expected)
++
++    def test_complete_keys_of_another_writer_are_left_alone(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-1:br-bgp-1,'
++                            'br-bgp-2:br-bgp-2',
++            port_mappings='br-bgp-1=br-bgp-1,br-bgp-2=br-bgp-2')
++        self.set_bridge_mapping.assert_not_called()
++        self.agent_api.ovs_idl.db_set.assert_not_called()
++        self._assert_chassis_bgp_bridges(['br-bgp-1', 'br-bgp-2'])
++
++    def test_complete_keys_in_any_order_are_left_alone(self):
++        self._run(
++            bridge_mappings='br-bgp-2:br-bgp-2,physnet:bridge,'
++                            'br-bgp-1:br-bgp-1',
++            port_mappings='br-bgp-2:br-bgp-2,br-bgp-1:br-bgp-1')
++        self.set_bridge_mapping.assert_not_called()
++        self.agent_api.ovs_idl.db_set.assert_not_called()
++        self._assert_chassis_bgp_bridges(['br-bgp-1', 'br-bgp-2'])
++
++    def test_missing_keys_are_written(self):
++        self._run(bridge_mappings='physnet:bridge')
++        self.set_bridge_mapping.assert_called_once_with(
++            self.agent_api.ovs_idl,
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2', 'physnet:bridge'])
++        self._assert_port_mappings_written(
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2'])
++        self._assert_chassis_bgp_bridges(['br-bgp-1', 'br-bgp-2'])
++
++    def test_incomplete_bridge_mappings_leave_port_mappings_alone(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-1:br-bgp-1',
++            port_mappings='br-bgp-1=br-bgp-1,br-bgp-2=br-bgp-2')
++        self.set_bridge_mapping.assert_called_once_with(
++            self.agent_api.ovs_idl,
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2', 'physnet:bridge'])
++        self.agent_api.ovs_idl.db_set.assert_not_called()
++
++    def test_incomplete_port_mappings_leave_bridge_mappings_alone(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-1:br-bgp-1,'
++                            'br-bgp-2:br-bgp-2',
++            port_mappings='br-bgp-1=br-bgp-1')
++        self.set_bridge_mapping.assert_not_called()
++        self._assert_port_mappings_written(
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2'])
++
++    def test_malformed_bridge_mapping_is_rewritten(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-1:br-bgp-1,'
++                            'br-bgp-2:br-bgp-2,broken',
++            port_mappings='br-bgp-1=br-bgp-1,br-bgp-2=br-bgp-2')
++        self.set_bridge_mapping.assert_called_once_with(
++            self.agent_api.ovs_idl,
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2', 'physnet:bridge'])
++        self.agent_api.ovs_idl.db_set.assert_not_called()
++
++    def test_port_mapping_to_another_interface_is_rewritten(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-1:br-bgp-1,'
++                            'br-bgp-2:br-bgp-2',
++            port_mappings='br-bgp-1=br-bgp-1,br-bgp-2=eth1')
++        self.set_bridge_mapping.assert_not_called()
++        self._assert_port_mappings_written(
++            ['br-bgp-1:br-bgp-1', 'br-bgp-2:br-bgp-2'])
++
++    def test_port_mapping_of_a_removed_peer_bridge_is_rewritten(self):
++        self._run(
++            bridge_mappings='physnet:bridge,br-bgp-2:br-bgp-2',
++            port_mappings='br-bgp-1=br-bgp-1,br-bgp-2=br-bgp-2',
++            peer_bridges='br-bgp-2')
++        self.set_bridge_mapping.assert_not_called()
++        self._assert_port_mappings_written(['br-bgp-2:br-bgp-2'])
++        self._assert_chassis_bgp_bridges(['br-bgp-2'])
++
++    def test_no_peer_bridges_and_no_port_mappings_write_nothing(self):
++        self._run(bridge_mappings='physnet:bridge', peer_bridges='')
++        self.set_bridge_mapping.assert_not_called()
++        self.agent_api.ovs_idl.db_set.assert_not_called()
++        self._assert_chassis_bgp_bridges([])
