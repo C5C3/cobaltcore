@@ -1713,8 +1713,33 @@ whose test module it extends with `TestBGPBridgeFlowResync` and
 behaviour. There is no 2026.1 twin, for the same reason as 0001. Upstream
 status: not yet proposed.
 
+**Source patch:**
+`patches/neutron/2026.2/0003-leave-complete-bgp-mapping-keys-of-another-writer-alone.patch`
+keeps the `ovn-bgp` agent extension from rewriting node keys the OVN operator
+wrote. Upstream writes `ovn-bridge-mappings` and
+`dynamic-routing-port-mapping` on every event `LocalOVSEvent.run` handles
+(`neutron/agent/ovn/extensions/bgp/events.py`), and `CreateLocalOVSEvent`
+matches at every agent start. Each start therefore rewrote both keys, the
+bridge mappings in sorted order and the port mapping as `<bridge>:<bridge>` in
+no fixed order. The OVN operator is the only writer of that row (issue #1364).
+It renders the entries of `spec.bridgeMappings` first and the port mapping as
+`<bridge>=<bridge>`, so the value on a node depended on which of the two wrote
+last. On the rig of the `neutron-bgp-floating-ip` suite the rewrite moved no
+patch port and the floating IP kept answering: the patch restores the single
+writer and repairs no data-plane fault. With it the extension writes
+`ovn-bridge-mappings` only when its entries differ from the desired ones, and
+`dynamic-routing-port-mapping` only when its `(port, interface)` pairs, read
+with either separator, differ from one pair per peer bridge. A key that lacks
+an entry, carries one too many or a malformed one is written as before.
+Without a peer bridge and without a port mapping the extension no longer
+creates the empty key. The patch carries `GetPortMappingsTestCase` and
+`LocalOVSEventRunTestCase` in
+`neutron/tests/unit/agent/ovn/extensions/bgp/test_events.py`; no upstream unit
+test pins the rewrite. It touches no file of 0001 and 0002. There is no 2026.1
+twin, for the same reason as 0001. Upstream status: not yet proposed.
+
 **Image contract check:** `tests/container-images/verify_neutron.sh` is the
-hard gate. Its 15 tests cover `neutron-db-manage --help` and
+hard gate. Its 16 tests cover `neutron-db-manage --help` and
 `neutron-status --help`, the importability of `neutron` and of the `ovs` and
 `ovsdbapp` client libraries, the presence of `api-paste.ini`, and `--help` on
 the four companion console scripts. `ovsdb-client --version` naming Open
@@ -1726,8 +1751,10 @@ the binaries a `NeutronMetadataAgent` with `spec.bgp` needs. Test 14 drives the
 host-flow computation of patch 0001 with mocks and fails against an unpatched
 2026.2 image. Test 15 drives the flow resync of patch 0002: an emptied flow
 table gets the bundle again, a bridge that carries its flows gets none, and
-the start hook starts one loop at 5 seconds. On an image older than neutron 29
-tests 14 and 15 print a SKIP. The WSGI check inspects the module instead of importing it:
+the start hook starts one loop at 5 seconds. Test 16 drives the start event of
+patch 0003: a row that holds both mapping keys complete gets no write, and a
+row whose keys lack the peer bridges gets both. On an image older than
+neutron 29 tests 14 to 16 print a SKIP. The WSGI check inspects the module instead of importing it:
 importing `neutron.wsgi.api` executes `server.boot_server(api.api_server)`,
 which reads the configuration the operator mounts and the bare image does not
 carry. So it pairs `importlib.util.find_spec` for the module path with an

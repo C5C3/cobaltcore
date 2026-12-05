@@ -31,7 +31,7 @@ run_python_in_image() {
 }
 
 # bgp_patches_expected reports whether the image is a neutron 29 one, the
-# first release that has the ovn-bgp agent extension and with it the two
+# first release that has the ovn-bgp agent extension and with it the three
 # patches/neutron/2026.2 patches the tests below drive. An image of an older
 # release carries neither, and its tests print a SKIP instead.
 bgp_patches_expected() {
@@ -393,6 +393,53 @@ print("loops", looping.call_count, "interval",
     "$(grep '^loops ' <<< "$output")" "loops 1 interval 5"
 }
 
+test_bgp_patch_complete_mapping_keys() {
+  echo "Test: the agent start leaves complete BGP mapping keys alone"
+  # patches/neutron/2026.2/0003-leave-complete-bgp-mapping-keys-of-another-writer-alone.patch.
+  # The OVN operator writes ovn-bridge-mappings and
+  # dynamic-routing-port-mapping, and without the patch the extension writes
+  # both again at every agent start, in its own order and form. The start
+  # event on a row that holds both keys complete, in the operator's form,
+  # writes neither. On a row whose keys lack the peer bridges it writes both.
+  if ! bgp_patches_expected; then
+    echo "  SKIP: the ovn-bgp patches exist for neutron 29 (2026.2) only"
+    return
+  fi
+  local output="" exit_code=0
+  output=$(run_python_in_image \
+    'from unittest import mock
+
+from neutron.agent.ovn.extensions.bgp import events
+from neutron.services.bgp import constants
+
+
+def start(name, mappings, ports):
+    ids = {constants.AGENT_BGP_PEER_BRIDGES: "br-fab1,br-fab2",
+           "ovn-bridge-mappings": mappings}
+    if ports:
+        ids[constants.OVN_DYNAMIC_ROUTING_PORT_MAPPING] = ports
+    agent_api = mock.MagicMock()
+    with mock.patch.object(events.ovsdb, "set_ovn_bridge_mapping") as bridges:
+        event = events.CreateLocalOVSEvent(agent_api)
+        event.run(event.ROW_CREATE, mock.Mock(external_ids=ids), None)
+    written = [",".join(c.args[1]) for c in bridges.call_args_list]
+    written += [",".join(sorted(v.split(",")))
+                for c in agent_api.ovs_idl.db_set.call_args_list
+                for v in c.kwargs["external_ids"].values()]
+    print(name, " ".join(written) or "-")
+
+
+start("complete", "physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2",
+      "br-fab1=br-fab1,br-fab2=br-fab2")
+start("missing", "physnet1:br-ex", "")' 2>&1) || exit_code=$?
+  assert_eq "the driven start event exits 0" "0" "$exit_code"
+  assert_contains "complete keys of the operator get no write" \
+    "$(grep '^complete ' <<< "$output")" "complete -"
+  assert_contains "keys without the peer bridges get both writes" \
+    "$(grep '^missing ' <<< "$output")" \
+    "missing br-fab1:br-fab1,br-fab2:br-fab2,physnet1:br-ex br-fab1:br-fab1,br-fab2:br-fab2"
+}
+
 # --- Run all tests ---
 echo "=== neutron container verification tests ==="
 echo "Image: $IMAGE"
@@ -426,6 +473,8 @@ echo ""
 test_bgp_patch_vrf_host_flows
 echo ""
 test_bgp_patch_flow_resync
+echo ""
+test_bgp_patch_complete_mapping_keys
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

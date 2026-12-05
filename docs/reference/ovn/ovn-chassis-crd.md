@@ -476,7 +476,11 @@ The peer entries are the ones Neutron's `ovn-bgp` agent extension expects. The
 extension writes them back whenever the key lacks one, and that rewrite makes
 `ovn-controller` re-create the patch ports of every mapped bridge, which moves
 their OpenFlow port numbers under the flows the extension installed. A key that
-already carries every entry is left alone, in any order.
+already carries every entry is left alone, in any order. Upstream's extension
+leaves it alone on a change of the row only and writes it again at every agent
+start. The 2026.2 Neutron image carries a
+[source patch](../ci-cd/container-images.md#neutron) that keeps a complete key
+at a start too.
 
 The `ovs-vswitchd` container writes one `other_config` key on the same table
 itself, before its daemon starts: `n-revalidator-threads`, from
