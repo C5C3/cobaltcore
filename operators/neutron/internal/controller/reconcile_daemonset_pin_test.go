@@ -608,9 +608,187 @@ status:
   numberReady: 0
 `
 
+// pinBGPAgent sets spec.bgp, which switches the container to neutron-ovn-agent
+// with the ovn_agent.ini the config step renders for it.
+func pinBGPAgent() *neutronv1alpha1.NeutronMetadataAgent {
+	cr := validAgent()
+	cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+	return cr
+}
+
+// pinBGPAgentDaemonSetGolden is the DaemonSet of the defaulted CR with spec.bgp
+// set. The command is the only difference from pinAgentDaemonSetGolden: the
+// readiness probe, the mounts and the init gate stay, because the metadata
+// extension opens the same proxy socket.
+const pinBGPAgentDaemonSetGolden = `metadata:
+  labels:
+    app.kubernetes.io/component: metadata-agent
+    app.kubernetes.io/instance: neutron-metadata
+    app.kubernetes.io/managed-by: neutronmetadataagent-operator
+    app.kubernetes.io/name: neutronmetadataagent
+  name: neutron-metadata-metadata-agent
+  namespace: openstack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: metadata-agent
+      app.kubernetes.io/instance: neutron-metadata
+      app.kubernetes.io/name: neutronmetadataagent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: metadata-agent
+        app.kubernetes.io/instance: neutron-metadata
+        app.kubernetes.io/managed-by: neutronmetadataagent-operator
+        app.kubernetes.io/name: neutronmetadataagent
+    spec:
+      containers:
+      - command:
+        - neutron-ovn-agent
+        - --config-file
+        - /etc/neutron/ovn_agent.ini
+        image: ghcr.io/c5c3/neutron:2026.1
+        imagePullPolicy: Always
+        name: metadata-agent
+        readinessProbe:
+          exec:
+            command:
+            - test
+            - -S
+            - /var/lib/neutron/metadata_proxy
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 230m
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: true
+          privileged: true
+          readOnlyRootFilesystem: true
+          runAsNonRoot: false
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /run/openvswitch
+          name: run-ovs
+        - mountPath: /run/netns
+          mountPropagation: Bidirectional
+          name: run-netns
+        - mountPath: /etc/neutron
+          name: config
+          readOnly: true
+        - mountPath: /etc/ovn/tls
+          name: ovn-tls
+          readOnly: true
+        - mountPath: /var/lib/neutron
+          name: state
+        - mountPath: /tmp
+          name: tmp
+      dnsPolicy: ClusterFirstWithHostNet
+      hostNetwork: true
+      initContainers:
+      - command:
+        - /bin/sh
+        - -c
+        - |
+          if [ -z "${OVN_SB_CONNECTION:-}" ]; then
+            echo "OVN_SB_CONNECTION is not set" >&2
+            exit 1
+          fi
+          ovs_query='["Open_vSwitch",{"op":"select","table":"Open_vSwitch","where":[],"columns":["external_ids"]}]'
+          last=
+          say() { if [ "$1" != "$last" ]; then echo "$1"; last=$1; fi; }
+          while :; do
+            id=$(ovsdb-client --timeout=5 transact unix:/run/openvswitch/db.sock "$ovs_query" 2>/dev/null |
+              sed -n 's/.*\["system-id", *"\([0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}\)"\].*/\1/p')
+            if [ -z "$id" ]; then
+              say "waiting for the chassis to write its system-id into the local Open vSwitch database"
+            elif ovsdb-client --timeout=5 --no-leader-only -p /etc/ovn/tls/tls.key -c /etc/ovn/tls/tls.crt -C /etc/ovn/tls/ca.crt \
+              transact "$OVN_SB_CONNECTION" \
+              '["OVN_Southbound",{"op":"select","table":"Chassis_Private","where":[["name","==","'"$id"'"]],"columns":["name"]}]' \
+              2>/dev/null | grep -q "\"name\": *\"$id\""; then
+              echo "chassis $id is registered in the Southbound database"
+              exit 0
+            else
+              say "waiting for chassis $id to register in the Southbound database"
+            fi
+            sleep 2
+          done
+        env:
+        - name: OVN_SB_CONNECTION
+          value: ssl:10.96.0.21:6642
+        image: ghcr.io/c5c3/neutron:2026.1
+        imagePullPolicy: Always
+        name: wait-for-chassis
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 230m
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 42424
+          runAsNonRoot: true
+          runAsUser: 42424
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /run/openvswitch
+          name: run-ovs
+        - mountPath: /etc/ovn/tls
+          name: ovn-tls
+          readOnly: true
+      nodeSelector:
+        openstack.c5c3.io/chassis: "true"
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      tolerations:
+      - effect: NoSchedule
+        key: openstack.c5c3.io/network
+        operator: Exists
+      volumes:
+      - hostPath:
+          path: /run/openvswitch
+          type: DirectoryOrCreate
+        name: run-ovs
+      - hostPath:
+          path: /run/netns
+          type: DirectoryOrCreate
+        name: run-netns
+      - configMap:
+          name: neutron-metadata-config-abcdef12
+        name: config
+      - name: ovn-tls
+        secret:
+          secretName: ovn-client
+      - emptyDir: {}
+        name: state
+      - emptyDir: {}
+        name: tmp
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: RollingUpdate
+status:
+  currentNumberScheduled: 0
+  desiredNumberScheduled: 0
+  numberMisscheduled: 0
+  numberReady: 0
+`
+
 // TestPinAgentDaemonSet pins the metadata-agent DaemonSet across the defaulted
-// CR, the one that names both optional blocks, and the one that names its own
-// resources.
+// CR, the one that names both optional blocks, the one that names its own
+// resources, and the one that sets spec.bgp.
 func TestPinAgentDaemonSet(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -633,6 +811,11 @@ func TestPinAgentDaemonSet(t *testing.T) {
 			name:   "custom-resources",
 			cr:     pinCustomResourcesAgent,
 			golden: pinCustomResourcesDaemonSetGolden,
+		},
+		{
+			name:   "bgp",
+			cr:     pinBGPAgent,
+			golden: pinBGPAgentDaemonSetGolden,
 		},
 	}
 

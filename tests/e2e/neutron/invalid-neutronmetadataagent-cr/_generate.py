@@ -357,6 +357,32 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
         release="2025.2",
     ),
+    Fixture(
+        filename="18-bgp-below-2026-2.yaml",
+        comment=(
+            "spec.bgp on 2026.1 is rejected by the validating webhook (webhook-only,\n"
+            "ValidateBGPRelease, the rule and message of the Neutron CR): neutron 28\n"
+            "ships no ovn-bgp agent extension."
+        ),
+        extra=(
+            "  bgp: {}\n"
+        ),
+    ),
+    Fixture(
+        filename="19-extraconfig-ovn-nb-connection.yaml",
+        comment=(
+            "spec.extraConfig setting [ovn] ovn_nb_connection is rejected by the\n"
+            "validating webhook. The key is Rejected because the operator resolves it\n"
+            "from the OVNCentral the chassis registers with while spec.bgp is set, and\n"
+            "another address points the ovn-bgp extension at routers of another\n"
+            "deployment."
+        ),
+        extra=(
+            "  extraConfig:\n"
+            "    ovn:\n"
+            '      ovn_nb_connection: "ssl:1.2.3.4:6641"\n'
+        ),
+    ),
 )
 
 

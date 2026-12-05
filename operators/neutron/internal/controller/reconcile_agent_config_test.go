@@ -33,6 +33,14 @@ func resolvedForAgentConfig() resolvedChassis {
 	}
 }
 
+// resolvedForBGPAgentConfig is the projection the chassis step resolves for an
+// agent with spec.bgp: the Southbound projection plus the Northbound address.
+func resolvedForBGPAgentConfig() resolvedChassis {
+	chassis := resolvedForAgentConfig()
+	chassis.nbAddress = testNorthboundAddress
+	return chassis
+}
+
 // renderAgentConfig runs the config step over a fresh reconciler and returns
 // both, so a test reads the artefact the pass wrote.
 func renderAgentConfig(t *testing.T, cr *neutronv1alpha1.NeutronMetadataAgent,
@@ -428,7 +436,10 @@ func TestAgentOperatorDefaults_RenderEveryOwnedKey(t *testing.T) {
 		TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
 	}
 
-	defaults := agentOperatorDefaults(cr, resolvedForAgentConfig())
+	// spec.bgp renders [agent] extensions and the Northbound half of [ovn].
+	cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+
+	defaults := agentOperatorDefaults(cr, resolvedForBGPAgentConfig())
 
 	for _, owned := range neutronv1alpha1.MetadataAgentOwnedConfigKeys {
 		if owned.Key == "metadata_proxy_shared_secret" {
@@ -580,4 +591,64 @@ func TestReconcileAgentConfig_InsecureOverrideStaysHealthy(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal(config.ConditionReasonNoOwnedKeysOverridden))
 	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
+}
+
+// TestReconcileAgentConfig_BGPRendersTheOVNAgentFile pins the spec.bgp render:
+// the file moves to the ovn_agent.ini data key neutron-ovn-agent reads, [agent]
+// loads the metadata and ovn-bgp extensions, and [ovn] carries the Northbound
+// connection with the client keypair the Southbound keys already name. The
+// metadata keys stay, because the metadata extension reads them.
+func TestReconcileAgentConfig_BGPRendersTheOVNAgentFile(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := withNovaMetadata("shared_secret")
+	cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+	r := newAgentTestReconciler(cr)
+	_, name, err := r.reconcileAgentConfig(context.Background(), r.Client, cr, resolvedForBGPAgentConfig())
+	g.Expect(err).NotTo(HaveOccurred())
+
+	data := renderedAgentConfigMap(t, r, name).Data
+	g.Expect(data).To(HaveLen(1))
+	g.Expect(data).To(HaveKey(ovnAgentConfigFile))
+	conf := data[ovnAgentConfigFile]
+	g.Expect(conf).To(ContainSubstring("[agent]\nextensions = metadata,ovn-bgp\nroot_helper = env\n"))
+	g.Expect(conf).To(ContainSubstring("ovn_nb_ca_cert = " + ovnClientCAPath + "\n"))
+	g.Expect(conf).To(ContainSubstring("ovn_nb_certificate = " + ovnClientCertPath + "\n"))
+	g.Expect(conf).To(ContainSubstring("ovn_nb_connection = " + testNorthboundAddress + "\n"))
+	g.Expect(conf).To(ContainSubstring("ovn_nb_private_key = " + ovnClientKeyPath + "\n"))
+	g.Expect(conf).To(ContainSubstring("ovn_sb_connection = " + testSouthboundAddress + "\n"))
+	g.Expect(conf).To(ContainSubstring("nova_metadata_host = "))
+	g.Expect(conf).To(ContainSubstring("ovsdb_connection = " + ovsdbSocketPath + "\n"))
+}
+
+// TestReconcileAgentConfig_WithoutBGPRendersNoOVNAgentKey pins the other side:
+// without spec.bgp the file keeps its data key and carries neither the
+// extensions list nor a Northbound key, even when the resolved projection
+// carries a Northbound address.
+func TestReconcileAgentConfig_WithoutBGPRendersNoOVNAgentKey(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validAgent()
+	r := newAgentTestReconciler(cr)
+	_, name, err := r.reconcileAgentConfig(context.Background(), r.Client, cr, resolvedForBGPAgentConfig())
+	g.Expect(err).NotTo(HaveOccurred())
+
+	data := renderedAgentConfigMap(t, r, name).Data
+	g.Expect(data).To(HaveKey(metadataAgentConfigFile))
+	g.Expect(data).NotTo(HaveKey(ovnAgentConfigFile))
+	g.Expect(data[metadataAgentConfigFile]).NotTo(ContainSubstring("extensions"))
+	g.Expect(data[metadataAgentConfigFile]).NotTo(ContainSubstring("ovn_nb_"))
+}
+
+// TestAgentCommand_FollowsSpecBGP pins the two commands: the metadata agent on
+// its own file, and with spec.bgp neutron-ovn-agent on ovn_agent.ini.
+func TestAgentCommand_FollowsSpecBGP(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validAgent()
+	g.Expect(agentCommand(cr)).To(Equal([]string{
+		"neutron-ovn-metadata-agent", "--config-file", "/etc/neutron/neutron_ovn_metadata_agent.ini",
+	}))
+
+	cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+	g.Expect(agentCommand(cr)).To(Equal([]string{
+		"neutron-ovn-agent", "--config-file", "/etc/neutron/ovn_agent.ini",
+	}))
 }

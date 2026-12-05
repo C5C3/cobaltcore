@@ -101,9 +101,9 @@ The figure draws the steps in call order. The table lists what each one does.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address and the client Secret name | `ChassisReady` |
+| Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
 | Secrets | Gates on the Nova metadata shared secret and the Nova metadata CA bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
-| Config | Renders `neutron_ovn_metadata_agent.ini` into an immutable content-addressed ConfigMap and prunes the history to three. Reports failures through `SecretsReady` | `SecretsReady` |
+| Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap and prunes the history to three. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
 
@@ -136,7 +136,7 @@ aggregates eleven, a `NeutronMetadataAgent` four.
 | `HPAReady` | `Neutron` | `HPAReady`, `HPANotRequired` | none (errors propagate) |
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
-| `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
+| `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
 | `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCredentials`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
@@ -806,6 +806,14 @@ while the chassis has not published the field, which is the state of a chassis
 last reconciled by an ovn-operator older than the field or held at its
 central's upgrade gate. Across clusters it is not read.
 
+While `spec.bgp` is set the step checks two more things. The chassis has to set
+`spec.fabric.providerPhysicalNetwork`, right after the cluster check: without
+it the ovn-operator writes no bridge keys on the nodes and the `ovn-bgp`
+extension programs no flow. And after the Southbound address it resolves the
+Northbound one the same way, `status.northbound.internalDbAddress` on a shared
+cluster and `status.northbound.dbAddress` across clusters, which needs
+`spec.northbound.externallyReachable` on the central.
+
 **Condition Contract:**
 
 | Status | Reason | Message | RequeueAfter |
@@ -813,12 +821,15 @@ central's upgrade gate. Across clusters it is not read.
 | `False` | `ChassisNotFound` | "OVNChassis \<name\> does not exist in namespace \<ns\>; the agent stays unprojected until it does" | `RequeueSecretPolling` |
 | `False` | `ChassisReadError` | "reading OVNChassis \<ns\>/\<name\>: \<error\>" | none (error returned) |
 | `False` | `ChassisOnAnotherCluster` | Names the cluster each of the two CRs projects onto and why both have to agree | none |
+| `False` | `ChassisNotAttachedToFabric` | "spec.bgp needs spec.fabric.providerPhysicalNetwork on OVNChassis \<name\>: without it the nodes carry no neutron-bgp-peer-bridges and neutron-bgp-interconnect-bridge keys for the ovn-bgp extension to read" | `RequeueSecretPolling` |
 | `False` | `CentralNotFound` | "OVNCentral \<name\>, which OVNChassis \<name\> attaches to, does not exist in namespace \<ns\>" | `RequeueSecretPolling` |
 | `False` | `CentralReadError` | "reading OVNCentral \<ns\>/\<name\>: \<error\>" | none (error returned) |
 | `False` | `CentralNotExternallyReachable` | "OVNCentral \<name\>, which OVNChassis \<name\> attaches to, projects onto \<cluster\> while the chassis and this agent project onto \<cluster\>, so the agent reads it at the address published outside its cluster; set spec.southbound.externallyReachable on the OVNCentral to true to publish it" | none |
 | `False` | `CentralNotReady` | "Waiting for OVNCentral \<name\> to publish its Southbound address", with " outside its cluster" appended across clusters | `RequeueSecretPolling` |
+| `False` | `CentralNotExternallyReachable` | With `spec.bgp`: "OVNCentral \<name\> projects onto \<cluster\> while this agent projects onto \<cluster\>, and spec.bgp makes the agent read the Northbound database at the address published outside its cluster; set spec.northbound.externallyReachable on the OVNCentral to true to publish it" | `RequeueSecretPolling` |
+| `False` | `CentralNotReady` | With `spec.bgp`: "Waiting for OVNCentral \<name\> to publish its Northbound address", with " outside its cluster" appended across clusters | `RequeueSecretPolling` |
 | `False` | `ChassisNotReady` | "Waiting for OVNChassis \<name\> to publish the client Secret its pods mount" | `RequeueSecretPolling` |
-| `True` | `ChassisResolved` | "The agent runs on the nodes of OVNChassis \<name\> and reads OVNCentral \<name\> at \<address\>", naming the selected address | none |
+| `True` | `ChassisResolved` | "The agent runs on the nodes of OVNChassis \<name\> and reads OVNCentral \<name\> at \<address\>", naming the selected address, with " and its Northbound database at \<address\>" appended while `spec.bgp` is set | none |
 
 **Error handling:** A missing chassis or central polls and leaves the pass
 successful, the same ordering argument the OVN endpoint step makes. A failed read
@@ -828,7 +839,9 @@ the Secret the chassis publishes, neither of which crosses a cluster boundary,
 and both refs are immutable, so only deleting and reapplying one of the two CRs
 repairs it. An unpublished central across clusters is reported the same way,
 without a requeue, since the fix is an edit to the central and the `OVNCentral`
-watch delivers it. A chassis without a published Secret name polls: the
+watch delivers it. The three `spec.bgp` waits poll even where the fix is an
+edit, so a missed watch event cannot leave an agent waiting on a chassis or a
+central that is already right. A chassis without a published Secret name polls: the
 `OVNChassis` watch carries no generation predicate, so the status flip wakes the
 agent too. The checks cannot move into the webhook, because `spec.chassisRef` may
 name a chassis that does not exist at admission time.
@@ -888,7 +901,13 @@ installs `privsep-helper`. The container already runs as uid 0, so sudo has no
 privilege to add. The per-context `helper_command` keys are not rendered,
 because `root_helper` prefixes the helper of every privsep context. While
 `spec.novaMetadata.caBundleSecretRef` is set, `[DEFAULT] auth_ca_cert` names the
-mounted bundle, `/etc/nova-metadata-ca/ca.crt`.
+mounted bundle, `/etc/nova-metadata-ca/ca.crt`. While `spec.bgp` is set the file
+goes under the data key `ovn_agent.ini` instead, `[agent] extensions` is
+`metadata,ovn-bgp`, and `[ovn]` adds `ovn_nb_connection` with the Northbound
+address the chassis step resolved and the three `ovn_nb_*` paths of the same
+client keypair. Every other key stays, because the metadata extension of
+`neutron-ovn-agent` reads them. See
+[BGP](./neutron-metadata-agent-crd.md#bgp).
 
 **Condition Contract:**
 
@@ -917,7 +936,10 @@ to the node. The `wait-for-chassis` init container reads
 the Southbound database holds a `Chassis_Private` row of that name, the row the
 agent registers in: both workloads select the same nodes and nothing orders the
 two DaemonSets, so the gate is per node. Readiness is the metadata proxy
-socket, tested with `test -S /var/lib/neutron/metadata_proxy`.
+socket, tested with `test -S /var/lib/neutron/metadata_proxy`. The container
+runs `neutron-ovn-metadata-agent` on `neutron_ovn_metadata_agent.ini`, or while
+`spec.bgp` is set `neutron-ovn-agent` on `ovn_agent.ini`; its metadata extension
+opens the same socket, so the probe and the init gate stay.
 While `spec.novaMetadata.caBundleSecretRef` is set, the `nova-metadata-ca`
 Secret volume projects the configured key as `ca.crt`, mode `0444`, read-only at
 `/etc/nova-metadata-ca` on the agent container alone. Neutron reads the file on

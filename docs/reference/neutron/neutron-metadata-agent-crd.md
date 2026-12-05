@@ -16,7 +16,10 @@ nodes an [`OVNChassis`](../ovn/ovn-chassis-crd.md) selects, reads the local Open
 vSwitch database the chassis pods create, and answers the 169.254.169.254
 requests the instances on that node make. What it serves comes out of the OVN
 Southbound database: the agent watches the port bindings of its own node and
-builds one metadata proxy per network from them.
+builds one metadata proxy per network from them. With [`spec.bgp`](#bgp) the
+DaemonSet runs `neutron-ovn-agent` instead, which serves the same metadata
+through its metadata extension and steers the addresses the BGP fabric
+announces into OVN through its `ovn-bgp` extension.
 
 The kind is separate from [`Neutron`](./neutron-crd.md) because it belongs in
 the chassis's namespace. `spec.chassisRef` is namespace-local, the pods mount the
@@ -42,8 +45,9 @@ see [Target Clusters](../target-clusters.md).
 | `resources` | `corev1.ResourceRequirements` | no | `{}` | Requests and limits for the init container and the agent container, applied to both. The operator never writes defaults into this field; it resolves them per resource when it renders the pod: a CPU the block names neither as request nor as limit gets a 230m request and no limit, and a memory it names neither way gets 2Gi as both request and limit, which fits 32 networks on the node (see [CPU sizing](#cpu-sizing), [Memory sizing](#memory-sizing) and the [resource defaults](../keystone/keystone-crd.md#resource-defaults)). A resource the block names is used as written, and anything else it sets is kept. A CR that names none still lands in the Burstable QoS class instead of BestEffort. Before the per-resource rule, the operator rendered a block that named anything as written, so a block that names only CPU gains a memory request and limit on the upgrade |
 | `verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the agent DaemonSet (`{name}-metadata-agent`) into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `logging` | [`*LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
+| `bgp` | `*NeutronMetadataAgentBGPSpec` (an empty object) | no | `nil` | Switches the DaemonSet to `neutron-ovn-agent` with the `metadata` and `ovn-bgp` extensions. The presence of the block is the switch. Admitted from OpenStack 2026.2 on, and resolved only next to an `OVNChassis` whose `spec.fabric.providerPhysicalNetwork` is set. See [BGP](#bgp) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | The registered target cluster the DaemonSet, the config ConfigMaps and the transport-URL Secret are created on. The CR itself, its status and its finalizer stay on the management cluster. Immutable, enforced by two CEL transition rules and by the webhook. It has to name the same cluster the referenced `OVNChassis` names. The chassis's `OVNCentral` may project onto another cluster, which then has to publish its Southbound database with `externallyReachable` |
-| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for `neutron_ovn_metadata_agent.ini` options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the six keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator |
+| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for `neutron_ovn_metadata_agent.ini` options with no dedicated field, or for `ovn_agent.ini` while `spec.bgp` is set. The render-time merge is `operator defaults < extraConfig`, so a user value wins. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the ten keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator |
 
 `LoggingSpec` is a Go alias of the shared `commonv1` definition, which carries
 the per-field godoc and the validation markers.
@@ -102,6 +106,43 @@ ControlPlane both read `{controlplane.Name}-nova-metadata-secret`, which an
 External Secrets `Password` generator fills once. The dashed parts of the
 figure are the two differences of an agent on a compute cluster, which the
 next section covers.
+
+### BGP
+
+A present `spec.bgp` changes three things, and nothing else in the DaemonSet:
+
+- the container runs `neutron-ovn-agent --config-file /etc/neutron/ovn_agent.ini`
+  instead of `neutron-ovn-metadata-agent`;
+- the config ConfigMap carries the file under the data key `ovn_agent.ini`,
+  with `[agent] extensions = metadata,ovn-bgp`;
+- `[ovn]` gains `ovn_nb_connection` and the three `ovn_nb_*` paths of the
+  client keypair the Southbound keys already name.
+
+The metadata extension reads the same keys the metadata agent read and opens
+the same proxy socket, so the readiness probe, the `wait-for-chassis` gate and
+the mounts stay. The process opens that socket only once it reaches the
+Northbound database, so with the block a pod that starts while the Northbound
+database is unreachable stays unready and serves no metadata on its node until
+the database answers. One process serves the node: `neutron-ovn-agent` removes the
+metadata agent's registration from `Chassis_Private` at start, so running both
+would leave one of them listed as not alive. The node shows up in
+`GET /v2.0/agents` as `OVN Neutron agent`, binary `neutron-ovn-agent`. Removing
+the block switches the DaemonSet back, and `neutron-ovn-metadata-agent` removes
+the OVN agent's registration in turn.
+
+The `ovn-bgp` extension reads the peer bridges and the interconnect bridge off
+`external_ids:neutron-bgp-peer-bridges` and
+`external_ids:neutron-bgp-interconnect-bridge` of the node's `Open_vSwitch` row,
+which the ovn-operator writes only for a chassis whose
+[`spec.fabric.providerPhysicalNetwork`](../ovn/ovn-chassis-crd.md#ovnfabricspec)
+is set. Without it the extension would program no flow, so the chassis step
+holds the agent at `ChassisReady=False` with reason
+`ChassisNotAttachedToFabric`. The extension also reads the routers of the
+`ovn-bgp` plugin from the Northbound database. The chassis step resolves its
+address the way it resolves the Southbound one: `status.northbound.internalDbAddress`
+of the `OVNCentral` on a shared cluster, `status.northbound.dbAddress` across a
+cluster boundary, which needs `spec.northbound.externallyReachable` on the
+central.
 
 ### On a compute cluster
 
@@ -253,6 +294,7 @@ The name bound, the chassis and the Nova metadata block:
 | `caBundleSecretRef.name must be set when spec.novaMetadata.caBundleSecretRef is configured` | The CA ref is present with an empty `name` |
 | `caBundleSecretRef requires protocol https: the agent verifies the Nova metadata API's certificate only over TLS` | The CA ref is present and `spec.novaMetadata.protocol` is not `https`, including an empty protocol. The webhook-layer twin of the CEL rule |
 | `metadataWorkers must be non-negative` | `spec.metadataWorkers` is set below 0, mirroring the `Minimum=0` marker |
+| `the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is %s` | `field.Forbidden` on `spec.bgp` when `spec.openStackRelease` names a release below 2026.2. Webhook-only, and the rule and message of the [Neutron CR](./neutron-crd.md#webhook-rules): it reads the spec, so an update that sets the block and moves the release together is admitted |
 
 Image, messaging and the target cluster, through the shared helpers:
 
@@ -334,9 +376,9 @@ check and raises one warning.
 `config_ownership.go` keeps a registry per kind, and
 `MetadataAgentOwnedConfigKeys` is the agent's. It is separate from the `Neutron`
 registry because the two kinds render different files: the agent's `[ovn]`
-section carries only the Southbound half, and its `[DEFAULT]` carries the Nova
-metadata keys the API never writes. Six of its entries are refused in
-`spec.extraConfig` outright:
+section carries the Southbound half, and the Northbound half only while
+`spec.bgp` is set, and its `[DEFAULT]` carries the Nova metadata keys the API
+never writes. Ten of its entries are refused in `spec.extraConfig` outright:
 
 | Key | Owned by | Why the override is refused |
 | --- | --- | --- |
@@ -346,11 +388,25 @@ metadata keys the API never writes. Six of its entries are refused in
 | `[ovn] ovn_sb_private_key` | operator-computed | The operator mounts the client keypair the chassis publishes in `status.clientSecretName`, signed by the `OVNCentral` issuer; another path names a file the pod does not carry, and the connection falls back to no client identity |
 | `[ovn] ovn_sb_certificate` | operator-computed | The certificate half of the same keypair |
 | `[ovn] ovn_sb_ca_cert` | operator-computed | The CA bundle verifies the database endpoint; another path either fails the handshake or trusts a server the operator did not provision |
+| `[ovn] ovn_nb_connection` | `spec.chassisRef` | Rendered only while `spec.bgp` is set. The Northbound address of the `OVNCentral` the referenced chassis registers with, resolved like the Southbound one; another address points the `ovn-bgp` extension at routers of another deployment |
+| `[ovn] ovn_nb_private_key` | operator-computed | The Northbound key path of the same keypair the Southbound keys name |
+| `[ovn] ovn_nb_certificate` | operator-computed | The Northbound certificate path of the same keypair |
+| `[ovn] ovn_nb_ca_cert` | operator-computed | The CA bundle that verifies the Northbound endpoint |
+
+An update that carries a refused key over from the stored object with the same
+value is admitted with a warning instead of refused. The four `[ovn] ovn_nb_*`
+keys joined the list with `spec.bgp`, and the option catalog admitted them
+before, so refusing them on every update, the finalizer removal on delete
+included, would leave such an agent with no update to remove them through. A
+new or changed value is still refused, and so is a carried one on an update
+whose object sets `spec.bgp`: the agent then renders the four keys, and the
+override would replace them.
 
 Every other entry in the registry is honored and reported: `[DEFAULT]`
 `state_path`, `debug`, `nova_metadata_host`, `nova_metadata_port`,
 `nova_metadata_protocol`, `auth_ca_cert` and `metadata_workers`,
-`[agent] root_helper`, the `[oslo_messaging_notifications] driver`, the five
+`[agent] root_helper`, `[agent] extensions`, which `spec.bgp` owns, the
+`[oslo_messaging_notifications] driver`, the five
 `[oslo_messaging_rabbit]` keys, and `[oslo_concurrency] lock_path`. The broker
 keys are registered unconditionally although they render only while
 `spec.messaging` is set: the registry records that a key is not the user's to
@@ -413,15 +469,16 @@ set on every pass: the agent runs no optional step. The aggregate `Ready` is
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
-| `ChassisReady` | True | `ChassisResolved` | The `OVNChassis` resolved, its `OVNCentral` published the Southbound address for the chassis's cluster, and the chassis published the client Secret its pods mount. The message names the chassis, the central and the address |
+| `ChassisReady` | True | `ChassisResolved` | The `OVNChassis` resolved, its `OVNCentral` published the Southbound address for the chassis's cluster, and the Northbound one too while `spec.bgp` is set, and the chassis published the client Secret its pods mount. The message names the chassis, the central and the addresses |
 | `ChassisReady` | False | `ChassisNotFound` | No `OVNChassis` of that name in this CR's namespace. An agent applied before its chassis is an ordinary ordering of two objects in one manifest, so this polls |
 | `ChassisReady` | False | `ChassisReadError` | Reading the `OVNChassis` failed |
 | `ChassisReady` | False | `ChassisOnAnotherCluster` | The two CRs name different target clusters. The agent shares the chassis's nodes and mounts the Secret the chassis publishes, and neither a node nor a Secret crosses a cluster boundary. No requeue: both refs are immutable, so only deleting and reapplying one of the two can repair it |
 | `ChassisReady` | False | `ChassisNotReady` | The chassis has not published `status.clientSecretName` yet, and nothing stands in for it. It is set by the chassis's client-Secret step. On the central's cluster the central's own `status.clientSecretName` stands in, so only a chassis on another cluster, or a central that has not named its Secret either, leaves the agent here. Polls |
+| `ChassisReady` | False | `ChassisNotAttachedToFabric` | `spec.bgp` is set and the `OVNChassis` sets no `spec.fabric.providerPhysicalNetwork`, so its nodes carry no bridge keys for the `ovn-bgp` extension to read. The message names the field and the chassis. Polls |
 | `ChassisReady` | False | `CentralNotFound` | The `OVNCentral` the chassis attaches to does not exist in this namespace |
 | `ChassisReady` | False | `CentralReadError` | Reading the `OVNCentral` failed |
-| `ChassisReady` | False | `CentralNotExternallyReachable` | The central projects onto another cluster than the chassis and does not set `spec.southbound.externallyReachable`. The message names both clusters and the field. No requeue: the fix is an edit to the central |
-| `ChassisReady` | False | `CentralNotReady` | The central has published no Southbound address for the chassis's cluster yet: the internal one on the same cluster, the one outside its cluster otherwise |
+| `ChassisReady` | False | `CentralNotExternallyReachable` | The central projects onto another cluster than the chassis and does not set `spec.southbound.externallyReachable`, or, while `spec.bgp` is set, `spec.northbound.externallyReachable`. The message names both clusters and the field. For the Southbound field no requeue: the fix is an edit to the central. The Northbound one polls |
+| `ChassisReady` | False | `CentralNotReady` | The central has published no Southbound address for the chassis's cluster yet, or, while `spec.bgp` is set, no Northbound address: the internal one on the same cluster, the one outside its cluster otherwise |
 | `ChassisReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. This is the pipeline's first gate, so the failure lands on the condition the rest of the graph waits behind. A deleting CR waiting for its target cluster to come back reports the same reason here |
 | `SecretsReady` | True | `SecretsAvailable` | Every credential the agent needs is there. A CR that sets none of `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` and `spec.messaging` reaches this without reading anything |
 | `SecretsReady` | False | `WaitingForNovaSharedSecret` | The Secret named by `spec.novaMetadata.sharedSecretRef` is missing, or carries no value under the configured key. The message distinguishes a missing ExternalSecret from one that has not synced and from a Secret missing keys |
@@ -450,8 +507,8 @@ Every child takes the CR name plus a component suffix. For a
 
 | Resource | Name | Notes |
 | --- | --- | --- |
-| DaemonSet | `{name}-metadata-agent` | The `neutron-ovn-metadata-agent` container plus the `wait-for-chassis` init container, on the nodes the referenced `OVNChassis` selects. The suffix is also the `app.kubernetes.io/component` label value and the container name |
-| ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `neutron_ovn_metadata_agent.ini`, plus `logging.conf` for `spec.logging.format: json`; 3 historical retained |
+| DaemonSet | `{name}-metadata-agent` | The `neutron-ovn-metadata-agent` container, `neutron-ovn-agent` while `spec.bgp` is set, plus the `wait-for-chassis` init container, on the nodes the referenced `OVNChassis` selects. The suffix is also the `app.kubernetes.io/component` label value and the container name |
+| ConfigMap | `{name}-config-<hash>` | Immutable, content-addressed `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, plus `logging.conf` for `spec.logging.format: json`; 3 historical retained |
 | Secret | `{name}-transport-url` | The derived `rabbit://` URL, written only while `spec.messaging` is set and consumed through `OS_DEFAULT__TRANSPORT_URL` |
 
 The `app.kubernetes.io/name` label on every child is `neutronmetadataagent`, the

@@ -22,6 +22,26 @@ import (
 // file the container passes to neutron-ovn-metadata-agent as --config-file.
 const metadataAgentConfigFile = "neutron_ovn_metadata_agent.ini"
 
+// ovnAgentConfigFile is the data key of the rendered agent config and the file
+// the container passes to neutron-ovn-agent as --config-file while spec.bgp is
+// set. The key changes with the binary, so a switch in either direction writes
+// a new ConfigMap and rolls the DaemonSet once.
+const ovnAgentConfigFile = "ovn_agent.ini"
+
+// ovnAgentExtensions is the [agent] extensions list of neutron-ovn-agent: the
+// metadata extension serves what neutron-ovn-metadata-agent served, and the
+// ovn-bgp extension steers the announced addresses into OVN.
+const ovnAgentExtensions = "metadata,ovn-bgp"
+
+// agentConfigFile returns the data key the agent's config is rendered under,
+// which is also the file name the container passes as --config-file.
+func agentConfigFile(cr *neutronv1alpha1.NeutronMetadataAgent) string {
+	if cr.Spec.BGP != nil {
+		return ovnAgentConfigFile
+	}
+	return metadataAgentConfigFile
+}
+
 // agentRootHelper is the [agent] root_helper the operator renders: the command
 // oslo.privsep puts in front of privsep-helper for every privsep context the
 // agent starts. env keeps the PATH of the agent process, which leads with
@@ -59,7 +79,7 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentConfig(ctx context.Contex
 		merged = config.MergeDefaults(cr.Spec.ExtraConfig, merged)
 	}
 
-	data := map[string]string{metadataAgentConfigFile: config.RenderINI(merged)}
+	data := map[string]string{agentConfigFile(cr): config.RenderINI(merged)}
 	if logging.Format == "json" {
 		data[loggingConfDataKey] = config.RenderLoggingConf(logging.Level)
 	}
@@ -164,6 +184,18 @@ func agentOperatorDefaults(cr *neutronv1alpha1.NeutronMetadataAgent, chassis res
 		if agentNovaMetadataCARef(cr) != nil {
 			defaults["DEFAULT"]["auth_ca_cert"] = novaMetadataCAFilePath
 		}
+	}
+
+	// With spec.bgp the process is neutron-ovn-agent. It loads the metadata
+	// extension, which reads the keys above, and the ovn-bgp extension, which
+	// reads the Northbound database for the routers of the ovn-bgp plugin. The
+	// agent presents the same client keypair to both databases.
+	if cr.Spec.BGP != nil {
+		defaults["agent"]["extensions"] = ovnAgentExtensions
+		defaults["ovn"]["ovn_nb_connection"] = chassis.nbAddress
+		defaults["ovn"]["ovn_nb_private_key"] = ovnClientKeyPath
+		defaults["ovn"]["ovn_nb_certificate"] = ovnClientCertPath
+		defaults["ovn"]["ovn_nb_ca_cert"] = ovnClientCAPath
 	}
 
 	// The broker section is rendered only for an agent that names a bus. The

@@ -608,3 +608,155 @@ func TestNeutronMetadataAgentValidateUpdate_ExtraConfigCatalogGate(t *testing.T)
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(err.Error()).To(gomega.ContainSubstring("no such option in the neutron 2026.1 option catalog"))
 }
+
+// TestValidateAgent_BGPBelowFirstRelease pins the release rule of spec.bgp on
+// the agent: the Forbidden of the Neutron CR below 2026.2, admitted from 2026.2
+// on, and no rule at all without the block.
+func TestValidateAgent_BGPBelowFirstRelease(t *testing.T) {
+	w := &NeutronMetadataAgentWebhook{}
+
+	t.Run("2026.1 rejected", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNeutronMetadataAgent()
+		obj.Spec.BGP = &NeutronMetadataAgentBGPSpec{}
+		_, err := w.ValidateCreate(context.Background(), obj)
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring(
+			"spec.bgp: Forbidden: the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is 2026.1"))
+	})
+
+	t.Run("2026.2 accepted", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNeutronMetadataAgent()
+		obj.Spec.OpenStackRelease = "2026.2"
+		obj.Spec.Image.Tag = "2026.2"
+		obj.Spec.BGP = &NeutronMetadataAgentBGPSpec{}
+		_, err := w.ValidateCreate(context.Background(), obj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+
+	t.Run("update setting the block and the release together accepted", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		oldObj := validNeutronMetadataAgent()
+		newObj := oldObj.DeepCopy()
+		newObj.Spec.OpenStackRelease = "2026.2"
+		newObj.Spec.Image.Tag = "2026.2"
+		newObj.Spec.BGP = &NeutronMetadataAgentBGPSpec{}
+		_, err := w.ValidateUpdate(context.Background(), oldObj, newObj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+}
+
+// TestValidateAgent_RejectsNBConnectionInExtraConfig pins the four Northbound
+// keys the agent renders with spec.bgp as Rejected owned keys: each override is
+// refused at admission, with or without the block.
+func TestValidateAgent_RejectsNBConnectionInExtraConfig(t *testing.T) {
+	for _, tc := range []struct {
+		key     string
+		wantSub string
+	}{
+		{key: "ovn_nb_connection", wantSub: "ovn_nb_connection is managed via spec.chassisRef"},
+		{key: "ovn_nb_private_key", wantSub: "ovn_nb_private_key is managed via operator-computed"},
+		{key: "ovn_nb_certificate", wantSub: "ovn_nb_certificate is managed via operator-computed"},
+		{key: "ovn_nb_ca_cert", wantSub: "ovn_nb_ca_cert is managed via operator-computed"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNeutronMetadataAgent()
+			obj.Spec.ExtraConfig = map[string]map[string]string{"ovn": {tc.key: "x"}}
+			_, err := (&NeutronMetadataAgentWebhook{}).ValidateCreate(context.Background(), obj)
+			g.Expect(err).To(gomega.HaveOccurred())
+			g.Expect(err.Error()).To(gomega.ContainSubstring(tc.wantSub))
+		})
+	}
+}
+
+// TestValidateAgentUpdate_CarriedNBKeyIsKeptWithAWarning covers an agent the
+// option catalog admitted with an [ovn] ovn_nb_* override before the key became
+// Rejected: an update that carries the value over unchanged is admitted with a
+// warning, so the agent stays updatable down to its finalizer removal, while an
+// update that changes the value or sets spec.bgp is refused.
+func TestValidateAgentUpdate_CarriedNBKeyIsKeptWithAWarning(t *testing.T) {
+	w := &NeutronMetadataAgentWebhook{}
+	stored := validNeutronMetadataAgent()
+	stored.Spec.ExtraConfig = map[string]map[string]string{"ovn": {"ovn_nb_connection": "ssl:10.0.0.1:6641"}}
+
+	t.Run("carried over unchanged", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		updated := stored.DeepCopy()
+		updated.Spec.Image.Tag = "2026.1-next"
+
+		warnings, err := w.ValidateUpdate(context.Background(), stored, updated)
+
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(warnings).To(gomega.ContainElement(gomega.And(
+			gomega.ContainSubstring("spec.extraConfig[ovn][ovn_nb_connection]"),
+			gomega.ContainSubstring("the value this object was admitted with is kept"))))
+	})
+
+	t.Run("changed", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		updated := stored.DeepCopy()
+		updated.Spec.ExtraConfig["ovn"]["ovn_nb_connection"] = "ssl:10.0.0.2:6641"
+
+		_, err := w.ValidateUpdate(context.Background(), stored, updated)
+
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring("ovn_nb_connection is managed via spec.chassisRef"))
+	})
+
+	// With spec.bgp the agent renders the key itself and the override would win
+	// over the operator's Northbound address.
+	t.Run("carried into spec.bgp", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		updated := stored.DeepCopy()
+		updated.Spec.OpenStackRelease = "2026.2"
+		updated.Spec.Image.Tag = "2026.2"
+		updated.Spec.BGP = &NeutronMetadataAgentBGPSpec{}
+
+		warnings, err := w.ValidateUpdate(context.Background(), stored, updated)
+
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring("ovn_nb_connection is managed via spec.chassisRef"))
+		g.Expect(warnings).NotTo(gomega.ContainElement(
+			gomega.ContainSubstring("the value this object was admitted with is kept")))
+	})
+
+	// spec.bgp takes the carry-over from the four Northbound keys only: a
+	// Rejected key the agent renders without the block stays carried.
+	t.Run("other keys carried into spec.bgp", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		other := validNeutronMetadataAgent()
+		other.Spec.ExtraConfig = map[string]map[string]string{
+			"DEFAULT": {"metadata_proxy_shared_secret": "s3cret"},
+			"ovn":     {"ovn_sb_ca_cert": "/etc/ssl/sb-ca.crt"},
+		}
+		updated := other.DeepCopy()
+		updated.Spec.OpenStackRelease = "2026.2"
+		updated.Spec.Image.Tag = "2026.2"
+		updated.Spec.BGP = &NeutronMetadataAgentBGPSpec{}
+
+		warnings, err := w.ValidateUpdate(context.Background(), other, updated)
+
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		for _, path := range []string{
+			"spec.extraConfig[DEFAULT][metadata_proxy_shared_secret]",
+			"spec.extraConfig[ovn][ovn_sb_ca_cert]",
+		} {
+			g.Expect(warnings).To(gomega.ContainElement(gomega.And(
+				gomega.ContainSubstring(path),
+				gomega.ContainSubstring("the value this object was admitted with is kept"))), path)
+		}
+	})
+}
+
+// TestValidateAgent_ExtensionsOverrideIsAdmitted pins [agent] extensions as a
+// Reported owned key: the override is admitted and surfaced through
+// ExtraConfigHealthy instead.
+func TestValidateAgent_ExtensionsOverrideIsAdmitted(t *testing.T) {
+	g := gomega.NewWithT(t)
+	obj := validNeutronMetadataAgent()
+	obj.Spec.ExtraConfig = map[string]map[string]string{"agent": {"extensions": "metadata"}}
+	_, err := (&NeutronMetadataAgentWebhook{}).ValidateCreate(context.Background(), obj)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+}

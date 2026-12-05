@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,6 +19,7 @@ import (
 
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 )
 
@@ -457,4 +459,237 @@ func TestCopyTolerations_EmptyIsNil(t *testing.T) {
 
 	g.Expect(copyTolerations(nil)).To(BeNil())
 	g.Expect(copyTolerations([]corev1.Toleration{})).To(BeNil())
+}
+
+// testNorthboundNodeAddress is the Northbound address a central publishes on
+// node ports, apart from the cluster-IP one.
+const testNorthboundNodeAddress = "ssl:172.18.0.5:30641"
+
+// bgpAgentChassis is the chassis fixture attached to the fabric with the
+// provider network's mapping named, the shape an agent with spec.bgp needs.
+func bgpAgentChassis() *ovnv1alpha1.OVNChassis {
+	chassis := readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName)
+	chassis.Spec.Fabric = &ovnv1alpha1.OVNFabricSpec{ProviderPhysicalNetwork: "physnet1"}
+	return chassis
+}
+
+// An agent with spec.bgp next to a chassis whose fabric names no provider
+// network polls with ChassisNotAttachedToFabric: the extension would find no
+// bridge keys on the node and steer nothing.
+func TestReconcileChassis_BGPNeedsTheFabricProviderNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fabric *ovnv1alpha1.OVNFabricSpec
+	}{
+		{name: "no fabric"},
+		{name: "a fabric without providerPhysicalNetwork", fabric: &ovnv1alpha1.OVNFabricSpec{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := validAgent()
+			cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+			chassisCR := readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName)
+			chassisCR.Spec.Fabric = tc.fabric
+			r := newAgentTestReconciler(cr, chassisCR, agentCentral())
+
+			chassis, res, err := r.reconcileChassis(context.Background(), cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(chassis).To(Equal(resolvedChassis{}))
+
+			cond := agentCondition(cr, conditionTypeChassisReady)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(conditionReasonChassisNotAttachedToFabric))
+			g.Expect(cond.Message).To(And(
+				ContainSubstring("spec.fabric.providerPhysicalNetwork"),
+				ContainSubstring("OVNChassis "+testOVNChassisName),
+			))
+		})
+	}
+}
+
+// newNotAttachedBGPAgentReconciler returns a reconciler over an admitted agent
+// with spec.bgp, on 2026.2, and a chassis that is on the fabric but names no
+// provider network.
+func newNotAttachedBGPAgentReconciler() *NeutronMetadataAgentReconciler {
+	cr := validAgent()
+	cr.Spec.OpenStackRelease = "2026.2"
+	cr.Spec.Image.Tag = "2026.2"
+	cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+	chassis := bgpAgentChassis()
+	chassis.Spec.Fabric.ProviderPhysicalNetwork = ""
+	return newAgentTestReconciler(cr, chassis, agentCentral())
+}
+
+// A full pass of such an agent stops at the chassis gate and polls. No DaemonSet
+// is written, so no pod starts an extension that would find no bridge keys on
+// the node.
+func TestNeutronMetadataAgentReconcile_NotAttachedWritesNoDaemonSet(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	r := newNotAttachedBGPAgentReconciler()
+
+	res, err := r.Reconcile(ctx, agentRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+	cond := agentCondition(getAgent(t, r.Client), conditionTypeChassisReady)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonChassisNotAttachedToFabric))
+	var daemonSets appsv1.DaemonSetList
+	g.Expect(r.List(ctx, &daemonSets)).To(Succeed())
+	g.Expect(daemonSets.Items).To(BeEmpty())
+}
+
+// Once the chassis names the provider network, the next pass of the same
+// reconciler resolves the chassis and writes the DaemonSet running
+// neutron-ovn-agent. The operator needs no restart for it.
+func TestReconcileChassis_RecoversOnceAttached(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	r := newNotAttachedBGPAgentReconciler()
+	_, err := r.Reconcile(ctx, agentRequest)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(agentCondition(getAgent(t, r.Client), conditionTypeChassisReady).Reason).
+		To(Equal(conditionReasonChassisNotAttachedToFabric))
+
+	var chassis ovnv1alpha1.OVNChassis
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: testOVNChassisName}, &chassis)).
+		To(Succeed())
+	chassis.Spec.Fabric.ProviderPhysicalNetwork = "physnet1"
+	g.Expect(r.Update(ctx, &chassis)).To(Succeed())
+
+	_, err = r.Reconcile(ctx, agentRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(agentCondition(getAgent(t, r.Client), conditionTypeChassisReady).Status).
+		To(Equal(metav1.ConditionTrue))
+	var ds appsv1.DaemonSet
+	g.Expect(r.Get(ctx, agentDaemonSetKey, &ds)).To(Succeed())
+	var command []string
+	for _, container := range ds.Spec.Template.Spec.Containers {
+		if container.Name == metadataAgentComponent {
+			command = container.Command
+		}
+	}
+	g.Expect(command).To(Equal([]string{"neutron-ovn-agent", "--config-file", "/etc/neutron/ovn_agent.ini"}))
+}
+
+// An agent with spec.bgp resolves the Northbound address the way it resolves
+// the Southbound one: the Service address on a shared cluster, the published
+// node address across a cluster boundary.
+func TestReconcileChassis_BGPResolvesTheNorthboundAddress(t *testing.T) {
+	t.Run("same cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := validAgent()
+		cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+		r := newAgentTestReconciler(cr, bgpAgentChassis(), agentCentral())
+
+		chassis, res, err := r.reconcileChassis(context.Background(), cr)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		g.Expect(chassis.nbAddress).To(Equal(testNorthboundAddress))
+		g.Expect(chassis.sbAddress).To(Equal(testSouthboundAddress))
+		cond := agentCondition(cr, conditionTypeChassisReady)
+		g.Expect(cond.Reason).To(Equal(conditionReasonChassisResolved))
+		g.Expect(cond.Message).To(ContainSubstring("its Northbound database at " + testNorthboundAddress))
+	})
+
+	t.Run("across a cluster boundary", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := validAgent()
+		cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+		central := crossClusterAgentCentral()
+		central.Spec.Northbound.ExternallyReachable = true
+		central.Status.Northbound.DbAddress = testNorthboundNodeAddress
+		r := newAgentTestReconciler(cr, bgpAgentChassis(), central)
+
+		chassis, res, err := r.reconcileChassis(context.Background(), cr)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		g.Expect(chassis.nbAddress).To(Equal(testNorthboundNodeAddress))
+		g.Expect(chassis.sbAddress).To(Equal(testSouthboundNodeAddress))
+	})
+}
+
+// The two Northbound waits poll: a central on another cluster that does not
+// publish its Northbound database names the field, and one that has not
+// published the address yet is waited for.
+func TestReconcileChassis_BGPNorthboundWaitsPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		central    func() *ovnv1alpha1.OVNCentral
+		wantReason string
+		wantSubs   []string
+	}{
+		{
+			name: "the Northbound database is not published outside its cluster",
+			central: func() *ovnv1alpha1.OVNCentral {
+				central := crossClusterAgentCentral()
+				central.Status.Northbound.DbAddress = testNorthboundNodeAddress
+				return central
+			},
+			wantReason: conditionReasonCentralNotExternallyReachable,
+			wantSubs: []string{
+				"spec.northbound.externallyReachable", "target cluster home-1", "the management cluster",
+			},
+		},
+		{
+			name: "the Northbound address is not published yet",
+			central: func() *ovnv1alpha1.OVNCentral {
+				central := agentCentral()
+				central.Status.Northbound.InternalDbAddress = ""
+				return central
+			},
+			wantReason: conditionReasonCentralNotReady,
+			wantSubs:   []string{"Waiting for OVNCentral " + testOVNCentralName + " to publish its Northbound address"},
+		},
+		{
+			name: "the published Northbound node address is not there yet",
+			central: func() *ovnv1alpha1.OVNCentral {
+				central := crossClusterAgentCentral()
+				central.Spec.Northbound.ExternallyReachable = true
+				return central
+			},
+			wantReason: conditionReasonCentralNotReady,
+			wantSubs:   []string{"to publish its Northbound address outside its cluster"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := validAgent()
+			cr.Spec.BGP = &neutronv1alpha1.NeutronMetadataAgentBGPSpec{}
+			r := newAgentTestReconciler(cr, bgpAgentChassis(), tc.central())
+
+			chassis, res, err := r.reconcileChassis(context.Background(), cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(chassis).To(Equal(resolvedChassis{}))
+			cond := agentCondition(cr, conditionTypeChassisReady)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(tc.wantReason))
+			for _, sub := range tc.wantSubs {
+				g.Expect(cond.Message).To(ContainSubstring(sub))
+			}
+		})
+	}
+}
+
+// Without spec.bgp the step resolves no Northbound address and needs no fabric,
+// even when the central publishes one.
+func TestReconcileChassis_WithoutBGPResolvesNoNorthboundAddress(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validAgent()
+	r := newAgentTestReconciler(cr, readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral())
+
+	chassis, res, err := r.reconcileChassis(context.Background(), cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(chassis.nbAddress).To(BeEmpty())
+	g.Expect(agentCondition(cr, conditionTypeChassisReady).Message).NotTo(ContainSubstring("Northbound"))
 }
