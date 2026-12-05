@@ -90,7 +90,7 @@ and the uplinks belong to OVS peer bridges. The clause numbers refer to the
 | `advertiseVRFIDs` | `[]int64` (MaxItems=8, items 1 to 4294967295) | no | none | The `dynamic-routing-vrf-id` of every router whose routes the node announces. The fabric router imports each `ovnvrf<id>`. List-set |
 | `learnVRFIDs` | `[]int64` (MaxItems=8, items 1 to 4294967295) | no | none | The `dynamic-routing-vrf-id` of every router that learns the leaf defaults. Each `ovnvrf<id>` imports the fabric VRF. List-set |
 | `bfd` | [`OVNFabricBFDSpec`](#ovnfabricbfdspec) | no | `{}` | The BFD timers of every fabric session (C5) |
-| `providerPhysicalNetwork` | `string` (Pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, MaxLength=63) | no | none | Names the `spec.bridgeMappings` entry whose bridge is the interconnect bridge of the one flat provider network, and attaches Neutron's `ovn-bgp` agent extension to the chassis. A node with a row in `nodes` then gets the peer entries in `ovn-bridge-mappings` and the two `neutron-bgp-*` keys (see [Node contract](#node-contract)). Removing the field removes them and resets the flows the extension left on those bridges |
+| `providerPhysicalNetwork` | `string` (Pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, MaxLength=63) | no | none | Names the `spec.bridgeMappings` entry whose bridge is the interconnect bridge of the one flat provider network, and attaches Neutron's `ovn-bgp` agent extension to the chassis. A node with a row in `nodes` then gets the peer entries in `ovn-bridge-mappings` and the two `neutron-bgp-*` keys (see [Node contract](#node-contract)). Removing the field removes them and resets the flows the extension left on those bridges, and moving it to another mapping resets the old bridges before the keys name the new one |
 
 An `OVNChassis` author decides which ranges its nodes may announce. The guard on
 the fabric side is the inbound prefix list of the leaf.
@@ -463,13 +463,20 @@ script. It waits for its own key in the `{name}-nodes` ConfigMap, then sets thes
 | `ovn-encap-ip` | The node's own address, from the downward API |
 | `ovn-remote` | The Southbound relay when the central runs one the chassis can reach: on another cluster, only a relay published with `spec.relay.externallyReachable`. The Southbound database itself otherwise |
 | `ovn-remote-probe-interval` | `spec.remoteProbeIntervalMs` |
-| `ovn-bridge-mappings` | The `physnet:bridge` list rendered from `spec.bridgeMappings`, in spec order. Removed when there are no mappings, never set to the empty string: `ovs-vsctl` refuses a value-less assignment and would fail the init container under `set -eu` |
+| `ovn-bridge-mappings` | The `physnet:bridge` list rendered from `spec.bridgeMappings`, in spec order. On a node with a row in `spec.fabric.nodes` of a chassis with `spec.fabric.providerPhysicalNetwork`, one `<bridge>:<bridge>` entry per uplink bridge follows, in uplink order, so `physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2` for two uplinks. Removed when there are no mappings, never set to the empty string: `ovs-vsctl` refuses a value-less assignment and would fail the init container under `set -eu` |
 | `ovn-cms-options` | `enable-chassis-as-gw` on a gateway node, removed on every other one |
 
-Every mapped bridge is then created with `ovs-vsctl --may-exist add-br`.
-`ovn-controller` attaches patch ports to a bridge but never creates one, so a
-mapping pointing at a bridge that does not exist would silently drop every packet
-on that physical network.
+Every bridge of `spec.bridgeMappings` is then created with `ovs-vsctl --may-exist
+add-br`. `ovn-controller` attaches patch ports to a bridge but never creates one,
+so a mapping pointing at a bridge that does not exist would silently drop every
+packet on that physical network. A peer bridge is not created here: it is
+`fabric-node.sh`'s to create and to mark.
+
+The peer entries are the ones Neutron's `ovn-bgp` agent extension expects. The
+extension writes them back whenever the key lacks one, and that rewrite makes
+`ovn-controller` re-create the patch ports of every mapped bridge, which moves
+their OpenFlow port numbers under the flows the extension installed. A key that
+already carries every entry is left alone, in any order.
 
 The `ovs-vswitchd` container writes one `other_config` key on the same table
 itself, before its daemon starts: `n-revalidator-threads`, from
@@ -524,15 +531,50 @@ deleting a device the node had before. The script then creates or keeps:
 | The NIC | `accept_ra` 0, IPv6 off (`disable_ipv6` 1), MTU `spec.fabric.mtu`, up. As an OVS port it carries no address, so no link-local address or `fe80::/64` route of its own lands in the node's main table. The bridge gets `accept_ra` 0 too and keeps IPv6 for the session, both before either comes up |
 | `external_ids:c5c3-fabric-vrf` | The VRF the script created, on the `Open_vSwitch` row |
 | `external_ids:dynamic-routing-port-mapping` | `<bridge>=<bridge>` per uplink, the mapping `ovn-controller` reads for `dynamic-routing-port-name` |
+| `external_ids:neutron-bgp-peer-bridges` | With `spec.fabric.providerPhysicalNetwork` only: the uplink bridges, comma-separated in uplink order, which the `ovn-bgp` agent extension programs |
+| `external_ids:neutron-bgp-interconnect-bridge` | With `spec.fabric.providerPhysicalNetwork` only: the bridge of the `spec.bridgeMappings` entry the field names |
+| `external_ids:c5c3-fabric-bgp-reset` | During a detach only: the bridges the two `neutron-bgp-*` keys named, comma-separated, until their flows are reset and checked |
 
 The markers are how a later run removes its own devices and nothing else:
 marked bridges the entry no longer names, marked ports the entry no longer
 pairs with their bridge, so an uplink can move to another NIC or two bridges can
 swap their NICs, and the recorded VRF when the entry names another one or none.
 An entry without `FABRIC_` keys is the teardown: the marked bridges, the
-recorded VRF and the port-mapping key go, the NICs stay. The init container and
+recorded VRF and the port-mapping key go, the NICs stay.
+
+Removing `spec.fabric.providerPhysicalNetwork` detaches the node from Neutron.
+The peer entries leave `ovn-bridge-mappings`, and `fabric-node.sh` finds
+`neutron-bgp-interconnect-bridge` on the row without a value in the entry. In
+one transaction it records the bridges the two keys named in
+`c5c3-fabric-bgp-reset` and removes both keys. After 6 seconds it resets the
+flow table of every recorded bridge that still exists to the one flow of a
+plain bridge, with
+`ovs-ofctl -O OpenFlow10,OpenFlow11,OpenFlow12,OpenFlow13,OpenFlow14,OpenFlow15 replace-flows <bridge> -`
+and `priority=0,actions=NORMAL` on stdin. The
+agent extension leaves its flows behind, and the interconnect bridge it
+programmed has no flow that forwards to the host. The extension resyncs the
+bridges the keys name every 5 seconds and reads the keys once per pass, so a
+pass that read them before they went can still write its flows: the wait lets
+that pass finish before the reset. Nothing bounds how long one pass runs, and a
+pass whose `ovs-ofctl` calls retry against a restarting `ovs-vswitchd` can
+write after the reset. After 6 more seconds the script reads the flows of every
+bridge it reset with `ovs-ofctl dump-flows --no-stats`, and a bridge whose
+flow count is not one fails the run:
+
+```text
+ERROR: bridge <bridge> carries flows again after its reset on <node>
+```
+
+The record goes only after that check. Moving `providerPhysicalNetwork` to another
+mapping, or its mapping to another bridge, leaves a value in the entry that
+differs from the key. The run then detaches the same way and writes both keys
+again at its end with the new bridge. A failed reset or check fails the
+container and keeps the record, so the next run resets again. The reset runs
+before a teardown deletes the marked bridges. The init container and
 an `apply` Job can run the script on one node at the same moment, so every step
-either sets a state or accepts that the other run was first.
+either sets a state or accepts that the other run was first. A recorded bridge
+the keys name again when the wait is over is one the other run attached after
+its own reset, and the script neither resets nor checks it.
 
 Removing a node's row, or the whole block, changes the node's entry, and the
 `apply` Job that follows runs the teardown, because `status.nodes[].fabric`

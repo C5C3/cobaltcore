@@ -598,7 +598,7 @@ func TestReconcileNodes_ApplyNodeRemovesEmptyBridgeMappingsRatherThanSettingThem
 	g.Expect(script).NotTo(ContainSubstring("\\\n  external_ids:ovn-bridge-mappings="),
 		"the key must never be set unguarded; ovs-vsctl rejects an empty value")
 	g.Expect(script).To(ContainSubstring(
-		`if [ -n "${BRIDGE_MAPPINGS}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${BRIDGE_MAPPINGS}"`))
+		`if [ -n "${mappings}" ]; then ovs-vsctl --timeout=15 set open . external_ids:ovn-bridge-mappings="${mappings}"`))
 	g.Expect(script).To(ContainSubstring(
 		"else ovs-vsctl --timeout=15 remove open . external_ids ovn-bridge-mappings; fi"),
 		"an emptied mapping list must clear the key on the node rather than leave it behind")
@@ -944,4 +944,62 @@ func TestNodes_StatusFabricCarriedAndFirstSet(t *testing.T) {
 	g.Expect(byName[testNodeA].ConfigHash).To(Equal("abcdef01"), "the hash still waits for the apply Job")
 	g.Expect(byName[testNodeB].Fabric).To(BeTrue(), "a removed row is still applied until the teardown ran")
 	g.Expect(byName["node-new"].Fabric).To(BeTrue(), "the init container applies the first entry")
+}
+
+// With spec.fabric.providerPhysicalNetwork a node with a fabric row renders the
+// peer bridge mappings in uplink order and the bridge of the named mapping as
+// the interconnect bridge. A selected node without a row keeps the spec's
+// mappings and renders neither key, and a name no mapping carries, which the
+// webhook rejects, renders no attachment.
+func TestNodes_ProviderPhysicalNetworkRendersPeerKeys(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := testOVNChassis()
+	cr.Spec.BridgeMappings = []ovnv1alpha1.OVNBridgeMapping{{PhysicalNetwork: "physnet1", Bridge: "br-ex"}}
+	cr.Spec.Fabric = testFabric()
+	cr.Spec.Fabric.ProviderPhysicalNetwork = "physnet1"
+	nodes := []corev1.Node{*chassisNode(testNodeA, selectedLabels()), *chassisNode(testNodeB, selectedLabels())}
+	live := map[string]nodeEntry{testNodeA: {systemID: testFixedSystemID}, testNodeB: {systemID: testFixedSystemID}}
+
+	entries := renderNodeEntries(cr, nodes, live)
+
+	g.Expect(entries[testNodeA].render()).To(Equal(
+		"SYSTEM_ID=" + testFixedSystemID + "\n" +
+			"GATEWAY=false\n" +
+			"BRIDGE_MAPPINGS=physnet1:br-ex\n" +
+			"ENCAP_TYPE=geneve\n" +
+			testFabricLines +
+			"PEER_BRIDGE_MAPPINGS=br-fab1:br-fab1,br-fab2:br-fab2\n" +
+			"FABRIC_INTERCONNECT_BRIDGE=br-ex\n"))
+	g.Expect(entries[testNodeB].render()).To(Equal(
+		"SYSTEM_ID=" + testFixedSystemID + "\n" +
+			"GATEWAY=false\n" +
+			"BRIDGE_MAPPINGS=physnet1:br-ex\n" +
+			"ENCAP_TYPE=geneve\n"))
+
+	cr.Spec.Fabric.ProviderPhysicalNetwork = "physnet2"
+	unknown := renderNodeEntries(cr, nodes, live)[testNodeA].render()
+	g.Expect(unknown).NotTo(ContainSubstring("PEER_BRIDGE_MAPPINGS"))
+	g.Expect(unknown).NotTo(ContainSubstring("FABRIC_INTERCONNECT_BRIDGE"))
+}
+
+// The attachment is part of the rendered entry, so setting the field re-applies
+// the node, and removing it renders the entry of a chassis that never had it,
+// byte for byte and therefore with the same hash.
+func TestNodes_ProviderPhysicalNetworkChangesTheHash(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nodes := []corev1.Node{*chassisNode(testNodeA, selectedLabels())}
+	live := map[string]nodeEntry{testNodeA: {systemID: testFixedSystemID}}
+	cr := testOVNChassis()
+	cr.Spec.BridgeMappings = []ovnv1alpha1.OVNBridgeMapping{{PhysicalNetwork: "physnet1", Bridge: "br-ex"}}
+	cr.Spec.Fabric = testFabric()
+	without := renderNodeEntries(cr, nodes, live)[testNodeA]
+
+	cr.Spec.Fabric.ProviderPhysicalNetwork = "physnet1"
+	with := renderNodeEntries(cr, nodes, live)[testNodeA]
+	g.Expect(with.hash()).NotTo(Equal(without.hash()))
+
+	cr.Spec.Fabric.ProviderPhysicalNetwork = ""
+	again := renderNodeEntries(cr, nodes, live)[testNodeA]
+	g.Expect(again.render()).To(Equal(without.render()))
+	g.Expect(again.hash()).To(Equal(without.hash()))
 }
