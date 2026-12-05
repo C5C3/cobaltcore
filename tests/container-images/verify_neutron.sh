@@ -330,6 +330,69 @@ for name in ("br-fab1", "br-plain"):
     "$(grep '^br-plain ' <<< "$output")" "br-plain -"
 }
 
+test_bgp_patch_flow_resync() {
+  echo "Test: the BGP bridge flows are re-applied when the bridge lost them"
+  # patches/neutron/2026.2/0002-resync-the-bgp-bridge-flows-every-five-seconds.patch.
+  # ovs-vswitchd keeps no flows across a restart and no OVSDB event tells the
+  # extension, so without the patch a bridge stays at its default NORMAL flow
+  # and the floating IP at 100% loss. The pass after the first bundle finds
+  # the two flows in place and writes nothing; the next one finds the default
+  # flow only and writes the bundle again. The extension's start hook runs
+  # the resync every 5 seconds, once however often it is called.
+  if ! bgp_patches_expected; then
+    echo "  SKIP: the ovn-bgp patches exist for neutron 29 (2026.2) only"
+    return
+  fi
+  local output="" exit_code=0
+  output=$(run_python_in_image \
+    'from unittest import mock
+
+from neutron.agent.ovn.extensions import bgp
+from neutron.agent.ovn.extensions.bgp import bridge
+
+flows = ["priority=10,in_port=1 actions=output:2",
+         "priority=0 actions=NORMAL"]
+dumps = iter([
+    "NXST_FLOW reply (xid=0x4):\n priority=10,in_port=1 actions=output:2\n"
+    " priority=0 actions=NORMAL\n",
+    "NXST_FLOW reply (xid=0x4):\n priority=0 actions=NORMAL\n",
+])
+bundles = []
+
+
+def run_ofctl(cmd, args):
+    if cmd == "add-flows":
+        bundles.append(args[0])
+        return ""
+    return next(dumps)
+
+
+mock.patch.object(bridge.ovs_lib, "OVSBridge").start()
+br = bridge.BGPChassisBridge(mock.Mock(hostdev_ips=[]), "br-fab1")
+br.ovs_bridge.run_ofctl.side_effect = run_ofctl
+mock.patch.object(br, "check_requirements_for_flows_met", return_value=True).start()
+mock.patch.object(br, "compute_flows", return_value=flows).start()
+for n in (1, 2, 3):
+    reason = br.resync_flows()
+    print("pass", n, reason or "unchanged", "bundles", len(bundles))
+
+with mock.patch.object(bgp.loopingcall, "FixedIntervalLoopingCall") as looping:
+    ext = bgp.BGPAgentExtension()
+    ext.start()
+    ext.start()
+print("loops", looping.call_count, "interval",
+      looping.return_value.start.call_args.kwargs["interval"])' 2>&1) || exit_code=$?
+  assert_eq "the driven resync exits 0" "0" "$exit_code"
+  assert_contains "the first pass writes the bundle" \
+    "$(grep '^pass 1 ' <<< "$output")" "pass 1 no flows were applied yet bundles 1"
+  assert_contains "a bridge that carries its flows gets no bundle" \
+    "$(grep '^pass 2 ' <<< "$output")" "pass 2 unchanged bundles 1"
+  assert_contains "a bridge that lost its flows gets the bundle again" \
+    "$(grep '^pass 3 ' <<< "$output")" "pass 3 the bridge carries 1 flows, 2 expected bundles 2"
+  assert_contains "the start hook starts one resync loop every 5 seconds" \
+    "$(grep '^loops ' <<< "$output")" "loops 1 interval 5"
+}
+
 # --- Run all tests ---
 echo "=== neutron container verification tests ==="
 echo "Image: $IMAGE"
@@ -361,6 +424,8 @@ echo ""
 test_ovn_agent_binaries
 echo ""
 test_bgp_patch_vrf_host_flows
+echo ""
+test_bgp_patch_flow_resync
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

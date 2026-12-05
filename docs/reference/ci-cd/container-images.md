@@ -1688,8 +1688,33 @@ tests in `neutron/tests/unit/agent/linux/test_ip_lib.py` and
 the old set of host addresses. There is no 2026.1 twin, because neutron 28 has
 no `ovn-bgp` agent extension. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/neutron/2026.2/0002-resync-the-bgp-bridge-flows-every-five-seconds.patch`
+gives the `ovn-bgp` agent extension a periodic flow resync. Upstream writes the
+flows of a peer bridge and of the interconnect bridge only from OVSDB events
+(a new bridge, a new patch port, the router port MAC in the Southbound
+database, a changed interconnect key). `ovs-vswitchd` keeps no flows across a
+restart, and the OVN operator runs it in a container of its own, so it
+restarts without the agent. On the rig of issue #1364 every bridge came back
+with only its default `priority=0 actions=NORMAL` flow, and the floating IP
+stayed unreachable while BGP kept announcing it, until the agent was
+restarted. A `neutron-bgp-peer-bridges` key written after the agent had
+started left the bridge without flows the same way. The patch starts an
+`oslo_service.loopingcall.FixedIntervalLoopingCall` with an interval of
+5 seconds from the extension's start hook. Each pass creates the bridge
+objects of bridges the keys name but the extension does not know yet, and
+writes a bridge's bundle again when nothing was applied yet, when the
+computed flows changed, or when `ovs-ofctl dump-flows --no-stats` counts
+another number of flows than the bundle holds. Each re-apply is logged with
+the bridge and the reason. A pass costs one dump per bridge and writes
+nothing while the flows are in place. The patch applies on top of 0001,
+whose test module it extends with `TestBGPBridgeFlowResync` and
+`TestBGPAgentExtensionFlowResync`; no upstream test pins the event-only
+behaviour. There is no 2026.1 twin, for the same reason as 0001. Upstream
+status: not yet proposed.
+
 **Image contract check:** `tests/container-images/verify_neutron.sh` is the
-hard gate. Its 14 tests cover `neutron-db-manage --help` and
+hard gate. Its 15 tests cover `neutron-db-manage --help` and
 `neutron-status --help`, the importability of `neutron` and of the `ovs` and
 `ovsdbapp` client libraries, the presence of `api-paste.ini`, and `--help` on
 the four companion console scripts. `ovsdb-client --version` naming Open
@@ -1699,7 +1724,10 @@ tools, and that uwsgi runs and imports `neutron`. Test 13 runs
 `neutron-ovn-agent --help`, `ovs-ofctl --version` and `ovs-vsctl --version`,
 the binaries a `NeutronMetadataAgent` with `spec.bgp` needs. Test 14 drives the
 host-flow computation of patch 0001 with mocks and fails against an unpatched
-2026.2 image; on an image older than neutron 29 it prints a SKIP. The WSGI check inspects the module instead of importing it:
+2026.2 image. Test 15 drives the flow resync of patch 0002: an emptied flow
+table gets the bundle again, a bridge that carries its flows gets none, and
+the start hook starts one loop at 5 seconds. On an image older than neutron 29
+tests 14 and 15 print a SKIP. The WSGI check inspects the module instead of importing it:
 importing `neutron.wsgi.api` executes `server.boot_server(api.api_server)`,
 which reads the configuration the operator mounts and the bare image does not
 carry. So it pairs `importlib.util.find_spec` for the module path with an

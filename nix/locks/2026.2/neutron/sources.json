@@ -4,6 +4,7 @@
   "hash": "sha256-BhNCKz4Ro5iNL9ODW7gIqPret7xhaKp861FCIm8TT2A=",
   "project": "neutron",
   "patches": [
-    "patches/neutron/2026.2/0001-count-the-vrf-addresses-of-a-peer-bridge-as-host-addresses.patch"
+    "patches/neutron/2026.2/0001-count-the-vrf-addresses-of-a-peer-bridge-as-host-addresses.patch",
+    "patches/neutron/2026.2/0002-resync-the-bgp-bridge-flows-every-five-seconds.patch"
   ]
 }
