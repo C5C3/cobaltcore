@@ -465,11 +465,9 @@ jobs:
   test-integration:
     needs: [changes]
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.go == 'true'
-    # envtest is CPU-bound, hence the larger runner. The c5c3 suite takes about
-    # 22 minutes; the job wall sits above the Makefile's 30-minute go-test
-    # timeout, so a hung suite still panics with a goroutine dump.
+    # Allow time for setup and coverage upload around the Makefile's go test timeout.
     runs-on: self-hosted
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.target == 'c5c3' && 50 || 35 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.changes.outputs.test-targets) }}
