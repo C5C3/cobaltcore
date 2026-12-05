@@ -169,6 +169,7 @@ var subConditionTypes = []string{
 	conditionTypeNetworkPolicyReady,
 	conditionTypeHTTPRouteReady,
 	conditionTypeOVNDBSyncReady,
+	conditionTypeBGPReady,
 }
 
 // neutronFinalizer blocks removal of a Neutron CR from etcd until the MariaDB
@@ -496,13 +497,15 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 	// is the broker's TCP port the networkpolicy step opens. ovn carries the two
 	// resolved OVN database addresses, and configMapName names the rendered config
 	// ConfigMap the db-sync Job, the API pods, the workers and the OVN sync
-	// CronJob mount.
+	// CronJob mount. bgpCleanupPoll is the BGPCleanup step's requeue, which the
+	// parallel group returns in its place.
 	var (
 		authtokenDigest, dsnDigest, transportDigest string
 		egressPort                                  int32
 		ovn                                         resolvedOVNEndpoints
 		ovnClientDigest, configMapName              string
 		novaNotifierDigest                          string
+		bgpCleanupPoll                              ctrl.Result
 	)
 
 	return []commonreconcile.Step{
@@ -577,12 +580,28 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 			return r.reconcileWorkers(ctx, children, neutron, configMapName,
 				dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
 		}},
+		// reconcileBGPCleanup removes the Northbound rows of the ovn-bgp plugin
+		// once spec.bgp is gone. It runs behind Workers because the rows may only
+		// go once the API and both worker Deployments run the plugin-free
+		// configuration. It never ends the pass: it hands its poll of that rollout
+		// and of the cleanup Job to the parallel group, so a detach that waits
+		// does not hold back the members of the group.
+		{Name: "BGPCleanup", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			result, err := r.reconcileBGPCleanup(ctx, children, neutron, configMapName, ovn)
+			if err != nil {
+				return result, err
+			}
+			bgpCleanupPoll = result
+			return ctrl.Result{}, nil
+		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute, HealthCheck,
 		// HPA, and NetworkPolicy have no inter-dependency and run concurrently.
 		// Each member sets exactly one condition type; the group self-instruments
-		// its members, so this step carries no sub_reconciler name.
+		// its members, so this step carries no sub_reconciler name. It returns the
+		// shorter of its own requeue and the poll of BGPCleanup.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children, ovn, egressPort))
+			result, err := r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children, ovn, egressPort))
+			return commonreconcile.ShortestRequeue(result, bgpCleanupPoll), err
 		}},
 	}
 }

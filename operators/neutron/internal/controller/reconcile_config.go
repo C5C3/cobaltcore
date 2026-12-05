@@ -190,7 +190,7 @@ func (r *NeutronReconciler) reconcileConfig(ctx context.Context, children client
 	// rows into the Northbound database on start. The flag is read off the
 	// merged result rather than spec.bgp, so a plugin an extraConfig override
 	// adds is cleaned up too; only the BGPCleanup step clears it.
-	if rendersBGPPlugin(merged) {
+	if servicePluginsLoadBGP(merged["DEFAULT"]["service_plugins"]) {
 		neutron.Status.BGPTopologyPresent = true
 	}
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, neutron, config.PruneOptions{
@@ -239,8 +239,9 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 		"DEFAULT": {
 			"core_plugin": "ml2",
 			// The OVN L3 plugin serves the routers; the ML2/OVN mechanism driver
-			// implements the rest of the API in the Northbound model.
-			"service_plugins":  "ovn-router",
+			// implements the rest of the API in the Northbound model. spec.bgp
+			// adds the ovn-bgp plugin.
+			"service_plugins":  defaultServicePlugins(neutron),
 			"auth_strategy":    "keystone",
 			"api_paste_config": apiPasteConfigPath,
 			"state_path":       neutronStatePath,
@@ -364,7 +365,6 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 	// a CR without it renders the file it rendered before.
 	if bgp := neutron.Spec.BGP; bgp != nil {
 		mainRouter, chassisRouter := bgp.EffectiveVRFIDs()
-		defaults["DEFAULT"]["service_plugins"] = "ovn-router," + bgpServicePlugin
 		defaults["bgp"] = map[string]string{
 			"main_router_vrf_id":    strconv.FormatInt(mainRouter, 10),
 			"chassis_router_vrf_id": strconv.FormatInt(chassisRouter, 10),
@@ -388,16 +388,37 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 // bgpServicePlugin is the service_plugins entry of neutron's ovn-bgp plugin.
 const bgpServicePlugin = "ovn-bgp"
 
-// rendersBGPPlugin reports whether the merged configuration loads the ovn-bgp
-// service plugin, reading the comma-separated list the way oslo.config splits
+// defaultServicePlugins is the operator's own [DEFAULT] service_plugins: the
+// OVN router, and the ovn-bgp plugin while spec.bgp is set.
+func defaultServicePlugins(neutron *neutronv1alpha1.Neutron) string {
+	if neutron.Spec.BGP != nil {
+		return "ovn-router," + bgpServicePlugin
+	}
+	return "ovn-router"
+}
+
+// servicePluginsLoadBGP reports whether a service_plugins list loads the
+// ovn-bgp plugin, reading the comma-separated list the way oslo.config splits
 // it.
-func rendersBGPPlugin(merged map[string]map[string]string) bool {
-	for _, plugin := range strings.Split(merged["DEFAULT"]["service_plugins"], ",") {
+func servicePluginsLoadBGP(list string) bool {
+	for _, plugin := range strings.Split(list, ",") {
 		if strings.TrimSpace(plugin) == bgpServicePlugin {
 			return true
 		}
 	}
 	return false
+}
+
+// bgpPluginConfigured reports whether the neutron.conf the CR renders loads the
+// ovn-bgp plugin. The spec.extraConfig override of service_plugins wins the
+// merge key by key, so it decides when it is set; the operator's own list
+// decides otherwise. It reads the spec alone, so a step after Config can ask
+// without the merged map.
+func bgpPluginConfigured(neutron *neutronv1alpha1.Neutron) bool {
+	if v, ok := neutron.Spec.ExtraConfig["DEFAULT"]["service_plugins"]; ok {
+		return servicePluginsLoadBGP(v)
+	}
+	return neutron.Spec.BGP != nil
 }
 
 // novaSection renders [nova], the Keystone credentials the Neutron server posts

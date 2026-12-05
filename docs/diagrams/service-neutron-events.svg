@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="1892" viewBox="0 0 1540 1892" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Event flow of the Neutron operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="2036" viewBox="0 0 1540 2036" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Event flow of the Neutron operator">
 <title>Event flow of the Neutron operator</title>
-<rect width="1540" height="1892" fill="#F6F5F1"/>
+<rect width="1540" height="2036" fill="#F6F5F1"/>
 <rect x="60" y="40" width="417" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="268.5" y="76.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NeutronReconciler.Reconcile()</text>
 <rect x="130" y="114" width="511" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -105,51 +105,65 @@
 <text x="651" y="1130.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
 <text x="708" y="1131.2" font-size="20" font-weight="700" fill="#2B3440">DeploymentRolloutComplete</text>
 <polyline points="160,1090 160,1124" fill="none" stroke="#7D8794" stroke-width="2"/>
-<rect x="130" y="1154" width="298" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="279" y="1185.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileOVNDBSync()</text>
+<rect x="130" y="1154" width="301" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="280.5" y="1185.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileBGPCleanup()</text>
 <polyline points="90,1178 130,1178" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="160,1236 188,1236" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="1243.2" font-size="20" font-weight="400" fill="#2B3440">newest terminal sync Job failed</text>
-<rect x="540" y="1222" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="589" y="1242.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="652" y="1243.2" font-size="20" font-weight="700" fill="#2B3440">OVNDBSyncJobFailed</text>
+<text x="200" y="1243.2" font-size="20" font-weight="400" fill="#2B3440">cleanup Job removed the bgp-* rows</text>
+<rect x="589" y="1222" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="632" y="1242.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="689" y="1243.2" font-size="20" font-weight="700" fill="#2B3440">BGPTopologyRemoved</text>
 <polyline points="160,1268 188,1268" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="1275.2" font-size="20" font-weight="400" fill="#2B3440">Job-UID patch failed</text>
-<rect x="540" y="1254" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="589" y="1274.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="652" y="1275.2" font-size="20" font-weight="700" fill="#2B3440">OVNDBSyncMetricEmissionDeferred</text>
+<text x="200" y="1275.2" font-size="20" font-weight="400" fill="#2B3440">cleanup Job failed</text>
+<rect x="589" y="1254" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="638" y="1274.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="701" y="1275.2" font-size="20" font-weight="700" fill="#2B3440">BGPCleanupFailed</text>
 <polyline points="160,1202 160,1268" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="90,96 90,1178" fill="none" stroke="#7D8794" stroke-width="2"/>
-<rect x="60" y="1348" width="597" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="358.5" y="1384.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NeutronMetadataAgentReconciler.Reconcile()</text>
-<rect x="130" y="1422" width="739" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="499.5" y="1453.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">deletion, target cluster unresolvable past the abandon window</text>
-<polyline points="90,1446 130,1446" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="160,1504 188,1504" fill="none" stroke="#7D8794" stroke-width="2"/>
-<rect x="200" y="1490" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="249" y="1510.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="312" y="1511.2" font-size="20" font-weight="700" fill="#2B3440">RemoteChildrenAbandoned</text>
-<text x="200" y="1543.2" font-size="20" font-weight="400" fill="#55606E">finalizer released, children left behind</text>
-<polyline points="160,1470 160,1504" fill="none" stroke="#7D8794" stroke-width="2"/>
-<rect x="130" y="1566" width="738" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="499" y="1597.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">deletion of a placed agent, reapMetadataSharedSecretMirrors()</text>
+<rect x="130" y="1298" width="298" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="279" y="1329.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileOVNDBSync()</text>
+<polyline points="90,1322 130,1322" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="160,1380 188,1380" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="200" y="1387.2" font-size="20" font-weight="400" fill="#2B3440">newest terminal sync Job failed</text>
+<rect x="540" y="1366" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="589" y="1386.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="652" y="1387.2" font-size="20" font-weight="700" fill="#2B3440">OVNDBSyncJobFailed</text>
+<polyline points="160,1412 188,1412" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="200" y="1419.2" font-size="20" font-weight="400" fill="#2B3440">Job-UID patch failed</text>
+<rect x="540" y="1398" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="589" y="1418.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="652" y="1419.2" font-size="20" font-weight="700" fill="#2B3440">OVNDBSyncMetricEmissionDeferred</text>
+<polyline points="160,1346 160,1412" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="90,96 90,1322" fill="none" stroke="#7D8794" stroke-width="2"/>
+<rect x="60" y="1492" width="597" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="358.5" y="1528.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NeutronMetadataAgentReconciler.Reconcile()</text>
+<rect x="130" y="1566" width="739" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="499.5" y="1597.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">deletion, target cluster unresolvable past the abandon window</text>
 <polyline points="90,1590 130,1590" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="160,1648 188,1648" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="1655.2" font-size="20" font-weight="400" fill="#2B3440">labelled copy no other agent there names</text>
-<rect x="625" y="1634" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="668" y="1654.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="725" y="1655.2" font-size="20" font-weight="700" fill="#2B3440">MetadataSharedSecretMirrorReaped</text>
+<rect x="200" y="1634" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="249" y="1654.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="312" y="1655.2" font-size="20" font-weight="700" fill="#2B3440">RemoteChildrenAbandoned</text>
+<text x="200" y="1687.2" font-size="20" font-weight="400" fill="#55606E">finalizer released, children left behind</text>
 <polyline points="160,1614 160,1648" fill="none" stroke="#7D8794" stroke-width="2"/>
-<rect x="130" y="1678" width="297" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="278.5" y="1709.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileAgentConfig()</text>
-<polyline points="90,1702 130,1702" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="160,1760 188,1760" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="1767.2" font-size="20" font-weight="400" fill="#2B3440">spec.extraConfig overrides operator-owned keys</text>
-<rect x="696" y="1746" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="745" y="1766.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="808" y="1767.2" font-size="20" font-weight="700" fill="#2B3440">ExtraConfigOwnedKeyOverride</text>
-<polyline points="160,1726 160,1760" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="90,1404 90,1702" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="40" y="1835.2" font-size="20" font-weight="400" fill="#55606E">A filled chip is a Warning event, an outline chip a Normal event. A line with two chips emits one or the other.</text>
-<text x="40" y="1861.2" font-size="20" font-weight="400" fill="#55606E">Every reason is described in the Event Reasons Reference of the page.</text>
+<rect x="130" y="1710" width="738" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="499" y="1741.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">deletion of a placed agent, reapMetadataSharedSecretMirrors()</text>
+<polyline points="90,1734 130,1734" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="160,1792 188,1792" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="200" y="1799.2" font-size="20" font-weight="400" fill="#2B3440">labelled copy no other agent there names</text>
+<rect x="625" y="1778" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="668" y="1798.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="725" y="1799.2" font-size="20" font-weight="700" fill="#2B3440">MetadataSharedSecretMirrorReaped</text>
+<polyline points="160,1758 160,1792" fill="none" stroke="#7D8794" stroke-width="2"/>
+<rect x="130" y="1822" width="297" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="278.5" y="1853.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileAgentConfig()</text>
+<polyline points="90,1846 130,1846" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="160,1904 188,1904" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="200" y="1911.2" font-size="20" font-weight="400" fill="#2B3440">spec.extraConfig overrides operator-owned keys</text>
+<rect x="696" y="1890" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="745" y="1910.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="808" y="1911.2" font-size="20" font-weight="700" fill="#2B3440">ExtraConfigOwnedKeyOverride</text>
+<polyline points="160,1870 160,1904" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="90,1548 90,1846" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="40" y="1979.2" font-size="20" font-weight="400" fill="#55606E">A filled chip is a Warning event, an outline chip a Normal event. A line with two chips emits one or the other.</text>
+<text x="40" y="2005.2" font-size="20" font-weight="400" fill="#55606E">Every reason is described in the Event Reasons Reference of the page.</text>
 </svg>

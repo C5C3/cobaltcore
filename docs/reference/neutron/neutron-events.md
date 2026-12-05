@@ -183,6 +183,24 @@ as long as the failed Job stays the newest terminal one; the event rides the
 terminal-state helper, which dedupes on the Job UID through an annotation on the
 CR, so it fires once per failed run.
 
+### BGP Cleanup
+
+Emitted by the step that removes the Northbound rows of the `ovn-bgp` plugin
+after `spec.bgp` is cleared.
+
+| Reason | Type | Trigger Condition | Example Message |
+| --- | --- | --- | --- |
+| `BGPTopologyRemoved` | Normal | The `{name}-bgp-cleanup` Job completed, and the step clears `status.bgpTopologyPresent` | `Job neutron-bgp-cleanup removed the bgp-* rows of the ovn-bgp plugin from the Northbound database; its pod log counts them per table` |
+| `BGPCleanupFailed` | Warning | The `{name}-bgp-cleanup` Job failed | `Job neutron-bgp-cleanup did not remove the bgp-* rows from the Northbound database; its pod log names the cause. The routes the plugin built stay announced. Delete the Job to run it again` |
+
+**Source:** `reconcileBGPCleanup` in `reconcile_bgp_cleanup.go`
+
+`BGPTopologyRemoved` fires once per detach, on the pass that clears the flag;
+the passes after it find the flag cleared and emit nothing. `BGPCleanupFailed`
+is also the reason of the `BGPReady=False` condition and fires on every pass that
+finds the failed Job. The API server folds the repeats into one event with a
+rising count, until the Job is deleted or the spec changes.
+
 ### Suspension
 
 Emitted by the suspend gate when `spec.suspend` changes whether a Neutron CR is
@@ -250,6 +268,7 @@ one to wait out and retry; none of them is a transition worth an audit record.
 | --- | --- |
 | `SchemaDriftDetected` | The Job set carries no schema-check command (`SchemaCheckCommand: nil`). `neutron-db-manage upgrade head` applies every pending revision of both branches in one idempotent pass, so a second read-only Job would assert nothing |
 | `DBSyncInProgress`, `ExpandInProgress`, `MigrateInProgress`, `ContractInProgress`, `UpgradeRollingUpdate` | `DatabaseReady=False` condition reasons while a Job or a rollout runs, never events: the polling states raise none |
+| `BGPCleanupPending`, `BGPCleanupRunning` | `BGPReady=False` condition reasons while the rollout without the plugin or the cleanup Job runs, never events |
 | Every reason of `ChassisReady`, `OVNEndpointsReady`, `DeploymentReady`, `WorkersReady`, `NeutronAPIReady`, `HTTPRouteReady`, `HPAReady` and `NetworkPolicyReady` | These steps report on their conditions alone. Read the current state there |
 
 ---
@@ -268,6 +287,9 @@ kubectl get events --field-selector reason=UpgradePathInvalid -w
 
 # Watch for a failed comparison against the OVN Northbound database
 kubectl get events --field-selector reason=OVNDBSyncJobFailed -w
+
+# Watch for bgp-* rows left announced after a detach
+kubectl get events --field-selector reason=BGPCleanupFailed -w
 
 # Watch for an extraConfig override of an operator-owned key
 kubectl get events --field-selector reason=ExtraConfigOwnedKeyOverride -w
@@ -311,7 +333,7 @@ alert on where the event stream is not collected.
 
 ## Event Flow
 
-![The event flow of the Neutron operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. NeutronReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; Warning RemoteChildrenAbandoned when target cluster unresolvable; reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys (gated on transition into ExtraConfigHealthy=False, Reason=OwnedKeysOverridden); reconcileDatabase() emits nothing when tag/release mismatch (condition only); Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or ImageReleaseMismatch when release gate refuses; Normal UpgradeInitiated when upgrade accepted; Normal ExpandComplete or MigrateComplete or UpgradeComplete when expand / migrate / contract Job succeeded; Warning ExpandFailed or MigrateFailed or ContractFailed when phase Job failed; Warning UpgradeTargetChanged when spec release moved; Normal UpgradeAborted when spec release reverted; Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; reconcileDeployment() emits Normal DeploymentRolloutComplete when rollout done in the RollingUpdate phase; reconcileOVNDBSync() emits Warning OVNDBSyncJobFailed when newest terminal sync Job failed; Warning OVNDBSyncMetricEmissionDeferred when Job-UID patch failed; NeutronMetadataAgentReconciler.Reconcile(): deletion, target cluster unresolvable past the abandon window emits Warning RemoteChildrenAbandoned (finalizer released, children left behind); deletion of a placed agent, reapMetadataSharedSecretMirrors() emits Normal MetadataSharedSecretMirrorReaped when labelled copy no other agent there names; reconcileAgentConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys;](../../diagrams/service-neutron-events.svg)
+![The event flow of the Neutron operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. NeutronReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; Warning RemoteChildrenAbandoned when target cluster unresolvable; reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys (gated on transition into ExtraConfigHealthy=False, Reason=OwnedKeysOverridden); reconcileDatabase() emits nothing when tag/release mismatch (condition only); Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or ImageReleaseMismatch when release gate refuses; Normal UpgradeInitiated when upgrade accepted; Normal ExpandComplete or MigrateComplete or UpgradeComplete when expand / migrate / contract Job succeeded; Warning ExpandFailed or MigrateFailed or ContractFailed when phase Job failed; Warning UpgradeTargetChanged when spec release moved; Normal UpgradeAborted when spec release reverted; Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; reconcileDeployment() emits Normal DeploymentRolloutComplete when rollout done in the RollingUpdate phase; reconcileBGPCleanup() emits Normal BGPTopologyRemoved when cleanup Job removed the bgp-* rows; Warning BGPCleanupFailed when cleanup Job failed; reconcileOVNDBSync() emits Warning OVNDBSyncJobFailed when newest terminal sync Job failed; Warning OVNDBSyncMetricEmissionDeferred when Job-UID patch failed; NeutronMetadataAgentReconciler.Reconcile(): deletion, target cluster unresolvable past the abandon window emits Warning RemoteChildrenAbandoned (finalizer released, children left behind); deletion of a placed agent, reapMetadataSharedSecretMirrors() emits Normal MetadataSharedSecretMirrorReaped when labelled copy no other agent there names; reconcileAgentConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys;](../../diagrams/service-neutron-events.svg)
 
 The figure draws which sub-reconciler emits which event, and on what. The
 [Event Reasons Reference](#event-reasons-reference) describes every reason.

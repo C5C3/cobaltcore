@@ -29,11 +29,12 @@ Job-driven sync paths:
 | `neutron_operator_ovn_db_sync_total` | counter | `neutron`, `namespace`, `result` |
 | `neutron_operator_ovn_db_sync_duration_seconds` | histogram | `neutron`, `namespace` |
 
-One operator serves two kinds, so `sub_reconciler` carries eighteen distinct
+One operator serves two kinds, so `sub_reconciler` carries nineteen distinct
 values:
 `Secrets`, `DBConnectionSecret`, `TransportURLSecret`, `Config`,
 `OVNEndpoints`, `OVNClientSecret`, `Database`, `OVNDBSync`, `Deployment`,
-`Workers`, `HTTPRoute`, `HealthCheck`, `HPA`, `VPA` and `NetworkPolicy` from
+`Workers`, `BGPCleanup`, `HTTPRoute`, `HealthCheck`, `HPA`, `VPA` and
+`NetworkPolicy` from
 the `Neutron` pipeline, and `Chassis`, `DaemonSet` and `AgentVPA` from the
 `NeutronMetadataAgent` pipeline. Both pipelines also use `Secrets` and
 `Config`, which appear once in the shared label vocabulary. The two sync pairs

@@ -4,7 +4,7 @@
 
 # Chainsaw E2E test for a happy-path Neutron deployment (2026.1 release).
 # Validates the full reconciliation cycle:
-#   - all 10 sub-conditions progress to True with their expected reasons, and
+#   - all 11 sub-conditions progress to True with their expected reasons, and
 #     the aggregate Ready=True with reason AllReady
 #   - the API Deployment launches uWSGI against the module the image ships
 #     (--module neutron.wsgi.api) with the rendered uwsgi.ini behind --ini, and
@@ -74,6 +74,9 @@ spec:
             (conditions[?type == 'WorkersReady']):
             - status: "True"
               reason: WorkersReady
+            (conditions[?type == 'BGPReady']):
+            - status: "True"
+              reason: BGPNotRequired
             (conditions[?type == 'NeutronAPIReady']):
             - status: "True"
               reason: APIHealthy
