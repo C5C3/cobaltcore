@@ -180,10 +180,14 @@ networks either.
 
 Gateway nodes are picked out by the second label of the chassis contract,
 `openstack.c5c3.io/gateway=true`, which the label guide sets and which makes a
-chassis eligible to host a distributed router's gateway port. That selection is
-what the route announcements will be anchored on. The
+chassis eligible to host a distributed router's gateway port. The route
+announcements are anchored on that selection. The
 [BGP Fabric Contract](../../reference/networking/bgp-fabric-contract.md) states
-what the fabric has to accept from those nodes.
+what the fabric has to accept from those nodes, and
+[Attach a Deployment to the BGP Fabric](./attach-a-deployment-to-the-bgp-fabric.md)
+announces the floating IPs of a provider network like this one. Its subnet keeps
+DHCP enabled, unlike the one in Step 2: Neutron's `ovn-bgp` plugin reads the
+gateway address from the subnet's DHCP options.
 
 ## See also
 

@@ -8,6 +8,7 @@
 # Geneve networks the 1500 of the node network, less the Geneve overhead.
 # One replica per Deployment: the suite's calls and one Tempest worker are
 # all the API serves.
+# region neutron-cr
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: Neutron
 metadata:
@@ -51,3 +52,4 @@ spec:
   mtu:
     physicalNetwork: 9000
     nodeNetwork: 1500
+# endregion neutron-cr

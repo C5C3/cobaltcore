@@ -114,6 +114,7 @@ const sidebar: DefaultTheme.Sidebar = [
         collapsed: true,
         items: [
           { text: 'Create a Provider Network', link: '/guides/neutron/create-a-provider-network' },
+          { text: 'Attach a Deployment to the BGP Fabric', link: '/guides/neutron/attach-a-deployment-to-the-bgp-fabric' },
           { text: 'Repair OVN Drift with db-sync', link: '/guides/neutron/repair-ovn-drift-with-db-sync' },
           { text: 'Enable Neutron Operator Metrics', link: '/guides/neutron/enable-neutron-operator-metrics' },
           { text: 'Enable Neutron Operator NetworkPolicy', link: '/guides/neutron/enable-neutron-operator-networkpolicy' },

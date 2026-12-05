@@ -1706,7 +1706,8 @@ the questions of `default-spread` and `geneve-datapath` with nothing, and
   pings, the node's main tables, recovery after `ovs-vswitchd` is killed, the
   two refused networks, the ten OVN BGP API tests of neutron-tempest-plugin
   through `hack/ci-run-tempest.sh`, and the detach of Neutron, the agent and
-  the chassis.
+  the chassis (see
+  [Attach a Deployment to the BGP Fabric](../../guides/neutron/attach-a-deployment-to-the-bgp-fabric.md)).
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs only when `e2e-ovn-overlay == 'true'`, the upstream

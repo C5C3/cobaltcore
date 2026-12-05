@@ -8,6 +8,7 @@
 # chassis's client certificate. spec.messaging and spec.novaMetadata are
 # unset: the agent reads what it needs from the OVN databases, and no Nova
 # exists here.
+# region agent-cr
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
 metadata:
@@ -21,3 +22,4 @@ spec:
   chassisRef:
     name: ovn-bgp
   bgp: {}
+# endregion agent-cr
