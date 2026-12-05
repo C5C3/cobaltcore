@@ -1,0 +1,560 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Resync the BGP bridge flows every five seconds
+
+The ovn-bgp agent extension (neutron/agent/ovn/extensions/bgp) writes
+the flows of a BGP peer bridge and of the interconnect bridge only from
+OVSDB events: a new bridge with its NIC, a new patch port, the LRP MAC
+of the per-chassis router appearing in the Southbound database, and the
+interconnect key changing. ovs-vswitchd keeps no flows across a restart,
+and CobaltCore OpenStack runs it in a container of its own in the ovs
+DaemonSet of the OVN operator, so it restarts without the agent. On the
+rig of issue #1364 every bridge came back from a restart of that
+process with only its default `priority=0 actions=NORMAL` flow. The
+agent logged nothing for 63 seconds, and the floating IP stayed at 100%
+loss while BGP kept announcing it, until the agent was restarted. The
+same happened when the neutron-bgp-peer-bridges key was written after
+the agent had started: NewBgpBridgeEvent fires on the bridge, not on the
+key, so no bridge object was created and no flow was written. A moved
+ofport or a changed host address changes the flows without an event as
+well. `ovs_lib.OVSBridge.run_ofctl` logs a failed ovs-ofctl and returns
+None, so a bundle that did not land goes unnoticed too.
+
+The extension's start hook now starts an
+`oslo_service.loopingcall.FixedIntervalLoopingCall` with an interval of
+5 seconds, as the segment bridge extension of the same agent does for
+its reconcile. Each pass reads neutron-bgp-peer-bridges and
+neutron-bgp-interconnect-bridge from the local Open_vSwitch row,
+creates the bridge objects of bridges that exist but have none yet
+through `create_bgp_bridge` and `set_interconnect_bridge`, and calls
+the new `Bridge.resync_flows` of every bridge the keys name. That
+writes the bundle again when the bridge's requirements are met and
+either nothing was applied yet, the computed flows differ from the last
+bundle, or `ovs-ofctl dump-flows --no-stats` counts another number of
+flows than the bundle holds. Each re-apply is logged with the bridge
+and the reason. An error on one bridge is logged with its traceback and
+the pass continues; a failed read of the keys skips the pass. No error
+stops the loop. `configure_flows` of both bridge classes is split into
+`compute_flows`, which also drops duplicate flows so that the count can
+match, and the shared `apply_flows`, which records the bundle under a
+lock. A pass costs one dump-flows per bridge a key names and writes
+nothing while the flows are in place.
+
+Tests: TestBGPBridgeFlowResync and TestBGPAgentExtensionFlowResync in
+neutron/tests/unit/agent/ovn/extensions/test_bgp.py cover the first
+apply, an emptied flow table, unchanged flows (no bundle), a changed
+ofport (a bundle without a dump), unmet requirements, a failed dump,
+duplicate host flows, the loop started once at 5 seconds, late keys for
+peer and interconnect bridges, bridges that do not exist yet, bridges
+no key names, a failing bridge that does not stop the pass, and a
+failed read of the keys. No upstream test pins the event-only
+behaviour; the existing tests of the extension and its events pass
+unchanged.
+
+Proof: tests/container-images/verify_neutron.sh asserts in the built
+image that a bridge with an emptied flow table gets its bundle again,
+that a bridge whose flows are in place gets none, and that the extension
+starts the resync loop at 5 seconds.
+
+Applies to neutron 29.0.0 (2026.2), on top of patch 0001, whose test
+module it extends. No 2026.1 twin: neutron 28 has no ovn-bgp agent
+extension.
+
+Upstream status: not yet proposed.
+
+diff --git a/neutron/agent/ovn/extensions/bgp/__init__.py b/neutron/agent/ovn/extensions/bgp/__init__.py
+index a4f296ff07..b8a4199005 100644
+--- a/neutron/agent/ovn/extensions/bgp/__init__.py
++++ b/neutron/agent/ovn/extensions/bgp/__init__.py
+@@ -15,6 +15,7 @@
+ 
+ import netaddr
+ from oslo_log import log
++from oslo_service import loopingcall
+ from ovsdbapp.backend.ovs_idl import idlutils
+ 
+ from neutron.agent.linux import ip_lib
+@@ -22,9 +23,13 @@ from neutron.agent.ovn.extensions.bgp import bridge
+ from neutron.agent.ovn.extensions.bgp import commands
+ from neutron.agent.ovn.extensions.bgp import events
+ from neutron.agent.ovn.extensions import extension_manager as ovn_ext_mgr
++from neutron.services.bgp import constants as bgp_const
+ 
+ LOG = log.getLogger(__name__)
+ 
++# The seconds between two passes of the flow resync.
++FLOW_RESYNC_INTERVAL = 5
++
+ 
+ class BGPAgentExtension(ovn_ext_mgr.OVNAgentExtension):
+     def __init__(self):
+@@ -37,11 +42,88 @@ class BGPAgentExtension(ovn_ext_mgr.OVNAgentExtension):
+         self.bgp_bridges = {}
+         self.interconnect_bridge = None
+         self.hostdev_name = ip_lib.LOOPBACK_DEVNAME
++        self._flow_resync = None
+ 
+     @property
+     def name(self):
+         return "BGP agent extension"
+ 
++    def start(self):
++        super().start()
++        if self._flow_resync is None:
++            self._flow_resync = loopingcall.FixedIntervalLoopingCall(
++                self.resync_flows)
++            self._flow_resync.start(interval=FLOW_RESYNC_INTERVAL,
++                                    initial_delay=FLOW_RESYNC_INTERVAL)
++
++    def _configured_bridge_names(self):
++        external_ids = self.agent_api.ovs_idl.db_get(
++            'Open_vSwitch', '.', 'external_ids').execute(check_error=True)
++        peers = [name for item in external_ids.get(
++            bgp_const.AGENT_BGP_PEER_BRIDGES, '').split(',')
++            if (name := item.strip())]
++        interconnect = external_ids.get(
++            bgp_const.AGENT_BGP_INTERCONNECT_BRIDGE, '').strip() or None
++        return peers, interconnect
++
++    def _bridge_exists(self, name):
++        return self.agent_api.ovs_idl.br_exists(name).execute(
++            check_error=True)
++
++    def resync_flows(self):
++        """Re-apply the flows of the bridges the two keys name if needed.
++
++        The OVSDB events program a bridge's flows when its ports, its LRP
++        MAC or the keys change. Nothing tells the extension when
++        ovs-vswitchd restarts and drops every flow, and a bridge that the
++        neutron-bgp-peer-bridges key names only after it was created never
++        gets a bridge object. Every FLOW_RESYNC_INTERVAL seconds this reads
++        neutron-bgp-peer-bridges and neutron-bgp-interconnect-bridge from
++        the local Open_vSwitch row, creates the missing bridge objects, and
++        lets each bridge re-apply its bundle when it lost its flows or they
++        changed. An error on one bridge is logged and the pass goes on; no
++        error stops the loop.
++        """
++        try:
++            peers, interconnect = self._configured_bridge_names()
++        except Exception:
++            LOG.exception("Failed to read the BGP bridges from the local "
++                          "Open_vSwitch table")
++            return
++
++        bridges = []
++        for name in peers:
++            try:
++                bgp_bridge = self.bgp_bridges.get(name)
++                if bgp_bridge is None:
++                    if not self._bridge_exists(name):
++                        continue
++                    LOG.info("Tracking BGP bridge %s, named by %s", name,
++                             bgp_const.AGENT_BGP_PEER_BRIDGES)
++                    bgp_bridge = self.create_bgp_bridge(name)
++                bridges.append(bgp_bridge)
++            except Exception:
++                LOG.exception("Failed to track BGP bridge %s", name)
++        if interconnect:
++            try:
++                if (self.interconnect_bridge is None or
++                        self.interconnect_bridge.name != interconnect):
++                    if self._bridge_exists(interconnect):
++                        self.set_interconnect_bridge(interconnect)
++                if (self.interconnect_bridge is not None and
++                        self.interconnect_bridge.name == interconnect):
++                    bridges.append(self.interconnect_bridge)
++            except Exception:
++                LOG.exception("Failed to track interconnect bridge %s",
++                              interconnect)
++
++        for bgp_bridge in bridges:
++            try:
++                bgp_bridge.resync_flows()
++            except Exception:
++                LOG.exception("Failed to resync the BGP flows of bridge %s",
++                              bgp_bridge.name)
++
+     @property
+     def ovs_idl_events(self):
+         return [
+diff --git a/neutron/agent/ovn/extensions/bgp/bridge.py b/neutron/agent/ovn/extensions/bgp/bridge.py
+index 335ef636ed..aec5740e3b 100644
+--- a/neutron/agent/ovn/extensions/bgp/bridge.py
++++ b/neutron/agent/ovn/extensions/bgp/bridge.py
+@@ -14,6 +14,7 @@
+ #    under the License.
+ 
+ import tempfile
++import threading
+ 
+ import netaddr
+ from neutron_lib import constants
+@@ -36,6 +37,10 @@ class Bridge:
+         self.name = name
+         self.ovs_bridge = ovs_lib.OVSBridge(name)
+         self._requirements = []
++        # The flows of the last bundle written to the bridge, which the flow
++        # resync compares the computed flows against.
++        self.last_applied = None
++        self._flows_lock = threading.Lock()
+ 
+     @property
+     def ovs_idl(self):
+@@ -73,6 +78,58 @@ class Bridge:
+             self.ovs_bridge.run_ofctl(
+                 "add-flows", ["--bundle", f.name])
+ 
++    def compute_flows(self):
++        """Return the flows the bridge should carry, without duplicates."""
++        raise NotImplementedError()
++
++    def apply_flows(self, flows):
++        """Write the flows as one bundle and record them as applied."""
++        with self._flows_lock:
++            self._apply_flows_as_bundle(flows)
++            self.last_applied = flows
++
++    def installed_flow_count(self):
++        """Return the number of flows the bridge carries."""
++        output = self.ovs_bridge.run_ofctl("dump-flows", ["--no-stats"])
++        if output is None:
++            # run_ofctl logs the error of ovs-ofctl and returns None.
++            raise exceptions.FlowDumpFailed(
++                f"Failed to dump the flows of bridge {self.name}")
++        return len([line for line in output.splitlines()
++                    if line.strip() and ovs_lib.is_a_flow_line(line)])
++
++    def resync_flows(self):
++        """Re-apply the flows when the bridge lost them or they changed.
++
++        ovs-vswitchd keeps no flows across a restart, so a bridge comes back
++        with nothing but its default NORMAL flow, and no OVSDB event tells
++        the extension. A moved ofport or a changed host address changes the
++        computed flows without an event either. The bundle is written again
++        when nothing was applied yet, when the computed flows differ from the
++        last bundle, or when the bridge carries another number of flows than
++        the bundle holds.
++
++        Return the reason of a re-apply, or None when the bridge carries its
++        flows or the requirements for them are not met.
++        """
++        if not self.check_requirements_for_flows_met():
++            return None
++        flows = self.compute_flows()
++        if self.last_applied is None:
++            reason = 'no flows were applied yet'
++        elif flows != self.last_applied:
++            reason = 'the computed flows changed'
++        else:
++            installed = self.installed_flow_count()
++            if installed == len(flows):
++                return None
++            reason = (f'the bridge carries {installed} flows, '
++                      f'{len(flows)} expected')
++        LOG.info("Re-applying the BGP flows of bridge %s: %s",
++                 self.name, reason)
++        self.apply_flows(flows)
++        return reason
++
+ 
+ class BGPChassisBridge(Bridge):
+     """BGP Bridge
+@@ -211,15 +268,9 @@ class BGPChassisBridge(Bridge):
+ 
+         return flows
+ 
+-    def configure_flows(self):
++    def compute_flows(self):
+         # The resulting openflows rules that will be written to a temporary
+         # file and applied to the bridge.
+-        if not self.check_requirements_for_flows_met():
+-            LOG.error("Some of the requirements to install flows on bridge "
+-                      "%s are missing, skipping", self.name)
+-            return
+-
+-        LOG.debug("Configuring BGP bridge flows for %s", self.name)
+         # Allow ARP and ICMPv6
+         flows = [
+             "priority=100,arp actions=NORMAL",
+@@ -241,8 +292,18 @@ class BGPChassisBridge(Bridge):
+         flows.extend(self._get_flows_for_host_ips())
+         flows.extend(self._get_flows_for_icmpv6())
+ 
++        return list(dict.fromkeys(flows))
++
++    def configure_flows(self):
++        if not self.check_requirements_for_flows_met():
++            LOG.error("Some of the requirements to install flows on bridge "
++                      "%s are missing, skipping", self.name)
++            return
++
++        LOG.debug("Configuring BGP bridge flows for %s", self.name)
++        flows = self.compute_flows()
+         try:
+-            self._apply_flows_as_bundle(flows)
++            self.apply_flows(flows)
+         except Exception as e:
+             LOG.error("Failed to configure BGP flows on bridge %s: %s: %s",
+                       self.name, e, flows)
+@@ -351,15 +412,7 @@ class BGPInterconnectBridge(Bridge):
+     def bgp_patch_ofport(self):
+         return self.get_port_ofport(self._bgp_patch_port)
+ 
+-    def configure_flows(self):
+-        if not self.check_requirements_for_flows_met():
+-            LOG.error("Some of the requirements to install flows on "
+-                      "bridge %s are missing, skipping", self.name)
+-            return
+-
+-        LOG.debug("Configuring BGP flows for interconnect bridge %s",
+-                  self.name)
+-
++    def compute_flows(self):
+         flows = [
+             (f"priority=10,in_port={self.provider_patch_ofport},"
+              f"actions=mod_dl_dst:{self.ic_lrp_mac},"
+@@ -368,9 +421,20 @@ class BGPInterconnectBridge(Bridge):
+             (f"priority=10,in_port={self.bgp_patch_ofport},"
+              f"actions=output:{self.provider_patch_ofport}"),
+         ]
++        return list(dict.fromkeys(flows))
+ 
++    def configure_flows(self):
++        if not self.check_requirements_for_flows_met():
++            LOG.error("Some of the requirements to install flows on "
++                      "bridge %s are missing, skipping", self.name)
++            return
++
++        LOG.debug("Configuring BGP flows for interconnect bridge %s",
++                  self.name)
++
++        flows = self.compute_flows()
+         try:
+-            self._apply_flows_as_bundle(flows)
++            self.apply_flows(flows)
+         except Exception as e:
+             LOG.error(
+                 "Failed to configure BGP flows on interconnect bridge %s: %s: "
+diff --git a/neutron/agent/ovn/extensions/bgp/exceptions.py b/neutron/agent/ovn/extensions/bgp/exceptions.py
+index 037674d12c..e9d94cdc4d 100644
+--- a/neutron/agent/ovn/extensions/bgp/exceptions.py
++++ b/neutron/agent/ovn/extensions/bgp/exceptions.py
+@@ -19,3 +19,7 @@ class BridgeNicException(Exception):
+ 
+ class InterconnectLrpMacNotFound(Exception):
+     pass
++
++
++class FlowDumpFailed(Exception):
++    pass
+diff --git a/neutron/tests/unit/agent/ovn/extensions/test_bgp.py b/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
+index f34f101e22..43e2fc0a92 100644
+--- a/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
++++ b/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
+@@ -20,6 +20,7 @@ import netaddr
+ from neutron.agent.linux import ip_lib
+ from neutron.agent.ovn.extensions import bgp as bgp_ext
+ from neutron.agent.ovn.extensions.bgp import bridge as bgp_bridge
++from neutron.agent.ovn.extensions.bgp import exceptions as bgp_exc
+ from neutron.tests import base
+ 
+ 
+@@ -173,3 +174,197 @@ class TestBGPChassisBridgeHostFlows(base.BaseTestCase):
+         self.assertEqual(
+             ['10.0.0.5', '169.254.0.1', '192.0.2.1', '2001:db8::1'],
+             destinations)
++
++
++class TestBGPBridgeFlowResync(base.BaseTestCase):
++    FLOWS = ['priority=100,arp actions=NORMAL',
++             'priority=80,in_port=1,actions=mod_dl_dst:fa:16:3e:00:00:01,'
++             'output:2',
++             'priority=0, actions=NORMAL']
++
++    def setUp(self):
++        super().setUp()
++        mock.patch.object(bgp_bridge.ovs_lib, 'OVSBridge').start()
++        self.bridge = bgp_bridge.BGPChassisBridge(mock.Mock(), 'br-fab1')
++        self.requirements_met = mock.patch.object(
++            self.bridge, 'check_requirements_for_flows_met',
++            return_value=True).start()
++        self.compute_flows_patcher = mock.patch.object(
++            self.bridge, 'compute_flows', return_value=list(self.FLOWS))
++        self.compute_flows = self.compute_flows_patcher.start()
++        self.run_ofctl = self.bridge.ovs_bridge.run_ofctl
++
++    def _dump(self, count):
++        return ''.join(f' {flow}\n' for flow in self.FLOWS[:count])
++
++    def _bundles(self):
++        return [c for c in self.run_ofctl.call_args_list
++                if c.args[0] == 'add-flows']
++
++    def test_first_pass_applies_the_flows(self):
++        self.assertEqual('no flows were applied yet',
++                         self.bridge.resync_flows())
++        self.assertEqual(1, len(self._bundles()))
++        self.assertEqual(self.FLOWS, self.bridge.last_applied)
++
++    def test_emptied_flow_table_is_reapplied(self):
++        self.bridge.last_applied = list(self.FLOWS)
++        # A restarted ovs-vswitchd leaves the default NORMAL flow alone.
++        self.run_ofctl.return_value = ' priority=0 actions=NORMAL\n'
++
++        self.assertEqual('the bridge carries 1 flows, 3 expected',
++                         self.bridge.resync_flows())
++        self.run_ofctl.assert_any_call('dump-flows', ['--no-stats'])
++        self.assertEqual(1, len(self._bundles()))
++
++    def test_unchanged_flows_are_not_reapplied(self):
++        self.bridge.last_applied = list(self.FLOWS)
++        self.run_ofctl.return_value = (
++            'NXST_FLOW reply (xid=0x4):\n' + self._dump(3))
++
++        self.assertIsNone(self.bridge.resync_flows())
++        self.assertEqual([], self._bundles())
++
++    def test_changed_ofport_is_reapplied_without_a_dump(self):
++        self.bridge.last_applied = [
++            flow.replace('in_port=1', 'in_port=4') for flow in self.FLOWS]
++
++        self.assertEqual('the computed flows changed',
++                         self.bridge.resync_flows())
++        self.assertEqual(1, len(self._bundles()))
++        self.assertNotIn(mock.call('dump-flows', ['--no-stats']),
++                         self.run_ofctl.call_args_list)
++        self.assertEqual(self.FLOWS, self.bridge.last_applied)
++
++    def test_unmet_requirements_skip_the_bridge(self):
++        self.requirements_met.return_value = False
++
++        self.assertIsNone(self.bridge.resync_flows())
++        self.compute_flows.assert_not_called()
++        self.run_ofctl.assert_not_called()
++
++    def test_failed_dump_raises(self):
++        self.bridge.last_applied = list(self.FLOWS)
++        self.run_ofctl.return_value = None
++
++        self.assertRaises(bgp_exc.FlowDumpFailed, self.bridge.resync_flows)
++        self.assertEqual([], self._bundles())
++
++    def test_compute_flows_drops_duplicates(self):
++        self.compute_flows_patcher.stop()
++        self.bridge.bgp_agent_api.hostdev_ips = [
++            netaddr.IPNetwork('192.0.2.1/32')]
++        for name, value in (('nic_ofport', 1), ('patch_port_ofport', 2),
++                            ('lrp_mac', 'fa:16:3e:00:00:01'),
++                            ('ips', [netaddr.IPNetwork('192.0.2.1/32')]),
++                            ('vrf_ips', [])):
++            mock.patch.object(bgp_bridge.BGPChassisBridge, name,
++                              new_callable=mock.PropertyMock,
++                              return_value=value).start()
++
++        flows = self.bridge.compute_flows()
++
++        self.assertEqual(len(set(flows)), len(flows))
++        self.assertEqual(1, len([f for f in flows if 'nw_dst=192.0.2.1' in f]))
++
++
++class TestBGPAgentExtensionFlowResync(base.BaseTestCase):
++    def setUp(self):
++        super().setUp()
++        mock.patch.object(bgp_bridge.ovs_lib, 'OVSBridge').start()
++        self.extension = bgp_ext.BGPAgentExtension()
++        self.extension.agent_api = mock.Mock()
++        self.ovs_idl = self.extension.agent_api.ovs_idl
++        self.external_ids = {}
++        self.ovs_idl.db_get.return_value.execute.side_effect = (
++            lambda check_error=False: dict(self.external_ids))
++        self.existing = set()
++        self.ovs_idl.br_exists.side_effect = lambda name: mock.Mock(
++            execute=mock.Mock(return_value=name in self.existing))
++        self.chassis_resync = mock.patch.object(
++            bgp_bridge.BGPChassisBridge, 'resync_flows').start()
++        self.interconnect_resync = mock.patch.object(
++            bgp_bridge.BGPInterconnectBridge, 'resync_flows').start()
++        mock.patch.object(bgp_bridge.BGPInterconnectBridge,
++                          'scan_existing_patch_ports').start()
++
++    def test_start_runs_the_resync_every_five_seconds(self):
++        with mock.patch.object(bgp_ext.loopingcall,
++                               'FixedIntervalLoopingCall') as looping:
++            self.extension.start()
++            self.extension.start()
++
++        looping.assert_called_once_with(self.extension.resync_flows)
++        looping.return_value.start.assert_called_once_with(
++            interval=5, initial_delay=5)
++        self.assertTrue(self.extension.is_started)
++
++    def test_late_keys_create_the_bridges(self):
++        self.existing = {'br-fab1', 'br-fab2', 'br-ic'}
++        self.external_ids = {
++            'neutron-bgp-peer-bridges': 'br-fab1, br-fab2',
++            'neutron-bgp-interconnect-bridge': 'br-ic',
++        }
++
++        self.extension.resync_flows()
++
++        self.assertEqual(['br-fab1', 'br-fab2'],
++                         sorted(self.extension.bgp_bridges))
++        self.assertEqual('br-ic', self.extension.interconnect_bridge.name)
++        self.assertEqual(2, self.chassis_resync.call_count)
++        self.interconnect_resync.assert_called_once_with()
++
++    def test_known_bridges_are_resynced_without_a_lookup(self):
++        known = self.extension.create_bgp_bridge('br-fab1')
++        self.external_ids = {'neutron-bgp-peer-bridges': 'br-fab1'}
++
++        self.extension.resync_flows()
++
++        self.assertIs(known, self.extension.bgp_bridges['br-fab1'])
++        self.ovs_idl.br_exists.assert_not_called()
++        self.chassis_resync.assert_called_once_with()
++
++    def test_missing_bridges_are_not_tracked(self):
++        self.external_ids = {
++            'neutron-bgp-peer-bridges': 'br-fab1',
++            'neutron-bgp-interconnect-bridge': 'br-ic',
++        }
++
++        self.extension.resync_flows()
++
++        self.assertEqual({}, self.extension.bgp_bridges)
++        self.assertIsNone(self.extension.interconnect_bridge)
++        self.chassis_resync.assert_not_called()
++        self.interconnect_resync.assert_not_called()
++
++    def test_bridges_no_key_names_are_left_alone(self):
++        self.extension.create_bgp_bridge('br-old')
++
++        self.extension.resync_flows()
++
++        self.chassis_resync.assert_not_called()
++
++    def test_failing_bridge_does_not_stop_the_pass(self):
++        self.existing = {'br-fab1', 'br-fab2'}
++        self.external_ids = {'neutron-bgp-peer-bridges': 'br-fab1,br-fab2'}
++        self.chassis_resync.side_effect = [
++            bgp_exc.FlowDumpFailed('Failed to dump the flows of bridge '
++                                   'br-fab1'),
++            None]
++
++        with mock.patch.object(bgp_ext.LOG, 'exception') as log_exception:
++            self.extension.resync_flows()
++
++        self.assertEqual(2, self.chassis_resync.call_count)
++        log_exception.assert_called_once_with(
++            'Failed to resync the BGP flows of bridge %s', 'br-fab1')
++
++    def test_failed_key_read_keeps_the_loop_running(self):
++        self.ovs_idl.db_get.return_value.execute.side_effect = (
++            RuntimeError('OVSDB transaction timed out'))
++
++        with mock.patch.object(bgp_ext.LOG, 'exception') as log_exception:
++            self.assertIsNone(self.extension.resync_flows())
++
++        log_exception.assert_called_once()
++        self.chassis_resync.assert_not_called()
