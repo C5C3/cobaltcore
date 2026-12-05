@@ -1,0 +1,251 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Count the VRF addresses of a peer bridge as host addresses
+
+The ovn-bgp agent extension (neutron/agent/ovn/extensions/bgp) steers
+everything that arrives on the NIC of a BGP peer bridge to the
+per-chassis router, except the traffic `_get_flows_for_host_ips` in
+bridge.py sends to the host: link-local IPv6 and the addresses of the
+host device and of the bridge itself. The host device is fixed to `lo`
+(`BGPAgentExtension.hostdev_name`). The BGP Fabric Contract of
+CobaltCore OpenStack keeps the node's fabric loopback on the VRF device
+the peer bridges are enslaved to (contract C2), not on `lo`, because the
+leaves peer with the node inside the deployment VRF. Once the extension
+had installed its flows on the rig of issue #1364, 192.0.2.1 on the VRF
+device stopped answering with BGP and BFD still up: the flows sent the
+packets for it to the per-chassis router instead of the host. Contract
+check A5 probes from that loopback.
+
+A peer bridge whose master is a VRF device now also sends the global
+addresses of that VRF device to the host. `get_devices_info` in
+neutron/agent/linux/ip_lib.py reports a device's master as
+`master_index`, and the new `BGPChassisBridge.vrf_ips` reads the
+bridge's master through it and returns the master's global-scope
+addresses when its link kind is `vrf`, nothing otherwise. A bridge
+without a master, or with a bond or Linux bridge as its master, keeps
+the flows it gets today. `lo` stays the host device and no option is
+added: the addresses come from the place the fabric puts them.
+
+Tests: GetDevicesInfoTestCase.test_get_devices_info_master in
+neutron/tests/unit/agent/linux/test_ip_lib.py pins the new key; the
+other cases there carry no IFLA_MASTER attribute and keep their
+expected dicts. The new TestBGPChassisBridgeHostFlows in
+neutron/tests/unit/agent/ovn/extensions/test_bgp.py covers a VRF master
+(host flows for 192.0.2.1 and 2001:db8::1, read with scope global), a
+bridge without a master, a master that is not a VRF, and the order of
+the host, bridge and VRF addresses. No upstream test pins the old set of
+host addresses.
+
+Proof: tests/container-images/verify_neutron.sh asserts in the built
+image that a peer bridge enslaved to a VRF device gets the host flows of
+the VRF device's addresses and that a bridge without a master gets
+none.
+
+Applies to neutron 29.0.0 (2026.2). No 2026.1 twin: neutron 28 has no
+ovn-bgp agent extension.
+
+Upstream status: not yet proposed.
+
+diff --git a/neutron/agent/linux/ip_lib.py b/neutron/agent/linux/ip_lib.py
+index 17645f43d3..8b2148e9ec 100644
+--- a/neutron/agent/linux/ip_lib.py
++++ b/neutron/agent/linux/ip_lib.py
+@@ -1445,6 +1445,9 @@ def get_devices_info(namespace, **kwargs):
+         ifla_link = linux_utils.get_attr(device, 'IFLA_LINK')
+         if ifla_link:
+             ret['parent_index'] = ifla_link
++        ifla_master = linux_utils.get_attr(device, 'IFLA_MASTER')
++        if ifla_master:
++            ret['master_index'] = ifla_master
+         ifla_linkinfo = linux_utils.get_attr(device, 'IFLA_LINKINFO')
+         if ifla_linkinfo:
+             ret['kind'] = linux_utils.get_attr(ifla_linkinfo, 'IFLA_INFO_KIND')
+diff --git a/neutron/agent/ovn/extensions/bgp/bridge.py b/neutron/agent/ovn/extensions/bgp/bridge.py
+index f7849f4f6a..335ef636ed 100644
+--- a/neutron/agent/ovn/extensions/bgp/bridge.py
++++ b/neutron/agent/ovn/extensions/bgp/bridge.py
+@@ -156,6 +156,27 @@ class BGPChassisBridge(Bridge):
+                 for ip in ip_lib.get_devices_with_ip(
+                     namespace=None, name=self.name)]
+ 
++    @property
++    def vrf_ips(self):
++        """Return the global addresses of the VRF device the bridge is in.
++
++        A fabric that enslaves the bridge to a VRF device commonly keeps the
++        node's loopback address on that VRF device. Traffic for it arrives on
++        the NIC like any other host traffic and has to reach the host rather
++        than the per-chassis router. A bridge without a master, or with a
++        master that is not a VRF device, contributes no address.
++        """
++        devices = ip_lib.get_devices_info(None, ifname=self.name)
++        if not devices or not devices[0].get('master_index'):
++            return []
++        masters = ip_lib.get_devices_info(
++            None, index=devices[0]['master_index'])
++        if not masters or masters[0].get('kind') != 'vrf':
++            return []
++        return [netaddr.IPNetwork(ip['cidr'])
++                for ip in ip_lib.get_devices_with_ip(
++                    namespace=None, name=masters[0]['name'], scope='global')]
++
+     def _get_flows_for_icmpv6(self):
+         """Ingress flows for ICMPv6.
+ 
+@@ -179,7 +200,8 @@ class BGPChassisBridge(Bridge):
+                  f"mod_dl_dst:{self.lrp_mac},output:{self.patch_port_ofport}"]
+ 
+         # Direct traffic meant for the host IPs
+-        for host_ip in self.bgp_agent_api.hostdev_ips + self.ips:
++        for host_ip in (self.bgp_agent_api.hostdev_ips + self.ips +
++                        self.vrf_ips):
+             if host_ip.version == constants.IP_VERSION_4:
+                 flows.append(f"priority=100,ip,in_port={self.nic_ofport},"
+                              f"nw_dst={host_ip.ip} actions=NORMAL")
+diff --git a/neutron/tests/unit/agent/linux/test_ip_lib.py b/neutron/tests/unit/agent/linux/test_ip_lib.py
+index 4f524dde3d..99e1c2a6d1 100644
+--- a/neutron/tests/unit/agent/linux/test_ip_lib.py
++++ b/neutron/tests/unit/agent/linux/test_ip_lib.py
+@@ -1424,6 +1424,16 @@ class GetDevicesInfoTestCase(base.BaseTestCase):
+                       'attrs': (('IFLA_INFO_KIND', 'veth'), )}))
+     }
+ 
++    DEVICE_VRF_SLAVE = {
++        'index': 13,
++        'attrs': (('IFLA_IFNAME', 'int_05'), ('IFLA_OPERSTATE', 'UP'),
++                  ('IFLA_LINKMODE', 0), ('IFLA_MTU', 1500),
++                  ('IFLA_PROMISCUITY', 0),
++                  ('IFLA_ADDRESS', '5a:76:ed:cc:ce:94'),
++                  ('IFLA_BROADCAST', 'ff:ff:ff:ff:ff:f4'),
++                  ('IFLA_MASTER', 12))
++    }
++
+     def setUp(self):
+         super().setUp()
+         self.mock_getdevs = mock.patch.object(priv_lib,
+@@ -1517,3 +1527,17 @@ class GetDevicesInfoTestCase(base.BaseTestCase):
+             break
+         else:
+             self.fail('No VETH device found')
++
++    def test_get_devices_info_master(self):
++        self.mock_getdevs.return_value = (self.DEVICE_VRF_SLAVE, )
++        ret = ip_lib.get_devices_info('namespace')
++        expected = {'index': 13,
++                    'name': 'int_05',
++                    'operstate': 'UP',
++                    'linkmode': 0,
++                    'mtu': 1500,
++                    'promiscuity': 0,
++                    'mac': '5a:76:ed:cc:ce:94',
++                    'broadcast': 'ff:ff:ff:ff:ff:f4',
++                    'master_index': 12}
++        self.assertEqual(expected, ret[0])
+diff --git a/neutron/tests/unit/agent/ovn/extensions/test_bgp.py b/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
+index c65a18924a..f34f101e22 100644
+--- a/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
++++ b/neutron/tests/unit/agent/ovn/extensions/test_bgp.py
+@@ -15,7 +15,11 @@
+ 
+ from unittest import mock
+ 
++import netaddr
++
++from neutron.agent.linux import ip_lib
+ from neutron.agent.ovn.extensions import bgp as bgp_ext
++from neutron.agent.ovn.extensions.bgp import bridge as bgp_bridge
+ from neutron.tests import base
+ 
+ 
+@@ -82,3 +86,90 @@ class TestBGPAgentExtensionWatchPortCreatedEvent(base.BaseTestCase):
+         self.event_handler.watch_event.assert_called_once()
+         self.event_handler.unwatch_event.assert_called_once()
+         self.bgp_bridge.configure_flows.assert_not_called()
++
++
++class TestBGPChassisBridgeHostFlows(base.BaseTestCase):
++    NIC_OFPORT = 1
++    PATCH_OFPORT = 2
++    LRP_MAC = 'fa:16:3e:00:00:01'
++
++    def setUp(self):
++        super().setUp()
++        mock.patch.object(bgp_bridge.ovs_lib, 'OVSBridge').start()
++        for name, value in (('nic_ofport', self.NIC_OFPORT),
++                            ('patch_port_ofport', self.PATCH_OFPORT),
++                            ('lrp_mac', self.LRP_MAC)):
++            mock.patch.object(bgp_bridge.BGPChassisBridge, name,
++                              new_callable=mock.PropertyMock,
++                              return_value=value).start()
++        self.get_devices_info = mock.patch.object(
++            ip_lib, 'get_devices_info').start()
++        self.get_devices_with_ip = mock.patch.object(
++            ip_lib, 'get_devices_with_ip').start()
++        self.bgp_agent_api = mock.Mock(hostdev_ips=[])
++        self.bridge = bgp_bridge.BGPChassisBridge(
++            self.bgp_agent_api, 'br-fab1')
++
++    def _addresses(self, name, scope=None):
++        if name == 'vrf-fabric':
++            return [{'cidr': '192.0.2.1/32'}, {'cidr': '2001:db8::1/128'}]
++        return []
++
++    def _host_flows(self):
++        return [flow for flow in self.bridge._get_flows_for_host_ips()
++                if 'nw_dst=' in flow or ('ipv6_dst=' in flow and
++                                         'fe80::' not in flow)]
++
++    def test_vrf_master_addresses_are_host_addresses(self):
++        self.get_devices_info.side_effect = [
++            [{'name': 'br-fab1', 'index': 7, 'master_index': 5}],
++            [{'name': 'vrf-fabric', 'index': 5, 'kind': 'vrf'}],
++        ]
++        self.get_devices_with_ip.side_effect = (
++            lambda namespace, name, scope=None: self._addresses(name, scope))
++
++        self.assertEqual(
++            [f'priority=100,ip,in_port={self.NIC_OFPORT},'
++             'nw_dst=192.0.2.1 actions=NORMAL',
++             f'priority=100,ipv6,in_port={self.NIC_OFPORT},'
++             'ipv6_dst=2001:db8::1 actions=NORMAL'],
++            self._host_flows())
++        self.get_devices_info.assert_has_calls([
++            mock.call(None, ifname='br-fab1'), mock.call(None, index=5)])
++        self.get_devices_with_ip.assert_any_call(
++            namespace=None, name='vrf-fabric', scope='global')
++
++    def test_bridge_without_master_has_no_vrf_addresses(self):
++        self.get_devices_info.return_value = [
++            {'name': 'br-fab1', 'index': 7}]
++        self.get_devices_with_ip.return_value = []
++
++        self.assertEqual([], self.bridge.vrf_ips)
++        self.assertEqual([], self._host_flows())
++        self.get_devices_info.assert_called_with(None, ifname='br-fab1')
++
++    def test_master_that_is_not_a_vrf_has_no_vrf_addresses(self):
++        self.get_devices_info.side_effect = [
++            [{'name': 'br-fab1', 'index': 7, 'master_index': 5}],
++            [{'name': 'bond0', 'index': 5, 'kind': 'bond'}],
++        ]
++
++        self.assertEqual([], self.bridge.vrf_ips)
++        self.get_devices_with_ip.assert_not_called()
++
++    def test_bridge_and_vrf_addresses_both_go_to_the_host(self):
++        self.bgp_agent_api.hostdev_ips = [netaddr.IPNetwork('10.0.0.5/32')]
++        self.get_devices_info.side_effect = [
++            [{'name': 'br-fab1', 'index': 7, 'master_index': 5}],
++            [{'name': 'vrf-fabric', 'index': 5, 'kind': 'vrf'}],
++        ]
++        self.get_devices_with_ip.side_effect = (
++            lambda namespace, name, scope=None: (
++                [{'cidr': '169.254.0.1/30'}] if name == 'br-fab1'
++                else self._addresses(name, scope)))
++
++        destinations = [flow.split('dst=')[1].split(' ')[0]
++                        for flow in self._host_flows()]
++        self.assertEqual(
++            ['10.0.0.5', '169.254.0.1', '192.0.2.1', '2001:db8::1'],
++            destinations)

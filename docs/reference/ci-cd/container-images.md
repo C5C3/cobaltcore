@@ -1637,7 +1637,7 @@ points `[DEFAULT] api_paste_config` at the shipped package data file
 | `haproxy` | The metadata agent spawns `haproxy -f <cfg>` per network (`neutron/agent/metadata/driver_base.py`) |
 | `iproute2` | `ip`, which that agent uses for `ip netns exec` (`neutron/agent/linux/ip_lib.py`) |
 | `procps` | `sysctl`, which that agent runs through `ip netns exec` in every namespace it creates (`IpNetnsCommand.add` in `neutron/agent/linux/ip_lib.py`); without it no network gets its haproxy |
-| `openvswitch` | `ovsdb-client`, which `pre_fork_initialize` shells out to (`neutron/common/ovn/utils.py`); without it every API worker dies with `[Errno 2] No such file or directory: 'ovsdb-client'` |
+| `openvswitch` | `ovsdb-client`, which `pre_fork_initialize` shells out to (`neutron/common/ovn/utils.py`); without it every API worker dies with `[Errno 2] No such file or directory: 'ovsdb-client'`. Also `ovs-ofctl` and `ovs-vsctl`, which the `ovn-bgp` extension of `neutron-ovn-agent` runs through `neutron/agent/common/ovs_lib.py` to program the BGP bridges |
 
 The four come from `nixpkgs-images`, and their binaries are on the image's
 `PATH`. The OVSDB wire protocol is schema-independent, so the client talks to
@@ -1668,14 +1668,38 @@ No release file excludes a test: the first runs at 27.0.3, 28.0.1 and 29.0.0
 (22,093 tests) hit no environment-dependent failure. At roughly 21,000 tests
 the suite is the largest in the tree.
 
+**Source patch:**
+`patches/neutron/2026.2/0001-count-the-vrf-addresses-of-a-peer-bridge-as-host-addresses.patch`
+lets a BGP peer bridge send the addresses of its VRF device to the host. The
+`ovn-bgp` agent extension steers everything that arrives on a peer bridge's NIC
+to the per-chassis router, except link-local IPv6 and the addresses of `lo` and
+of the bridge itself (`_get_flows_for_host_ips` in
+`neutron/agent/ovn/extensions/bgp/bridge.py`). The
+[BGP Fabric Contract](../networking/bgp-fabric-contract.md) keeps the node's
+fabric loopback on the VRF device the peer bridges are enslaved to, so on the
+rig of issue #1364 that loopback stopped answering once the extension had
+installed its flows, with BGP and BFD still up. The patch adds `master_index`
+to `get_devices_info` in `neutron/agent/linux/ip_lib.py`, and the new
+`BGPChassisBridge.vrf_ips` returns the global addresses of the bridge's master
+when that master is a VRF device. A bridge without a master, or with another
+kind of master, keeps its flows, and no option is added. The patch carries new
+tests in `neutron/tests/unit/agent/linux/test_ip_lib.py` and
+`neutron/tests/unit/agent/ovn/extensions/test_bgp.py`; no upstream test pins
+the old set of host addresses. There is no 2026.1 twin, because neutron 28 has
+no `ovn-bgp` agent extension. Upstream status: not yet proposed.
+
 **Image contract check:** `tests/container-images/verify_neutron.sh` is the
-hard gate. Its 12 tests cover `neutron-db-manage --help` and
+hard gate. Its 14 tests cover `neutron-db-manage --help` and
 `neutron-status --help`, the importability of `neutron` and of the `ovs` and
 `ovsdbapp` client libraries, the presence of `api-paste.ini`, and `--help` on
 the four companion console scripts. `ovsdb-client --version` naming Open
 vSwitch, `haproxy -v`, `ip -V` and `sysctl --version` prove the four runtime
 packages. The remaining tests check non-root execution, the absence of build
-tools, and that uwsgi runs and imports `neutron`. The WSGI check inspects the module instead of importing it:
+tools, and that uwsgi runs and imports `neutron`. Test 13 runs
+`neutron-ovn-agent --help`, `ovs-ofctl --version` and `ovs-vsctl --version`,
+the binaries a `NeutronMetadataAgent` with `spec.bgp` needs. Test 14 drives the
+host-flow computation of patch 0001 with mocks and fails against an unpatched
+2026.2 image; on an image older than neutron 29 it prints a SKIP. The WSGI check inspects the module instead of importing it:
 importing `neutron.wsgi.api` executes `server.boot_server(api.api_server)`,
 which reads the configuration the operator mounts and the bare image does not
 carry. So it pairs `importlib.util.find_spec` for the module path with an
