@@ -62,6 +62,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) | yes | `replicas: 3` | The RabbitMQ connection. One of `clusterRef` (managed) or `secretRef` (brownfield), never both, plus the optional `tls` block naming a CA bundle Secret. `replicas` is read by the ControlPlane's managed-mode projection alone. A placed Neutron whose bus runs on the management cluster has to use `secretRef`: the transport-URL helper reads and writes in the CR's own namespace through the CR's own children client, which for a placed CR is the target cluster's |
 | `ovn` | [`OVNSpec`](#ovnspec) | yes | none | The OVN control plane this Neutron programs |
 | `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials, and while it is absent the flags stay off and the section stays empty, so a port never waits for a vif-plugged event nothing sends. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
+| `bgp` | [`*NeutronBGPSpec`](#neutronbgpspec) | no | `nil` (no ovn-bgp plugin) | Switches on Neutron's `ovn-bgp` service plugin, which builds the routers that announce floating IPs, router gateway addresses and provider-network ports to the BGP fabric. The presence of the block is the switch. Admitted from OpenStack 2026.2 on and only together with both `spec.mtu` fields |
 | `mtu` | [`*NeutronMTUSpec`](#neutronmtuspec) | no | `nil` (neutron's own defaults) | The MTU of the physical networks and of the node network, rendered as `[DEFAULT] global_physnet_mtu` and `[ml2] path_mtu`. Independent of the BGP fabric |
 | `ovnDBSync` | [`*OVNDBSyncSpec`](#ovndbsyncspec) | no | `nil` (no CronJob) | The recurring `neutron-ovn-db-sync-util` run. A nil block means no CronJob at all. See [ovnDBSync](#ovndbsync) |
 | `gateway` | [`*commonv1.GatewaySpec`](../keystone/keystone-crd.md#gatewayspec) | no | `nil` | External exposure through a Gateway API HTTPRoute forwarding to the `{name}` Service on port 9696. Requires `hostname` and `parentRef.name`, and takes an optional `path` and `annotations` map. Removing the block deletes the HTTPRoute. It does not change `status.endpoint`, which stays the cluster-local Service URL |
@@ -71,7 +72,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `logging` | [`*commonv1.LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](../keystone/keystone-crd.md#secretstorerefspec) | no | `nil` (`openbao-cluster-store`) | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. A namespaced store is resolved in this Neutron's own namespace. The ControlPlane projects this field onto the Neutron it owns |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | Names the registered target cluster that receives this Neutron's children: the three Deployments, the ConfigMaps, the Secrets, and the database CRs. The CR itself stays on the management cluster, and so do its status and its finalizers. Immutable, enforced by two CEL transition rules and by the webhook. See [Target Clusters](../target-clusters.md) |
-| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the fifteen keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator. See [Defaulting and validation](#defaulting-and-validation) |
+| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the seventeen keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator. See [Defaulting and validation](#defaulting-and-validation) |
 | `suspend` | `bool` | no | `false` | Pauses the operator's reconciliation of this Neutron. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.ovnDBSync` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.ovnDBSync.suspend` pauses the OVN database sync CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./neutron-reconciler.md#suspension). |
 
 `DeploymentSpec`, `AutoscalingSpec`, `NetworkPolicySpec`,
@@ -203,6 +204,33 @@ the source is never mounted into the Neutron pods.
 Both fields are resolved into the `[ovn]` connection strings, so both are
 checked for control characters at admission.
 
+### NeutronBGPSpec
+
+The VRF ids the `ovn-bgp` plugin gives its routers. While the block is set, the
+operator appends `ovn-bgp` to `[DEFAULT] service_plugins` and renders a `[bgp]`
+section into `neutron.conf`. ovn-controller installs a router's routes into the
+VRF `ovnvrf<id>`, so each id has to appear in a list of the `OVNChassis` fabric:
+the main router's in
+[`spec.fabric.advertiseVRFIDs`](../ovn/ovn-chassis-crd.md#ovnfabricspec), the
+per-chassis routers' in `spec.fabric.learnVRFIDs`.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `mainRouterVRFID` | `*int64` (Minimum=1, Maximum=4294967295) | no | `42` | Rendered as `[bgp] main_router_vrf_id`: the VRF of the router whose routes the nodes announce |
+| `chassisRouterVRFID` | `*int64` (Minimum=1, Maximum=4294967295) | no | `10` | Rendered as `[bgp] chassis_router_vrf_id`: the VRF of the per-chassis routers, which learn the leaf defaults |
+
+The defaults are the values the upstream plugin documents and the
+[BGP Fabric Contract](../networking/bgp-fabric-contract.md) names. Neither
+option is in an oslo.config namespace neutron publishes, so
+`spec.extraConfig` cannot carry them, and the webhook refuses both keys there.
+
+The webhook admits the block only on `spec.openStackRelease` 2026.2 or later,
+only with both `spec.mtu` fields set, and only with two different ids. See
+[Webhook rules](#webhook-rules). Removing the block is the detach: the API and
+worker pods roll to a configuration without the plugin, and
+`status.bgpTopologyPresent` keeps the record that the Northbound database may
+still hold rows the plugin created.
+
 ### NeutronMTUSpec
 
 The two MTUs Neutron derives every network MTU from. A field left unset renders
@@ -261,7 +289,7 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | Section | Key | Value |
 | --- | --- | --- |
 | `[DEFAULT]` | `core_plugin` | `ml2` |
-| `[DEFAULT]` | `service_plugins` | `ovn-router` |
+| `[DEFAULT]` | `service_plugins` | `ovn-router`; `ovn-router,ovn-bgp` while `spec.bgp` is set |
 | `[DEFAULT]` | `auth_strategy` | `keystone` |
 | `[DEFAULT]` | `api_paste_config` | `/var/lib/openstack/etc/neutron/api-paste.ini` |
 | `[DEFAULT]` | `state_path` | `/var/lib/neutron` |
@@ -276,6 +304,7 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | `[DEFAULT]` | `default_log_levels` | the sorted `spec.logging.perLoggerLevels` CSV; omitted when the map is empty |
 | `[DEFAULT]` | `log_config_append` | `/etc/neutron/logging.conf`; written only for `spec.logging.format: json` |
 | `[DEFAULT]` | `global_physnet_mtu` | from `spec.mtu.physicalNetwork`; omitted when unset |
+| `[bgp]` | `main_router_vrf_id`, `chassis_router_vrf_id` | from `spec.bgp`, `42` and `10` when the block leaves them unset; the section is written only while `spec.bgp` is set |
 | `[database]` | `connection` | `mysql+pymysql://placeholder` |
 | `[keystone_authtoken]` | `auth_type` | `password` |
 | `[keystone_authtoken]` | `auth_url`, `www_authenticate_uri`, `username`, `project_name`, `user_domain_name`, `project_domain_name` | from `spec.keystoneEndpoint`, the effective public endpoint, and `spec.serviceUser` |
@@ -387,7 +416,9 @@ notifications off. It fills an empty `spec.ovn.centralRef.namespace` with the
 CR's own namespace. For the halves a CR carries it fills
 `spec.messaging.secretRef.key` with `transport_url` and
 `spec.messaging.tls.caBundleSecretRef.key` with `ca.crt`. When `spec.apiServer`
-is present it applies the shared uWSGI leaf defaults.
+is present it applies the shared uWSGI leaf defaults. Inside a present
+`spec.bgp` it fills a missing VRF id with `42` or `10`, the same values the
+schema default writes first; an explicit `0` stays, for the schema to reject.
 
 Two defaults are resolved at reconcile time and never written into the stored
 CR, so an unset field keeps tracking the operator default across upgrades:
@@ -439,8 +470,9 @@ These hold even when the webhook is down.
 
 The `Enum` marker on `spec.ovnDBSync.syncMode`, the `Pattern` markers on
 `spec.openStackRelease`, `spec.keystoneEndpoint` and
-`spec.keystonePublicEndpoint`, and the `Minimum=68` and `Maximum=65535` markers
-on both `spec.mtu` fields belong here too. `spec.mtu` has no webhook twin.
+`spec.keystonePublicEndpoint`, the `Minimum=68` and `Maximum=65535` markers
+on both `spec.mtu` fields, and the `Minimum=1` and `Maximum=4294967295` markers
+on both `spec.bgp` ids belong here too. Neither bound has a webhook twin.
 
 ### Webhook rules
 
@@ -598,6 +630,16 @@ so an unrelated edit never blocks the resource:
 spec.openStackRelease %q is below 2026.1, the oldest OpenStack release this operator version supports; the unchanged value is admitted, but the operator renders the 2026.1 configuration for it. Set spec.openStackRelease to 2026.1 or later.
 ```
 
+`spec.bgp`, whose three rules have no schema counterpart. Each runs only while
+the block is set:
+
+| Message | Trigger |
+| --- | --- |
+| `the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is %s` | `field.Forbidden` on `spec.bgp` when `spec.openStackRelease` names a release below 2026.2. The rule reads the spec, not `status.installedRelease`, so an update that sets the block and moves the release to 2026.2 together is admitted. A release that does not parse is left to the rules of `spec.openStackRelease` |
+| `spec.bgp needs the MTU of the provider network, which the fabric contract fixes` | `field.Required` on `spec.mtu.physicalNetwork` |
+| `spec.bgp needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU` | `field.Required` on `spec.mtu.nodeNetwork` |
+| `must differ from mainRouterVRFID: one VRF cannot both announce the provider routes and learn the leaf defaults` | `field.Invalid` on `spec.bgp.chassisRouterVRFID` when the two ids are equal, compared with their defaults resolved, so `mainRouterVRFID: 10` alone is rejected too |
+
 `spec.extraConfig` is a preserve-unknown-fields map CEL cannot constrain, so
 every guard on it is the webhook's alone:
 
@@ -642,7 +684,7 @@ would already have done the damage by the time `ExtraConfigHealthy` could
 surface it, which is the case for a credential the rendering copies into the
 ConfigMap every pod mounts, a path or connection string that points a
 process somewhere the operator did not provision, and a switch that selects a
-security control. Those fifteen are refused at admission for the `Neutron`
+security control. Those seventeen are refused at admission for the `Neutron`
 kind:
 
 | Key | Owned by | Why the override is refused |
@@ -662,6 +704,8 @@ kind:
 | `[ovn] ovn_sb_private_key` | operator-computed | The Southbound keypair, on the same terms as the Northbound one |
 | `[ovn] ovn_sb_certificate` | operator-computed | The Southbound certificate |
 | `[ovn] ovn_sb_ca_cert` | operator-computed | The Southbound CA bundle |
+| `[bgp] main_router_vrf_id` | `spec.bgp` | The id names the VRF the nodes announce the provider routes from; one outside `spec.fabric.advertiseVRFIDs` of the `OVNChassis` announces nothing. No oslo.config namespace neutron publishes carries the option |
+| `[bgp] chassis_router_vrf_id` | `spec.bgp` | The id names the VRF the nodes learn the leaf defaults into; one outside `spec.fabric.learnVRFIDs` leaves the routers without a default route |
 
 An update that carries a refused key over from the stored object with the same
 value is admitted with a warning instead of refused. `[nova] password` joined the
@@ -672,7 +716,7 @@ CR with no update to remove it through. A new or changed value is still refused.
 
 Every other entry in the registry is honored and reported: the remaining
 `[DEFAULT]` keys, including the two `notify_nova_on_port_*` switches
-`spec.nova` owns; the `[keystone_authtoken]` keys `keystoneauth.Section` renders
+`spec.nova` owns and `service_plugins`, which `spec.bgp` owns; the `[keystone_authtoken]` keys `keystoneauth.Section` renders
 and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 `spec.keystoneEndpoint` and the operator; the
 `[oslo_messaging_notifications]`, `[oslo_messaging_rabbit]` and
@@ -692,6 +736,7 @@ that a key is not the user's to set, not that it is currently rendered.
 | `installedImage` | `string` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
 | `targetRelease` | `string` | The `spec.openStackRelease` an active upgrade is converging to. Empty in steady state |
 | `upgradePhase` | `commonv1.UpgradePhase` | The current expand-migrate-contract phase (`Expanding`, `Migrating`, `RollingUpdate`, `Contracting`); empty when no upgrade is in flight |
+| `bgpTopologyPresent` | `bool` | `true` once a configuration that loads the `ovn-bgp` plugin is written, so the Northbound database may hold `bgp-*` rows the plugin created. The flag follows the rendered `service_plugins` list, so a plugin an `extraConfig` override adds sets it too. Removing `spec.bgp` does not clear it |
 
 Neutron's alembic tree splits into an expand and a contract branch with no
 data-migration command in between. The shared flow runs a Job for every phase,

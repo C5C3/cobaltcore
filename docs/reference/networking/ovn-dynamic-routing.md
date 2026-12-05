@@ -39,7 +39,9 @@ OpenStack is Neutron. `OVNCentral` manages none of them, and it carries no field
 for them: the `ovn-bgp` service plugin of Neutron sets them on its own routers
 with fixed values (neutron 29.0.0, `neutron/services/bgp/commands.py`,
 `ReconcileMainRouterCommand`), so a field on the operator's side would have no
-reader.
+reader. The Neutron operator loads the plugin while the Neutron CR sets
+[`spec.bgp`](../neutron/neutron-crd.md#neutronbgpspec), on OpenStack 2026.2 and
+later.
 
 ## Router options
 
@@ -61,9 +63,13 @@ option but `dynamic-routing` takes effect only while `dynamic-routing` is
 The `ovn-bgp` plugin sets `dynamic-routing=true`,
 `dynamic-routing-redistribute=connected-as-host,nat` and
 `dynamic-routing-redistribute-local-only=true` on its routers, with the VRF ids
-42 and 10. The suite on this page uses the same two ids: 42 on the router whose
-routes the node announces, 10 on the router that learns the leaf defaults. Those
-are the ids `spec.fabric.advertiseVRFIDs` and `spec.fabric.learnVRFIDs` name.
+of `[bgp] main_router_vrf_id` and `[bgp] chassis_router_vrf_id`. The Neutron
+operator renders both from `spec.bgp.mainRouterVRFID` and
+`spec.bgp.chassisRouterVRFID`, 42 and 10 by default. The suite on this page uses
+the same two ids: 42 on the router whose routes the node announces, 10 on the
+router that learns the leaf defaults. Those are the ids
+`spec.fabric.advertiseVRFIDs` and `spec.fabric.learnVRFIDs` name, so the
+`OVNChassis` lists carry whatever ids the Neutron CR sets.
 
 ## Port options
 

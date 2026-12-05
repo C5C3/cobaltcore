@@ -6,8 +6,10 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
+	"github.com/c5c3/cobaltcore/internal/common/release"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -214,6 +216,19 @@ type NeutronSpec struct {
 	// from the Keystone catalog rather than configured.
 	// +optional
 	Nova *NovaSpec `json:"nova,omitempty"`
+
+	// BGP switches on Neutron's ovn-bgp service plugin, which builds the
+	// routers that announce floating IPs, router gateway addresses and ports on
+	// the flat provider network to the BGP fabric as host routes. The presence
+	// of the block is the switch: while it is set the operator renders
+	// service_plugins = ovn-router,ovn-bgp and the [bgp] VRF ids into
+	// neutron.conf. The plugin exists from OpenStack 2026.2 on, and the fabric
+	// contract fixes both MTUs, so the webhook admits the block only on 2026.2
+	// or later and only together with both spec.mtu fields. Removing it is the
+	// detach: once every API and worker pod runs a configuration without the
+	// plugin, a Job removes the Northbound rows the plugin created.
+	// +optional
+	BGP *NeutronBGPSpec `json:"bgp,omitempty"`
 
 	// MTU sets the two MTUs Neutron derives every network MTU from. It is
 	// independent of spec.bgp: a deployment whose node network or provider
@@ -474,6 +489,49 @@ type OVNCentralRef struct {
 	Namespace string `json:"namespace,omitempty"`
 }
 
+// NeutronBGPSpec carries the two dynamic-routing-vrf-id values the ovn-bgp
+// plugin gives its routers. ovn-controller installs a router's routes into the
+// VRF ovnvrf<id>, so each id has to appear in the OVNChassis lists of the
+// fabric: the main router's in spec.fabric.advertiseVRFIDs, the per-chassis
+// routers' in spec.fabric.learnVRFIDs. The two must differ, because one VRF
+// cannot both announce the floating IPs and learn the leaf defaults. Neither
+// option is in an oslo.config namespace neutron publishes, so spec.extraConfig
+// cannot carry them.
+type NeutronBGPSpec struct {
+	// MainRouterVRFID renders [bgp] main_router_vrf_id: the VRF of the router
+	// whose routes the node announces.
+	// +optional
+	// +kubebuilder:default=42
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
+	MainRouterVRFID *int64 `json:"mainRouterVRFID,omitempty"`
+
+	// ChassisRouterVRFID renders [bgp] chassis_router_vrf_id: the VRF of the
+	// per-chassis routers, which learn the leaf defaults.
+	// +optional
+	// +kubebuilder:default=10
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4294967295
+	ChassisRouterVRFID *int64 `json:"chassisRouterVRFID,omitempty"`
+}
+
+// The defaults of the two VRF ids, the values the upstream plugin documents and
+// the fabric contract names.
+const (
+	DefaultMainRouterVRFID    int64 = 42
+	DefaultChassisRouterVRFID int64 = 10
+)
+
+// BGPFirstRelease is the first OpenStack release whose Neutron ships the
+// ovn-bgp service plugin and agent extension (neutron 29.0.0).
+var BGPFirstRelease = release.Release{Year: 2026, Minor: 2, Raw: "2026.2"}
+
+// EffectiveVRFIDs returns the two VRF ids with their defaults for a field the
+// CR leaves unset.
+func (b *NeutronBGPSpec) EffectiveVRFIDs() (mainRouter, chassisRouter int64) {
+	return ptr.Deref(b.MainRouterVRFID, DefaultMainRouterVRFID), ptr.Deref(b.ChassisRouterVRFID, DefaultChassisRouterVRFID)
+}
+
 // NeutronMTUSpec carries the MTU of the physical networks and of the node
 // network. The bounds are those of an IPv4 link: 68 is the smallest MTU IPv4
 // requires every link to carry, and 65535 the largest the IP header can state.
@@ -572,6 +630,13 @@ type NeutronStatus struct {
 	// release upgrade (Expanding, Migrating, RollingUpdate, Contracting); empty
 	// when no upgrade is in flight.
 	UpgradePhase commonv1.UpgradePhase `json:"upgradePhase,omitempty"`
+
+	// BGPTopologyPresent records that the Northbound database may hold rows
+	// the ovn-bgp plugin created. It is set once a configuration with the
+	// plugin is rendered, and cleared once the cleanup Job that follows the
+	// removal of spec.bgp has removed them.
+	// +optional
+	BGPTopologyPresent bool `json:"bgpTopologyPresent,omitempty"`
 }
 
 // EffectiveKeystonePublicEndpoint resolves the [keystone_authtoken]

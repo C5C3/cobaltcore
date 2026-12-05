@@ -307,6 +307,7 @@ func TestIntegration_CRD_NestedDefaultsMaterialized(t *testing.T) {
 	neutron.Spec.Deployment = DeploymentSpec{}
 	neutron.Spec.Workers = WorkersSpec{}
 	neutron.Spec.OVNDBSync = &OVNDBSyncSpec{}
+	neutron.Spec.BGP = &NeutronBGPSpec{}
 	g.Expect(c.Create(ctx, neutron)).To(Succeed(), "a Neutron with empty nested blocks should be accepted")
 
 	got := &Neutron{}
@@ -315,6 +316,8 @@ func TestIntegration_CRD_NestedDefaultsMaterialized(t *testing.T) {
 	g.Expect(got.Spec.Deployment.Replicas).To(BeEquivalentTo(3), "deployment.replicas")
 	g.Expect(got.Spec.Workers.Deployment.Replicas).To(BeEquivalentTo(3), "workers.deployment.replicas")
 	g.Expect(got.Spec.OVNDBSync.SyncMode).To(Equal(DefaultOVNDBSyncMode), "ovnDBSync.syncMode")
+	g.Expect(got.Spec.BGP.MainRouterVRFID).To(HaveValue(Equal(DefaultMainRouterVRFID)), "bgp.mainRouterVRFID")
+	g.Expect(got.Spec.BGP.ChassisRouterVRFID).To(HaveValue(Equal(DefaultChassisRouterVRFID)), "bgp.chassisRouterVRFID")
 }
 
 // --- Webhook round-trip (both webhooks installed) ---
@@ -348,6 +351,21 @@ func TestIntegration_WebhookDefaults(t *testing.T) {
 		g.Expect(got.Spec.ServiceUser.ProjectDomainName).To(Equal("Default"))
 		g.Expect(got.Spec.ServiceUser.SecretRef.Key).To(Equal("password"))
 		g.Expect(got.Spec.OVN.CentralRef.Namespace).To(Equal(ns))
+	})
+
+	// An explicit 0 is not an unset id: neither the schema default nor the
+	// defaulting webhook replaces it, so the schema's Minimum rejects it after
+	// the webhook ran instead of the object being stored with the default.
+	t.Run("Neutron spec.bgp explicit 0", func(t *testing.T) {
+		ns := newNamespace(t, ctx, c, "neutron-webhook-bgp-zero-")
+
+		neutron := integrationNeutron("neutron", ns)
+		neutron.Spec.OpenStackRelease = "2026.2"
+		neutron.Spec.Image.Tag = "2026.2"
+		neutron.Spec.MTU = &NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460), NodeNetwork: ptr.To[int32](1500)}
+		neutron.Spec.BGP = &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](0)}
+
+		expectRejected(t, c.Create(ctx, neutron), "spec.bgp.mainRouterVRFID in body should be greater than or equal to 1")
 	})
 
 	t.Run("NeutronMetadataAgent", func(t *testing.T) {
@@ -500,13 +518,43 @@ func TestIntegration_CRD_CELOnly_PodDisruptionBudget(t *testing.T) {
 	}
 }
 
-// TestIntegration_CRD_SchemaOnly_RejectsMTUBounds pins the Minimum and
-// Maximum markers of both spec.mtu fields against an API server with no
-// webhook: spec.mtu has no webhook twin, so the schema is its only gate. The
-// two boundary values are admitted.
-func TestIntegration_CRD_SchemaOnly_RejectsMTUBounds(t *testing.T) {
+// TestIntegration_CRD_SchemaOnly_RejectsBGPAndMTUBounds pins the Minimum and
+// Maximum markers of both spec.mtu fields and both spec.bgp VRF ids against an
+// API server with no webhook: neither block has a webhook twin of its bounds,
+// so the schema is their only gate. The boundary values are admitted.
+func TestIntegration_CRD_SchemaOnly_RejectsBGPAndMTUBounds(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		bgp     NeutronBGPSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name: "main-0", bgp: NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](0)},
+			wantSub: "spec.bgp.mainRouterVRFID: Invalid value: 0: spec.bgp.mainRouterVRFID in body should be greater than or equal to 1",
+		},
+		{
+			name: "chassis-4294967296", bgp: NeutronBGPSpec{ChassisRouterVRFID: ptr.To[int64](4294967296)},
+			wantSub: "spec.bgp.chassisRouterVRFID in body should be less than or equal to 4294967295",
+		},
+		{name: "boundaries", bgp: NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](4294967295), ChassisRouterVRFID: ptr.To[int64](1)}},
+	} {
+		t.Run("bgp-"+tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ns := newNamespace(t, ctx, c, "schemaonly-bgp-")
+			o := integrationNeutron("bgp-"+tc.name, ns)
+			o.Spec.BGP = &tc.bgp
+
+			err := c.Create(ctx, o)
+			if tc.wantSub == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			expectRejected(t, err, tc.wantSub)
+		})
+	}
 
 	for _, tc := range []struct {
 		name    string

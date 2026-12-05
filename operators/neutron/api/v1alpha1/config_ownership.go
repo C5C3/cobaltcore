@@ -41,7 +41,7 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 var OwnedConfigKeys = []config.OwnedKey{
 	// [DEFAULT]
 	{Section: "DEFAULT", Key: "core_plugin", OwnedBy: "operator-computed", Impact: "the operator deploys the ML2 plugin; another core plugin loads a mechanism stack the rendered ml2 sections do not configure"},
-	{Section: "DEFAULT", Key: "service_plugins", OwnedBy: "operator-computed", Impact: "the list carries the OVN router and the OVN-backed extensions; dropping one leaves the API serving an extension nothing implements"},
+	{Section: "DEFAULT", Key: "service_plugins", OwnedBy: "spec.bgp", Impact: "the list carries the OVN router, and ovn-bgp while spec.bgp is set; dropping one leaves the API serving an extension nothing implements, and adding ovn-bgp by hand runs the plugin without the VRF ids the fabric expects and without the cleanup that follows its removal"},
 	// auth_strategy names the WSGI pipeline api-paste.ini serves the API through,
 	// and keystone is the only one of them that runs keystonemiddleware. It is
 	// Rejected for the same reason api_paste_config below is: extraConfig has the
@@ -166,6 +166,13 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "ovn", Key: "ovn_sb_ca_cert", Rejected: true, OwnedBy: "operator-computed", Impact: "the CA bundle is what verifies the database endpoint; another path either fails the handshake or trusts a server the operator did not provision"},
 	{Section: "ovn", Key: "ovn_l3_scheduler", OwnedBy: "operator-computed"},
 	{Section: "ovn", Key: "ovn_metadata_enabled", OwnedBy: "operator-computed", Impact: "it is what makes OVN serve 169.254.169.254 to the instances the NeutronMetadataAgent answers for"},
+
+	// [bgp] — the VRF ids of the routers the ovn-bgp plugin builds, rendered
+	// only while spec.bgp is set. Rejected: neither option is in an oslo.config
+	// namespace neutron publishes, and an id the OVNChassis lists do not carry
+	// leaves the floating IPs unannounced on every node at once.
+	{Section: "bgp", Key: "main_router_vrf_id", Rejected: true, OwnedBy: "spec.bgp", Impact: "the id names the VRF the nodes announce the provider routes from; one outside spec.fabric.advertiseVRFIDs of the OVNChassis announces nothing"},
+	{Section: "bgp", Key: "chassis_router_vrf_id", Rejected: true, OwnedBy: "spec.bgp", Impact: "the id names the VRF the nodes learn the leaf defaults into; one outside spec.fabric.learnVRFIDs of the OVNChassis leaves the routers without a default route"},
 }
 
 // MetadataAgentOwnedConfigKeys is the registry of

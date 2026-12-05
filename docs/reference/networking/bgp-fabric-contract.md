@@ -21,7 +21,8 @@ against it. The later phases of the BGP meta
 node substrate in [#1362](https://github.com/C5C3/cobaltcore/issues/1362), the
 OVN dynamic-routing options in
 [#1363](https://github.com/C5C3/cobaltcore/issues/1363), the Neutron `ovn-bgp`
-plugin in [#1364](https://github.com/C5C3/cobaltcore/issues/1364), and the
+plugin in [#1364](https://github.com/C5C3/cobaltcore/issues/1364), which the
+`spec.bgp` block of the Neutron CR switches on, and the
 EVPN evaluation in [#1365](https://github.com/C5C3/cobaltcore/issues/1365).
 
 Nothing on this page depends on CobaltCore OpenStack code. A containerlab
@@ -214,7 +215,8 @@ Neutron CR ([Neutron CRD](../neutron/neutron-crd.md#neutronmtuspec)):
 `spec.mtu.physicalNetwork` renders `global_physnet_mtu` into `neutron.conf`
 and `spec.mtu.nodeNetwork` renders `path_mtu` into `ml2_conf.ini`, so a
 fabric deployment sets `mtu: {physicalNetwork: 9000, nodeNetwork: <node
-network MTU>}`. UDP 6081 and the overlay MTU are requirements on the node
+network MTU>}`. The webhook admits the Neutron CR's `spec.bgp` only together
+with both fields. UDP 6081 and the overlay MTU are requirements on the node
 network, true of every CobaltCore OpenStack deployment today, and none on the
 fabric.
 
@@ -231,9 +233,10 @@ plugin refuses anything else with a `BadRequest` (neutron 29.0.0,
 | A VLAN provider network | "VLAN provider networks are not supported when the BGP service plugin is enabled. Only flat provider networks are supported." |
 | A second flat provider network | "Only a single flat provider network is supported when the BGP service plugin is enabled." |
 
-The Neutron operator renders `type_drivers = geneve,flat`
-(`reconcile_config.go`), so a VLAN network has no type driver to resolve
-against even without the plugin.
+The Neutron operator loads the plugin while the Neutron CR sets `spec.bgp`
+([Neutron CRD](../neutron/neutron-crd.md#neutronbgpspec)), and it renders
+`type_drivers = geneve,flat` (`reconcile_config.go`), so a VLAN network has no
+type driver to resolve against even without the plugin.
 
 The provider network's physical network maps to the interconnect bridge, and
 each OVS peer bridge that owns an uplink is mapped under its own name, one
@@ -554,7 +557,8 @@ one here.
 - [OVNChassis CRD](../ovn/ovn-chassis-crd.md): `nodeSelector`, `gateway` and
   `encapType`
 - [Neutron CRD](../neutron/neutron-crd.md): `spec.mtu`, the lever for
-  `global_physnet_mtu` and `path_mtu`
+  `global_physnet_mtu` and `path_mtu`, and `spec.bgp`, which loads the
+  `ovn-bgp` plugin
 - [Neutron Operator](../neutron/index.md) and [OVN Operator](../ovn/index.md)
 - [Architecture Diagrams](../../contributing/architecture-diagrams.md): the
   conventions of the figure on this page
