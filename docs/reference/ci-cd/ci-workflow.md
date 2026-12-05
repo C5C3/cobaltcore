@@ -837,7 +837,9 @@ The `common` leg runs `make test-integration-common` (producing
 `cover-integration-<operator>.out`). Both targets set `KUBEBUILDER_ASSETS` via
 `$(SETUP_ENVTEST) use <pinned-k8s-version> -p path`.
 
-Timeout: 35 minutes (longer than unit tests to account for envtest startup).
+The c5c3 job has a 50-minute limit and gives each Go test package 45 minutes.
+The other jobs have a 35-minute limit. Their Go test timeouts are 30 minutes
+for operators and 20 minutes for `common`.
 
 ### test-race
 
