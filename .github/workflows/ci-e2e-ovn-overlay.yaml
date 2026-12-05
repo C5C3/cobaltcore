@@ -4,18 +4,22 @@
 ---
 # Multi-node OVN overlay E2E on kind. Brings up the one-control-plane,
 # two-worker cluster of hack/kind-config-multinode.yaml with the frr-k8s
-# overlay (WITH_FRR_K8S=true), deploys the ovn-operator, and runs the three
-# suites of tests/e2e-ovn-overlay/. default-spread checks where the replicas
-# of an OVNCentral that names no spread land on workers without a zone label:
-# northd two on each, the Northbound members on both. fabric-advertised-route
-# attaches one worker to two FRR Pods through an OVNChassis spec.fabric and
-# follows a route of a test logical router to both peers. geneve-datapath
-# puts one logical switch port on each node, pings across the Geneve tunnel
-# between them, and reads the Southbound rows that say which chassis carried
-# it.
+# overlay (WITH_FRR_K8S=true), deploys the ovn-, keystone- and
+# neutron-operators, and runs the four suites of tests/e2e-ovn-overlay/.
+# default-spread checks where the replicas of an OVNCentral that names no
+# spread land on workers without a zone label: northd two on each, the
+# Northbound members on both. fabric-advertised-route attaches one worker to
+# two FRR Pods through an OVNChassis spec.fabric and follows a route of a test
+# logical router to both peers. geneve-datapath puts one logical switch port
+# on each node, pings across the Geneve tunnel between them, and reads the
+# Southbound rows that say which chassis carried it.
+# neutron-bgp-floating-ip attaches Keystone and Neutron 2026.2 with spec.bgp
+# to the same fabric, follows a floating IP to both peers, kills
+# ovs-vswitchd, runs the ten OVN BGP API tests of neutron-tempest-plugin, and
+# detaches Neutron, the agent and the chassis again.
 #
 # continue-on-error: true because geneve-datapath needs the openvswitch and
-# geneve kernel modules on the runner host, and fabric-advertised-route the
+# geneve kernel modules on the runner host, and the two fabric suites the
 # vrf module as well, which puts the job under the
 # non-blocking entry rule of `### Kernel-module-dependent suites` in
 # docs/reference/ci-cd/ci-workflow.md. default-spread needs no kernel module,
@@ -58,7 +62,9 @@ env:
 jobs:
   e2e-ovn-overlay:
     runs-on: self-hosted
-    timeout-minutes: 60
+    # 90 rather than 60: on top of the three OVN suites, the Neutron suite
+    # brings up Keystone and Neutron and runs Tempest.
+    timeout-minutes: 90
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -83,13 +89,29 @@ jobs:
           image-map: ${{ inputs.image-map }}
           images: |
             ${{ env.IMAGE_PREFIX }}/ovn-operator:dev
+            ${{ env.IMAGE_PREFIX }}/keystone-operator:dev
+            ${{ env.IMAGE_PREFIX }}/neutron-operator:dev
             ${{ env.IMAGE_PREFIX }}/ovn:${{ env.OVN_VERSION }}
+            ${{ env.IMAGE_PREFIX }}/keystone:2026.2
+            ${{ env.IMAGE_PREFIX }}/neutron:2026.2
+            ${{ env.IMAGE_PREFIX }}/tempest:2026.2
       # Every node runs its own chassis pods, and kind loads an image onto all
-      # of a cluster's nodes.
+      # of a cluster's nodes. One call, so the Nix store layers the service
+      # images share are saved and imported once. The Neutron suite's catalog
+      # Job and client Pod run the tempest image in the cluster, and
+      # hack/ci-run-tempest.sh runs it on the runner from the copy the step
+      # above pulled.
       - name: Load images into kind
         run: |
-          kind load docker-image "${IMAGE_PREFIX}/ovn-operator:dev" --name "${KIND_CLUSTER}"
-          kind load docker-image "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" --name "${KIND_CLUSTER}"
+          kind load docker-image \
+            "${IMAGE_PREFIX}/ovn-operator:dev" \
+            "${IMAGE_PREFIX}/keystone-operator:dev" \
+            "${IMAGE_PREFIX}/neutron-operator:dev" \
+            "${IMAGE_PREFIX}/ovn:${OVN_VERSION}" \
+            "${IMAGE_PREFIX}/keystone:2026.2" \
+            "${IMAGE_PREFIX}/neutron:2026.2" \
+            "${IMAGE_PREFIX}/tempest:2026.2" \
+            --name "${KIND_CLUSTER}"
       # The chassis DaemonSets open a Geneve tunnel from each kind node, which
       # needs the openvswitch and geneve modules loaded on the host.
       - name: Setup E2E infrastructure
@@ -97,12 +119,26 @@ jobs:
         env:
           WITH_OVN_KERNEL_MODULES: "true"
           WITH_FRR_K8S: "true"
+      # The ovn-operator before the neutron-operator, whose reconcilers watch
+      # the OVN kinds. Keystone serves the Neutron suite's identity.
       - name: Deploy ovn-operator
         run: hack/ci-deploy-operator.sh
         env:
           OPERATOR: ovn
           IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/ovn-operator
           NAMESPACE: ovn-system
+      - name: Deploy keystone-operator
+        run: hack/ci-deploy-operator.sh
+        env:
+          OPERATOR: keystone
+          IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/keystone-operator
+          NAMESPACE: keystone-system
+      - name: Deploy neutron-operator
+        run: hack/ci-deploy-operator.sh
+        env:
+          OPERATOR: neutron
+          IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/neutron-operator
+          NAMESPACE: neutron-system
       - name: Run the overlay suite
         run: |
           mkdir -p _output/reports
@@ -112,12 +148,33 @@ jobs:
         run: hack/ci-dump-diagnostics.sh
         env:
           OPERATOR: ovn
+      # The keystone- and neutron-operators run in Namespaces of their own,
+      # which the dump above never looks at. OPERATOR_ONLY keeps each pass to
+      # the operator's own sections.
+      - name: Dump diagnostic info (keystone, neutron)
+        if: always()
+        run: |
+          for op in keystone neutron; do
+            OPERATOR="${op}" OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh
+          done
       - name: Upload JUnit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-ovn-overlay-junit-report
           path: _output/reports/
+          retention-days: 14
+      # The Neutron suite's Tempest run. The rendered tempest.conf carries the
+      # cleartext Keystone admin password hack/ci-run-tempest.sh substitutes,
+      # so it stays out of the retained artifact, as on the tempest job.
+      - name: Upload Tempest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ovn-overlay-tempest-results
+          path: |
+            _output/tempest-neutron-bgp/
+            !_output/tempest-neutron-bgp/config/tempest.conf
           retention-days: 14
       # Last step of the job, so the dump above still had a cluster to read;
       # `always()` covers the failed and timed-out runs.  Never fails the job

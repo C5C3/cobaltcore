@@ -1554,8 +1554,9 @@ device, and on a kernel without it the Pod prints
 suite fails in its second step. The job takes the non-blocking entry described
 above.
 
-**The OVN fabric suite.** `fabric-advertised-route` in `e2e-ovn-overlay` needs
-the `vrf` module beside `openvswitch` and `geneve`. Its `OVNChassis` creates the
+**The OVN fabric suites.** `fabric-advertised-route` and
+`neutron-bgp-floating-ip` in `e2e-ovn-overlay` need the `vrf` module beside
+`openvswitch` and `geneve`. Their `OVNChassis` creates the
 VRF `fabric` through the `fabric-node` container, and `ovn-controller` creates
 `ovnvrf42` and `ovnvrf10`. No `setup-e2e-infra` flag loads the module either: the
 kernel loads it at the first `ip link add ... type vrf`, and on a kernel without
@@ -1663,10 +1664,11 @@ the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
 
 ### e2e-ovn-overlay
 
-Runs the three Chainsaw suites under `tests/e2e-ovn-overlay/` on a two-worker
+Runs the four Chainsaw suites under `tests/e2e-ovn-overlay/` on a two-worker
 kind cluster with the frr-k8s overlay, in directory order. A single node answers
-the questions of the first and the last, and `make e2e` deploys no frr-k8s for
-the second, so they live outside `tests/e2e/` and get a job of their own.
+the questions of `default-spread` and `geneve-datapath` with nothing, and
+`make e2e` deploys no frr-k8s for the two fabric suites, so they live outside
+`tests/e2e/` and get a job of their own.
 
 - `default-spread` checks the nodes the pods run on. Its first step fails
   unless the cluster has two schedulable workers and neither carries a
@@ -1694,34 +1696,55 @@ the second, so they live outside `tests/e2e/` and get a job of their own.
   suite asserts `numberReady: 2` on the chassis, two `status.nodes` entries
   carrying two different system-ids, a `Port_Binding` for `lsp-a` bound to a
   chassis, and two Geneve `Encap` rows on two addresses.
+- `neutron-bgp-floating-ip` attaches the first worker to two FRR Pods as above
+  and runs Keystone, Neutron 2026.2 with `spec.bgp` and `spec.mtu`, and the
+  agent with `spec.bgp` beside them. It asserts that the agent waits for
+  `spec.fabric.providerPhysicalNetwork`, the node keys the ovn-operator writes,
+  an agent that stays unready without the Northbound database, the plugin's
+  routers in the Northbound database, a floating IP, the router gateway and a
+  provider port at both peers as `/32` with the node's ASN and answering
+  pings, the node's main tables, recovery after `ovs-vswitchd` is killed, the
+  two refused networks, the ten OVN BGP API tests of neutron-tempest-plugin
+  through `hack/ci-run-tempest.sh`, and the detach of Neutron, the agent and
+  the chassis.
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs only when `e2e-ovn-overlay == 'true'`, the upstream
 `build-e2e-images` job succeeded, and no dependency failed or was cancelled.
 
 The job runs on `self-hosted` with `continue-on-error: true` under the
-kernel-module rule above, and creates its cluster from
-`config: hack/kind-config-multinode.yaml`. `default-spread` needs no kernel
-module, but it needs the two workers, so it runs in this job and is
+kernel-module rule above, a `timeout-minutes` of 90, and creates its cluster
+from `config: hack/kind-config-multinode.yaml`. `default-spread` needs no
+kernel module, but it needs the two workers, so it runs in this job and is
 non-blocking with it. `setup-e2e-infra` receives
 `WITH_OVN_KERNEL_MODULES: "true"` and `WITH_FRR_K8S: "true"`, the second for
-the frr-k8s overlay the fabric suite peers through, `hack/ci-deploy-operator.sh` installs the
-ovn-operator into `ovn-system`, and the suite runs through
-`make e2e-ovn-overlay`, the same target a developer calls locally. The OVN
-daemon image is loaded at the tag `hack/ci-resolve-ovn-version.sh` reads from
-`images/ovn/source.json`, so the workflow spells no version of its own.
-Diagnostics run with `OPERATOR: ovn`, and `_output/reports/` is uploaded as the
+the frr-k8s overlay the fabric suites peer through. `hack/ci-deploy-operator.sh`
+installs the ovn-operator into `ovn-system`, the keystone-operator into
+`keystone-system` and the neutron-operator into `neutron-system`, and the
+suites run through `make e2e-ovn-overlay`, the same target a developer calls
+locally. The job loads the operator images, the OVN daemon image, and the
+2026.2 `keystone`, `neutron` and `tempest` images. The OVN daemon image is
+loaded at the tag `hack/ci-resolve-ovn-version.sh` reads from
+`images/ovn/source.json`, so the workflow spells no version of its own. The
+Neutron suite needs no message bus: the operator renders no RPC workers, and
+the agent reports through the Southbound database.
+Diagnostics run with `OPERATOR: ovn` and then for `keystone` and `neutron` with
+`OPERATOR_ONLY=1`, and `_output/reports/` is uploaded as the
 `e2e-ovn-overlay-junit-report` artifact (14-day retention), which carries the
-result of all three suites. The job is non-blocking, so its result is in that
-report. The config sets `failFast: true`: a failed suite skips the ones after
-it in the same run, so a red `fabric-advertised-route`, on a runner without the
-`vrf` module for example, leaves `geneve-datapath` unrun. `cleanup-e2e-tags`
-lists the job in its `needs`, so the run-scoped image tags survive until it
-finishes.
+result of all four suites. `_output/tempest-neutron-bgp/` is uploaded as
+`e2e-ovn-overlay-tempest-results` without `config/tempest.conf`, which carries
+the cleartext Keystone admin password. The job is non-blocking, so its result
+is in those reports. The config sets `failFast: true`: a failed suite skips the
+ones after it in the same run, so a red `fabric-advertised-route`, on a runner
+without the `vrf` module for example, leaves `geneve-datapath` and
+`neutron-bgp-floating-ip` unrun. `cleanup-e2e-tags` lists the job in its
+`needs`, so the run-scoped image tags survive until it finishes.
 
 **Path filter:** `tests/e2e-ovn-overlay/**` and `deploy/overlays/kind/frr-k8s/**`
-(the `tests_ovn_overlay` class), `operators/ovn/**` (`ovn`), and `images/ovn/**` and `images/backup-shifter/**`
-(`image_ovn`). A shared Go change does not schedule the job, and `ci:full` forces it on.
+(the `tests_ovn_overlay` class), `operators/ovn/**` (`ovn`), `images/ovn/**` and `images/backup-shifter/**`
+(`image_ovn`), `operators/neutron/**` (`neutron`), and `images/neutron/**`,
+`nix/locks/*/neutron/**` and `patches/neutron/**` (`image_neutron`). A shared
+Go change does not schedule the job, and `ci:full` forces it on.
 That includes `internal/common/deployment`, which renders the default spread
 `default-spread` checks: the byte-identity pin goldens of every operator fail
 on any change to the rendered default, so the path needs no job of this size.
@@ -3560,7 +3583,7 @@ The CI workflow depends on the following artifacts:
 | `hack/*.sh` | `shellcheck` job | Shell scripts validated by shellcheck |
 | `tests/lab/bgp-fabric/*.sh`, `tests/lab/bgp-fabric/*/setup.sh` | `shellcheck` job | The BGP fabric lab's runner and box entrypoints, validated by shellcheck |
 | `tests/e2e-bgp-fabric/*/*.sh` | `shellcheck` job | The node and peer scripts of the BGP fabric suite, validated by shellcheck |
-| `tests/e2e-ovn-overlay/*/*.sh` | `shellcheck` job | The peer and router scripts of the OVN overlay suites, validated by shellcheck |
+| `tests/e2e-ovn-overlay/*/*.sh` | `shellcheck` job | The peer, router, namespace and client scripts of the OVN overlay suites, validated by shellcheck |
 | `.codecov.yml` | Codecov integration | Component-level coverage thresholds |
 | `hack/ci-dump-diagnostics.sh` | every `e2e-*` job and the `tempest` job | Shared diagnostic dump |
 | `hack/ci-nix-build-e2e-images.sh` | `build-e2e-images` job, in the `nixos/nix` container | Builds the Nix-built operator, service, nova-compute, Tempest, ovn, libvirt and federation proxy images and writes their streams to `.nix-e2e/` |

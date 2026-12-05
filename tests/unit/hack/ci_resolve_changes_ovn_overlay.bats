@@ -63,7 +63,7 @@ run_resolve() {
     "e2e-ovn-overlay=false" "$(run_resolve refs/heads/main false)"
 }
 
-@test "only the suite, the operator, the daemon image and ci:full schedule it" {
+@test "only the suites, the two operators, their images and ci:full schedule it" {
   # What the job proves is a packet crossing a Geneve tunnel between two kind
   # workers, and what builds that datapath is the ovn-operator plus the OVS/OVN
   # daemons of images/ovn. Those three are its inputs.
@@ -71,6 +71,18 @@ run_resolve() {
     "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main false FILTER_ovn=true)"
   assert_eq "an OVN daemon image change schedules the job" \
     "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main false FILTER_image_ovn=true)"
+
+  # neutron-bgp-floating-ip proves the ovn-bgp service plugin the
+  # neutron-operator renders and the patches of the Neutron image, so a
+  # change to either reaches the job. The Neutron image filter matches
+  # patches/neutron/** (.github/ci-filters.yaml), a patch-only change included.
+  assert_eq "a neutron-operator change schedules the job" \
+    "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main false FILTER_neutron=true)"
+  assert_eq "a Neutron image or patch change schedules the job" \
+    "e2e-ovn-overlay=true" "$(run_resolve refs/heads/main false FILTER_image_neutron=true)"
+  assert_contains "the Neutron image filter carries the patches" \
+    "$(sed -n '/^image_neutron:/,/^[a-z_]*:/p' "$PROJECT_ROOT/.github/ci-filters.yaml")" \
+    "'patches/neutron/**'"
 
   # The job runs alone on a self-hosted runner with a multi-node cluster of its
   # own, so it follows the ControlPlane trio rather than the upgrade suite: a
@@ -167,4 +179,43 @@ run_resolve() {
     "the overlay suite needs a multi-node cluster; run KIND_CONFIG=hack/kind-config-multinode.yaml make deploy-infra first"
   assert_file_matches "the preflight names the frr-k8s deploy" "$MAKEFILE" \
     "frr-k8s is not deployed; the fabric suite needs it: run KIND_CONFIG=hack/kind-config-multinode.yaml WITH_OVN_KERNEL_MODULES=true WITH_FRR_K8S=true make deploy-infra first"
+}
+
+@test "the job brings up what the Neutron BGP suite runs on" {
+  # neutron-bgp-floating-ip runs Keystone and Neutron 2026.2 beside the
+  # chassis and Tempest on the runner. A missing operator leaves its CR
+  # unreconciled until the step times out, a missing image turns into an
+  # ImagePullBackOff, and an upload that takes the rendered tempest.conf
+  # publishes the cleartext Keystone admin password.
+  local job load kind_load op image upload
+  job=$(job_block e2e-ovn-overlay)
+  load=$(job_step e2e-ovn-overlay "Load E2E images")
+  kind_load=$(job_step e2e-ovn-overlay "Load images into kind")
+
+  for op in keystone neutron; do
+    soft assert_contains "the job deploys the ${op}-operator into ${op}-system" \
+      "$(job_step e2e-ovn-overlay "Deploy ${op}-operator")" "NAMESPACE: ${op}-system"
+  done
+  # The neutron-operator watches the OVN kinds, so the ovn-operator comes
+  # first.
+  assert_eq "the operators deploy in the order ovn, keystone, neutron" \
+    "Deploy ovn-operator,Deploy keystone-operator,Deploy neutron-operator" \
+    "$(grep -oE 'name: Deploy [a-z]+-operator' <<<"$job" | sed 's/^name: //' | paste -sd, -)"
+  for image in keystone-operator:dev neutron-operator:dev keystone:2026.2 neutron:2026.2 tempest:2026.2; do
+    soft assert_contains "the job pulls $image" "$load" "\${{ env.IMAGE_PREFIX }}/$image"
+    soft assert_contains "the job loads $image into kind" "$kind_load" "\"\${IMAGE_PREFIX}/$image\""
+  done
+  assert_contains "the keystone and neutron dump runs per operator" \
+    "$(job_step e2e-ovn-overlay "Dump diagnostic info (keystone, neutron)")" \
+    "for op in keystone neutron; do"
+  upload=$(job_step e2e-ovn-overlay "Upload Tempest results")
+  assert_contains "the job uploads the Tempest results" "$upload" \
+    "name: e2e-ovn-overlay-tempest-results"
+  assert_contains "the upload takes the suite's Tempest output" "$upload" \
+    "_output/tempest-neutron-bgp/"
+  assert_contains "the upload leaves the rendered tempest.conf out" "$upload" \
+    "!_output/tempest-neutron-bgp/config/tempest.conf"
+  assert_contains "the job's wall is 90 minutes" "$job" "timeout-minutes: 90"
+  assert_file_matches "the fourth preflight names both operator deploys" "$MAKEFILE" \
+    "the Neutron BGP suite needs the keystone- and neutron-operators; deploy each with OPERATOR=<op> IMAGE_REPO=ghcr.io/c5c3/<op>-operator NAMESPACE=<op>-system hack/ci-deploy-operator.sh first"
 }
