@@ -500,6 +500,49 @@ func TestIntegration_CRD_CELOnly_PodDisruptionBudget(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_SchemaOnly_RejectsMTUBounds pins the Minimum and
+// Maximum markers of both spec.mtu fields against an API server with no
+// webhook: spec.mtu has no webhook twin, so the schema is its only gate. The
+// two boundary values are admitted.
+func TestIntegration_CRD_SchemaOnly_RejectsMTUBounds(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		mtu     NeutronMTUSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name: "physical-67", mtu: NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](67)},
+			wantSub: "spec.mtu.physicalNetwork: Invalid value: 67: spec.mtu.physicalNetwork in body should be greater than or equal to 68",
+		},
+		{
+			name: "node-65536", mtu: NeutronMTUSpec{NodeNetwork: ptr.To[int32](65536)},
+			wantSub: "spec.mtu.nodeNetwork in body should be less than or equal to 65535",
+		},
+		{
+			name: "node-67", mtu: NeutronMTUSpec{NodeNetwork: ptr.To[int32](67)},
+			wantSub: "spec.mtu.nodeNetwork in body should be greater than or equal to 68",
+		},
+		{name: "boundaries", mtu: NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](68), NodeNetwork: ptr.To[int32](65535)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ns := newNamespace(t, ctx, c, "schemaonly-mtu-")
+			o := integrationNeutron("mtu-"+tc.name, ns)
+			o.Spec.MTU = &tc.mtu
+
+			err := c.Create(ctx, o)
+			if tc.wantSub == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			expectRejected(t, err, tc.wantSub)
+		})
+	}
+}
+
 // TestIntegration_CRD_CELOnly_NeutronMetadataAgentVerticalAutoscaling pins the CEL rules of
 // verticalAutoscaling on the NeutronMetadataAgent CRD against an envtest API server
 // with NO validating webhook installed, so the webhook twins cannot mask a

@@ -650,6 +650,18 @@ FIXTURES: tuple[Fixture, ...] = (
             "    minAvailable: 3\n"
         ),
     ),
+    Fixture(
+        filename="31-mtu-below-minimum.yaml",
+        comment=(
+            "spec.mtu.physicalNetwork of 67 is below the Minimum=68 marker, the\n"
+            "smallest MTU IPv4 requires every link to carry. The schema answers."
+        ),
+        name="neutron-invalid-mtu-below-minimum",
+        extra=(
+            "  mtu:\n"
+            "    physicalNetwork: 67\n"
+        ),
+    ),
 )
 
 

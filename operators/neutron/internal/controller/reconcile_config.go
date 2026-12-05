@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -337,6 +338,17 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 			// NeutronMetadataAgent proxies to Nova.
 			"ovn_metadata_enabled": "true",
 		},
+	}
+
+	// spec.mtu renders only the fields it sets, so neutron keeps its own
+	// default for the other one.
+	if mtu := neutron.Spec.MTU; mtu != nil {
+		if mtu.PhysicalNetwork != nil {
+			defaults["DEFAULT"]["global_physnet_mtu"] = strconv.FormatInt(int64(*mtu.PhysicalNetwork), 10)
+		}
+		if mtu.NodeNetwork != nil {
+			defaults["ml2"]["path_mtu"] = strconv.FormatInt(int64(*mtu.NodeNetwork), 10)
+		}
 	}
 
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits

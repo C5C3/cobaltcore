@@ -215,6 +215,13 @@ type NeutronSpec struct {
 	// +optional
 	Nova *NovaSpec `json:"nova,omitempty"`
 
+	// MTU sets the two MTUs Neutron derives every network MTU from. It is
+	// independent of spec.bgp: a deployment whose node network or provider
+	// network runs another MTU than 1500 needs it with or without the fabric.
+	// An unset field renders no key, so neutron keeps its own default for it.
+	// +optional
+	MTU *NeutronMTUSpec `json:"mtu,omitempty"`
+
 	// OVNDBSync configures the recurring neutron-ovn-db-sync-util run that
 	// compares the Neutron database against the OVN Northbound database. When nil
 	// no CronJob is created.
@@ -465,6 +472,29 @@ type OVNCentralRef struct {
 	// fills it with this CR's namespace when empty.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+}
+
+// NeutronMTUSpec carries the MTU of the physical networks and of the node
+// network. The bounds are those of an IPv4 link: 68 is the smallest MTU IPv4
+// requires every link to carry, and 65535 the largest the IP header can state.
+type NeutronMTUSpec struct {
+	// PhysicalNetwork renders [DEFAULT] global_physnet_mtu into neutron.conf:
+	// the MTU of every physical network, which a flat provider network takes
+	// as its own.
+	// +optional
+	// +kubebuilder:validation:Minimum=68
+	// +kubebuilder:validation:Maximum=65535
+	PhysicalNetwork *int32 `json:"physicalNetwork,omitempty"`
+
+	// NodeNetwork renders [ml2] path_mtu into ml2_conf.ini: the MTU of the
+	// node network the Geneve tunnels run over. A Geneve network gets it
+	// minus the tunnel overhead. Unset, neutron takes global_physnet_mtu for
+	// it, which overstates the tunnel MTU whenever the physical networks run a
+	// larger MTU than the node network.
+	// +optional
+	// +kubebuilder:validation:Minimum=68
+	// +kubebuilder:validation:Maximum=65535
+	NodeNetwork *int32 `json:"nodeNetwork,omitempty"`
 }
 
 // OVNDBSyncSpec configures the recurring neutron-ovn-db-sync-util run. Neutron

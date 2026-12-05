@@ -62,6 +62,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "DEFAULT", Key: "debug", OwnedBy: "spec.logging.debug"},
 	{Section: "DEFAULT", Key: "default_log_levels", OwnedBy: "operator-computed"},
 	{Section: "DEFAULT", Key: "log_config_append", OwnedBy: "operator-computed"},
+	{Section: "DEFAULT", Key: "global_physnet_mtu", OwnedBy: "spec.mtu.physicalNetwork", Impact: "the value is the MTU of every physical network and the base of every network MTU neutron derives; one that disagrees with the links drops every frame above the real MTU"},
 	// api_paste_config names the WSGI pipeline definition. The operator mounts
 	// its own api-paste.ini, and the pipeline is what puts keystonemiddleware in
 	// front of the API. It is Rejected rather than reported: a path that names a
@@ -136,6 +137,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "ml2", Key: "type_drivers", OwnedBy: "operator-computed", Impact: "a type driver the OVN mechanism does not implement accepts networks it can never realize"},
 	{Section: "ml2", Key: "tenant_network_types", OwnedBy: "operator-computed", Impact: "a tenant network type the OVN mechanism does not implement accepts networks it can never realize"},
 	{Section: "ml2", Key: "extension_drivers", OwnedBy: "operator-computed"},
+	{Section: "ml2", Key: "path_mtu", OwnedBy: "spec.mtu.nodeNetwork", Impact: "the value is the MTU of the node network the Geneve tunnels run over; one above it gives every Geneve network an MTU its tunnel cannot carry"},
 	{Section: "ml2_type_geneve", Key: "vni_ranges", OwnedBy: "operator-computed"},
 	{Section: "ml2_type_geneve", Key: "max_header_size", OwnedBy: "operator-computed", Impact: "the header size has to match what the chassis encapsulation reserves, or the tunnelled frames exceed the path MTU"},
 	{Section: "ml2_type_flat", Key: "flat_networks", OwnedBy: "operator-computed"},
