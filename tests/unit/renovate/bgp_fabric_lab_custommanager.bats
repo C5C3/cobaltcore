@@ -8,10 +8,12 @@
 #   - quay.io/frrouting/frr in tests/lab/bgp-fabric/bgp-fabric.clab.yml, the
 #     image every lab node runs, and in the two Pod files of the
 #     e2e-bgp-fabric suite (01-fabric-node.yaml, 02-fabric-peers.yaml under
-#     tests/e2e-bgp-fabric/frr-k8s-fabric-peering/) and in the peers file of
+#     tests/e2e-bgp-fabric/frr-k8s-fabric-peering/) and in the peers files of
 #     the fabric-advertised-route suite (03-fabric-peers.yaml under
-#     tests/e2e-ovn-overlay/fabric-advertised-route/), so the lab and both
-#     suites' fabric peers move together
+#     tests/e2e-ovn-overlay/fabric-advertised-route/) and the
+#     neutron-bgp-floating-ip suite (08-fabric-peers.yaml under
+#     tests/e2e-ovn-overlay/neutron-bgp-floating-ip/), so the lab and every
+#     suite's fabric peers move together
 #   - ghcr.io/srl-labs/clab in tests/lab/bgp-fabric/run.sh, the
 #     CLAB_IMAGE_DEFAULT the runner deploys and destroys the lab with
 # For each: the docker-datasource regex captures depName, tag (currentValue)
@@ -192,15 +194,15 @@ setup() {
   done
 }
 
-# --- Test 5: the FRR manager and both lab rules cover the overlay suite's peers ---
-@test "the FRR manager and both lab rules cover the peers file of the fabric-advertised-route suite" {
+# --- Test 5: the FRR manager and both lab rules cover the overlay suites' peers ---
+@test "the FRR manager and both lab rules cover the peers files of the overlay suites" {
   require_tool jq perl
 
-  local peers_file="tests/e2e-ovn-overlay/fabric-advertised-route/03-fabric-peers.yaml"
-  local entry matched
+  local peers_files="tests/e2e-ovn-overlay/fabric-advertised-route/03-fabric-peers.yaml tests/e2e-ovn-overlay/neutron-bgp-floating-ip/08-fabric-peers.yaml"
+  local entry matched peers_file
   entry="$(manager_for "$FRR_PATH")"
 
-  # Of the overlay suites, the manager reads the one peers file and no other.
+  # Of the overlay suites, the manager reads the two peers files and no other.
   matched="$(cd "$PROJECT_ROOT" && find tests/e2e-ovn-overlay -type f | sort |
     PATTERNS="$(jq -r '.managerFilePatterns[]' <<<"$entry")" perl -ne '
       chomp; my $f = $_;
@@ -208,26 +210,28 @@ setup() {
         (my $re = $p) =~ s{^/|/$}{}g;
         if ($f =~ /$re/) { print "$f\n"; last }
       }' | paste -sd' ' -)"
-  assert_eq "the FRR manager reads exactly the peers file of the overlay suites" "$peers_file" "$matched"
+  assert_eq "the FRR manager reads exactly the peers files of the overlay suites" "$peers_files" "$matched"
 
-  local line captured count=0
-  while IFS= read -r line; do
-    count=$((count + 1))
-    captured="$(REGEX="$(jq -r '.matchStrings[0]' <<<"$entry")" LINE="$line" perl -e '
-      my $re = $ENV{REGEX}; my $l = $ENV{LINE};
-      print "$+{depName}|$+{currentValue}|$+{currentDigest}" if $l =~ /$re/;
-    ')"
-    soft assert_contains "the regex captures depName, tag and digest from image line $count of the peers file" \
-      "$captured" "$FRR_PACKAGE|"
-  done < <(cd "$PROJECT_ROOT" && grep -h 'image: ' "$peers_file")
-  assert_eq "the peers file pins the FRR image on two lines" "2" "$count"
+  local line captured count type
+  for peers_file in $peers_files; do
+    count=0
+    while IFS= read -r line; do
+      count=$((count + 1))
+      captured="$(REGEX="$(jq -r '.matchStrings[0]' <<<"$entry")" LINE="$line" perl -e '
+        my $re = $ENV{REGEX}; my $l = $ENV{LINE};
+        print "$+{depName}|$+{currentValue}|$+{currentDigest}" if $l =~ /$re/;
+      ')"
+      soft assert_contains "the regex captures depName, tag and digest from image line $count of $peers_file" \
+        "$captured" "$FRR_PACKAGE|"
+    done < <(cd "$PROJECT_ROOT" && grep -h 'image: ' "$peers_file")
+    assert_eq "$peers_file pins the FRR image on two lines" "2" "$count"
 
-  local type
-  for type in major minor; do
-    soft assert_eq "the $type lab rule lists $peers_file" "1" \
-      "$(jq --arg p "$FRR_PACKAGE" --arg f "$peers_file" --arg t "$type" '[.packageRules[]
-        | select(((.matchPackageNames // []) | index($p)) != null
-                 and ((.matchFileNames // []) | index($f)) != null
-                 and ((.matchUpdateTypes // []) | index($t)) != null)] | length' "$RENOVATE_FILE")"
+    for type in major minor; do
+      soft assert_eq "the $type lab rule lists $peers_file" "1" \
+        "$(jq --arg p "$FRR_PACKAGE" --arg f "$peers_file" --arg t "$type" '[.packageRules[]
+          | select(((.matchPackageNames // []) | index($p)) != null
+                   and ((.matchFileNames // []) | index($f)) != null
+                   and ((.matchUpdateTypes // []) | index($t)) != null)] | length' "$RENOVATE_FILE")"
+    done
   done
 }

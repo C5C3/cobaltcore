@@ -1,0 +1,1040 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for Neutron's ovn-bgp service plugin and the ovn-bgp
+# extension of neutron-ovn-agent over the BGP fabric (issue #1364,
+# docs/guides/neutron/attach-a-deployment-to-the-bgp-fabric.md). One worker of
+# hack/kind-config-multinode.yaml is a fabric node and the gateway chassis,
+# two FRR Pods stand in for its leaf pair, and Keystone, Neutron 2026.2 with
+# spec.bgp and spec.mtu, and the agent with spec.bgp run beside them, with TLS
+# on every OVN connection. The suite proves:
+#   - the agent waits for spec.fabric.providerPhysicalNetwork on the chassis
+#     (ChassisNotAttachedToFabric, no DaemonSet), the operator then writes the
+#     peer mappings and both neutron-bgp-* keys, the agent runs
+#     neutron-ovn-agent, and neither the operator restarts nor the agent
+#     rewrites the mappings the operator wrote
+#   - the agent stays unready while the Northbound database is unreachable
+#   - Neutron reports BGPPluginEnabled, lists the agent alive, and builds
+#     bgp-lr-main and the chassis router in the Northbound database
+#   - the provider network has MTU 9000 and a Geneve network MTU 1442
+#   - a floating IP and the router gateway reach both peers as /32 with the
+#     node's ASN, the peers' pings are answered in the namespace the port is
+#     bound in, and the namespace reaches the peers; the same holds for a port
+#     on the provider network
+#   - the node's main tables stay as they were, and its fabric loopback answers
+#   - the floating IP answers again after ovs-vswitchd was killed
+#   - Neutron refuses a second flat network and a VLAN network
+#   - the ten OVN BGP API tests of neutron-tempest-plugin pass
+#   - removing spec.bgp from the Neutron removes every bgp-* row and the
+#     announcements, and removing it from the agent and the field from the
+#     chassis returns the node to the plain metadata agent with one flow per
+#     bridge, while the fabric sessions stay up
+#
+# spec.namespace is openstack, where the OVNCentral's issuer, the shared
+# database and cache, and the keystone-admin, keystone-db and neutron-db
+# Secrets live. spec.concurrent is false because the fixture Pods own the
+# node's network namespace, /run/openvswitch and /run/netns.
+#
+# The suite marks the node it labels with e2e.c5c3.io/ovn-fabric=true, which is
+# what the OVNChassis selects, and refuses a cluster as
+# ../fabric-advertised-route does. client.sh holds the runner-side helpers
+# every step sources; every vtysh, openstack and `ip -j` answer is parsed with
+# jq on the runner.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: ovn-neutron-bgp-floating-ip
+spec:
+  namespace: openstack
+  concurrent: false
+  steps:
+  # ── Step 1: Guard and label ─────────────────────────────────────────────
+  # Refuses a cluster without frr-k8s, a node kind did not create and a node
+  # carrying the frr-k8s label without the suite's marker, removes what a
+  # killed run left, and labels the first worker.
+  - name: guard-label
+    try:
+    - script:
+        timeout: 20m
+        shell: bash
+        content: |
+          set -euo pipefail
+          ds="$(kubectl get daemonset frr-k8s -n frr-k8s-system --ignore-not-found -o name)"
+          if [ -z "$ds" ]; then
+            echo "ERROR: DaemonSet frr-k8s-system/frr-k8s not found; deploy with WITH_FRR_K8S=true"
+            exit 1
+          fi
+          nonkind="$(kubectl get nodes -o json | jq -r '.items[]
+            | select((.spec.providerID // "") | startswith("kind://") | not)
+            | .metadata.name')"
+          if [ -n "$nonkind" ]; then
+            echo "ERROR: the suite rewires the network namespace of a node; it runs only against a kind cluster, but kind did not create these nodes:"
+            echo "$nonkind"
+            exit 1
+          fi
+          foreign="$(kubectl get nodes -l 'openstack.c5c3.io/frr-k8s,!e2e.c5c3.io/ovn-fabric' -o name)"
+          if [ -n "$foreign" ]; then
+            echo "ERROR: the suite labels its own node, but these nodes carry openstack.c5c3.io/frr-k8s already:"
+            echo "$foreign"
+            exit 1
+          fi
+          node="$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' \
+            -o jsonpath='{.items[0].metadata.name}')"
+          if [ -z "$node" ]; then
+            echo "ERROR: no worker node"
+            kubectl get nodes -o wide
+            exit 1
+          fi
+
+          # What a killed run left. The Neutron goes first: its finalizer
+          # needs Keystone and the Northbound database. The agent goes before
+          # the chassis it reads, and the chassis before the central.
+          kubectl delete neutron neutron-bgp -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+          kubectl delete neutronmetadataagent neutron-bgp-agent -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=3m
+          kubectl delete ovnchassis ovn-bgp -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+          kubectl delete ovncentral ovn-bgp-central -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+          kubectl delete keystone keystone-neutron-bgp -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+          kubectl delete job neutron-bgp-catalog-setup -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=90s
+          kubectl delete pod fabric-peer-1 fabric-peer-2 fabric-probe neutron-bgp-client neutron-bgp-ovn-client \
+            -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=90s
+          kubectl delete configmap neutron-bgp-scripts -n "$NAMESPACE" --ignore-not-found
+          kubectl label nodes -l e2e.c5c3.io/ovn-fabric \
+            openstack.c5c3.io/frr-k8s- e2e.c5c3.io/ovn-fabric- >/dev/null
+
+          kubectl label node "$node" openstack.c5c3.io/frr-k8s=true e2e.c5c3.io/ovn-fabric=true --overwrite
+          echo "OK: labelled ${node} with openstack.c5c3.io/frr-k8s=true and e2e.c5c3.io/ovn-fabric=true"
+    cleanup:
+    - script:
+        content: |
+          kubectl label nodes -l e2e.c5c3.io/ovn-fabric \
+            openstack.c5c3.io/frr-k8s- e2e.c5c3.io/ovn-fabric- >/dev/null
+          echo "OK: removed openstack.c5c3.io/frr-k8s and e2e.c5c3.io/ovn-fabric from the suite's node"
+  # ── Step 2: Peers, probe and the node's tables ──────────────────────────
+  # The peers create the uplinks fab1 and fab2 before the chassis exists and
+  # the peer link between them. fabric-probe shares the node's network
+  # namespace and mounts its /run/openvswitch and /run/netns; every node read
+  # and both port bindings go through it. The snapshot of both main tables
+  # is taken before any part of the stack exists. kindnet adds and removes a
+  # host route and a link-local route per Pod, so lines over a veth device
+  # are left out of the snapshot and of every comparison with it.
+  - name: peers-probe
+    try:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl create configmap neutron-bgp-scripts -n "$NAMESPACE" \
+            --from-file=peer.sh --from-file=netns.sh \
+            --from-file=../../e2e-bgp-fabric/frr-k8s-fabric-peering/peer-frr.conf \
+            --from-file=../../e2e-bgp-fabric/frr-k8s-fabric-peering/daemons
+    - apply:
+        file: 08-fabric-peers.yaml
+    - script:
+        timeout: 6m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          img="ghcr.io/c5c3/ovn:$(../../../hack/ci-resolve-ovn-version.sh)"
+          kubectl apply -n "$NAMESPACE" -f - <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: fabric-probe
+          spec:
+            nodeName: ${node}
+            hostNetwork: true
+            restartPolicy: Never
+            automountServiceAccountToken: false
+            terminationGracePeriodSeconds: 1
+            containers:
+            - name: probe
+              image: ${img}
+              command: ["sleep", "infinity"]
+              securityContext:
+                privileged: true
+                runAsUser: 0
+              volumeMounts:
+              - name: run-ovs
+                mountPath: /run/openvswitch
+              - name: run-netns
+                mountPath: /run/netns
+                mountPropagation: Bidirectional
+              - name: scripts
+                mountPath: /config
+                readOnly: true
+            volumes:
+            - name: run-ovs
+              hostPath:
+                path: /run/openvswitch
+                type: DirectoryOrCreate
+            - name: run-netns
+              hostPath:
+                path: /run/netns
+                type: DirectoryOrCreate
+            - name: scripts
+              configMap:
+                name: neutron-bgp-scripts
+          YAML
+          for pod in fabric-peer-1 fabric-peer-2 fabric-probe; do
+            if ! kubectl wait --for=condition=Ready "pod/${pod}" -n "$NAMESPACE" --timeout=240s; then
+              echo "ERROR: ${pod} did not become Ready; its log:"
+              kubectl logs "$pod" -n "$NAMESPACE" 2>&1 || true
+              exit 1
+            fi
+          done
+          for uplink in fab1 fab2; do
+            if ! in_node ip link show "$uplink" >/dev/null; then
+              echo "ERROR: the uplink ${uplink} does not exist on ${node}"
+              exit 1
+            fi
+          done
+          # Each peer reaches the other's loopback over the peer link. A peer
+          # Pod is Ready once peer.sh runs, before it has set the link up.
+          out=""
+          for _ in $(seq 1 45); do
+            out="$(kubectl exec -n "$NAMESPACE" fabric-peer-1 -c frr -- ping -c 3 -W 2 -I 192.0.2.129 192.0.2.130 2>&1)" || true
+            if ping_count "$out" 3; then
+              break
+            fi
+            sleep 2
+          done
+          if ! ping_count "$out" 3; then
+            echo "ERROR: fabric-peer-1 does not reach 192.0.2.130 over the peer link"
+            echo "$out"
+            exit 1
+          fi
+          in_node sh -c "ip -4 route show table main | grep -v ' dev veth' > /tmp/main-v4.before"
+          in_node sh -c "ip -6 route show table main | grep -v ' dev veth' > /tmp/main-v6.before"
+          echo "OK: both peers and fabric-probe run, fab1 and fab2 exist on ${node}, the peer link carries, both main tables are recorded"
+    cleanup:
+    - script:
+        content: |
+          kubectl delete pod fabric-probe -n "$NAMESPACE" --ignore-not-found --wait=false
+          kubectl delete configmap neutron-bgp-scripts -n "$NAMESPACE" --ignore-not-found
+  # ── Step 3: Keystone, catalog, messaging and central ────────────────────
+  # The two clients stay for the later steps: neutron-bgp-client runs the
+  # openstack CLI, neutron-bgp-ovn-client reads the Northbound database with
+  # the central's client certificate.
+  - name: keystone-central
+    # The CRs this step applies hold finalizers that outlast the default
+    # cleanup timeout when the suite tears them down.
+    timeouts:
+      cleanup: 10m
+      delete: 10m
+    try:
+    - apply:
+        file: 00-keystone-cr.yaml
+    - apply:
+        file: 02-messaging-secret.yaml
+    - apply:
+        file: 03-ovncentral-cr.yaml
+    - script:
+        timeout: 16m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl wait --for=condition=Ready keystone/keystone-neutron-bgp -n "$NAMESPACE" --timeout=15m
+          echo "OK: Keystone keystone-neutron-bgp is Ready"
+    - apply:
+        file: 01-catalog-setup-job.yaml
+    - apply:
+        file: 09-client-pod.yaml
+    - script:
+        timeout: 12m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl wait --for=condition=complete job/neutron-bgp-catalog-setup -n "$NAMESPACE" --timeout=5m
+          kubectl wait --for=condition=Ready ovncentral/ovn-bgp-central -n "$NAMESPACE" --timeout=10m
+          kubectl wait --for=condition=Ready pod/neutron-bgp-client -n "$NAMESPACE" --timeout=3m
+          img="$(kubectl get sts ovn-bgp-central-nb -n "$NAMESPACE" \
+            -o jsonpath='{.spec.template.spec.containers[0].image}')"
+          nb="$(kubectl get ovncentral ovn-bgp-central -n "$NAMESPACE" -o jsonpath='{.status.northbound.internalDbAddress}')"
+          test -n "$img" && test -n "$nb"
+          kubectl apply -n "$NAMESPACE" -f - <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: neutron-bgp-ovn-client
+          spec:
+            restartPolicy: Never
+            automountServiceAccountToken: false
+            terminationGracePeriodSeconds: 1
+            containers:
+            - name: client
+              image: ${img}
+              command: ["sleep", "infinity"]
+              env:
+              - name: NB_ADDRESS
+                value: "${nb}"
+              volumeMounts:
+              - name: certs
+                mountPath: /certs
+                readOnly: true
+            volumes:
+            - name: certs
+              secret:
+                secretName: ovn-bgp-central-client
+          YAML
+          kubectl wait --for=condition=Ready pod/neutron-bgp-ovn-client -n "$NAMESPACE" --timeout=120s
+          echo "OK: catalog registered, OVNCentral ovn-bgp-central Ready, both clients run"
+    catch: &bgp-dump
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          echo "=== Custom resources ==="
+          kubectl get keystone,neutron,neutronmetadataagent,ovncentral,ovnchassis -n "$NAMESPACE" -o wide 2>&1 || true
+          for cr in neutron/neutron-bgp neutronmetadataagent/neutron-bgp-agent ovnchassis/ovn-bgp; do
+            kubectl get "$cr" -n "$NAMESPACE" -o yaml 2>&1 | sed -n '/^status:/,$p' || true
+          done
+          echo "=== Pods ==="
+          kubectl get pods -n "$NAMESPACE" -o wide 2>&1 || true
+          echo "=== Agent, chassis and Neutron logs ==="
+          for sel in app.kubernetes.io/instance=neutron-bgp-agent app.kubernetes.io/instance=ovn-bgp app.kubernetes.io/instance=neutron-bgp; do
+            for pod in $(kubectl get pods -n "$NAMESPACE" -l "$sel" -o name 2>/dev/null); do
+              echo "--- $pod ---"
+              kubectl logs -n "$NAMESPACE" "$pod" --all-containers --prefix --tail=80 2>&1 || true
+            done
+          done
+          echo "=== The node ==="
+          kubectl exec -n "$NAMESPACE" fabric-probe -- ovs-vsctl show 2>&1 || true
+          kubectl exec -n "$NAMESPACE" fabric-probe -- ovs-vsctl get open . external_ids 2>&1 || true
+          for br in br-ex br-fab1 br-fab2; do
+            echo "--- flows of ${br} ---"
+            kubectl exec -n "$NAMESPACE" fabric-probe -- ovs-ofctl dump-flows "$br" 2>&1 || true
+          done
+          kubectl exec -n "$NAMESPACE" fabric-probe -- ip route show table all 2>&1 | grep -v ' dev veth' || true
+          kubectl exec -n "$NAMESPACE" fabric-probe -- ip netns list 2>&1 || true
+          echo "=== Peers ==="
+          for pod in fabric-peer-1 fabric-peer-2; do
+            echo "--- $pod ---"
+            kubectl exec -n "$NAMESPACE" "$pod" -c frr -- vtysh -c 'show bgp summary' -c 'show bgp ipv4 unicast' 2>&1 || true
+            kubectl exec -n "$NAMESPACE" "$pod" -c frr -- ip route 2>&1 || true
+          done
+          kubectl get bgpsessionstates.frrk8s.metallb.io -n frr-k8s-system -o yaml 2>&1 || true
+          echo "=== Northbound bgp-* rows ==="
+          kubectl exec -n "$NAMESPACE" neutron-bgp-ovn-client -- bash -c \
+            'for t in Logical_Router Logical_Switch Logical_Switch_Port HA_Chassis_Group; do ovn-nbctl --db="$NB_ADDRESS" -p /certs/tls.key -c /certs/tls.crt -C /certs/ca.crt --timeout=30 --bare --columns=name list "$t"; done' 2>&1 | grep -v '^$' || true
+          echo "=== Operator logs ==="
+          kubectl logs -n neutron-system -l app.kubernetes.io/name=neutron-operator --all-containers --tail=80 2>&1 || true
+          kubectl logs -n ovn-system -l app.kubernetes.io/name=ovn-operator --all-containers --tail=60 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "$NAMESPACE" --sort-by='.lastTimestamp' 2>&1 | tail -50 || true
+    cleanup:
+    - script:
+        content: |
+          kubectl delete pod neutron-bgp-ovn-client -n "$NAMESPACE" --ignore-not-found --wait=false
+  # ── Step 4: Chassis and agent (A3, N1, E1, D5) ──────────────────────────
+  # The chassis comes up without spec.fabric.providerPhysicalNetwork, and the
+  # agent with spec.bgp is refused: ChassisNotAttachedToFabric and no
+  # DaemonSet, for several 15-second requeues. Adding the field makes the
+  # operator write the peer mappings and both keys, and the agent comes up as
+  # neutron-ovn-agent. The neutron-operator keeps every Pod and every restart
+  # count through it. Once the agent runs, the two mappings it reads must stay
+  # what the operator wrote: the agent would otherwise rewrite them on start.
+  - name: chassis-agent
+    # The CRs this step applies hold finalizers that outlast the default
+    # cleanup timeout when the suite tears them down.
+    timeouts:
+      cleanup: 10m
+      delete: 10m
+    try:
+    - script:
+        timeout: 12m
+        shell: bash
+        content: |
+          set -euo pipefail
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          sed "s/NODE_NAME/${node}/g" 04-ovnchassis-cr.yaml | kubectl apply -n "$NAMESPACE" -f -
+          kubectl wait --for=condition=Ready ovnchassis/ovn-bgp -n "$NAMESPACE" --timeout=10m
+          kubectl get pods -n neutron-system -l app.kubernetes.io/name=neutron-operator -o json \
+            | jq -c '[.items[] | {uid: .metadata.uid, restarts: ([.status.containerStatuses[]?.restartCount] | add)}] | sort_by(.uid)' \
+            > "${TMPDIR:-/tmp}/neutron-bgp-operator-restarts"
+          echo "OK: OVNChassis ovn-bgp is Ready on ${node}; neutron-operator: $(cat "${TMPDIR:-/tmp}/neutron-bgp-operator-restarts")"
+    - apply:
+        file: 06-neutronmetadataagent-cr.yaml
+    - assert:
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: NeutronMetadataAgent
+          metadata:
+            name: neutron-bgp-agent
+            namespace: openstack
+          status:
+            (conditions[?type == 'ChassisReady']):
+            - status: "False"
+              reason: ChassisNotAttachedToFabric
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          for _ in $(seq 1 20); do
+            if [ -n "$(kubectl get daemonset neutron-bgp-agent-metadata-agent -n "$NAMESPACE" --ignore-not-found -o name)" ]; then
+              echo "ERROR: the agent has a DaemonSet although the chassis names no provider physical network"
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "OK: no DaemonSet for 60 s while ChassisReady is ChassisNotAttachedToFabric"
+    - patch:
+        file: 05-patch-provider-physical-network.yaml
+    - script:
+        timeout: 6m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          want_mappings="physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2"
+          got=""
+          for _ in $(seq 1 100); do
+            got="$(node_key ovn-bridge-mappings)|$(node_key neutron-bgp-peer-bridges)|$(node_key neutron-bgp-interconnect-bridge)"
+            if [ "$got" = "${want_mappings}|br-fab1,br-fab2|br-ex" ]; then
+              break
+            fi
+            sleep 3
+          done
+          if [ "$got" != "${want_mappings}|br-fab1,br-fab2|br-ex" ]; then
+            echo "ERROR: the node row does not carry the BGP keys"
+            echo "  want: ${want_mappings}|br-fab1,br-fab2|br-ex"
+            echo "  got:  ${got}"
+            exit 1
+          fi
+          echo "OK: ovn-bridge-mappings=${want_mappings}, neutron-bgp-peer-bridges=br-fab1,br-fab2, neutron-bgp-interconnect-bridge=br-ex"
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          kubectl wait --for=condition=Ready neutronmetadataagent/neutron-bgp-agent -n "$NAMESPACE" --timeout=10m
+          binary="$(kubectl get daemonset neutron-bgp-agent-metadata-agent -n "$NAMESPACE" \
+            -o jsonpath='{.spec.template.spec.containers[?(@.name=="metadata-agent")].command[0]}')"
+          if [ "$binary" != "neutron-ovn-agent" ]; then
+            echo "ERROR: the agent container runs '${binary}', want neutron-ovn-agent"
+            exit 1
+          fi
+          before="$(cat "${TMPDIR:-/tmp}/neutron-bgp-operator-restarts")"
+          now="$(kubectl get pods -n neutron-system -l app.kubernetes.io/name=neutron-operator -o json \
+            | jq -c '[.items[] | {uid: .metadata.uid, restarts: ([.status.containerStatuses[]?.restartCount] | add)}] | sort_by(.uid)')"
+          if [ "$now" != "$before" ]; then
+            echo "ERROR: the neutron-operator Pods or their restart counts changed"
+            echo "  before: ${before}"
+            echo "  now:    ${now}"
+            exit 1
+          fi
+          echo "OK: the agent is Ready and runs neutron-ovn-agent; the neutron-operator kept its Pods and restart counts"
+          # The agent compares both mappings with its own rendering when it
+          # starts and on every change of the row. A rewrite shows up within
+          # seconds, so the values are held for a minute.
+          for _ in $(seq 1 20); do
+            mappings="$(node_key ovn-bridge-mappings)"
+            ports="$(node_key dynamic-routing-port-mapping)"
+            if [ "$mappings" != "physnet1:br-ex,br-fab1:br-fab1,br-fab2:br-fab2" ] \
+              || [ "$ports" != "br-fab1=br-fab1,br-fab2=br-fab2" ]; then
+              echo "ERROR: the mappings changed after the agent started"
+              echo "  ovn-bridge-mappings:          ${mappings}"
+              echo "  dynamic-routing-port-mapping: ${ports}"
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "OK: ovn-bridge-mappings and dynamic-routing-port-mapping are what the operator wrote, byte for byte"
+    catch: *bgp-dump
+    cleanup:
+    - script:
+        timeout: 11m
+        content: |
+          kubectl delete neutronmetadataagent neutron-bgp-agent -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=3m
+          kubectl delete ovnchassis ovn-bgp -n "$NAMESPACE" --ignore-not-found --wait=true --timeout=5m
+  # ── Step 5: Unreachable Northbound database (A5) ────────────────────────
+  # A REJECT on the Northbound port in the node's OUTPUT chain cuts the agent
+  # off, since it runs in the node's network namespace. The iptables of the
+  # node is used, through the mount namespace of PID 1. A new agent Pod
+  # retries the schema fetch, logs it, and stays unready; DaemonSetReady goes
+  # False. Without the rule the agent comes up again.
+  - name: nb-unreachable
+    try:
+    - script:
+        timeout: 12m
+        shell: bash
+        content: |
+          set -euo pipefail
+          rule=(OUTPUT -p tcp --dport 6641 -m comment --comment neutron-bgp-e2e -j REJECT --reject-with tcp-reset)
+          node_iptables() {
+            kubectl exec -n "$NAMESPACE" fabric-peer-1 -c frr -- nsenter -t 1 -m -n -- iptables "$@"
+          }
+          sel="app.kubernetes.io/instance=neutron-bgp-agent,app.kubernetes.io/component=metadata-agent"
+          old="$(kubectl get pods -n "$NAMESPACE" -l "$sel" -o jsonpath='{.items[0].metadata.name}')"
+          node_iptables -I "${rule[@]}"
+          kubectl delete pod "$old" -n "$NAMESPACE" --wait=true --timeout=90s
+
+          new=""
+          for _ in $(seq 1 60); do
+            new="$(kubectl get pods -n "$NAMESPACE" -l "$sel" -o json \
+              | jq -r --arg old "$old" '[.items[] | select(.metadata.deletionTimestamp == null and .metadata.name != $old)][0].metadata.name // ""')"
+            started="$(kubectl get pod "${new:-none}" -n "$NAMESPACE" --ignore-not-found \
+              -o jsonpath='{.status.containerStatuses[?(@.name=="metadata-agent")].state.running.startedAt}')"
+            if [ -n "$started" ]; then
+              break
+            fi
+            sleep 3
+          done
+          if [ -z "${started:-}" ]; then
+            echo "ERROR: no new agent container started within 3 minutes"
+            exit 1
+          fi
+          logged=false
+          for _ in $(seq 1 30); do
+            ready="$(kubectl get pod "$new" -n "$NAMESPACE" \
+              -o jsonpath='{.status.containerStatuses[?(@.name=="metadata-agent")].ready}')"
+            if [ "$ready" = "true" ]; then
+              echo "ERROR: ${new} became ready while the Northbound database is unreachable"
+              exit 1
+            fi
+            if kubectl logs "$new" -n "$NAMESPACE" -c metadata-agent 2>/dev/null | grep -q 'Unable to open stream to'; then
+              logged=true
+            fi
+            sleep 3
+          done
+          if [ "$logged" != "true" ]; then
+            echo "ERROR: ${new} does not log 'Unable to open stream to'; its log:"
+            kubectl logs "$new" -n "$NAMESPACE" -c metadata-agent --tail=40 2>&1 || true
+            exit 1
+          fi
+          cond="$(kubectl get neutronmetadataagent neutron-bgp-agent -n "$NAMESPACE" -o json \
+            | jq -r '.status.conditions[] | select(.type == "DaemonSetReady") | .status')"
+          if [ "$cond" != "False" ]; then
+            echo "ERROR: DaemonSetReady is '${cond}' while the agent Pod is unready, want False"
+            exit 1
+          fi
+          echo "OK: ${new} stays unready for 90 s, logs 'Unable to open stream to', DaemonSetReady is False"
+
+          node_iptables -D "${rule[@]}"
+          kubectl wait --for=condition=Ready neutronmetadataagent/neutron-bgp-agent -n "$NAMESPACE" --timeout=6m
+          echo "OK: without the rule the agent is Ready again"
+    catch: *bgp-dump
+    cleanup:
+    - script:
+        content: |
+          while kubectl exec -n "$NAMESPACE" fabric-peer-1 -c frr -- nsenter -t 1 -m -n -- iptables \
+            -D OUTPUT -p tcp --dport 6641 -m comment --comment neutron-bgp-e2e -j REJECT --reject-with tcp-reset 2>/dev/null; do
+            :
+          done
+  # ── Step 6: Neutron (E1) ────────────────────────────────────────────────
+  # The plugin creates bgp-lr-main from the periodic workers, and the chassis
+  # router once the agent reported its peer bridges into the Southbound
+  # database.
+  - name: neutron
+    # The CRs this step applies hold finalizers that outlast the default
+    # cleanup timeout when the suite tears them down.
+    timeouts:
+      cleanup: 10m
+      delete: 10m
+    try:
+    - apply:
+        file: 07-neutron-cr.yaml
+    - script:
+        timeout: 25m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          kubectl wait --for=condition=Ready neutron/neutron-bgp -n "$NAMESPACE" --timeout=20m
+          bgp="$(kubectl get neutron neutron-bgp -n "$NAMESPACE" -o json \
+            | jq -r '.status.conditions[] | select(.type == "BGPReady") | "\(.status) \(.reason)"')"
+          if [ "$bgp" != "True BGPPluginEnabled" ]; then
+            echo "ERROR: BGPReady is '${bgp}', want 'True BGPPluginEnabled'"
+            exit 1
+          fi
+          echo "OK: Neutron neutron-bgp is Ready, BGPReady True BGPPluginEnabled"
+
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          alive=""
+          for _ in $(seq 1 60); do
+            alive="$(os_cli network agent list -f json | jq -r --arg node "$node" \
+              '[.[] | select(."Agent Type" == "OVN Neutron agent" and .Host == $node) | .Alive] | map(tostring) | join(",")')"
+            if [ "$alive" = "true" ] || [ "$alive" = ":-)" ]; then
+              break
+            fi
+            sleep 3
+          done
+          if [ "$alive" != "true" ] && [ "$alive" != ":-)" ]; then
+            echo "ERROR: GET /v2.0/agents lists no alive OVN Neutron agent on ${node} (Alive: '${alive}')"
+            os_cli network agent list 2>&1 || true
+            exit 1
+          fi
+          echo "OK: GET /v2.0/agents lists the OVN Neutron agent on ${node} as alive"
+
+          id="$(kubectl get ovnchassis ovn-bgp -n "$NAMESPACE" -o jsonpath='{.status.nodes[0].systemID}')"
+          test -n "$id"
+          routers=""
+          for _ in $(seq 1 60); do
+            routers="$(nbctl --bare --columns=name list Logical_Router | grep '^bgp-' | sort || true)"
+            if grep -qx 'bgp-lr-main' <<<"$routers" && grep -qxF "bgp-lr-${id}" <<<"$routers"; then
+              echo "OK: the Northbound database holds bgp-lr-main and bgp-lr-${id}"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "ERROR: the Northbound database lacks bgp-lr-main or bgp-lr-${id}; its bgp-* routers:"
+          echo "$routers"
+          exit 1
+    catch: *bgp-dump
+  # ── Step 7: Networks (E2) ───────────────────────────────────────────────
+  # The flat network on physnet1 is the provider network the plugin connects
+  # to bgp-lr-main. Its subnet has DHCP enabled: the plugin takes the gateway
+  # it puts on bgp-lr-main from the subnet's DHCP_Options row. ML2/OVN serves
+  # DHCP natively and creates no network:dhcp port, so the row is what the
+  # step checks.
+  - name: networks
+    try:
+    - script:
+        timeout: 6m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          os_cli network create --external --provider-network-type flat \
+            --provider-physical-network physnet1 bgp-provider -f value -c id
+          os_cli subnet create --network bgp-provider --subnet-range 198.51.100.0/24 \
+            --gateway 198.51.100.1 --allocation-pool start=198.51.100.10,end=198.51.100.200 \
+            --dhcp bgp-provider-subnet -f value -c id
+          os_cli network create --provider-network-type geneve bgp-tenant -f value -c id
+          os_cli subnet create --network bgp-tenant --subnet-range 10.120.0.0/24 \
+            --gateway 10.120.0.1 bgp-tenant-subnet -f value -c id
+          os_cli router create bgp-router -f value -c id
+          os_cli router set --external-gateway bgp-provider bgp-router
+          os_cli router add subnet bgp-router bgp-tenant-subnet
+
+          for want in "bgp-provider 9000" "bgp-tenant 1442"; do
+            set -- $want
+            mtu="$(os_cli network show "$1" -f value -c mtu)"
+            if [ "$mtu" != "$2" ]; then
+              echo "ERROR: ${1} has MTU ${mtu}, want ${2}"
+              exit 1
+            fi
+            echo "OK: ${1} has MTU ${2}"
+          done
+          options=""
+          for _ in $(seq 1 30); do
+            options="$(nbctl --bare --columns=options find DHCP_Options cidr=198.51.100.0/24)"
+            if grep -qw 'router=198.51.100.1' <<<"$options"; then
+              echo "OK: the provider subnet has DHCP enabled and its DHCP_Options row names router 198.51.100.1"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: no DHCP_Options row for 198.51.100.0/24 with router=198.51.100.1 (options: ${options})"
+          exit 1
+    catch: *bgp-dump
+  # ── Step 8: Floating IP (E3) ────────────────────────────────────────────
+  # A port of the Geneve network is bound to the node the way a hypervisor
+  # binds a guest, plugged into the namespace bgp-vm, and gets a floating IP.
+  # Port security is off, so no security group drops the peers' pings.
+  - name: floating-ip
+    try:
+    - script:
+        timeout: 8m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          port="$(os_cli port create --network bgp-tenant --host "$node" --no-security-group \
+            --disable-port-security bgp-vm-port -f json)"
+          id="$(jq -r '.id' <<<"$port")"
+          mac="$(jq -r '.mac_address' <<<"$port")"
+          ip="$(jq -r '.fixed_ips[0].ip_address' <<<"$port")"
+          in_node bash /config/netns.sh bind bgp-vm bgp-vm0 "$id" "$mac" "${ip}/24" 10.120.0.1 1442
+          status=""
+          for _ in $(seq 1 40); do
+            status="$(os_cli port show "$id" -f value -c status)"
+            [ "$status" = "ACTIVE" ] && break
+            sleep 3
+          done
+          if [ "$status" != "ACTIVE" ]; then
+            echo "ERROR: bgp-vm-port is ${status}, want ACTIVE"
+            exit 1
+          fi
+          fip="$(os_cli floating ip create --port "$id" bgp-provider -f value -c floating_ip_address)"
+          gw="$(os_cli router show bgp-router -f json | jq -r '.external_gateway_info.external_fixed_ips[0].ip_address')"
+          echo "OK: bgp-vm-port ${ip} is ACTIVE in bgp-vm, floating IP ${fip}, router gateway ${gw}"
+          wait_announced 120 "$fip" "$gw"
+          answered_in_within 60 bgp-vm "$fip"
+          netns_ping bgp-vm 192.0.2.129
+          netns_ping bgp-vm 192.0.2.130
+    catch: *bgp-dump
+    cleanup:
+    - script:
+        content: |
+          kubectl exec -n "$NAMESPACE" fabric-probe -- bash /config/netns.sh unbind bgp-vm bgp-vm0 2>&1 || true
+  # ── Step 9: Provider port (E4) ──────────────────────────────────────────
+  # A port bound directly on the provider network, in the namespace bgp-pn.
+  # Its default route is the subnet's gateway, which bgp-lr-main holds.
+  - name: provider-port
+    try:
+    - script:
+        timeout: 8m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          port="$(os_cli port create --network bgp-provider --host "$node" --no-security-group \
+            --disable-port-security bgp-pn-port -f json)"
+          id="$(jq -r '.id' <<<"$port")"
+          mac="$(jq -r '.mac_address' <<<"$port")"
+          ip="$(jq -r '.fixed_ips[0].ip_address' <<<"$port")"
+          in_node bash /config/netns.sh bind bgp-pn bgp-pn0 "$id" "$mac" "${ip}/24" 198.51.100.1 9000
+          status=""
+          for _ in $(seq 1 40); do
+            status="$(os_cli port show "$id" -f value -c status)"
+            [ "$status" = "ACTIVE" ] && break
+            sleep 3
+          done
+          if [ "$status" != "ACTIVE" ]; then
+            echo "ERROR: bgp-pn-port is ${status}, want ACTIVE"
+            exit 1
+          fi
+          echo "OK: bgp-pn-port ${ip} is ACTIVE in bgp-pn"
+          wait_announced 120 "$ip"
+          answered_in_within 60 bgp-pn "$ip"
+          netns_ping bgp-pn 192.0.2.129
+          netns_ping bgp-pn 192.0.2.130
+    catch: *bgp-dump
+    cleanup:
+    - script:
+        content: |
+          kubectl exec -n "$NAMESPACE" fabric-probe -- bash /config/netns.sh unbind bgp-pn bgp-pn0 2>&1 || true
+  # ── Step 10: The node's tables and loopback (E5, E6) ────────────────────
+  # The main IPv4 table is what step 2 recorded. The main IPv6 table differs
+  # by link-local routes only: the metadata tap devices of the agent, and the
+  # devices the chassis of step 4 created after the snapshot (br-ex, br-int
+  # and the Geneve device). A route can go as well: the kernel datapath of an
+  # earlier suite outlives its Pods, and the ovs-vswitchd of step 4 removes
+  # the Geneve device that datapath left, which step 2 still recorded. The
+  # peers reach the fabric loopback while the agent's flows sit on the peer
+  # bridges.
+  - name: node-tables
+    try:
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          before="$(in_node cat /tmp/main-v4.before)"
+          now="$(in_node ip -4 route show table main | grep -v ' dev veth' || true)"
+          if [ "$now" != "$before" ]; then
+            echo "ERROR: the main IPv4 table changed"
+            diff <(echo "$before") <(echo "$now") || true
+            exit 1
+          fi
+          echo "OK: the main IPv4 table equals its state before the stack"
+
+          before="$(in_node cat /tmp/main-v6.before | sort)"
+          now="$(in_node ip -6 route show table main | grep -v ' dev veth' | sort || true)"
+          removed="$(comm -23 <(echo "$before") <(echo "$now"))"
+          added="$(comm -13 <(echo "$before") <(echo "$now"))"
+          foreign="$(printf '%s\n%s\n' "$removed" "$added" \
+            | grep -Ev '^fe80::/64 dev (tap[^ ]+|br-ex|br-int|genev_sys_[0-9]+) ' | grep -v '^$' || true)"
+          if [ -n "$foreign" ]; then
+            echo "ERROR: the main IPv6 table changed beyond link-local routes of the tap and chassis devices"
+            echo "removed:"
+            echo "$removed"
+            echo "added:"
+            echo "$added"
+            exit 1
+          fi
+          echo "OK: the main IPv6 table differs from its state before the stack only by link-local routes:"
+          echo "removed:"
+          echo "$removed"
+          echo "added:"
+          echo "$added"
+
+          peer_ping fabric-peer-1 192.0.2.1
+          peer_ping fabric-peer-2 192.0.2.1
+    catch: *bgp-dump
+  # ── Step 11: ovs-vswitchd killed (E7) ───────────────────────────────────
+  # The kill drops every OpenFlow flow of the node. ovn-controller reinstalls
+  # br-int, and the agent reinstalls the peer bridges and br-ex from its
+  # five-second resync, without a restart of its own.
+  - name: vswitchd-kill
+    try:
+    - script:
+        timeout: 8m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          node="$(kubectl get nodes -l e2e.c5c3.io/ovn-fabric=true -o jsonpath='{.items[0].metadata.name}')"
+          agent="$(kubectl get pods -n "$NAMESPACE" \
+            -l app.kubernetes.io/instance=neutron-bgp-agent,app.kubernetes.io/component=metadata-agent \
+            -o jsonpath='{.items[0].metadata.name}')"
+          agent_restarts() {
+            kubectl get pod "$agent" -n "$NAMESPACE" \
+              -o jsonpath='{.status.containerStatuses[?(@.name=="metadata-agent")].restartCount}'
+          }
+          ovs="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=ovn-bgp,app.kubernetes.io/component=ovs \
+            --field-selector "spec.nodeName=${node}" -o jsonpath='{.items[0].metadata.name}')"
+          vswitchd() {
+            kubectl get pod "$ovs" -n "$NAMESPACE" \
+              -o jsonpath='{.status.containerStatuses[?(@.name=="ovs-vswitchd")].restartCount} {.status.containerStatuses[?(@.name=="ovs-vswitchd")].ready}'
+          }
+          agent_before="$(agent_restarts)"
+          read -r count _ <<<"$(vswitchd)"
+          fip="$(fip_of bgp-vm-port)"
+          test -n "$fip"
+
+          pids="$(kubectl exec -n "$NAMESPACE" fabric-peer-1 -c frr -- pgrep -x ovs-vswitchd)"
+          if [ "$(wc -w <<<"$pids")" != "1" ]; then
+            echo "ERROR: want one ovs-vswitchd on ${node}, found: ${pids}"
+            exit 1
+          fi
+          kubectl exec -n "$NAMESPACE" fabric-peer-1 -c frr -- kill -KILL "$pids"
+          echo "OK: killed ovs-vswitchd ${pids} on ${node}"
+
+          state=""
+          for _ in $(seq 1 60); do
+            state="$(vswitchd)"
+            read -r now ready <<<"$state"
+            if [ "${now:-0}" -gt "$count" ] && [ "$ready" = "true" ]; then
+              break
+            fi
+            sleep 3
+          done
+          read -r now ready <<<"$state"
+          if [ "${now:-0}" -le "$count" ] || [ "$ready" != "true" ]; then
+            echo "ERROR: the ovs-vswitchd container of ${ovs} did not restart and become ready (restarts, ready: ${state})"
+            exit 1
+          fi
+          echo "OK: the ovs-vswitchd container of ${ovs} is ready again"
+          answered_in_within 60 bgp-vm "$fip"
+          if [ "$(agent_restarts)" != "$agent_before" ]; then
+            echo "ERROR: the agent container of ${agent} restarted ($(agent_restarts), was ${agent_before})"
+            exit 1
+          fi
+          echo "OK: the floating IP answers again within 60 s, and the agent did not restart"
+    catch: *bgp-dump
+  # ── Step 12: Rejected networks (E8) ─────────────────────────────────────
+  # The plugin admits one flat network. A VLAN network does not reach the
+  # plugin: the operator renders the type drivers geneve and flat, and ML2
+  # refuses the type first.
+  - name: rejected-networks
+    try:
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          # refused <message> <network create argument...>
+          refused() {
+            local want="$1" out
+            shift
+            if out="$(os_cli network create "$@" 2>&1)"; then
+              echo "ERROR: Neutron created the network ($*)"
+              echo "$out"
+              exit 1
+            fi
+            if ! grep -q '400' <<<"$out" || ! grep -qF "$want" <<<"$out"; then
+              echo "ERROR: want HTTP 400 with '${want}', got:"
+              echo "$out"
+              exit 1
+            fi
+            echo "OK: HTTP 400, ${want}"
+          }
+          refused "Only a single flat provider network is supported when the BGP service plugin is enabled." \
+            --provider-network-type flat --provider-physical-network physnet2 bgp-second-flat
+          refused "network_type value 'vlan' not supported" \
+            --provider-network-type vlan --provider-physical-network physnet1 --provider-segment 100 bgp-vlan
+    catch: *bgp-dump
+  # ── Step 13: Tempest (E9) ───────────────────────────────────────────────
+  # The ten API tests of the OVN BGP extension, through hack/ci-run-tempest.sh
+  # as the Tempest suites run it, from tempest/. The script resolves the
+  # public network to bgp-provider, the one external network. One worker
+  # keeps the test routers' gateways in sequence; the script retries a failed
+  # test once, serially, before it exits non-zero, and the verdict then wants
+  # all ten tests in the report, passed and none skipped.
+  - name: tempest
+    try:
+    - script:
+        timeout: 30m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          cd "$(git rev-parse --show-toplevel)"
+          list=tests/e2e-ovn-overlay/neutron-bgp-floating-ip/tempest/include-tests.txt
+          mapfile -t ids < <(grep -E '^neutron_tempest_plugin\.' "$list")
+          if [ "${#ids[@]}" -ne 10 ]; then
+            echo "ERROR: ${list} lists ${#ids[@]} tests, want 10"
+            exit 1
+          fi
+          SERVICE=neutron CONFIG_DIR=tests/e2e-ovn-overlay/neutron-bgp-floating-ip/tempest \
+            OUTPUT_DIR=_output/tempest-neutron-bgp \
+            TEMPEST_IMAGE="${TEMPEST_IMAGE:-ghcr.io/c5c3/tempest:2026.2}" TEMPEST_CONCURRENCY=1 \
+            SERVICE_K8S_NAME=keystone-neutron-bgp NEUTRON_K8S_NAME=neutron-bgp \
+            hack/ci-run-tempest.sh
+          tempest_verdict _output/tempest-neutron-bgp/tempest-results.xml "${ids[@]}"
+    catch: *bgp-dump
+  # ── Step 14: Neutron detached (E10, C4) ─────────────────────────────────
+  # A watch records every BGPReady reason while spec.bgp goes away. The
+  # cleanup Job runs once every API and worker Pod serves the plugin-free
+  # configuration, removes the bgp-* rows and clears the flag. The provider
+  # network keeps its localnet port, which belongs to Neutron, not to the
+  # plugin.
+  - name: neutron-detach
+    try:
+    - script:
+        timeout: 14m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          capture="${TMPDIR:-/tmp}/neutron-bgp-reasons"
+          # The template has no {range} block: with one, kubectl prints the
+          # object it starts from and ends the watch.
+          kubectl get neutron neutron-bgp -n "$NAMESPACE" -w \
+            -o jsonpath='{.status.conditions[?(@.type=="BGPReady")].reason}{"\n"}' >"$capture" &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          sleep 3
+          kubectl patch neutron neutron-bgp -n "$NAMESPACE" --type=json -p '[{"op":"remove","path":"/spec/bgp"}]'
+          got=""
+          for _ in $(seq 1 200); do
+            got="$(kubectl get neutron neutron-bgp -n "$NAMESPACE" -o json \
+              | jq -r '.status.conditions[] | select(.type == "BGPReady") | "\(.status) \(.reason)"')"
+            [ "$got" = "True BGPNotRequired" ] && break
+            sleep 3
+          done
+          sleep 3
+          kill "$watcher" 2>/dev/null || true
+          if [ "$got" != "True BGPNotRequired" ]; then
+            echo "ERROR: BGPReady is '${got}' 10 minutes after spec.bgp was removed, want 'True BGPNotRequired'"
+            exit 1
+          fi
+          reasons="$(uniq "$capture" | paste -sd ' ' -)"
+          if ! grep -Eq '(^| )BGPCleanupRunning( .*)? BGPNotRequired$' <<<"$reasons"; then
+            echo "ERROR: the watch did not see BGPCleanupRunning before BGPNotRequired (reasons: ${reasons})"
+            exit 1
+          fi
+          echo "OK: BGPReady went through ${reasons}"
+          flag="$(kubectl get neutron neutron-bgp -n "$NAMESPACE" -o jsonpath='{.status.bgpTopologyPresent}')"
+          if [ -n "$flag" ] && [ "$flag" != "false" ]; then
+            echo "ERROR: status.bgpTopologyPresent is '${flag}', want it cleared"
+            exit 1
+          fi
+          events="$(kubectl get events -n "$NAMESPACE" \
+            --field-selector involvedObject.kind=Neutron,involvedObject.name=neutron-bgp,reason=BGPTopologyRemoved -o name)"
+          if [ -z "$events" ]; then
+            echo "ERROR: no BGPTopologyRemoved event on neutron-bgp"
+            exit 1
+          fi
+          echo "OK: status.bgpTopologyPresent is cleared and the BGPTopologyRemoved event exists"
+
+          rows="$(bgp_rows)"
+          if [ -n "$rows" ]; then
+            echo "ERROR: the Northbound database still holds bgp-* rows:"
+            echo "$rows"
+            exit 1
+          fi
+          echo "OK: no bgp-* router, router port, switch, switch port or HA chassis group is left"
+          localnet="$(nbctl --bare --columns=name find Logical_Switch_Port type=localnet | grep '^provnet-' || true)"
+          if [ -z "$localnet" ]; then
+            echo "ERROR: the provider network lost its provnet-* localnet port"
+            exit 1
+          fi
+          echo "OK: the provider network keeps its localnet port ${localnet}"
+
+          for pod in $BGP_PEERS; do
+            got=""
+            for _ in $(seq 1 60); do
+              got="$(peer_host_routes "$pod")"
+              [ "$got" = '["192.0.2.1/32"]' ] && break
+              sleep 2
+            done
+            if [ "$got" != '["192.0.2.1/32"]' ]; then
+              echo "ERROR: ${pod} holds the /32 routes ${got}, want only the node's loopback"
+              exit 1
+            fi
+            echo "OK: ${pod} holds no /32 but 192.0.2.1/32"
+          done
+    catch: *bgp-dump
+  # ── Step 15: Agent and chassis detached (E11) ───────────────────────────
+  # The agent goes back to neutron-ovn-metadata-agent first, then the chassis
+  # drops the field: the operator removes the peer mappings and both keys and
+  # resets each bridge the agent programmed to one NORMAL flow. The fabric
+  # itself stays up.
+  - name: agent-chassis-detach
+    try:
+    - script:
+        timeout: 14m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./client.sh
+          kubectl patch neutronmetadataagent neutron-bgp-agent -n "$NAMESPACE" --type=json \
+            -p '[{"op":"remove","path":"/spec/bgp"}]'
+          binary=""
+          for _ in $(seq 1 40); do
+            binary="$(kubectl get daemonset neutron-bgp-agent-metadata-agent -n "$NAMESPACE" \
+              -o jsonpath='{.spec.template.spec.containers[?(@.name=="metadata-agent")].command[0]}')"
+            [ "$binary" = "neutron-ovn-metadata-agent" ] && break
+            sleep 3
+          done
+          if [ "$binary" != "neutron-ovn-metadata-agent" ]; then
+            echo "ERROR: the agent container runs '${binary}', want neutron-ovn-metadata-agent"
+            exit 1
+          fi
+          kubectl rollout status daemonset/neutron-bgp-agent-metadata-agent -n "$NAMESPACE" --timeout=5m
+          kubectl wait --for=condition=Ready neutronmetadataagent/neutron-bgp-agent -n "$NAMESPACE" --timeout=5m
+          echo "OK: the DaemonSet runs neutron-ovn-metadata-agent and the agent is Ready"
+
+          kubectl patch ovnchassis ovn-bgp -n "$NAMESPACE" --type=json \
+            -p '[{"op":"remove","path":"/spec/fabric/providerPhysicalNetwork"}]'
+          # state prints one line per check that does not hold yet.
+          state() {
+            local br flows
+            [ "$(node_key ovn-bridge-mappings)" = "physnet1:br-ex" ] || echo "ovn-bridge-mappings is $(node_key ovn-bridge-mappings)"
+            [ -z "$(node_key neutron-bgp-peer-bridges)" ] || echo "neutron-bgp-peer-bridges is left"
+            [ -z "$(node_key neutron-bgp-interconnect-bridge)" ] || echo "neutron-bgp-interconnect-bridge is left"
+            for br in br-fab1 br-fab2 br-ex; do
+              flows="$(in_node ovs-ofctl --no-stats dump-flows "$br" | grep 'actions=' || true)"
+              if [ "$(grep -c . <<<"$flows")" != "1" ] || ! grep -q 'actions=NORMAL' <<<"$flows"; then
+                echo "${br} holds: $(tr '\n' ';' <<<"$flows")"
+              fi
+            done
+          }
+          left=""
+          for _ in $(seq 1 100); do
+            left="$(state || true)"
+            [ -z "$left" ] && break
+            sleep 3
+          done
+          if [ -n "$left" ]; then
+            echo "ERROR: the chassis detach did not complete within 5 minutes:"
+            echo "$left"
+            exit 1
+          fi
+          echo "OK: ovn-bridge-mappings=physnet1:br-ex, no neutron-bgp-* key, one NORMAL flow on br-fab1, br-fab2 and br-ex"
+
+          want='[{"peer":"br-fab1","vrf":"fabric","bgp":"Established"},{"peer":"br-fab2","vrf":"fabric","bgp":"Established"}]'
+          got="$(kubectl get bgpsessionstates.frrk8s.metallb.io -n frr-k8s-system -o json \
+            | jq -c '[.items[].status | select(.vrf == "fabric") | {peer, vrf, bgp: .bgpStatus}] | sort_by(.peer)')"
+          if [ "$got" != "$want" ]; then
+            echo "ERROR: the sessions in VRF fabric are not both Established"
+            echo "  want: ${want}"
+            echo "  got:  ${got}"
+            exit 1
+          fi
+          echo "OK: br-fab1 and br-fab2 stay Established"
+          peer_ping fabric-peer-1 192.0.2.1
+          peer_ping fabric-peer-2 192.0.2.1
+    catch: *bgp-dump

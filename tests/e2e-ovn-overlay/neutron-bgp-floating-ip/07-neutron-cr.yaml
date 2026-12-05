@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Neutron 2026.2 attached to the BGP fabric. spec.bgp: {} enables the ovn-bgp
+# service plugin with the VRF ids 42 and 10, which the chassis announces and
+# learns. spec.mtu gives the provider network the fabric's 9000 and the
+# Geneve networks the 1500 of the node network, less the Geneve overhead.
+# One replica per Deployment: the suite's calls and one Tempest worker are
+# all the API serves.
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: Neutron
+metadata:
+  name: neutron-bgp
+  namespace: openstack
+spec:
+  openStackRelease: "2026.2"
+  deployment:
+    replicas: 1
+  workers:
+    deployment:
+      replicas: 1
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.2"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: neutron_bgp
+    secretRef:
+      name: neutron-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  messaging:
+    secretRef:
+      name: neutron-bgp-messaging
+  ovn:
+    centralRef:
+      name: ovn-bgp-central
+  keystoneEndpoint: http://keystone-neutron-bgp.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    username: admin
+    projectName: admin
+    userDomainName: Default
+    projectDomainName: Default
+    secretRef:
+      name: keystone-admin
+      key: password
+  bgp: {}
+  mtu:
+    physicalNetwork: 9000
+    nodeNetwork: 1500

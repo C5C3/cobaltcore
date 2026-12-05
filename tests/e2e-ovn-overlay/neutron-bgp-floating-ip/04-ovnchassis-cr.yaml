@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# OVNChassis of the neutron-bgp-floating-ip suite. The suite replaces
+# NODE_NAME with the worker it labels.
+#
+# The chassis selects that one worker through the suite's marker, and the
+# same marker makes it the gateway chassis, where the router gateway and the
+# floating IP live. physnet1 maps to br-ex, the bridge Neutron's provider
+# network sits on. The fabric block is the one of
+# ../fabric-advertised-route/02-ovnchassis-cr.yaml: the uplinks fab1 and fab2
+# the peer Pods create, the node row of the fabric contract's lab node, one
+# announceable range per family, VRF id 42 announced and VRF id 10 learned,
+# the ids the Neutron's spec.bgp defaults to.
+#
+# spec.fabric.providerPhysicalNetwork is left out on purpose: step 4 applies
+# the agent first and sees it refused, then adds the field with
+# 05-patch-provider-physical-network.yaml.
+apiVersion: ovn.openstack.c5c3.io/v1alpha1
+kind: OVNChassis
+metadata:
+  name: ovn-bgp
+  namespace: openstack
+spec:
+  centralRef:
+    name: ovn-bgp-central
+  nodeSelector:
+    e2e.c5c3.io/ovn-fabric: "true"
+  gateway:
+    nodeSelector:
+      e2e.c5c3.io/ovn-fabric: "true"
+  bridgeMappings:
+  - physicalNetwork: physnet1
+    bridge: br-ex
+  fabric:
+    uplinks:
+    - interface: fab1
+      bridge: br-fab1
+    - interface: fab2
+      bridge: br-fab2
+    nodes:
+    - name: NODE_NAME
+      asn: 4200000001
+      loopbackIPv4: 192.0.2.1
+      loopbackIPv6: "2001:db8::1"
+    announceableRanges:
+    - 198.51.100.0/24
+    - 2001:db8::/64
+    advertiseVRFIDs: [42]
+    learnVRFIDs: [10]

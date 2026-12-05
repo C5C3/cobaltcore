@@ -21,9 +21,10 @@
 #   - node-prep.sh, run against a stub `ip`, names the missing vrf module and
 #     exits 1, ignores only a missing device on delete, and rejects an
 #     unknown verb
-#   - the fabric peers of tests/e2e-ovn-overlay/fabric-advertised-route/ run
-#     the same lab pin, and their peer.sh leaves the node end of the uplink to
-#     the OVNChassis: it neither enslaves it nor brings it up
+#   - the fabric peers of tests/e2e-ovn-overlay/fabric-advertised-route/ and
+#     tests/e2e-ovn-overlay/neutron-bgp-floating-ip/ run the same lab pin, and
+#     the former's peer.sh leaves the node end of the uplink to the
+#     OVNChassis: it neither enslaves it nor brings it up
 #
 # Usage: bin/bats tests/unit/lab/bgp_fabric_peering_suite.bats
 
@@ -64,7 +65,10 @@ setup() {
     soft assert_eq "$f runs only the lab's FRR pin" "$pin" "$images"
   done
   images="$(awk '/^[[:space:]]+image:/ { print $2 }' "$OVERLAY_SUITE/03-fabric-peers.yaml" | sort -u)"
-  assert_eq "the overlay suite's 03-fabric-peers.yaml runs only the lab's FRR pin" "$pin" "$images"
+  soft assert_eq "the overlay suite's 03-fabric-peers.yaml runs only the lab's FRR pin" "$pin" "$images"
+  images="$(awk '/^[[:space:]]+image:/ { print $2 }' \
+    "$PROJECT_ROOT/tests/e2e-ovn-overlay/neutron-bgp-floating-ip/08-fabric-peers.yaml" | sort -u)"
+  assert_eq "the Neutron BGP suite's 08-fabric-peers.yaml runs only the lab's FRR pin" "$pin" "$images"
 }
 
 @test "the overlay suite's peer.sh leaves the node end of the uplink alone" {

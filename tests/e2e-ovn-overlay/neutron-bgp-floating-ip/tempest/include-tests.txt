@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Tempest include list of the neutron-bgp-floating-ip suite (step 13 of
+# ../chainsaw-test.yaml).
+#
+# One regex pattern per line, matched against test IDs. Lines starting with #
+# are comments.
+#
+# The ten API tests of neutron_tempest_plugin.api.test_ovn_bgp and
+# neutron_tempest_plugin.api.test_ovn_bgp_negative, the classes
+# SubnetOVNBGPTest and SubnetOVNBGPNegativeTest. Each is listed by its id
+# because the step's verdict reads this list and wants every one of them
+# passed, none skipped. The scenario test_leak_routes_connectivity is not
+# here: it boots a guest, and the suite runs no Nova.
+neutron_tempest_plugin.api.test_ovn_bgp.SubnetOVNBGPTest.test_leak_routes_default_false
+neutron_tempest_plugin.api.test_ovn_bgp.SubnetOVNBGPTest.test_update_subnet_enable_leak_routes
+neutron_tempest_plugin.api.test_ovn_bgp.SubnetOVNBGPTest.test_update_subnet_disable_leak_routes
+neutron_tempest_plugin.api.test_ovn_bgp.SubnetOVNBGPTest.test_leak_routes_idempotent
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_enable_leak_routes_no_router
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_enable_leak_routes_router_no_external_gw
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_enable_leak_routes_overlapping_cidr
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_enable_leak_routes_exact_same_cidr
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_create_subnet_with_leak_routes_rejected
+neutron_tempest_plugin.api.test_ovn_bgp_negative.SubnetOVNBGPNegativeTest.test_non_admin_update_leak_routes
