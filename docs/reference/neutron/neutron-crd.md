@@ -62,6 +62,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) | yes | `replicas: 3` | The RabbitMQ connection. One of `clusterRef` (managed) or `secretRef` (brownfield), never both, plus the optional `tls` block naming a CA bundle Secret. `replicas` is read by the ControlPlane's managed-mode projection alone. A placed Neutron whose bus runs on the management cluster has to use `secretRef`: the transport-URL helper reads and writes in the CR's own namespace through the CR's own children client, which for a placed CR is the target cluster's |
 | `ovn` | [`OVNSpec`](#ovnspec) | yes | none | The OVN control plane this Neutron programs |
 | `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials, and while it is absent the flags stay off and the section stays empty, so a port never waits for a vif-plugged event nothing sends. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
+| `mtu` | [`*NeutronMTUSpec`](#neutronmtuspec) | no | `nil` (neutron's own defaults) | The MTU of the physical networks and of the node network, rendered as `[DEFAULT] global_physnet_mtu` and `[ml2] path_mtu`. Independent of the BGP fabric |
 | `ovnDBSync` | [`*OVNDBSyncSpec`](#ovndbsyncspec) | no | `nil` (no CronJob) | The recurring `neutron-ovn-db-sync-util` run. A nil block means no CronJob at all. See [ovnDBSync](#ovndbsync) |
 | `gateway` | [`*commonv1.GatewaySpec`](../keystone/keystone-crd.md#gatewayspec) | no | `nil` | External exposure through a Gateway API HTTPRoute forwarding to the `{name}` Service on port 9696. Requires `hostname` and `parentRef.name`, and takes an optional `path` and `annotations` map. Removing the block deletes the HTTPRoute. It does not change `status.endpoint`, which stays the cluster-local Service URL |
 | `networkPolicy` | [`*commonv1.NetworkPolicySpec`](../keystone/keystone-crd.md#networkpolicyspec) | no | `nil` | Ingress restricted to TCP 9696 from the listed sources; egress derived for DNS, the database, the Keystone endpoint, the cache, the two OVN databases, and the broker port, with `additionalEgress` appended after it. At least one ingress source is required (fail-closed) |
@@ -202,6 +203,23 @@ the source is never mounted into the Neutron pods.
 Both fields are resolved into the `[ovn]` connection strings, so both are
 checked for control characters at admission.
 
+### NeutronMTUSpec
+
+The two MTUs Neutron derives every network MTU from. A field left unset renders
+no key, so neutron keeps its own default for it. Both keys are owned and
+reported: an override in `spec.extraConfig` wins the merge and sets
+`ExtraConfigHealthy=False` with reason `OwnedKeysOverridden`.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `physicalNetwork` | `*int32` (Minimum=68, Maximum=65535) | no | none | Rendered as `[DEFAULT] global_physnet_mtu` into `neutron.conf`: the MTU of every physical network, which a flat provider network takes as its own |
+| `nodeNetwork` | `*int32` (Minimum=68, Maximum=65535) | no | none | Rendered as `[ml2] path_mtu` into `ml2_conf.ini`: the MTU of the node network the Geneve tunnels run over. A Geneve network gets it minus the IP header and the 38-byte `max_header_size`, so 1500 gives 1442. Unset, neutron sizes Geneve networks from `global_physnet_mtu`, which overstates them whenever the physical networks run a larger MTU than the node network |
+
+The bounds are those of an IPv4 link: 68 is the smallest MTU IPv4 requires every
+link to carry, and 65535 the largest the IP header can state. The
+[BGP Fabric Contract](../networking/bgp-fabric-contract.md#mtu) fixes both
+numbers for a fabric deployment.
+
 ### OVNDBSyncSpec
 
 Neutron and the OVN Northbound database each hold their own copy of the logical
@@ -257,6 +275,7 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | `[DEFAULT]` | `debug` | from `spec.logging.debug`, which oslo.log reads independently of the root logger level |
 | `[DEFAULT]` | `default_log_levels` | the sorted `spec.logging.perLoggerLevels` CSV; omitted when the map is empty |
 | `[DEFAULT]` | `log_config_append` | `/etc/neutron/logging.conf`; written only for `spec.logging.format: json` |
+| `[DEFAULT]` | `global_physnet_mtu` | from `spec.mtu.physicalNetwork`; omitted when unset |
 | `[database]` | `connection` | `mysql+pymysql://placeholder` |
 | `[keystone_authtoken]` | `auth_type` | `password` |
 | `[keystone_authtoken]` | `auth_url`, `www_authenticate_uri`, `username`, `project_name`, `user_domain_name`, `project_domain_name` | from `spec.keystoneEndpoint`, the effective public endpoint, and `spec.serviceUser` |
@@ -280,6 +299,7 @@ And in `ml2_conf.ini`:
 | `[ml2]` | `type_drivers` | `geneve,flat` |
 | `[ml2]` | `tenant_network_types` | `geneve` |
 | `[ml2]` | `extension_drivers` | `port_security,dns_domain_ports,tag_ports_during_bulk_creation` |
+| `[ml2]` | `path_mtu` | from `spec.mtu.nodeNetwork`; omitted when unset |
 | `[ml2_type_geneve]` | `vni_ranges` | `1:65536` |
 | `[ml2_type_geneve]` | `max_header_size` | `38`, the room the chassis encapsulation reserves. A larger header than the tunnel accounts for exceeds the path MTU |
 | `[ml2_type_flat]` | `flat_networks` | `*` |
@@ -417,9 +437,10 @@ These hold even when the webhook is down.
 | `logger name must not be empty` | Inherited from `commonv1.LoggingSpec` on `perLoggerLevels` |
 | `per-logger level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL` | Inherited from `commonv1.LoggingSpec` on `perLoggerLevels` |
 
-The `Enum` marker on `spec.ovnDBSync.syncMode` and the `Pattern` markers on
+The `Enum` marker on `spec.ovnDBSync.syncMode`, the `Pattern` markers on
 `spec.openStackRelease`, `spec.keystoneEndpoint` and
-`spec.keystonePublicEndpoint` belong here too.
+`spec.keystonePublicEndpoint`, and the `Minimum=68` and `Maximum=65535` markers
+on both `spec.mtu` fields belong here too. `spec.mtu` has no webhook twin.
 
 ### Webhook rules
 

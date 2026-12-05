@@ -11,8 +11,8 @@
 #     it follow; a copy of the Go file that renders 39 proves the comparison
 #     names the page's value
 #   - the type_drivers value the page quotes is the one the operator renders,
-#     and the operator still renders no global_physnet_mtu or path_mtu (the
-#     page names spec.extraConfig as today's lever)
+#     and reconcile_config.go renders global_physnet_mtu and path_mtu, which
+#     the page names spec.mtu as the lever for
 #   - the page cites ovn-encap-ip, global_physnet_mtu, path_mtu,
 #     connected-as-host, neutron-bgp-peer-bridges, the two neutron 29.0.0
 #     BadRequest messages, the L3VNI and route target of the lab, and carries
@@ -185,9 +185,11 @@ permits() {
   # test that sets one through extraConfig renders nothing.
   local option
   for option in global_physnet_mtu path_mtu; do
-    soft assert_eq "the Neutron operator renders no $option (the page names spec.extraConfig as the lever)" "" \
+    soft assert_eq "reconcile_config.go alone renders $option" "$CONFIG_GO" \
       "$(option_renderers "$option" "$CONTROLLER_DIR")"
   done
+  assert_file_contains_fixed "the page names spec.mtu as the lever" "$PAGE" \
+    "\`spec.mtu.physicalNetwork\` renders \`global_physnet_mtu\`"
 }
 
 # --- Test 4: the code imports resolve ---

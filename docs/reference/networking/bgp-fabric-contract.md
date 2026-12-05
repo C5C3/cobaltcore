@@ -209,13 +209,14 @@ to avoid.
 Tenant MTU = node network MTU − IP header − `max_header_size`. A tenant MTU of
 1500 needs a node network MTU of at least 1558 over IPv4 or 1578 over IPv6.
 
-The operator renders neither option today. Both are in the 2026.2 option
-catalog (`operators/neutron/api/v1alpha1/catalogs/2026.2.json`), and
-`spec.extraConfig` sets them ([Neutron CRD](../neutron/neutron-crd.md#spec)):
-`DEFAULT: {global_physnet_mtu: "9000"}` and
-`ml2: {path_mtu: "<node network MTU>"}`. Rendering them is #1364's. UDP 6081
-and the overlay MTU are requirements on the node network, true of every
-CobaltCore OpenStack deployment today, and none on the fabric.
+The Neutron operator renders both options from the `spec.mtu` block of the
+Neutron CR ([Neutron CRD](../neutron/neutron-crd.md#neutronmtuspec)):
+`spec.mtu.physicalNetwork` renders `global_physnet_mtu` into `neutron.conf`
+and `spec.mtu.nodeNetwork` renders `path_mtu` into `ml2_conf.ini`, so a
+fabric deployment sets `mtu: {physicalNetwork: 9000, nodeNetwork: <node
+network MTU>}`. UDP 6081 and the overlay MTU are requirements on the node
+network, true of every CobaltCore OpenStack deployment today, and none on the
+fabric.
 
 Check: A5.
 
@@ -552,7 +553,7 @@ one here.
   the labels that make a node chassis-bearing or a gateway
 - [OVNChassis CRD](../ovn/ovn-chassis-crd.md): `nodeSelector`, `gateway` and
   `encapType`
-- [Neutron CRD](../neutron/neutron-crd.md): `extraConfig`, the lever for
+- [Neutron CRD](../neutron/neutron-crd.md): `spec.mtu`, the lever for
   `global_physnet_mtu` and `path_mtu`
 - [Neutron Operator](../neutron/index.md) and [OVN Operator](../ovn/index.md)
 - [Architecture Diagrams](../../contributing/architecture-diagrams.md): the

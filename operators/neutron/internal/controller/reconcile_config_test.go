@@ -472,7 +472,8 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	// sets Cache.Servers (emits memcached_servers). Add the broker TLS block so
 	// [oslo_messaging_rabbit] ssl and ssl_ca_file render, json logging with
 	// per-logger levels so log_config_append and default_log_levels render too,
-	// and spec.nova so every [nova] key the registry carries is rendered.
+	// spec.nova so every [nova] key the registry carries is rendered, and both
+	// spec.mtu fields so global_physnet_mtu and path_mtu render.
 	neutron.Spec.Nova = novaNotifierSpec()
 	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
 		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
@@ -482,6 +483,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		Debug:           ptr.To(true),
 		PerLoggerLevels: map[string]string{"neutron": "DEBUG"},
 	}
+	neutron.Spec.MTU = &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](9000), NodeNetwork: ptr.To[int32](1500)}
 
 	defaults := operatorDefaults(neutron, resolvedForConfig(), cache.ResolveServers(&neutron.Spec.Cache, nil))
 
@@ -651,4 +653,91 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
 	})
+}
+
+// TestReconcileConfig_MTURendersOnlySetFields pins the spec.mtu routing:
+// physicalNetwork renders [DEFAULT] global_physnet_mtu into neutron.conf,
+// nodeNetwork renders [ml2] path_mtu into ml2_conf.ini, and a field left unset
+// renders no key at all, so neutron keeps its own default for it.
+func TestReconcileConfig_MTURendersOnlySetFields(t *testing.T) {
+	tests := []struct {
+		name          string
+		mtu           *neutronv1alpha1.NeutronMTUSpec
+		wantNeutron   string
+		wantML2       string
+		absentNeutron bool
+		absentML2     bool
+	}{
+		{
+			name:        "both fields",
+			mtu:         &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](9000), NodeNetwork: ptr.To[int32](1500)},
+			wantNeutron: "global_physnet_mtu = 9000\n",
+			wantML2:     "path_mtu = 1500\n",
+		},
+		{
+			name:        "physical network only",
+			mtu:         &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460)},
+			wantNeutron: "global_physnet_mtu = 1460\n",
+			absentML2:   true,
+		},
+		{
+			name:          "node network only",
+			mtu:           &neutronv1alpha1.NeutronMTUSpec{NodeNetwork: ptr.To[int32](1500)},
+			wantML2:       "path_mtu = 1500\n",
+			absentNeutron: true,
+		},
+		{name: "empty block", mtu: &neutronv1alpha1.NeutronMTUSpec{}, absentNeutron: true, absentML2: true},
+		{name: "no block", absentNeutron: true, absentML2: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			neutron := neutronForConfig()
+			neutron.Spec.MTU = tt.mtu
+			r, name := renderConfig(t, neutron)
+			data := renderedConfigMap(t, r, name).Data
+
+			if tt.wantNeutron != "" {
+				g.Expect(data[neutronConfDataKey]).To(ContainSubstring(tt.wantNeutron))
+			}
+			if tt.wantML2 != "" {
+				g.Expect(data[ml2ConfDataKey]).To(ContainSubstring(tt.wantML2))
+			}
+			// Neither key lands in the other file.
+			g.Expect(data[ml2ConfDataKey]).NotTo(ContainSubstring("global_physnet_mtu"))
+			g.Expect(data[neutronConfDataKey]).NotTo(ContainSubstring("path_mtu"))
+			if tt.absentNeutron {
+				g.Expect(data[neutronConfDataKey]).NotTo(ContainSubstring("global_physnet_mtu"))
+			}
+			if tt.absentML2 {
+				g.Expect(data[ml2ConfDataKey]).NotTo(ContainSubstring("path_mtu"))
+			}
+		})
+	}
+}
+
+// TestReconcileConfig_MTUExtraConfigReportedAndHonoured covers the two MTU
+// keys as Reported owned keys: setting either through spec.extraConfig sets
+// ExtraConfigHealthy=False with OwnedKeysOverridden, and the extraConfig value
+// still wins in the rendered file, over a spec.mtu value too.
+func TestReconcileConfig_MTUExtraConfigReportedAndHonoured(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+	neutron.Spec.MTU = &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](9000)}
+	neutron.Spec.ExtraConfig = map[string]map[string]string{
+		"DEFAULT": {"global_physnet_mtu": "1460"},
+		"ml2":     {"path_mtu": "1400"},
+	}
+	r, name := renderConfig(t, neutron)
+
+	cond := meta.FindStatusCondition(neutron.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
+	g.Expect(cond.Message).To(ContainSubstring("[DEFAULT] global_physnet_mtu"))
+	g.Expect(cond.Message).To(ContainSubstring("[ml2] path_mtu"))
+
+	data := renderedConfigMap(t, r, name).Data
+	g.Expect(data[neutronConfDataKey]).To(ContainSubstring("global_physnet_mtu = 1460\n"))
+	g.Expect(data[ml2ConfDataKey]).To(ContainSubstring("path_mtu = 1400\n"))
 }

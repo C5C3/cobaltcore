@@ -359,3 +359,12 @@ spec:
             ($error != null): true
             (contains($error, 'spec.podDisruptionBudget.minAvailable')): true
             (contains($error, 'allows no voluntary eviction')): true
+  # spec.mtu.physicalNetwork below 68 must be rejected by the CRD schema.
+  - try:
+    - apply:
+        file: 31-mtu-below-minimum.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.mtu.physicalNetwork')): true
+            (contains($error, 'should be greater than or equal to 68')): true

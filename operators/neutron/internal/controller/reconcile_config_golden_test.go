@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
 // pinNeutronConfGolden is the neutron.conf rendered for the neutronForConfig
@@ -134,6 +135,20 @@ func TestPinNeutronConf_ReleasesRenderIdentically(t *testing.T) {
 			g.Expect(data).To(Equal(rendered["2026.1"]), release)
 		}
 	})
+}
+
+// TestPinNeutronConf_EmptyMTURendersIdentically pins that a spec.mtu block
+// without a field renders the same two files as a CR without the block, so
+// adding the empty block rotates no ConfigMap.
+func TestPinNeutronConf_EmptyMTURendersIdentically(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+	neutron.Spec.MTU = &neutronv1alpha1.NeutronMTUSpec{}
+	r, name := renderConfig(t, neutron)
+	data := renderedConfigMap(t, r, name).Data
+
+	g.Expect(data[neutronConfDataKey]).To(Equal(pinNeutronConfGolden))
+	g.Expect(data[ml2ConfDataKey]).To(Equal(pinML2ConfGolden))
 }
 
 // pinNeutronConfNovaGolden is the neutron.conf rendered for the same fixture
