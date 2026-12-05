@@ -256,6 +256,21 @@ var validLogLevels = map[string]struct{}{
 	"CRITICAL": {},
 }
 
+// ValidateBGPRelease rejects a BGP block on a release before BGPFirstRelease,
+// with a Forbidden on fldPath that names the first release and the one found.
+// The NeutronMetadataAgent webhook and the ControlPlane webhook run it on their
+// own spec.bgp, so the three messages agree. A release that does not parse is
+// left to the rules of spec.openStackRelease.
+func ValidateBGPRelease(fldPath *field.Path, openStackRelease string) field.ErrorList {
+	rel, err := release.ParseRelease(openStackRelease)
+	if err != nil || rel.AtLeast(BGPFirstRelease.Year, BGPFirstRelease.Minor) {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(fldPath, fmt.Sprintf(
+		"the ovn-bgp service plugin and agent extension exist from OpenStack %s on; spec.openStackRelease is %s",
+		BGPFirstRelease.Raw, openStackRelease))}
+}
+
 // validateLogging is the defense-in-depth twin of the CRD enum markers on
 // LoggingSpec.Format / .Level, plus the per-logger checks that have no schema
 // counterpart: map values cannot be expressed as a CRD enum on

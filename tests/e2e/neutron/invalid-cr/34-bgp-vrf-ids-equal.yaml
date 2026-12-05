@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# spec.bgp on 2026.2 with both VRF ids at 10 is rejected by the validating
+# webhook (webhook-only): one VRF cannot both announce the provider routes
+# and learn the leaf defaults.
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: Neutron
+metadata:
+  name: neutron-invalid-bgp-vrf-ids-equal
+spec:
+  openStackRelease: "2026.2"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.2"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: neutron
+    secretRef:
+      name: neutron-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  messaging:
+    clusterRef:
+      name: openstack-rabbitmq
+  ovn:
+    centralRef:
+      name: ovn-central
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    secretRef:
+      name: neutron-service-password
+  bgp:
+    mainRouterVRFID: 10
+    chassisRouterVRFID: 10
+  mtu:
+    physicalNetwork: 1460
+    nodeNetwork: 1500

@@ -14,8 +14,9 @@
 # answered by the schema and the assertions below quote the schema message. The
 # webhook message is asserted only where the rule has no schema counterpart: the
 # cron grammar of spec.ovnDBSync.schedule, the two spec.extraConfig checks (the
-# map is preserve-unknown-fields, which CEL cannot constrain), and the
-# metadata.name bound, which comes from the name of a child object.
+# map is preserve-unknown-fields, which CEL cannot constrain), the
+# metadata.name bound, which comes from the name of a child object, and the
+# three spec.bgp rules, which read the release or compare two blocks.
 #
 # The test runs in an ephemeral namespace: the fixtures reference an OVNCentral,
 # a RabbitmqCluster, a MariaDB, a Memcached and two Secrets that do not exist
@@ -368,3 +369,34 @@ spec:
             ($error != null): true
             (contains($error, 'spec.mtu.physicalNetwork')): true
             (contains($error, 'should be greater than or equal to 68')): true
+  # spec.bgp on 2026.1 must be rejected by the validating webhook
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 32-bgp-below-2026-2.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bgp')): true
+            (contains($error, 'exist from OpenStack 2026.2 on')): true
+  # spec.bgp without spec.mtu must be rejected by the validating webhook
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 33-bgp-without-mtu.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.mtu.physicalNetwork')): true
+            (contains($error, 'spec.mtu.nodeNetwork')): true
+            (contains($error, 'Required value')): true
+  # Two equal spec.bgp VRF ids must be rejected by the validating webhook
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 34-bgp-vrf-ids-equal.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bgp.chassisRouterVRFID')): true
+            (contains($error, 'must differ from mainRouterVRFID')): true

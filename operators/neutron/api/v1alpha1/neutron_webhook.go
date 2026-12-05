@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -148,6 +149,18 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 	}
 	if obj.Spec.Messaging.TLS != nil && obj.Spec.Messaging.TLS.CABundleSecretRef.Key == "" {
 		obj.Spec.Messaging.TLS.CABundleSecretRef.Key = defaultMessagingCABundleKey
+	}
+
+	// The VRF ids of a present spec.bgp block. The schema default fills an
+	// absent id first; this covers an object that reached the webhook without
+	// it, and an explicit 0 stays for the schema to reject.
+	if bgp := obj.Spec.BGP; bgp != nil {
+		if bgp.MainRouterVRFID == nil {
+			bgp.MainRouterVRFID = ptr.To(DefaultMainRouterVRFID)
+		}
+		if bgp.ChassisRouterVRFID == nil {
+			bgp.ChassisRouterVRFID = ptr.To(DefaultChassisRouterVRFID)
+		}
 	}
 
 	// Default zero-valued sub-fields of spec.apiServer.uwsgi when the block is
@@ -309,6 +322,8 @@ func (w *NeutronWebhook) validate(
 			"caBundleSecretRef.name must be set when spec.messaging.tls is configured",
 		))
 	}
+
+	allErrs = append(allErrs, validateBGP(specPath, n.Spec.OpenStackRelease, n.Spec.BGP, n.Spec.MTU)...)
 
 	// The OVN control plane is what the ML2/OVN mechanism driver writes the
 	// logical network model into, so a Neutron without one has nothing to
@@ -732,6 +747,37 @@ func validateOVNDBSync(fldPath *field.Path, s *OVNDBSyncSpec) field.ErrorList {
 		errs = append(errs, field.NotSupported(
 			fldPath.Child("syncMode"), s.SyncMode, []string{"log", "repair"},
 		))
+	}
+	return errs
+}
+
+// validateBGP runs the rules of spec.bgp, all of them only while the block is
+// set. The release rule reads spec.openStackRelease rather than
+// status.installedRelease, so an update that sets the block and moves the
+// release to 2026.2 together is admitted. Both spec.mtu fields are required,
+// because the fabric contract fixes both numbers and an unset path_mtu sizes
+// the Geneve networks from the provider network's MTU. The two VRF ids must
+// differ, compared with their defaults resolved.
+func validateBGP(specPath *field.Path, openStackRelease string, bgp *NeutronBGPSpec, mtu *NeutronMTUSpec) field.ErrorList {
+	if bgp == nil {
+		return nil
+	}
+	bgpPath := specPath.Child("bgp")
+	errs := ValidateBGPRelease(bgpPath, openStackRelease)
+
+	mtuPath := specPath.Child("mtu")
+	if mtu == nil || mtu.PhysicalNetwork == nil {
+		errs = append(errs, field.Required(mtuPath.Child("physicalNetwork"),
+			"spec.bgp needs the MTU of the provider network, which the fabric contract fixes"))
+	}
+	if mtu == nil || mtu.NodeNetwork == nil {
+		errs = append(errs, field.Required(mtuPath.Child("nodeNetwork"),
+			"spec.bgp needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU"))
+	}
+
+	if mainRouter, chassisRouter := bgp.EffectiveVRFIDs(); mainRouter == chassisRouter {
+		errs = append(errs, field.Invalid(bgpPath.Child("chassisRouterVRFID"), chassisRouter,
+			"must differ from mainRouterVRFID: one VRF cannot both announce the provider routes and learn the leaf defaults"))
 	}
 	return errs
 }

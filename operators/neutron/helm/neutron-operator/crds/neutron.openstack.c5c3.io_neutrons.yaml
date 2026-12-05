@@ -354,6 +354,38 @@ spec:
                   rule: has(self.targetCPUUtilization) || has(self.targetMemoryUtilization)
                 - message: minReplicas must not exceed maxReplicas
                   rule: '!has(self.minReplicas) || self.minReplicas <= self.maxReplicas'
+              bgp:
+                description: |-
+                  BGP switches on Neutron's ovn-bgp service plugin, which builds the
+                  routers that announce floating IPs, router gateway addresses and ports on
+                  the flat provider network to the BGP fabric as host routes. The presence
+                  of the block is the switch: while it is set the operator renders
+                  service_plugins = ovn-router,ovn-bgp and the [bgp] VRF ids into
+                  neutron.conf. The plugin exists from OpenStack 2026.2 on, and the fabric
+                  contract fixes both MTUs, so the webhook admits the block only on 2026.2
+                  or later and only together with both spec.mtu fields. Removing it is the
+                  detach: once every API and worker pod runs a configuration without the
+                  plugin, a Job removes the Northbound rows the plugin created.
+                properties:
+                  chassisRouterVRFID:
+                    default: 10
+                    description: |-
+                      ChassisRouterVRFID renders [bgp] chassis_router_vrf_id: the VRF of the
+                      per-chassis routers, which learn the leaf defaults.
+                    format: int64
+                    maximum: 4294967295
+                    minimum: 1
+                    type: integer
+                  mainRouterVRFID:
+                    default: 42
+                    description: |-
+                      MainRouterVRFID renders [bgp] main_router_vrf_id: the VRF of the router
+                      whose routes the node announces.
+                    format: int64
+                    maximum: 4294967295
+                    minimum: 1
+                    type: integer
+                type: object
               cache:
                 description: |-
                   Cache defines the Memcached cache configuration.
@@ -5419,6 +5451,13 @@ spec:
           status:
             description: NeutronStatus defines the observed state of Neutron.
             properties:
+              bgpTopologyPresent:
+                description: |-
+                  BGPTopologyPresent records that the Northbound database may hold rows
+                  the ovn-bgp plugin created. It is set once a configuration with the
+                  plugin is rendered, and cleared once the cleanup Job that follows the
+                  removal of spec.bgp has removed them.
+                type: boolean
               conditions:
                 description: |-
                   Conditions represent the latest available observations of the Neutron

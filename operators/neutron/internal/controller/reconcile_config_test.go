@@ -472,8 +472,9 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	// sets Cache.Servers (emits memcached_servers). Add the broker TLS block so
 	// [oslo_messaging_rabbit] ssl and ssl_ca_file render, json logging with
 	// per-logger levels so log_config_append and default_log_levels render too,
-	// spec.nova so every [nova] key the registry carries is rendered, and both
-	// spec.mtu fields so global_physnet_mtu and path_mtu render.
+	// spec.nova so every [nova] key the registry carries is rendered, both
+	// spec.mtu fields so global_physnet_mtu and path_mtu render, and spec.bgp so
+	// the [bgp] section renders.
 	neutron.Spec.Nova = novaNotifierSpec()
 	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
 		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
@@ -484,6 +485,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		PerLoggerLevels: map[string]string{"neutron": "DEBUG"},
 	}
 	neutron.Spec.MTU = &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](9000), NodeNetwork: ptr.To[int32](1500)}
+	neutron.Spec.BGP = &neutronv1alpha1.NeutronBGPSpec{}
 
 	defaults := operatorDefaults(neutron, resolvedForConfig(), cache.ResolveServers(&neutron.Spec.Cache, nil))
 
@@ -740,4 +742,135 @@ func TestReconcileConfig_MTUExtraConfigReportedAndHonoured(t *testing.T) {
 	data := renderedConfigMap(t, r, name).Data
 	g.Expect(data[neutronConfDataKey]).To(ContainSubstring("global_physnet_mtu = 1460\n"))
 	g.Expect(data[ml2ConfDataKey]).To(ContainSubstring("path_mtu = 1400\n"))
+}
+
+// TestReconcileConfig_BGPRendersThePluginAndVRFIDs pins the spec.bgp render:
+// the block appends ovn-bgp to service_plugins and renders a [bgp] section
+// into neutron.conf with both VRF ids, the defaults 42 and 10 for an id the
+// block leaves unset; without the block the list is the OVN router alone and
+// no [bgp] section exists.
+func TestReconcileConfig_BGPRendersThePluginAndVRFIDs(t *testing.T) {
+	tests := []struct {
+		name           string
+		bgp            *neutronv1alpha1.NeutronBGPSpec
+		wantPlugins    string
+		wantBGPSection string
+	}{
+		{
+			name:        "no block",
+			wantPlugins: "service_plugins = ovn-router\n",
+		},
+		{
+			name:           "empty block takes the defaults",
+			bgp:            &neutronv1alpha1.NeutronBGPSpec{},
+			wantPlugins:    "service_plugins = ovn-router,ovn-bgp\n",
+			wantBGPSection: "[bgp]\nchassis_router_vrf_id = 10\nmain_router_vrf_id = 42\n",
+		},
+		{
+			name: "explicit ids",
+			bgp: &neutronv1alpha1.NeutronBGPSpec{
+				MainRouterVRFID:    ptr.To[int64](4294967295),
+				ChassisRouterVRFID: ptr.To[int64](1),
+			},
+			wantPlugins:    "service_plugins = ovn-router,ovn-bgp\n",
+			wantBGPSection: "[bgp]\nchassis_router_vrf_id = 1\nmain_router_vrf_id = 4294967295\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			neutron := neutronForConfig()
+			neutron.Spec.BGP = tt.bgp
+			r, name := renderConfig(t, neutron)
+			data := renderedConfigMap(t, r, name).Data
+
+			g.Expect(data[neutronConfDataKey]).To(ContainSubstring(tt.wantPlugins))
+			g.Expect(iniSections(data[ml2ConfDataKey])).NotTo(ContainElement("bgp"))
+			if tt.wantBGPSection == "" {
+				g.Expect(iniSections(data[neutronConfDataKey])).NotTo(ContainElement("bgp"))
+				g.Expect(neutron.Status.BGPTopologyPresent).To(BeFalse())
+				return
+			}
+			g.Expect(data[neutronConfDataKey]).To(ContainSubstring(tt.wantBGPSection))
+			g.Expect(neutron.Status.BGPTopologyPresent).To(BeTrue())
+		})
+	}
+}
+
+// TestReconcileConfig_BGPTopologyPresentFollowsTheRenderedPlugin covers the
+// flag: it follows the merged service_plugins list rather than spec.bgp, so an
+// extraConfig override that adds the plugin sets it and one that drops it
+// leaves it unset, and the config step never clears it once set.
+func TestReconcileConfig_BGPTopologyPresentFollowsTheRenderedPlugin(t *testing.T) {
+	tests := []struct {
+		name        string
+		bgp         *neutronv1alpha1.NeutronBGPSpec
+		extraConfig map[string]map[string]string
+		flagBefore  bool
+		wantFlag    bool
+	}{
+		{name: "plugin added through extraConfig", extraConfig: map[string]map[string]string{
+			"DEFAULT": {"service_plugins": "ovn-router, ovn-bgp"},
+		}, wantFlag: true},
+		{name: "plugin dropped through extraConfig", bgp: &neutronv1alpha1.NeutronBGPSpec{}, extraConfig: map[string]map[string]string{
+			"DEFAULT": {"service_plugins": "ovn-router"},
+		}, wantFlag: false},
+		{name: "a set flag survives the removal of spec.bgp", flagBefore: true, wantFlag: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			neutron := neutronForConfig()
+			neutron.Spec.BGP = tt.bgp
+			neutron.Spec.ExtraConfig = tt.extraConfig
+			neutron.Status.BGPTopologyPresent = tt.flagBefore
+			renderConfig(t, neutron)
+
+			g.Expect(neutron.Status.BGPTopologyPresent).To(Equal(tt.wantFlag))
+		})
+	}
+}
+
+// TestReconcileConfig_BGPFlagUnsetWhenTheConfigMapFails covers the order of
+// the flag and the write: a ConfigMap the API server refuses loads into no pod,
+// so the flag stays unset.
+func TestReconcileConfig_BGPFlagUnsetWhenTheConfigMapFails(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+	neutron.Spec.BGP = &neutronv1alpha1.NeutronBGPSpec{}
+
+	c := neutronFakeClientBuilder(neutron).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, isConfigMap := obj.(*corev1.ConfigMap); isConfigMap {
+					return errors.New("admission webhook rejected the ConfigMap")
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+
+	_, _, err := r.reconcileConfig(context.Background(), r.Client, neutron, resolvedForConfig())
+
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(neutron.Status.BGPTopologyPresent).To(BeFalse())
+}
+
+// TestReconcileConfig_BGPVRFIDsRejectedInExtraConfig pins the [bgp] keys as
+// Rejected owned keys: the webhook blocks them at admission, so the registry
+// carries them with spec.bgp as the owner.
+func TestReconcileConfig_BGPVRFIDsRejectedInExtraConfig(t *testing.T) {
+	g := NewGomegaWithT(t)
+	for _, key := range []string{"main_router_vrf_id", "chassis_router_vrf_id"} {
+		var found bool
+		for _, o := range neutronv1alpha1.OwnedConfigKeys {
+			if o.Section == "bgp" && o.Key == key {
+				found = true
+				g.Expect(o.Rejected).To(BeTrue(), "[bgp] %s", key)
+				g.Expect(o.OwnedBy).To(Equal("spec.bgp"), "[bgp] %s", key)
+			}
+		}
+		g.Expect(found).To(BeTrue(), "[bgp] %s is not registered", key)
+	}
 }

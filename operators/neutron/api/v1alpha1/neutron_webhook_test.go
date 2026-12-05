@@ -19,10 +19,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/c5c3/cobaltcore/internal/common/release"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -1707,4 +1709,181 @@ func TestAPIPodSelector(t *testing.T) {
 	a := APIPodSelector("x")
 	a["extra"] = "x"
 	g.Expect(APIPodSelector("x")).NotTo(gomega.HaveKey("extra"))
+}
+
+// bgpNeutron returns a Neutron that passes every spec.bgp rule: 2026.2, the
+// block with its ids left to the defaults, and both MTUs set.
+func bgpNeutron() *Neutron {
+	obj := validNeutron()
+	obj.Spec.OpenStackRelease = "2026.2"
+	obj.Spec.Image.Tag = "2026.2"
+	obj.Spec.BGP = &NeutronBGPSpec{}
+	obj.Spec.MTU = &NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460), NodeNetwork: ptr.To[int32](1500)}
+	return obj
+}
+
+// TestNeutronDefault_BGPVRFIDs covers the defaulting of a present spec.bgp
+// block: a nil id takes 42 or 10, a set id stays, an explicit 0 stays for the
+// schema to reject, and an absent block stays absent.
+func TestNeutronDefault_BGPVRFIDs(t *testing.T) {
+	tests := []struct {
+		name         string
+		bgp          *NeutronBGPSpec
+		wantMain     *int64
+		wantChassis  *int64
+		wantBlockNil bool
+	}{
+		{name: "absent block stays absent", wantBlockNil: true},
+		{name: "empty block takes both defaults", bgp: &NeutronBGPSpec{}, wantMain: ptr.To[int64](42), wantChassis: ptr.To[int64](10)},
+		{
+			name:        "set ids stay",
+			bgp:         &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](7), ChassisRouterVRFID: ptr.To[int64](8)},
+			wantMain:    ptr.To[int64](7),
+			wantChassis: ptr.To[int64](8),
+		},
+		{
+			name:        "explicit 0 stays",
+			bgp:         &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](0)},
+			wantMain:    ptr.To[int64](0),
+			wantChassis: ptr.To[int64](10),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNeutron()
+			obj.Spec.BGP = tt.bgp
+			g.Expect((&NeutronWebhook{}).Default(context.Background(), obj)).To(gomega.Succeed())
+
+			if tt.wantBlockNil {
+				g.Expect(obj.Spec.BGP).To(gomega.BeNil())
+				return
+			}
+			g.Expect(obj.Spec.BGP.MainRouterVRFID).To(gomega.Equal(tt.wantMain))
+			g.Expect(obj.Spec.BGP.ChassisRouterVRFID).To(gomega.Equal(tt.wantChassis))
+		})
+	}
+}
+
+// TestNeutronValidate_BGPRules covers the three spec.bgp rules, each only
+// while the block is set: the release floor, both MTUs required, and two
+// distinct VRF ids compared with their defaults resolved.
+func TestNeutronValidate_BGPRules(t *testing.T) {
+	tests := []struct {
+		name     string
+		mutate   func(o *Neutron)
+		wantSubs []string
+	}{
+		{
+			name: "block below 2026.2 rejected",
+			mutate: func(o *Neutron) {
+				o.Spec.OpenStackRelease = "2026.1"
+				o.Spec.Image.Tag = "2026.1"
+			},
+			wantSubs: []string{"spec.bgp: Forbidden: the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is 2026.1"},
+		},
+		{
+			name:   "block without spec.mtu rejected on both fields",
+			mutate: func(o *Neutron) { o.Spec.MTU = nil },
+			wantSubs: []string{
+				"spec.mtu.physicalNetwork: Required value: spec.bgp needs the MTU of the provider network",
+				"spec.mtu.nodeNetwork: Required value: spec.bgp needs the MTU of the node network",
+			},
+		},
+		{
+			name:     "block without spec.mtu.nodeNetwork rejected",
+			mutate:   func(o *Neutron) { o.Spec.MTU.NodeNetwork = nil },
+			wantSubs: []string{"spec.mtu.nodeNetwork: Required value"},
+		},
+		{
+			name:     "block without spec.mtu.physicalNetwork rejected",
+			mutate:   func(o *Neutron) { o.Spec.MTU.PhysicalNetwork = nil },
+			wantSubs: []string{"spec.mtu.physicalNetwork: Required value"},
+		},
+		{
+			name: "equal ids rejected",
+			mutate: func(o *Neutron) {
+				o.Spec.BGP = &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](5), ChassisRouterVRFID: ptr.To[int64](5)}
+			},
+			wantSubs: []string{"spec.bgp.chassisRouterVRFID: Invalid value: 5: must differ from mainRouterVRFID"},
+		},
+		{
+			name:     "an id equal to the other's default rejected",
+			mutate:   func(o *Neutron) { o.Spec.BGP = &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](10)} },
+			wantSubs: []string{"spec.bgp.chassisRouterVRFID: Invalid value: 10: must differ from mainRouterVRFID"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := bgpNeutron()
+			tt.mutate(obj)
+			_, err := (&NeutronWebhook{}).ValidateCreate(context.Background(), obj)
+			g.Expect(err).To(gomega.HaveOccurred())
+			for _, sub := range tt.wantSubs {
+				g.Expect(err.Error()).To(gomega.ContainSubstring(sub))
+			}
+		})
+	}
+}
+
+// TestNeutronValidate_BGPAccepted covers the admitting side: the block on
+// 2026.2 with both MTUs, spec.mtu without the block on 2026.1, and an update
+// that sets the block and moves the release to 2026.2 in one step, which the
+// rule admits because it reads spec.openStackRelease.
+func TestNeutronValidate_BGPAccepted(t *testing.T) {
+	w := &NeutronWebhook{}
+
+	t.Run("block on 2026.2 with both MTUs", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		_, err := w.ValidateCreate(context.Background(), bgpNeutron())
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+
+	t.Run("boundary ids", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := bgpNeutron()
+		obj.Spec.BGP = &NeutronBGPSpec{MainRouterVRFID: ptr.To[int64](4294967295), ChassisRouterVRFID: ptr.To[int64](1)}
+		_, err := w.ValidateCreate(context.Background(), obj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+
+	t.Run("spec.mtu alone on 2026.1", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNeutron()
+		obj.Spec.MTU = &NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](1460)}
+		_, err := w.ValidateCreate(context.Background(), obj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+
+	t.Run("update setting the block and the release together", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		oldObj := validNeutron()
+		newObj := bgpNeutron()
+		_, err := w.ValidateUpdate(context.Background(), oldObj, newObj)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+	})
+}
+
+// TestValidateBGPRelease covers the exported helper the two other webhooks
+// call: the floor, a later release, and a release that does not parse, which
+// the rules of spec.openStackRelease answer instead.
+func TestValidateBGPRelease(t *testing.T) {
+	g := gomega.NewWithT(t)
+	path := field.NewPath("spec", "bgp")
+
+	errs := ValidateBGPRelease(path, "2026.1")
+	g.Expect(errs).To(gomega.HaveLen(1))
+	g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeForbidden))
+	g.Expect(errs[0].Field).To(gomega.Equal("spec.bgp"))
+
+	g.Expect(ValidateBGPRelease(path, "2026.2")).To(gomega.BeEmpty())
+	g.Expect(ValidateBGPRelease(path, "2027.1")).To(gomega.BeEmpty())
+	g.Expect(ValidateBGPRelease(path, "not-a-release")).To(gomega.BeEmpty())
+
+	// The two parts the helper compares with are the parsed constant.
+	first, err := release.ParseRelease(BGPFirstRelease.Raw)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(first.Year).To(gomega.Equal(BGPFirstRelease.Year))
+	g.Expect(first.Minor).To(gomega.Equal(BGPFirstRelease.Minor))
 }

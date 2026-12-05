@@ -95,6 +95,23 @@ VALID_IMAGE = f"""\
     repository: ghcr.io/c5c3/neutron
     tag: "{VALID_RELEASE}\""""
 
+# spec.bgp is admitted from 2026.2 on, so the BGP fixtures that pin another
+# rule move the release and the image tag together.
+BGP_RELEASE = "2026.2"
+
+BGP_IMAGE = f"""\
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "{BGP_RELEASE}\""""
+
+# A spec.bgp block with both spec.mtu fields, so only the release rule fails.
+BGP_MTU = (
+    "  bgp: {}\n"
+    "  mtu:\n"
+    "    physicalNetwork: 1460\n"
+    "    nodeNetwork: 1500\n"
+)
+
 VALID_DATABASE = """\
   database:
     clusterRef:
@@ -660,6 +677,49 @@ FIXTURES: tuple[Fixture, ...] = (
         extra=(
             "  mtu:\n"
             "    physicalNetwork: 67\n"
+        ),
+    ),
+    Fixture(
+        filename="32-bgp-below-2026-2.yaml",
+        comment=(
+            "spec.bgp on 2026.1, with both spec.mtu fields set, is rejected by the\n"
+            "validating webhook (webhook-only, ValidateBGPRelease): neutron 28 ships\n"
+            "no ovn-bgp service plugin."
+        ),
+        name="neutron-invalid-bgp-below-2026-2",
+        extra=BGP_MTU,
+    ),
+    Fixture(
+        filename="33-bgp-without-mtu.yaml",
+        comment=(
+            "spec.bgp on 2026.2 without spec.mtu is rejected by the validating webhook\n"
+            "(webhook-only): the fabric contract fixes both MTUs, so both fields are\n"
+            "required while the block is set."
+        ),
+        name="neutron-invalid-bgp-without-mtu",
+        release=BGP_RELEASE,
+        image=BGP_IMAGE,
+        extra=(
+            "  bgp: {}\n"
+        ),
+    ),
+    Fixture(
+        filename="34-bgp-vrf-ids-equal.yaml",
+        comment=(
+            "spec.bgp on 2026.2 with both VRF ids at 10 is rejected by the validating\n"
+            "webhook (webhook-only): one VRF cannot both announce the provider routes\n"
+            "and learn the leaf defaults."
+        ),
+        name="neutron-invalid-bgp-vrf-ids-equal",
+        release=BGP_RELEASE,
+        image=BGP_IMAGE,
+        extra=(
+            "  bgp:\n"
+            "    mainRouterVRFID: 10\n"
+            "    chassisRouterVRFID: 10\n"
+            "  mtu:\n"
+            "    physicalNetwork: 1460\n"
+            "    nodeNetwork: 1500\n"
         ),
     ),
 )
