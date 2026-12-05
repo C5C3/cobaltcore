@@ -165,6 +165,7 @@ func (w *OVNChassisWebhook) validate(ctx context.Context, c *OVNChassis, extra f
 	allErrs = append(allErrs, validation.JobBase(ctx, w.Client, specPath.Child("jobs"), c.Spec.Jobs)...)
 	allErrs = append(allErrs, validateBridgeMappings(specPath.Child("bridgeMappings"), c.Spec.BridgeMappings)...)
 	allErrs = append(allErrs, validateFabric(specPath.Child("fabric"), c.Spec.Fabric)...)
+	allErrs = append(allErrs, validateProviderPhysicalNetwork(specPath, c.Spec.BridgeMappings, c.Spec.Fabric)...)
 	allErrs = append(allErrs, validateUpdateStrategy(specPath.Child("updateStrategy"), c.Spec.UpdateStrategy)...)
 	// Defense-in-depth twins of the verticalAutoscaling markers and CEL rules,
 	// plus the minAllowed-above-maxAllowed rule CEL cannot express.
@@ -328,6 +329,46 @@ func validateFabric(fldPath *field.Path, fabric *OVNFabricSpec) field.ErrorList 
 	if len(fabric.AdvertiseVRFIDs) > 0 && len(fabric.AnnounceableRanges) == 0 {
 		errs = append(errs, field.Required(rangesPath,
 			"advertiseVRFIDs needs at least one announceable range"))
+	}
+	return errs
+}
+
+// validateProviderPhysicalNetwork runs the rules of
+// spec.fabric.providerPhysicalNetwork. The field must name an entry of
+// spec.bridgeMappings, because that entry's bridge becomes the interconnect
+// bridge. The node renders one <bridge>:<bridge> mapping per peer bridge after
+// the spec's own mappings, so no mapping may take an uplink bridge or carry the
+// name of one as its physical network: either would map one name twice. The
+// rules run only when the field is set, so a chassis without it admits as
+// before.
+func validateProviderPhysicalNetwork(specPath *field.Path, mappings []OVNBridgeMapping, fabric *OVNFabricSpec) field.ErrorList {
+	if fabric == nil || fabric.ProviderPhysicalNetwork == "" {
+		return nil
+	}
+	var errs field.ErrorList
+	uplinkBridges := make(map[string]struct{}, len(fabric.Uplinks))
+	for _, uplink := range fabric.Uplinks {
+		uplinkBridges[uplink.Bridge] = struct{}{}
+	}
+
+	named := false
+	mappingsPath := specPath.Child("bridgeMappings")
+	for i, m := range mappings {
+		if m.PhysicalNetwork == fabric.ProviderPhysicalNetwork {
+			named = true
+		}
+		if _, taken := uplinkBridges[m.Bridge]; taken {
+			errs = append(errs, field.Invalid(mappingsPath.Index(i).Child("bridge"), m.Bridge,
+				"a bridge mapping cannot take a fabric peer bridge"))
+		}
+		if _, taken := uplinkBridges[m.PhysicalNetwork]; taken {
+			errs = append(errs, field.Invalid(mappingsPath.Index(i).Child("physicalNetwork"), m.PhysicalNetwork,
+				"a physical network cannot carry the name of a fabric peer bridge"))
+		}
+	}
+	if !named {
+		errs = append(errs, field.NotFound(specPath.Child("fabric", "providerPhysicalNetwork"),
+			fabric.ProviderPhysicalNetwork))
 	}
 	return errs
 }

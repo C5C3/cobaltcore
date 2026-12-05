@@ -90,6 +90,7 @@ and the uplinks belong to OVS peer bridges. The clause numbers refer to the
 | `advertiseVRFIDs` | `[]int64` (MaxItems=8, items 1 to 4294967295) | no | none | The `dynamic-routing-vrf-id` of every router whose routes the node announces. The fabric router imports each `ovnvrf<id>`. List-set |
 | `learnVRFIDs` | `[]int64` (MaxItems=8, items 1 to 4294967295) | no | none | The `dynamic-routing-vrf-id` of every router that learns the leaf defaults. Each `ovnvrf<id>` imports the fabric VRF. List-set |
 | `bfd` | [`OVNFabricBFDSpec`](#ovnfabricbfdspec) | no | `{}` | The BFD timers of every fabric session (C5) |
+| `providerPhysicalNetwork` | `string` (Pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, MaxLength=63) | no | none | Names the `spec.bridgeMappings` entry whose bridge is the interconnect bridge of the one flat provider network, and attaches Neutron's `ovn-bgp` agent extension to the chassis. A node with a row in `nodes` then gets the peer entries in `ovn-bridge-mappings` and the two `neutron-bgp-*` keys (see [Node contract](#node-contract)). Removing the field removes them and resets the flows the extension left on those bridges |
 
 An `OVNChassis` author decides which ranges its nodes may announce. The guard on
 the fabric side is the inbound prefix list of the leaf.
@@ -258,10 +259,16 @@ The validating webhook accumulates every violation into one admission response.
 | `Duplicate value` on `spec.fabric.nodes[i].loopbackIPv4` or `loopbackIPv6` | Two rows share a loopback, compared as parsed addresses, so `2001:db8::1` and `2001:DB8:0::1` are one |
 | `must be a network address; did you mean <masked prefix>` | An announceable range has host bits set. The `FRRConfiguration` prints every range masked |
 | `advertiseVRFIDs needs at least one announceable range` | `advertiseVRFIDs` is set and `announceableRanges` is empty, so the outbound lists would let no OVN route through |
+| `field.NotFound` on `spec.fabric.providerPhysicalNetwork` | The field names no entry of `spec.bridgeMappings`, or `spec.bridgeMappings` is empty. The entry's bridge is the interconnect bridge the agent extension reads |
+| `a bridge mapping cannot take a fabric peer bridge` | `providerPhysicalNetwork` is set and `spec.bridgeMappings[i].bridge` is an uplink bridge. The node maps every peer bridge under its own name |
+| `a physical network cannot carry the name of a fabric peer bridge` | `providerPhysicalNetwork` is set and `spec.bridgeMappings[i].physicalNetwork` is the name of an uplink bridge, which the peer entry `<bridge>:<bridge>` maps a second time |
 
 The fabric rules parse loopbacks with `netip.ParseAddr` and ranges with
 `netip.ParsePrefix`, and skip a value that does not parse: the schema format has
 rejected it already.
+
+The three `providerPhysicalNetwork` rules run only while the field is set, so a
+fabric chassis without it admits the same mappings as before.
 
 The percentage in `maxUnavailable` is scaled against 100, not against the node
 count, and rounded up the way the DaemonSet controller rounds it. The nodes a

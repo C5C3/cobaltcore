@@ -333,6 +333,20 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  providerPhysicalNetwork:
+                    description: |-
+                      ProviderPhysicalNetwork names the entry of spec.bridgeMappings whose
+                      bridge is the interconnect bridge of the one flat provider network, and
+                      its presence attaches Neutron's ovn-bgp agent extension to the chassis.
+                      Every node with a row in fabric.nodes then gets one <bridge>:<bridge>
+                      entry per peer bridge appended to ovn-bridge-mappings, and the keys
+                      neutron-bgp-peer-bridges and neutron-bgp-interconnect-bridge that the
+                      extension reads. Removing the field removes both keys and the peer
+                      entries, and resets the flow table of every peer bridge and of the
+                      former interconnect bridge to one priority=0,actions=NORMAL flow.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
                   uplinks:
                     description: |-
                       Uplinks are the dedicated fabric uplinks, the same on every selected
