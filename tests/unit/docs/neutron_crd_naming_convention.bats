@@ -10,7 +10,8 @@
 #      `neutron.openstack.svc.cluster.local:9696` Service DNS example.
 #   3. The section names every derived and content-addressed child: the config
 #      ConfigMap, the db-connection, transport-url and ovn-client Secrets, the
-#      db-sync Job, the ovn-db-sync CronJob and the two worker Deployments.
+#      db-sync Job, the ovn-db-sync CronJob, the two worker Deployments and
+#      the bgp-cleanup Job.
 #
 # CRD_DOC overrides the page under test, so the script can also be pointed at a
 # scratch copy or at a path that does not exist.
@@ -92,4 +93,8 @@ SECTION_HEADING="Sub-Resource Naming Convention"
     "the section documents the {name}-ovn-maintenance-worker Deployment" \
     "$body" \
     "-ovn-maintenance-worker"
+  assert_contains \
+    "the section documents the {name}-bgp-cleanup Job" \
+    "$body" \
+    "-bgp-cleanup"
 }

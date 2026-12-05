@@ -227,9 +227,12 @@ option is in an oslo.config namespace neutron publishes, so
 The webhook admits the block only on `spec.openStackRelease` 2026.2 or later,
 only with both `spec.mtu` fields set, and only with two different ids. See
 [Webhook rules](#webhook-rules). Removing the block is the detach: the API and
-worker pods roll to a configuration without the plugin, and
-`status.bgpTopologyPresent` keeps the record that the Northbound database may
-still hold rows the plugin created.
+worker pods roll to a configuration without the plugin, and once none of them
+loads it any more the `{name}-bgp-cleanup` Job removes the routers, switches,
+ports and HA chassis groups the plugin created from the Northbound database.
+Until that Job completes, `status.bgpTopologyPresent` keeps the record that such
+rows may exist, and `BGPReady` reports the cleanup. See
+[reconcileBGPCleanup](./neutron-reconciler.md#reconcilebgpcleanup).
 
 ### NeutronMTUSpec
 
@@ -740,7 +743,7 @@ that a key is not the user's to set, not that it is currently rendered.
 | `installedImage` | `string` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
 | `targetRelease` | `string` | The `spec.openStackRelease` an active upgrade is converging to. Empty in steady state |
 | `upgradePhase` | `commonv1.UpgradePhase` | The current expand-migrate-contract phase (`Expanding`, `Migrating`, `RollingUpdate`, `Contracting`); empty when no upgrade is in flight |
-| `bgpTopologyPresent` | `bool` | `true` once a configuration that loads the `ovn-bgp` plugin is written, so the Northbound database may hold `bgp-*` rows the plugin created. The flag follows the rendered `service_plugins` list, so a plugin an `extraConfig` override adds sets it too. Removing `spec.bgp` does not clear it |
+| `bgpTopologyPresent` | `bool` | `true` once a configuration that loads the `ovn-bgp` plugin is written, so the Northbound database may hold `bgp-*` rows the plugin created. The flag follows the rendered `service_plugins` list, so a plugin an `extraConfig` override adds sets it too. Removing `spec.bgp` does not clear it: the BGPCleanup step does, once its `{name}-bgp-cleanup` Job removed the rows |
 
 Neutron's alembic tree splits into an expand and a contract branch with no
 data-migration command in between. The shared flow runs a Job for every phase,
@@ -795,6 +798,11 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `DeploymentReady` | False | `WaitingForDeployment` | The Deployment is rolling out, or the upgrade's rolling-update phase waits for every replica to be updated, ready and counted before the contract Jobs drop what the old pods still read |
 | `WorkersReady` | True | `WorkersReady` | Both worker Deployments are available |
 | `WorkersReady` | False | `WaitingForWorkers` | At least one of them is not |
+| `BGPReady` | True | `BGPPluginEnabled` | The rendered configuration loads the `ovn-bgp` plugin. A `{name}-bgp-cleanup` Job still running from an earlier detach is deleted |
+| `BGPReady` | True | `BGPNotRequired` | The plugin is not loaded and `status.bgpTopologyPresent` is `false`, either because it never was or because the cleanup Job removed its rows |
+| `BGPReady` | False | `BGPCleanupPending` | The plugin was removed, and the API Deployment or a worker Deployment still runs a pod that may load it. The message names the Deployment |
+| `BGPReady` | False | `BGPCleanupRunning` | The `{name}-bgp-cleanup` Job is removing the `bgp-*` rows |
+| `BGPReady` | False | `BGPCleanupFailed` | The Job failed and the rows stay, so the provider routes stay announced. Its pod log names the cause; deleting the Job runs it again. The step lets the rest of the pipeline run |
 | `NeutronAPIReady` | True | `APIHealthy` | An HTTP GET against the cluster-local API root answered 2xx. `/` is the version document, which the API pods answer without a token and without touching the database |
 | `NeutronAPIReady` | False | `APIUnhealthy` | The probe answered a non-2xx status |
 | `NeutronAPIReady` | False | `EndpointNotReady` | `status.endpoint` is not stamped yet, or the endpoint does not resolve |
@@ -855,6 +863,7 @@ The derived and content-addressed children carry a suffix:
 | Migrate Job | `{name}-db-migrate` | `neutron-db-manage current`, release upgrades only |
 | Contract Job | `{name}-db-contract` | `neutron-db-manage upgrade --contract`, release upgrades only |
 | OVN sync CronJob | `{name}-ovn-db-sync` | `neutron-ovn-db-sync-util`, only while `spec.ovnDBSync` is set. The suffix is what bounds `metadata.name` to 40 characters |
+| BGP cleanup Job | `{name}-bgp-cleanup` | Removes the `bgp-*` rows of the `ovn-bgp` plugin from the Northbound database after `spec.bgp` is cleared. One run per detach; the Job stays until the next one replaces it |
 | Worker Deployment | `{name}-periodic-workers` | `neutron-periodic-workers`, the recurring maintenance tasks of the ML2 plugin |
 | Worker Deployment | `{name}-ovn-maintenance-worker` | `neutron-ovn-maintenance-worker`, which reconciles the Northbound model against the Neutron database |
 

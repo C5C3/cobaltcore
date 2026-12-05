@@ -16,6 +16,9 @@
 <text x="1070" y="257.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">{neutron}-ovn-maintenance-worker</text>
 <rect x="1310" y="232" width="330" height="34" rx="17" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
 <text x="1475" y="257.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">{neutron}-periodic-workers</text>
+<rect x="59" y="216" width="380" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2" stroke-dasharray="6 4"/>
+<path d="M89.4 216 V264 M408.6 216 V264" fill="none" stroke="#2457C5" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="249" y="248.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {neutron}-bgp-cleanup</text>
 <rect x="640" y="374" width="460" height="48" rx="20" fill="#2B3440"/>
 <text x="870" y="406.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ClusterIssuer openstack-ovn-ca-issuer</text>
 <text x="640" y="449.2" font-size="20" font-weight="400" fill="#55606E">named by spec.tls.issuerRef</text>
@@ -87,9 +90,13 @@
 <polyline points="610,290 610,989.5" fill="none" stroke="#2457C5" stroke-width="3"/>
 <polygon points="610,1000 602.8,985 617.2,985" fill="#2457C5"/>
 <text x="626" y="319.2" font-size="20" font-weight="400" fill="#2B3440">ovn_nb_connection: the logical model</text>
-<polyline points="545,184 545,989.5" fill="none" stroke="#2457C5" stroke-width="3" stroke-dasharray="9 6"/>
+<polyline points="575,184 575,989.5" fill="none" stroke="#2457C5" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="575,1000 567.8,985 582.2,985" fill="#2457C5"/>
+<text x="591" y="219.2" font-size="20" font-weight="400" fill="#2B3440">repair: rewrites</text>
+<polyline points="439,240 545,240 545,989.5" fill="none" stroke="#2457C5" stroke-width="3" stroke-dasharray="9 6"/>
 <polygon points="545,1000 537.8,985 552.2,985" fill="#2457C5"/>
-<text x="529" y="879.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">repair: rewrites</text>
+<text x="529" y="446.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">after spec.bgp is removed:</text>
+<text x="529" y="472.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">deletes the bgp-* rows</text>
 <polyline points="1262,290 1262,989.5" fill="none" stroke="#2457C5" stroke-width="3"/>
 <polygon points="1262,1000 1254.8,985 1269.2,985" fill="#2457C5"/>
 <text x="1278" y="339.2" font-size="20" font-weight="400" fill="#2B3440">ovn_sb_connection</text>
@@ -114,6 +121,9 @@
 <polyline points="790,1523 790,1486 1165,1486 1165,1058.5" fill="none" stroke="#2457C5" stroke-width="3"/>
 <polygon points="1165,1048 1172.2,1063 1157.8,1063" fill="#2457C5"/>
 <text x="806" y="1475.2" font-size="20" font-weight="400" fill="#2B3440">watches it, writes Chassis_Private</text>
+<polyline points="760,1540 743,1540 743,1440 615,1440 615,1058.5" fill="none" stroke="#2457C5" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="615,1048 622.2,1063 607.8,1063" fill="#2457C5"/>
+<text x="631" y="1401.2" font-size="20" font-weight="400" fill="#2B3440">with spec.bgp: reads the ovn-bgp routers</text>
 <polyline points="1190,1516 1190,1058.5" fill="none" stroke="#2457C5" stroke-width="3"/>
 <polygon points="1190,1048 1197.2,1063 1182.8,1063" fill="#2457C5"/>
 <text x="1206" y="1499.2" font-size="20" font-weight="400" fill="#2B3440">deletes the chassis row</text>

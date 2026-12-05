@@ -56,6 +56,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"OVNDBSync":          "OVNDBSyncReady",
 	"Deployment":         "DeploymentReady",
 	"Workers":            "WorkersReady",
+	"BGPCleanup":         "BGPReady",
 	"HTTPRoute":          "HTTPRouteReady",
 	"HealthCheck":        "NeutronAPIReady",
 	"HPA":                "HPAReady",

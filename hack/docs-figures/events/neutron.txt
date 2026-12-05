@@ -29,6 +29,10 @@ NeutronReconciler.Reconcile()
   ├── reconcileDeployment()
   │     └─ rollout done in the RollingUpdate phase → Normal DeploymentRolloutComplete
   │
+  ├── reconcileBGPCleanup()
+  │     ├─ cleanup Job removed the bgp-* rows → Normal  BGPTopologyRemoved
+  │     └─ cleanup Job failed                 → Warning BGPCleanupFailed
+  │
   └── reconcileOVNDBSync()
         ├─ newest terminal sync Job failed → Warning OVNDBSyncJobFailed
         └─ Job-UID patch failed            → Warning OVNDBSyncMetricEmissionDeferred

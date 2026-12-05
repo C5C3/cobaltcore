@@ -6,7 +6,7 @@ quadrant: operator
 # Neutron Reconciler Architecture
 
 The neutron-operator runs two controllers over the shared table-driven pipeline
-(`internal/common/reconcile`): `NeutronReconciler` with fifteen sub-reconcilers
+(`internal/common/reconcile`): `NeutronReconciler` with sixteen sub-reconcilers
 and `NeutronMetadataAgentReconciler` with five. In both, the first step to return
 a non-zero result or an error short-circuits the chain, and every exit path
 persists the conditions and the requeue through the shared status skeleton, which
@@ -37,7 +37,7 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, OVNEndpoints the resolved OVN endpoints, which OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, and Deployment sets status.endpoint. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, OVNEndpoints the resolved OVN endpoints, which OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -56,6 +56,7 @@ describes that pattern in full. The table lists what each step does.
 | Database | Provisions the schema, gates the requested release against the installed one, and runs the migration Jobs against the rendered config | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, its Service and the PodDisruptionBudget, and stamps `status.endpoint` | `DeploymentReady` |
 | Workers | Ensures the `{name}-periodic-workers` and `{name}-ovn-maintenance-worker` Deployments | `WorkersReady` |
+| BGPCleanup | [`reconcileBGPCleanup`](#reconcilebgpcleanup) removes the Northbound rows of the `ovn-bgp` plugin through the `{name}-bgp-cleanup` Job once `spec.bgp` is cleared and the three Deployments run the configuration without the plugin | `BGPReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's `Accepted` condition | `HTTPRouteReady` |
 | HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache | `NeutronAPIReady` |
 | HPA | Creates or removes the HorizontalPodAutoscaler | `HPAReady` |
@@ -84,6 +85,11 @@ so a step placed behind it would not be reached to report on the schedule during
 the one window that changes it. Its only input is the rendered config the CronJob
 mounts. Database itself comes before Deployment, so the API pods start once the
 schema they query exists, and Workers after Deployment, sharing its five digests.
+BGPCleanup comes after Workers, because the rows it removes may go only once the
+API Deployment and both worker Deployments run the configuration without the
+plugin, and it waits for all three. It never ends the pass: the pipeline hands
+its requeue to the parallel group, which returns the shorter of that poll and
+its own, so the members of the group run while a detach waits.
 
 Once the Deployment and the Service are in place, the last five steps read none
 of each other's output and run as a parallel group. Each member works on its own
@@ -121,7 +127,7 @@ be shared by every CR reconciled concurrently.
 
 Each aggregate `Ready` is `True` with reason `AllReady` when every sub-condition
 of that kind is `True`, and `False` with `NotAllReady` otherwise. A `Neutron`
-aggregates eleven, a `NeutronMetadataAgent` four.
+aggregates twelve, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
 | --- | --- | --- | --- |
@@ -131,6 +137,7 @@ aggregates eleven, a `NeutronMetadataAgent` four.
 | `OVNDBSyncReady` | `Neutron` | `OVNDBSyncNotRequired`, `OVNDBSyncScheduled`, `OVNDBSyncSuspended` | `OVNDBSyncJobFailed` |
 | `DeploymentReady` | `Neutron` | `DeploymentReady` | `WaitingForDeployment` |
 | `WorkersReady` | `Neutron` | `WorkersReady` | `WaitingForWorkers` |
+| `BGPReady` | `Neutron` | `BGPNotRequired`, `BGPPluginEnabled` | `BGPCleanupPending`, `BGPCleanupRunning`, `BGPCleanupFailed` |
 | `HTTPRouteReady` | `Neutron` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
 | `NeutronAPIReady` | `Neutron` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
 | `HPAReady` | `Neutron` | `HPAReady`, `HPANotRequired` | none (errors propagate) |
@@ -172,6 +179,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"OVNDBSync":          "OVNDBSyncReady",
 	"Deployment":         "DeploymentReady",
 	"Workers":            "WorkersReady",
+	"BGPCleanup":         "BGPReady",
 	"HTTPRoute":          "HTTPRouteReady",
 	"HealthCheck":        "NeutronAPIReady",
 	"HPA":                "HPAReady",
@@ -184,7 +192,7 @@ var subReconcilerConditionTypes = map[string]string{
 }
 ```
 
-Eighteen keys cover twenty sub-reconcilers. `Secrets` and `Config` appear once,
+Nineteen keys cover twenty-one sub-reconcilers. `Secrets` and `Config` appear once,
 because both pipelines run a step of that name and both drive `SecretsReady`.
 Four steps share `SecretsReady` and two share `OVNEndpointsReady`: all of them
 produce artefacts the same downstream graph mounts, so collapsing them under one
@@ -628,6 +636,68 @@ conjunction of the two: one worker down holds `WorkersReady` `False` while
 `DeploymentReady` stays `True`, which is what separates an API that serves reads
 from one that serves nothing.
 
+### reconcileBGPCleanup
+
+**File:** `operators/neutron/internal/controller/reconcile_bgp_cleanup.go`
+
+**Purpose:** Remove the Northbound rows the `ovn-bgp` service plugin created once
+the plugin is gone. The plugin builds `bgp-lr-*` routers, `bgp-ls-*` switches,
+`bgp-lsp-*` ports and `bgp-hcg-*` HA chassis groups from the periodic workers,
+removes none of them when it leaves `service_plugins`, and
+`neutron-ovn-db-sync-util` in repair mode does not touch them either. Without
+this step the provider routes stay announced after `spec.bgp` is cleared. See
+[NeutronBGPSpec](./neutron-crd.md#neutronbgpspec).
+
+`status.bgpTopologyPresent` is the record that such rows may exist.
+reconcileConfig sets it once it writes a configuration that loads the plugin,
+whether `spec.bgp` or a `spec.extraConfig` override of `service_plugins` loads
+it, and only this step clears it. The step reads the plugin off the spec the way
+the merge does: an override of `[DEFAULT] service_plugins` decides when it is
+set, `spec.bgp` otherwise.
+
+With the plugin configured the step deletes a `{name}-bgp-cleanup` Job that is
+still running, so it cannot remove the routers the plugin is rebuilding, and
+leaves a finished one in place. With the plugin gone and the flag set, it waits
+until the API Deployment and both worker Deployments have rolled out, have no
+terminating pod left and mount the current ConfigMap, and runs the Job only
+then: a pod still loading the plugin would rebuild what the Job removes.
+
+The Job runs a Python script on the Neutron image, with the OVN client identity
+the API pods mount and the Northbound address the OVNEndpoints step resolved. It
+mounts and sources nothing else, because it reads neither the database nor the
+broker. The script deletes the routers, switches and ports in one transaction
+and the HA chassis groups in a second, because a port of `bgp-lr-main`
+references each group until the first commit garbage-collects it; the plugin's
+own chassis cleanup uses the same order. Neutron's own rows are named
+`neutron-<uuid>`, so no prefix matches them. The script monitors only the four
+tables it reads, `Logical_Router`, `Logical_Switch`, `Logical_Switch_Port` and
+`HA_Chassis_Group`, and gives their initial sync the 180 seconds Neutron's own
+`[ovn] ovsdb_connection_timeout` defaults to. A database that does not answer is
+retried every 5 seconds within the Job's 600-second deadline. The pod log counts
+the removed rows per table, or names the rows of the transaction that failed.
+
+**Condition Contract:**
+
+| Status | Reason | Message | RequeueAfter |
+| --- | --- | --- | --- |
+| `True` | `BGPPluginEnabled` | "The ovn-bgp service plugin is loaded; it builds the routers that announce the provider routes" | none |
+| `True` | `BGPNotRequired` | "The ovn-bgp service plugin is not loaded and the Northbound database holds no row it created", or after a cleanup "Job \<name\>-bgp-cleanup removed the rows of the ovn-bgp service plugin from the Northbound database" | none |
+| `False` | `BGPCleanupPending` | "Waiting for Deployment \<name\> to run only pods of the configuration without the ovn-bgp plugin before Job \<name\>-bgp-cleanup removes the bgp-* rows" | `RequeueDeploymentPolling` |
+| `False` | `BGPCleanupRunning` | "Job \<name\>-bgp-cleanup is removing the bgp-* rows from the Northbound database" | `RequeueDeploymentPolling` |
+| `False` | `BGPCleanupFailed` | "Job \<name\>-bgp-cleanup did not remove the bgp-* rows from the Northbound database; its pod log names the cause. The routes the plugin built stay announced. Delete the Job to run it again" | none |
+
+**Error handling:** A failed read of a Deployment or the Job, or a failed create
+or delete, returns the wrapped error and sets no condition. A failed Job returns
+neither an error nor a requeue, and `status.bgpTopologyPresent` stays `true` so
+the cleanup is not forgotten. The parallel group behind the step runs in every
+state but the error, and returns the requeue of a waiting state in the step's
+place. The
+Job's rerun key is the generation: deleting a failed Job runs it again, a later
+spec change runs a new one, and a detach after a re-attach replaces the Job the
+earlier detach completed. The completed cleanup records the
+`BGPTopologyRemoved` event and a failed one `BGPCleanupFailed`, see
+[Controller Events](./neutron-events.md).
+
 ### reconcileHTTPRoute
 
 **File:** `operators/neutron/internal/controller/reconcile_httproute.go`
@@ -967,7 +1037,7 @@ status subresource the apply strips out.
 | Constant | Value | Used by |
 | --- | --- | --- |
 | `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
-| `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, and the wait for a Gateway to accept the route |
+| `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, the wait for a Gateway to accept the route, and the BGP cleanup's wait for the plugin-free rollout and for its Job |
 | `RequeueHealthCheck` (`internal/common/healthcheck/healthcheck.go`) | 10s | Every not-ready outcome of the API probe. The probe itself is bounded by a 10s timeout, and a success is reused for 30s from the shared cache; a converged pass requeues when that cache entry expires |
 | `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold while the MariaDB CRs tear down |
 | `RequeueUpgradeWait` (`requeue_intervals.go`) | 30s | The expand, migrate and contract Job waits |

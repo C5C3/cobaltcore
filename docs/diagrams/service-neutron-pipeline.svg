@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1769" viewBox="0 0 1808 1769" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Neutron operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1883" viewBox="0 0 1808 1883" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Neutron operator">
 <title>Sub-reconciler pipeline of the Neutron operator</title>
-<rect width="1808" height="1769" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="1455" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="1883" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="1569" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
@@ -40,9 +40,10 @@
 <polygon points="375,643 367.8,628 382.2,628" fill="#3A4452"/>
 <rect x="240" y="643" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="679.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
-<text x="530" y="652.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="678.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
-<text x="530" y="704.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<text x="530" y="639.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="665.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
+<text x="530" y="691.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<text x="530" y="717.2" font-size="20" font-weight="400" fill="#55606E">sets status.bgpTopologyPresent</text>
 <polyline points="375,699 375,735.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,746 367.8,731 382.2,731" fill="#3A4452"/>
 <rect x="240" y="746" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -68,36 +69,44 @@
 <text x="375" y="1080.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Workers</text>
 <text x="530" y="1066.2" font-size="20" font-weight="400" fill="#55606E">sets WorkersReady</text>
 <text x="530" y="1092.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the five digests</text>
-<polyline points="375,1100 375,1125.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1136 367.8,1121 382.2,1121" fill="#3A4452"/>
-<rect x="120" y="1136" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="1175.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
-<text x="139" y="1207.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="1229" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1265.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
-<text x="140" y="1312.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
-<rect x="420" y="1229" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="1265.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
-<text x="420" y="1312.2" font-size="20" font-weight="400" fill="#55606E">sets NeutronAPIReady</text>
-<rect x="700" y="1229" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="1265.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
-<text x="700" y="1312.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
-<rect x="140" y="1363" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1399.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
-<text x="140" y="1446.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<rect x="420" y="1363" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="1399.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
-<text x="420" y="1446.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
-<rect x="1330" y="1535" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="1571.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">updateStatus</text>
-<text x="1330" y="1620.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="1646.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,1471 375,1563 1319.5,1563" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,1563 1315,1570.2 1315,1555.8" fill="#3A4452"/>
-<text x="820" y="1546.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,1524.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,1535 1432.8,1520 1447.2,1520" fill="#3A4452"/>
+<polyline points="375,1100 375,1136.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1147 367.8,1132 382.2,1132" fill="#3A4452"/>
+<rect x="240" y="1147" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1183.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">BGPCleanup</text>
+<text x="530" y="1143.2" font-size="20" font-weight="400" fill="#55606E">sets BGPReady</text>
+<text x="530" y="1169.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the OVN endpoints</text>
+<text x="530" y="1195.2" font-size="20" font-weight="400" fill="#55606E">clears status.bgpTopologyPresent</text>
+<text x="530" y="1221.2" font-size="20" font-weight="400" fill="#55606E">hands its poll to the parallel group, never ends the pass</text>
+<polyline points="375,1203 375,1239.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1250 367.8,1235 382.2,1235" fill="#3A4452"/>
+<rect x="120" y="1250" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="1289.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
+<text x="139" y="1321.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="1343" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1379.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
+<text x="140" y="1426.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
+<rect x="420" y="1343" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1379.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
+<text x="420" y="1426.2" font-size="20" font-weight="400" fill="#55606E">sets NeutronAPIReady</text>
+<rect x="700" y="1343" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="1379.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
+<text x="700" y="1426.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
+<rect x="140" y="1477" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1513.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
+<text x="140" y="1560.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
+<rect x="420" y="1477" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1513.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
+<text x="420" y="1560.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
+<rect x="1330" y="1649" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="1685.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">updateStatus</text>
+<text x="1330" y="1734.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="1760.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,1585 375,1677 1319.5,1677" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,1677 1315,1684.2 1315,1669.8" fill="#3A4452"/>
+<text x="820" y="1660.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,1638.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,1649 1432.8,1634 1447.2,1634" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="1696.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
-<text x="40" y="1722.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
+<text x="40" y="1810.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
+<text x="40" y="1836.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
 </svg>
