@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Registers the network service of the suite's Neutron in the catalog of
+# keystone-neutron-bgp, as tests/tempest/neutron-2026-2/01-catalog-setup-job.yaml
+# does for its Neutron. Every step is idempotent, so a retried pod converges.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: neutron-bgp-catalog-setup
+  namespace: openstack
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: setup
+          image: ghcr.io/c5c3/tempest:2026.2
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: OS_AUTH_URL
+              value: http://keystone-neutron-bgp.openstack.svc.cluster.local:5000/v3
+            - name: OS_IDENTITY_API_VERSION
+              value: "3"
+            - name: OS_USERNAME
+              value: admin
+            - name: OS_USER_DOMAIN_NAME
+              value: Default
+            - name: OS_PROJECT_NAME
+              value: admin
+            - name: OS_PROJECT_DOMAIN_NAME
+              value: Default
+            - name: OS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-admin
+                  key: password
+            - name: HOME
+              value: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # A name-list grep guards each create: `openstack service show`
+              # of a missing resource can exit 0 on this image.
+              services=$(openstack service list --format value -c Name)
+              if ! grep -qx neutron <<<"${services}"; then
+                openstack service create --name neutron \
+                  --description "OpenStack Networking" network
+              fi
+
+              create_endpoint() {
+                interface="$1"
+                url="$2"
+                urls=$(openstack endpoint list --service neutron --interface "${interface}" \
+                  --format value -c URL)
+                if ! grep -qxF "${url}" <<<"${urls}"; then
+                  openstack endpoint create --region RegionOne network "${interface}" "${url}"
+                fi
+              }
+
+              NEUTRON_URL="http://neutron-bgp.openstack.svc:9696"
+              create_endpoint public "${NEUTRON_URL}"
+              create_endpoint internal "${NEUTRON_URL}"
+
+              echo "OK: neutron service and endpoints registered"
+              openstack endpoint list --service neutron --format value -c Interface -c URL

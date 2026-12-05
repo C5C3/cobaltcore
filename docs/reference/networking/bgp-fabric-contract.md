@@ -255,8 +255,12 @@ per-chassis router's port toward each peer switch carries no address
 (`ConnectChassisRouterToSwitchCommand` in `commands.py`), so the session is
 IPv6 link-local only. The leaf sees a plain unnumbered neighbour on each port.
 
-Check: no lab assertion, because the lab runs no Neutron. Once #1364 enables
-the plugin, the two `BadRequest` responses are the check.
+Check: no lab assertion, because the lab runs no Neutron. The suite
+`tests/e2e-ovn-overlay/neutron-bgp-floating-ip/` checks both refusals against
+a Neutron with `spec.bgp`: a second flat network gets HTTP 400 with the
+plugin's message above, and a VLAN network gets HTTP 400 with "network_type
+value 'vlan' not supported", because ML2 refuses the type before the plugin
+sees the network.
 
 ### The leaf side: VRF, L3VNI and route targets
 

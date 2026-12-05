@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# OVNCentral of the neutron-bgp-floating-ip suite. TLS covers every OVN
+# connection of the suite: the chassis and the agent reach the Southbound
+# database, and the agent and Neutron the Northbound database, with client
+# certificates of the openstack-ovn-ca-issuer. One Raft member per database
+# and one northd replica, as in fabric-advertised-route; the backup is
+# suspended because a snapshot proves nothing this suite is about.
+apiVersion: ovn.openstack.c5c3.io/v1alpha1
+kind: OVNCentral
+metadata:
+  name: ovn-bgp-central
+  namespace: openstack
+spec:
+  tls:
+    issuerRef:
+      name: openstack-ovn-ca-issuer
+  northbound:
+    replicas: 1
+  southbound:
+    replicas: 1
+  northd:
+    deployment:
+      replicas: 1
+  backup:
+    suspend: true

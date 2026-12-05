@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The agent on the fabric chassis. spec.bgp switches the DaemonSet to
+# neutron-ovn-agent with the metadata and ovn-bgp extensions, which programs
+# the peer bridges and br-ex and reads the Northbound database over the
+# chassis's client certificate. spec.messaging and spec.novaMetadata are
+# unset: the agent reads what it needs from the OVN databases, and no Nova
+# exists here.
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: NeutronMetadataAgent
+metadata:
+  name: neutron-bgp-agent
+  namespace: openstack
+spec:
+  openStackRelease: "2026.2"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.2"
+  chassisRef:
+    name: ovn-bgp
+  bgp: {}

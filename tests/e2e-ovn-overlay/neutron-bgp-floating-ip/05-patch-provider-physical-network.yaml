@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Names physnet1 as the provider network of the fabric. The operator then maps
+# physnet1 to the interconnect bridge br-ex and each peer bridge under its own
+# name, and writes the two neutron-bgp-* keys on the node (contract C7).
+apiVersion: ovn.openstack.c5c3.io/v1alpha1
+kind: OVNChassis
+metadata:
+  name: ovn-bgp
+  namespace: openstack
+spec:
+  fabric:
+    providerPhysicalNetwork: physnet1

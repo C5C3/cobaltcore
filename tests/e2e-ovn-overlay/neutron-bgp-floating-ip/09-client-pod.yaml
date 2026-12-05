@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The OpenStack client of the suite, a long-lived Pod on the Tempest image
+# with the admin credentials of keystone-neutron-bgp, laid out as
+# tests/e2e-nova-libvirt/guest-dataplane/06-client-pod.yaml. client.sh runs
+# the openstack CLI in it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: neutron-bgp-client
+  namespace: openstack
+  labels:
+    app.kubernetes.io/name: neutron-bgp-client
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Always
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: client
+      image: ghcr.io/c5c3/tempest:2026.2
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "infinity"]
+      env:
+        - name: HOME
+          value: /tmp
+        - name: OS_AUTH_URL
+          value: http://keystone-neutron-bgp.openstack.svc.cluster.local:5000/v3
+        - name: OS_IDENTITY_API_VERSION
+          value: "3"
+        - name: OS_USERNAME
+          value: admin
+        - name: OS_USER_DOMAIN_NAME
+          value: Default
+        - name: OS_PROJECT_NAME
+          value: admin
+        - name: OS_PROJECT_DOMAIN_NAME
+          value: Default
+        - name: OS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keystone-admin
+              key: password
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 512Mi
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir: {}
