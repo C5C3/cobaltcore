@@ -17,6 +17,7 @@
 # spec.fabric.providerPhysicalNetwork is left out on purpose: step 4 applies
 # the agent first and sees it refused, then adds the field with
 # 05-patch-provider-physical-network.yaml.
+# region ovnchassis-cr
 apiVersion: ovn.openstack.c5c3.io/v1alpha1
 kind: OVNChassis
 metadata:
@@ -49,3 +50,4 @@ spec:
     - 2001:db8::/64
     advertiseVRFIDs: [42]
     learnVRFIDs: [10]
+# endregion ovnchassis-cr
