@@ -220,6 +220,29 @@ func TestCinderDefault_ServiceUserIdentity(t *testing.T) {
 	g.Expect(explicit.Spec.ServiceUser.SecretRef.Key).To(gomega.Equal("custom-key"))
 }
 
+// The defaulter and the reconciler resolve the service user through the same
+// EffectiveServiceUser, so a CR written past admission renders what an admitted
+// one stores. Resolving never touches the spec it reads.
+func TestCinderEffectiveServiceUser_MatchesTheDefaulter(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &CinderWebhook{}
+
+	g.Expect((&CinderSpec{}).EffectiveServiceUser()).To(gomega.BeNil())
+
+	bypassed := validCinder()
+	bypassed.Spec.ServiceUser = &ServiceUserSpec{
+		ProjectName: "volumes",
+		SecretRef:   commonv1.SecretRefSpec{Name: "cinder-service-password"},
+	}
+	effective := bypassed.Spec.EffectiveServiceUser()
+	g.Expect(bypassed.Spec.ServiceUser.Username).To(gomega.BeEmpty(), "resolving leaves the spec alone")
+
+	admitted := bypassed.DeepCopy()
+	g.Expect(w.Default(context.Background(), admitted)).To(gomega.Succeed())
+	g.Expect(admitted.Spec.ServiceUser).To(gomega.Equal(effective))
+	g.Expect(effective.ProjectName).To(gomega.Equal("volumes"), "an explicit value is kept")
+}
+
 // Barbican is the only castellan key manager, so a present block that names none
 // is filled rather than rejected — but a block that names one keeps it.
 func TestCinderDefault_KeyManagerType(t *testing.T) {

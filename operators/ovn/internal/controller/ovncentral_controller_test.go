@@ -21,7 +21,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -29,7 +28,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
-	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -194,215 +192,6 @@ func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
 		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
 }
 
-// TestReconcile_SuspendedCRStatusConflictRequeues pins that Reconcile
-// returns the suspend gate's result: a Suspended condition write that loses to
-// a concurrent write requeues the pass after RequeueNextPass without an error,
-// and the requeued pass writes the condition. Nothing else requeues a
-// suspended CR.
-func TestReconcile_SuspendedCRStatusConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	cr.Spec.Suspend = true
-	r := newTestOVNCentralReconciler(t, cr)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstStatusUpdate())
-	ctx := context.Background()
-
-	res, err := r.Reconcile(ctx, ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	g.Expect(ovnCentralCondition(getOVNCentral(t, r.Client, testOVNCentralName), commonreconcile.ConditionTypeSuspended)).To(BeNil())
-
-	res, err = r.Reconcile(ctx, ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	suspended := ovnCentralCondition(getOVNCentral(t, r.Client, testOVNCentralName), commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestReconcile_ResumedCRDropsSuspendedCondition pins the resume path: a CR
-// whose spec.suspend was cleared loses the Suspended condition left by the
-// suspended passes, and the same pass goes on to the TLS gate, the first step
-// of the pipeline (a local CR installs no finalizer).
-func TestReconcile_ResumedCRDropsSuspendedCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	cr.Status.Conditions = []metav1.Condition{{
-		Type:               commonreconcile.ConditionTypeSuspended,
-		Status:             metav1.ConditionTrue,
-		Reason:             commonreconcile.ReasonReconciliationSuspended,
-		LastTransitionTime: metav1.Now(),
-	}}
-	r := newTestOVNCentralReconciler(t, cr)
-
-	res, err := r.Reconcile(context.Background(), ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
-	got := getOVNCentral(t, r.Client, testOVNCentralName)
-	g.Expect(ovnCentralCondition(got, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	tlsReady := ovnCentralCondition(got, conditionTypeTLSReady)
-	g.Expect(tlsReady).NotTo(BeNil(), "the pipeline's first gate ran in the resuming pass")
-	g.Expect(tlsReady.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(tlsReady.Reason).To(Equal(conditionReasonCertificatePending))
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-		ContainSubstring(commonreconcile.ReasonReconciliationResumed)))
-}
-
-// TestReconcile_SuspendedTerminatingCRRunsDeletion pins that suspension never
-// holds a deletion: the deletion branch runs ahead of the gate. A local CR has
-// no finalizer of this operator, so the fixture holds the CR with a foreign
-// one, and the pass ends as the teardown of an unsuspended CR does, without a
-// Suspended condition.
-func TestReconcile_SuspendedTerminatingCRRunsDeletion(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	cr.Spec.Suspend = true
-	cr.Finalizers = []string{"test.c5c3.io/hold"}
-	cr.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	r := newTestOVNCentralReconciler(t, cr)
-
-	res, err := r.Reconcile(context.Background(), ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	got := getOVNCentral(t, r.Client, testOVNCentralName)
-	g.Expect(ovnCentralCondition(got, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).NotTo(ContainElement(
-		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
-// TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster verifies that a
-// CR naming a target cluster is pinned before anything is projected onto it, so
-// a deletion issued between this pass and the next still funnels through the
-// sweep.
-func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	r := newTestOVNCentralReconciler(t, cr)
-	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{
-		Client: ovnCentralFakeClientBuilder(t).Build(),
-	})
-
-	res, err := r.Reconcile(context.Background(), ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the pass installing the finalizer must requeue before any sub-reconciler runs")
-	g.Expect(getOVNCentral(t, r.Client, testOVNCentralName).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-}
-
-// TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer pins the other
-// half. A CR that keeps its children on the management cluster has nothing for
-// the sweep to do, and a finalizer it does not need is one more thing that can
-// block its deletion.
-func TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral() // no spec.targetClusterRef: children stay local
-	r := newTestOVNCentralReconciler(t, cr)
-
-	_, err := r.Reconcile(context.Background(), ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getOVNCentral(t, r.Client, testOVNCentralName).Finalizers).To(BeEmpty(),
-		"a local CR must stay free of the remote-children finalizer")
-}
-
-// TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer is the guard
-// against a CR that can never be deleted. Deregistering a target cluster is a
-// documented operation, and a CR that already projected onto it carries the
-// finalizer by then. While the resolution ran ahead of the deletion branch,
-// every pass short-circuited on "cluster not found" before the sweep, the
-// finalizer was never released, and the CR stayed Terminating until someone
-// stripped it by hand.
-func TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// The window this process has to sit out starts on its own first failure to
-	// resolve, so it has to be compressed for the second pass to reach past it.
-	abandonAfter := commonmulticluster.AbandonAfter
-	t.Cleanup(func() { commonmulticluster.AbandonAfter = abandonAfter })
-	commonmulticluster.AbandonAfter = time.Millisecond
-
-	cr := testOVNCentral()
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "deregistered"}
-	cr.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
-	// Terminating for far longer than the window, which by itself must not be
-	// enough: a CR blocked in cleanup for minutes is ordinary, and giving up on
-	// it the moment the operator comes back would strand its children.
-	deletedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
-	cr.DeletionTimestamp = &deletedAt
-	r := newTestOVNCentralReconciler(t, cr)
-	r.Resolver = unresolvableResolver{}
-
-	ctx := context.Background()
-	res, err := r.Reconcile(ctx, ovnCentralRequest)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling),
-		"the first pass this process fails to resolve on starts the window, it does not end it")
-	g.Expect(getOVNCentral(t, r.Client, testOVNCentralName).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-	time.Sleep(10 * commonmulticluster.AbandonAfter)
-
-	res, err = r.Reconcile(ctx, ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(),
-		"a target cluster that is gone must not fail the deletion pass")
-	g.Expect(res.IsZero()).To(BeTrue(), "the deletion resolves once the window is out")
-
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone ovnv1alpha1.OVNCentral
-	err = r.Get(ctx, ovnCentralRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer must be released even without a reachable target cluster")
-
-	// The abandoned children are announced rather than silently dropped.
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-}
-
-// TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer pins the other
-// half of that contract. Cluster engagement is asynchronous, so a registered
-// cluster does not resolve either while the provider is still syncing after an
-// operator restart. A CR deleted in that window must requeue rather than release
-// its finalizer: abandoning here would leave its databases running on a cluster
-// that is perfectly reachable, with no CR left to retry from.
-func TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet"}
-	cr.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
-	r := newTestOVNCentralReconciler(t, cr)
-	r.Resolver = unresolvableResolver{}
-
-	ctx := context.Background()
-	// Deleted just now, so the whole abandon window is still ahead.
-	g.Expect(r.Delete(ctx, cr)).To(Succeed())
-
-	res, err := r.Reconcile(ctx, ovnCentralRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	got := getOVNCentral(t, r.Client, testOVNCentralName)
-	g.Expect(got.Finalizers).To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-		"a target that may still be engaging must not cost the CR its finalizer")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		NotTo(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it, a
-	// namespace stuck Terminating looks like a wedged finalizer and can only be
-	// told apart by correlating operator logs across replicas.
-	cond := ovnCentralCondition(got, conditionTypeTLSReady)
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet"))
-}
-
 // TestReconcile_FirstPassRunsTheTLSGateFirst pins the pipeline order at the
 // entry point rather than at the step list: a cluster without cert-manager can
 // issue nothing, so the first pass has to stop at the TLS gate and leave the
@@ -537,10 +326,16 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 			Reason: "OK",
 		})
 	}
-	setReadyCondition(cr)
+	centralSkeleton.SetReady(cr)
 	ready := ovnCentralCondition(cr, "Ready")
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+	// Observations from an earlier generation do not vouch for Ready.
+	cr.Generation++
+	centralSkeleton.SetReady(cr)
+	g.Expect(ovnCentralCondition(cr, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	cr.Generation--
 
 	// Flip one sub-condition False → aggregate Ready flips False.
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
@@ -548,7 +343,7 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 		Status: metav1.ConditionFalse,
 		Reason: "Degraded",
 	})
-	setReadyCondition(cr)
+	centralSkeleton.SetReady(cr)
 	g.Expect(ovnCentralCondition(cr, "Ready").Status).To(Equal(metav1.ConditionFalse))
 }
 
@@ -650,11 +445,10 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		&ovnv1alpha1.OVNCentral{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: testNamespace}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "other-nb-0", Namespace: testNamespace}})
 	target := ovnCentralFakeClientBuilder(t, statefulSet, pvc, cronJob, certificate, unlabelled, foreign).Build()
+	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Client: target})
 
 	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Reconcile(ctx, ovnCentralRequest)).To(BeZero())
 
 	for _, child := range []client.Object{statefulSet, pvc, cronJob, certificate} {
 		err := target.Get(ctx, client.ObjectKeyFromObject(child), child.DeepCopyObject().(client.Object))
@@ -687,56 +481,4 @@ func TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing
 	g.Expect(getOVNCentral(t, r.Client, testOVNCentralName).Finalizers).
 		NotTo(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
 			"an unreachable target cluster must not pin the CR forever")
-}
-
-// TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp pins the guard a
-// local CR relies on. It never carries the finalizer, its children are collected
-// from their owner references, and a sweep running anyway would delete objects
-// on the management cluster that the cascade already owns.
-func TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNCentral()
-	r := newTestOVNCentralReconciler(t, cr)
-
-	child := ownedRemoteChild(t, cr,
-		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: testOVNCentralName + "-nb", Namespace: testNamespace}})
-	target := ovnCentralFakeClientBuilder(t, child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), cr)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.StatefulSet{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
-}
-
-// TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer is the guard
-// against a CR that leaves etcd while its databases keep running. A list the
-// target cluster refuses says nothing about whether children exist, so the pass
-// has to fail and sweep again on the next one.
-func TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteCentral(t)
-
-	child := ownedRemoteChild(t, terminating,
-		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: testOVNCentralName + "-nb", Namespace: testNamespace}})
-	target := ovnCentralFakeClientBuilder(t, child).
-		WithInterceptorFuncs(interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if list.GetObjectKind().GroupVersionKind().Kind == "StatefulSetList" {
-					return apierrors.NewForbidden(appsv1.Resource("statefulsets"), "", nil)
-				}
-				return c.List(ctx, list, opts...)
-			},
-		}).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).To(MatchError(ContainSubstring("listing remote StatefulSet children for teardown")))
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.StatefulSet{})).To(Succeed())
-	g.Expect(getOVNCentral(t, r.Client, testOVNCentralName).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"a failed sweep must keep the finalizer so the next pass retries")
 }

@@ -9,12 +9,9 @@
 package controller
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 
-	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -92,33 +89,10 @@ func glanceDatabaseClusterRef(o client.Object) string {
 	return g.Spec.Database.ClusterRef.Name
 }
 
-// Policy inputs live beside the workload. Match the source cluster on both
-// legs, including the empty cluster name for a locally placed Glance.
-func watchGlancePolicyConfigMaps(b *mcbuilder.Builder, local client.Reader, targets multicluster.TargetClusterFunc) *mcbuilder.Builder {
-	return b.Watches(&corev1.ConfigMap{}, multicluster.RemoteRequests(policyConfigMapToGlanceMapper(local), targets),
-		multicluster.EngageLocalCluster, mcbuilder.WithEngageWithProviderClusters(true))
-}
-
-// policyConfigMapToGlanceMapper returns a MapFunc that maps ConfigMap events to
-// reconcile requests for the Glance CRs whose spec.policyOverrides.configMapRef
-// names the ConfigMap in the same namespace. It resolves them through the
-// policyConfigMapIndexKey field index, so an event for any other ConfigMap
-// costs one indexed lookup and enqueues nothing.
-func policyConfigMapToGlanceMapper(c client.Reader) handler.MapFunc {
-	return watch.ParentToSatellitesMapper(c,
-		func() client.ObjectList { return &glancev1alpha1.GlanceList{} },
-		policyConfigMapIndexKey, "listing Glances referencing policy ConfigMap")
-}
-
-// glancePolicyConfigMapRef returns the name of the ConfigMap a Glance CR's
-// spec.policyOverrides.configMapRef names, or "" when it names none.
-func glancePolicyConfigMapRef(o client.Object) string {
-	g, ok := o.(*glancev1alpha1.Glance)
-	if !ok || g.Spec.PolicyOverrides == nil || g.Spec.PolicyOverrides.ConfigMapRef == nil {
-		return ""
-	}
-	return g.Spec.PolicyOverrides.ConfigMapRef.Name
-}
+// glancePolicyConfigMapRef is the watch.PolicyConfigMapIndexKey extractor for Glance.
+var glancePolicyConfigMapRef = watch.PolicyConfigMapRef(func(g *glancev1alpha1.Glance) *commonv1.PolicySpec {
+	return g.Spec.PolicyOverrides
+})
 
 // memcachedToGlanceMapper returns a MapFunc that maps Memcached events to
 // reconcile requests for Glance CRs whose spec.cache.clusterRef targets the

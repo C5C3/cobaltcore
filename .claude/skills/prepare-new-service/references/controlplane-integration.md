@@ -19,8 +19,8 @@ a `SERVICE_TENANTS` row (`"<role> <spec-service> <schemas>"`, which
 `deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh`, a `<role>-db` auth
 role in `setup-auth.sh` + a `deploy/bases/shared-openbao/policies/<role>-db-dynamic.hcl`
 policy, the generator-backed ExternalSecret
-glue (`reconcile_<svc>_dbcredentials.go` on the shared builders in
-`reconcile_dbcredentials.go`), and a
+glue (`reconcile_<svc>_dbcredentials.go`, a one-database service's
+`singleDBCredentialTarget` call from `reconcile_dbcredentials.go`), and a
 `migrate-<svc>-db-to-dynamic-credentials` guide (keystone, glance,
 placement, barbican and cinder ship one). The row, the policy path and the
 auth role must agree on one name, so they land in one change with one
@@ -31,9 +31,9 @@ the MariaDB tenant wait set in `hack/deploy-infra.sh`.
 **Several databases** (#1012, consumed by Nova): a second `DatabaseSpec`
 block is named by convention, not by a new field — the consumer passes a
 derived instance name (`<cr>-api`) to `ReconcileProvision`,
-`ReconcileConnectionSecret` and `FinalizeResources`, and extra schemas on
-the same SQL user go in `ProvisionFlowParams.AdditionalDatabaseNames`
-(objects named by `AdditionalResourceName`, e.g. `nova-nova-cell0`). The
+`ReconcileConnectionSecret` and `database.FinalizeOwnedInstance`, and extra
+schemas on the same SQL user go in `ProvisionFlowParams.AdditionalDatabaseNames`
+and that call (named by `AdditionalResourceName`: `nova-nova-cell0`). The
 recipe paragraph "A second database block" lives in
 `docs/contributing/adding-a-new-operator.md`. One `SERVICE_TENANTS` row
 per engine role, with a comma-separated schema list. **Role names must be
@@ -158,14 +158,14 @@ console hostname.
 
 ## Dependencies, satellites and contracts
 
-- **Cross-service dependencies** gate the service leg on the dependency's
-  condition (Horizon gates on `KeystoneReady`). A hard runtime dependency
-  becomes an admission rule too: `validateNovaDependencies` requires
-  `services.placement`, `services.neutron` and `services.glance` beside
-  `services.nova`, the first cross-service rules in the ControlPlane
-  webhook. The dependency also sets the e2e substrate: the nova e2e leg
-  deploys five sibling operators (keystone, placement, glance, ovn,
-  neutron) and loads their images.
+- **Cross-service dependencies** gate the service leg through
+  `deferUntilPrerequisitesReady` (Horizon on `KeystoneReady`), which counts
+  a prerequisite only at the current generation. A hard runtime dependency
+  becomes a ControlPlane admission rule too: `validateNovaDependencies`
+  requires `services.placement`, `services.neutron` and `services.glance`
+  beside `services.nova`. The dependency also sets the e2e substrate: the
+  nova e2e leg deploys five sibling operators (keystone, placement, glance,
+  ovn, neutron) and loads their images.
 - **Satellite backends** are projected as a curated `backends[]` list and
   pruned with `pruneProjectedChildren` / swept with
   `sweepProjectedChildren` (`reconcile_projected_children.go`, #980); the

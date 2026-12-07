@@ -2872,15 +2872,18 @@ func TestBuildDBSyncJob_PriorityClassNameNil(t *testing.T) {
 // name follow the same convention (keystone.Name, keystone.Namespace) used by
 // buildDatabase/buildUser/buildGrant.
 func mariaDBResources(ks *keystonev1alpha1.Keystone) (*mariadbv1alpha1.Database, *mariadbv1alpha1.User, *mariadbv1alpha1.Grant) {
-	db := &mariadbv1alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{Name: ks.Name, Namespace: ks.Namespace},
+	// Each CR carries the controller reference reconcileDatabase stamps, so the
+	// ownership-checked finalizer recognises it as this Keystone's.
+	objectMeta := func() metav1.ObjectMeta {
+		return metav1.ObjectMeta{
+			Name:            ks.Name,
+			Namespace:       ks.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ks, keystonev1alpha1.GroupVersion.WithKind("Keystone"))},
+		}
 	}
-	user := &mariadbv1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: ks.Name, Namespace: ks.Namespace},
-	}
-	grant := &mariadbv1alpha1.Grant{
-		ObjectMeta: metav1.ObjectMeta{Name: ks.Name, Namespace: ks.Namespace},
-	}
+	db := &mariadbv1alpha1.Database{ObjectMeta: objectMeta()}
+	user := &mariadbv1alpha1.User{ObjectMeta: objectMeta()}
+	grant := &mariadbv1alpha1.Grant{ObjectMeta: objectMeta()}
 	return db, user, grant
 }
 
@@ -2905,9 +2908,10 @@ func TestFinalizeDatabaseResources_DeletesAllThreeCRs(t *testing.T) {
 
 	r := newDBTestReconciler(s, ks, db, user, grant)
 
-	err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+	requested, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(requested).To(BeTrue(), "deleting a live owned CR is a requested deletion")
 
 	// Confirm the CRs no longer exist.
 	for _, obj := range []client.Object{
@@ -2921,18 +2925,55 @@ func TestFinalizeDatabaseResources_DeletesAllThreeCRs(t *testing.T) {
 }
 
 // TestFinalizeDatabaseResources_BrownfieldIsNoop verifies that a brownfield
-// Keystone CR (Host-only, no ClusterRef) returns without error because no
-// MariaDB CRs were ever created and every Delete returns NotFound.
+// Keystone CR (Host-only, no ClusterRef) deletes no MariaDB CR: it never
+// created one, so a same-named Database, User, or Grant in its namespace
+// belongs to someone else and must survive the Keystone's deletion.
 func TestFinalizeDatabaseResources_BrownfieldIsNoop(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := dbTestScheme()
 	ks := brownfieldKeystone()
+	db, user, grant := mariaDBResources(ks)
 
-	r := newDBTestReconciler(s, ks)
+	r := newDBTestReconciler(s, ks, db, user, grant)
 
-	err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+	requested, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
 
-	g.Expect(err).NotTo(HaveOccurred(), "brownfield finalize must not error on absent MariaDB CRs")
+	g.Expect(err).NotTo(HaveOccurred(), "brownfield finalize must not error")
+	g.Expect(requested).To(BeFalse())
+	for _, obj := range []client.Object{&mariadbv1alpha1.Database{}, &mariadbv1alpha1.User{}, &mariadbv1alpha1.Grant{}} {
+		g.Expect(r.Get(context.Background(), client.ObjectKeyFromObject(ks), obj)).To(Succeed())
+		g.Expect(obj.GetDeletionTimestamp().IsZero()).To(BeTrue(),
+			"a brownfield Keystone must not delete the same-named %T", obj)
+	}
+}
+
+// TestFinalizeDatabaseResources_SkipsUncontrolledCRs verifies that a managed
+// Keystone deletes only the MariaDB CRs it controls: a same-named CR another
+// controller owns, or none does, survives.
+func TestFinalizeDatabaseResources_SkipsUncontrolledCRs(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := dbTestScheme()
+	ks := managedKeystone()
+	db, user, grant := mariaDBResources(ks)
+	db.OwnerReferences = nil
+	other := managedKeystone()
+	other.UID = "other-uid"
+	user.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(other, keystonev1alpha1.GroupVersion.WithKind("Keystone"))}
+
+	r := newDBTestReconciler(s, ks, db, user, withPendingDeleteFinalizer(grant))
+
+	requested, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(requested).To(BeTrue(), "the controlled Grant is a requested deletion")
+	key := client.ObjectKeyFromObject(ks)
+	g.Expect(r.Get(context.Background(), key, &mariadbv1alpha1.Database{})).To(Succeed(),
+		"a Database without a controller reference must survive")
+	g.Expect(r.Get(context.Background(), key, &mariadbv1alpha1.User{})).To(Succeed(),
+		"a User another Keystone controls must survive")
+	held := &mariadbv1alpha1.Grant{}
+	g.Expect(r.Get(context.Background(), key, held)).To(Succeed())
+	g.Expect(held.GetDeletionTimestamp().IsZero()).To(BeFalse(), "the controlled Grant must be marked for deletion")
 }
 
 // TestFinalizeDatabaseResources_NotFoundIsTolerated verifies that having only a
@@ -2974,7 +3015,7 @@ func TestFinalizeDatabaseResources_NotFoundIsTolerated(t *testing.T) {
 			objs := append([]client.Object{ks}, tc.present(ks)...)
 			r := newDBTestReconciler(s, objs...)
 
-			err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+			_, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
 
 			g.Expect(err).NotTo(HaveOccurred())
 		})
@@ -2992,9 +3033,11 @@ func TestFinalizeDatabaseResources_IsIdempotent(t *testing.T) {
 
 	r := newDBTestReconciler(s, ks)
 
-	g.Expect(r.finalizeDatabaseResources(context.Background(), r.Client, ks)).To(Succeed())
-	g.Expect(r.finalizeDatabaseResources(context.Background(), r.Client, ks)).
-		To(Succeed(), "re-invocation after completion remains a no-op")
+	_, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+	g.Expect(err).To(Succeed())
+	requested, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+	g.Expect(err).To(Succeed(), "re-invocation after completion remains a no-op")
+	g.Expect(requested).To(BeFalse())
 }
 
 // TestFinalizeDatabaseResources_IssuesDeleteWhenTerminating verifies that when
@@ -3036,7 +3079,8 @@ func TestFinalizeDatabaseResources_IssuesDeleteWhenTerminating(t *testing.T) {
 			held := tc.terminates(ks)
 			r := newDBTestReconciler(s, ks, held)
 
-			g.Expect(r.finalizeDatabaseResources(context.Background(), r.Client, ks)).To(Succeed())
+			_, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+			g.Expect(err).To(Succeed())
 
 			// The held resource must now carry a DeletionTimestamp.
 			fresh := held.DeepCopyObject().(client.Object)
@@ -3075,7 +3119,7 @@ func TestFinalizeDatabaseResources_DeleteErrorIsPropagated(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
+	_, err := r.finalizeDatabaseResources(context.Background(), r.Client, ks)
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("simulated API server error"))

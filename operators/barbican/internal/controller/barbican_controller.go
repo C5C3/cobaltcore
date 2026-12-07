@@ -17,7 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -25,8 +24,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -39,6 +36,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -115,10 +113,15 @@ func barbicanSecretStoreSecretNameExtractor(obj client.Object) []string {
 	return names
 }
 
-// registerBarbicanIndexes registers the Barbican field indexer under
-// BarbicanSecretNameIndexKey with the given FieldIndexer.
+// registerBarbicanIndexes registers the Barbican field indexers under
+// BarbicanSecretNameIndexKey and watch.PolicyConfigMapIndexKey with the given
+// FieldIndexer.
 func registerBarbicanIndexes(ctx context.Context, indexer client.FieldIndexer) error {
-	return watch.RegisterSecretNameIndex(ctx, indexer, &barbicanv1alpha1.Barbican{}, BarbicanSecretNameIndexKey, barbicanSecretNameExtractor)
+	obj := &barbicanv1alpha1.Barbican{}
+	if err := watch.RegisterSecretNameIndex(ctx, indexer, obj, BarbicanSecretNameIndexKey, barbicanSecretNameExtractor); err != nil {
+		return err
+	}
+	return watch.RegisterParentRefIndex(ctx, indexer, obj, watch.PolicyConfigMapIndexKey, barbicanPolicyConfigMapRef)
 }
 
 // registerBarbicanSecretStoreIndexes registers the three BarbicanSecretStore
@@ -145,8 +148,8 @@ func registerBarbicanSecretStoreIndexes(ctx context.Context, indexer client.Fiel
 
 // subConditionTypes lists the condition types set by the individual Barbican
 // sub-reconcilers. The aggregate Ready condition is True only when all of these
-// are True. Every parallel-group member (HTTPRoute, HealthCheck, HPA,
-// NetworkPolicy) always sets its condition — configured-ready, NotRequired, or
+// are True. The NetworkPolicy step and every parallel-group member (HTTPRoute,
+// HealthCheck, HPA) always set their condition — configured-ready, NotRequired, or
 // waiting — so a gateway-less or autoscaling-less cluster still resolves the
 // aggregate (the NotRequired paths report True), exactly as the sibling
 // operators aggregate their optional conditions.
@@ -185,10 +188,13 @@ var httpRouteGVK = schema.GroupVersionKind{
 // barbicanSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking) with
 // barbican's sub-condition vocabulary and status accessor. The wrapper helpers
-// below delegate to it.
+// below delegate to it. Ready requires every sub-condition to be observed at the
+// current generation and the pass to succeed, so a sub-condition left True by an
+// earlier generation never vouches for a newer spec.
 var barbicanSkeleton = commonreconcile.Skeleton[*barbicanv1alpha1.Barbican, barbicanv1alpha1.BarbicanStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(b *barbicanv1alpha1.Barbican) *[]metav1.Condition { return &b.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(b *barbicanv1alpha1.Barbican) *[]metav1.Condition { return &b.Status.Conditions },
 }
 
 // conditionReasonConfigError is the SecretsReady=False reason set when
@@ -329,7 +335,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/policy/policy.go:30 (LoadPolicyFromConfigMap) to list and watch configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_config.go:147 (reconcileConfig) to delete secrets.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_config.go:169 (pruneConfigHistory) to delete secrets.
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/barbicansecretstore_controller.go:848 (mintCredentials) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
@@ -371,7 +377,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/barbican_controller.go:854 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/barbican_controller.go:735 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Barbican API externally.
@@ -383,141 +389,83 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // an existing PriorityClass at admission time.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Barbican CR. It fetches the
-// CR, drives the finalizer-gated deletion path, ends the pass for a suspended
-// CR, ensures the finalizer, then runs the sub-reconciler pipeline. Every exit
-// funnels through updateStatus, which re-aggregates the Ready condition and
-// stamps ObservedGeneration.
+// Reconcile drives the Barbican CR through the stages lifecycle.Service
+// documents. r.Client reads and writes the CR and its sibling
+// BarbicanSecretStores on the management cluster; the hooks receive the target
+// cluster's client, or r.Client for a local CR.
 func (r *BarbicanReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var barbican barbicanv1alpha1.Barbican
-	if err := r.Get(ctx, req.NamespacedName, &barbican); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("Barbican resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Barbican: %w", err)
-	}
-
-	// Handle deletion via the finalizer: issue Delete on the MariaDB CRs, then
-	// release the finalizer once no live (not-yet-deleted) resource remains. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on — engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !barbican.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, barbican.Spec.TargetClusterRef, *barbican.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := barbican.Status.DeepCopy()
-			barbicanSkeleton.MarkFailed(&barbican, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					barbican.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &barbican, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &barbican); !result.IsZero() || err != nil {
-			return result, err
-		}
+	driver := lifecycle.Service[*barbicanv1alpha1.Barbican, barbicanv1alpha1.BarbicanStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        barbicanSkeleton,
+		Finalizer:       barbicanFinalizer,
+		TargetCondition: "SecretsReady",
+		Fields: func(b *barbicanv1alpha1.Barbican) lifecycle.Fields[barbicanv1alpha1.BarbicanStatus] {
+			return lifecycle.Fields[barbicanv1alpha1.BarbicanStatus]{
+				Target:             b.Spec.TargetClusterRef,
+				Suspended:          b.Spec.Suspend,
+				Status:             &b.Status,
+				CopyStatus:         b.Status.DeepCopy,
+				ObservedGeneration: &b.Status.ObservedGeneration,
+			}
+		},
+		Sync: r.reconcileService,
 		// The label-selected sweep runs after the named MariaDB cleanup, never
 		// before it: that flow waits one pass on the CRs it deletes by name, and a
-		// sweep running first would delete them out from under it. The ordering
-		// mirrors the local one, where the garbage collection cascade starts only
-		// once every finalizer has been released.
-		return r.reconcileDeleteRemoteChildren(ctx, children, &barbican)
+		// sweep running first would delete them out from under it.
+		Finalize: r.reconcileDelete,
+		Sweep:    r.reconcileDeleteRemoteChildren,
 	}
+	return driver.Reconcile(ctx, req, &barbicanv1alpha1.Barbican{})
+}
 
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &barbican,
-		&barbican.Status.Conditions, barbican.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
+// pipelineOutputs carries the values reconcileService reads back once the
+// pipeline ran: the secret-store projection and the config Secret name the
+// config step returned.
+type pipelineOutputs struct {
+	projection       secretStoreProjection
+	configSecretName string
+}
 
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status,
-	// its finalizer, and the sibling BarbicanSecretStores live there); children
-	// carries everything the CR projects into the target cluster. The resolution
-	// runs before the finalizer is added so a CR naming an unresolvable cluster
-	// stays clean of finalizers: nothing was created for it, so there is nothing
-	// to clean up, and a finalizer would only block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, barbican.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write.
-		statusBefore := barbican.Status.DeepCopy()
-		barbicanSkeleton.MarkFailed(&barbican, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &barbican, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the finalizer is installed before any sub-reconciler runs so a
-	// deletion issued before the next pass still funnels through reconcileDelete.
-	// Requeuing after the Update guarantees the next reconcile observes the
-	// persisted finalizer rather than the in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &barbican, barbicanFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which
-	// reaps its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if barbican.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &barbican,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
+// reconcileService runs the sub-reconciler pipeline for a live, unsuspended
+// Barbican whose finalizers are in place. The config history is pruned only
+// once the whole pipeline converged on a valid secret-store projection, so
+// every revision the Deployment, the db-sync and db-index Jobs, and the
+// db-clean CronJob may still mount survives an unfinished rollout, and an
+// invalid projection never prunes around the last-good revision it retains.
+func (r *BarbicanReconciler) reconcileService(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
+	var out pipelineOutputs
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, barbican, &out))
+	if err == nil && result.IsZero() && out.projection.valid {
+		if err = r.pruneConfigHistory(ctx, children, barbican, out.configSecretName); err != nil {
+			markConfigFailed(barbican, err)
 		}
 	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn). Taken after the finalizer add so an early requeue
-	// there does not race a status write.
-	statusBefore := barbican.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, &barbican))
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&barbican))
-	return r.updateStatus(ctx, &barbican, statusBefore, result, err)
+		client.ObjectKeyFromObject(barbican))
+	return result, err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Barbican.
 // Each step runs in dependency order; the first to return a non-zero result or
-// an error short-circuits the chain and funnels through updateStatus.
+// an error short-circuits the chain and funnels through the lifecycle's status
+// write.
+//
+// out receives the values reconcileService reads back after the pipeline:
+// out.projection is the secret-store aggregation the config, deployment and
+// networkpolicy steps read, and out.configSecretName names the rendered config
+// Secret the migration Jobs, the API pods and the clean-up CronJob mount.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
-func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *barbicanv1alpha1.Barbican) []commonreconcile.Step {
+func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *barbicanv1alpha1.Barbican, out *pipelineOutputs) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
-	// reconcile pass, captured by the step closures. projection is the
-	// secret-store aggregation the config, deployment and networkpolicy steps
-	// read. configSecretName names the rendered config Secret the migration Job,
-	// the API pods and the clean-up CronJob mount. authtokenDigest and dsnDigest
-	// are the content digests of the service-user password and the assembled DSN;
-	// the deployment step stamps them into pod-template annotations so a rotated
-	// credential rolls the pods.
-	var (
-		projection                                   secretStoreProjection
-		configSecretName, authtokenDigest, dsnDigest string
-	)
+	// reconcile pass, captured by the step closures. authtokenDigest and
+	// dsnDigest are the content digests of the service-user password and the
+	// assembled DSN; the deployment step stamps them into pod-template
+	// annotations so a rotated credential rolls the pods.
+	var authtokenDigest, dsnDigest string
 
 	return []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
@@ -538,8 +486,15 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// result so first-install can proceed, and store status flips re-enqueue
 		// this Barbican through the store watch.
 		{Name: "SecretStores", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, projection, err = r.reconcileSecretStores(ctx, children, barbican)
+			res, out.projection, err = r.reconcileSecretStores(ctx, children, barbican)
 			return res, err
+		}},
+		// reconcileNetworkPolicy opens egress to the hosts of the projection above,
+		// so it runs right behind it: the clean-up CronJob, the migration Jobs and
+		// the API pods it selects always start under the policy the current spec
+		// and stores request, even while a rollout is in flight.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, barbican, out.projection)
 		}},
 		// reconcileConfig renders barbican.conf and barbican-api-paste.ini into an
 		// immutable Secret. On an invalid projection it returns the live
@@ -547,7 +502,7 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// SecretsReady=False on failure via markConfigFailed, so the wrapper only
 		// threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, configSecretName, err = r.reconcileConfig(ctx, children, barbican, projection)
+			res, out.configSecretName, err = r.reconcileConfig(ctx, children, barbican, out.projection)
 			return res, err
 		}},
 		// reconcileDBClean projects the recurring clean-up CronJob. It runs BEFORE
@@ -560,40 +515,39 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// The pause covers db-sync only: installedRelease is promoted before the
 		// db-index Job runs, so a clean-up can fire beside an index build.
 		{Name: "DBClean", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDBClean(ctx, children, barbican, configSecretName)
+			return r.reconcileDBClean(ctx, children, barbican, out.configSecretName)
 		}},
 		// reconcileDatabase provisions the schema, gates the requested OpenStack
 		// release against the installed one, and runs the db-sync Job and then
 		// the db-index Job against the rendered config.
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDatabase(ctx, children, barbican, configSecretName)
+			return r.reconcileDatabase(ctx, children, barbican, out.configSecretName)
 		}},
 		// reconcileDeployment projects the API Deployment, its Service, and the
 		// PodDisruptionBudget. It runs after Database so the pods only start once
 		// the schema they query exists, and creates nothing while the secret-store
 		// projection is invalid.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, barbican, projection, configSecretName, dsnDigest, authtokenDigest)
+			return r.reconcileDeployment(ctx, children, barbican, out.projection, out.configSecretName, dsnDigest, authtokenDigest)
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute, HealthCheck,
-		// HPA, and NetworkPolicy have no inter-dependency and run concurrently.
+		// HPA, and VPA have no inter-dependency and run concurrently.
 		// Each member sets exactly one condition type; the group self-instruments
 		// its members, so this step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, barbican, r.parallelSteps(children, projection))
+			return r.reconcileParallelGroup(ctx, barbican, r.parallelSteps(children))
 		}},
 	}
 }
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces. projection is the secret-store
-// aggregation an earlier step produced in the same pass.
+// none of them reads a value another one produces.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
-func (r *BarbicanReconciler) parallelSteps(children client.Client, projection secretStoreProjection) []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican] {
+func (r *BarbicanReconciler) parallelSteps(children client.Client) []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican] {
 	return []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican]{
 		{
 			Name:          "HTTPRoute",
@@ -623,13 +577,6 @@ func (r *BarbicanReconciler) parallelSteps(children client.Client, projection se
 				return r.reconcileVPA(ctx, children, b)
 			},
 		},
-		{
-			Name:          "NetworkPolicy",
-			ConditionType: conditionTypeNetworkPolicyReady,
-			Fn: func(ctx context.Context, b *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
-				return r.reconcileNetworkPolicy(ctx, children, b, projection)
-			},
-		},
 	}
 }
 
@@ -647,66 +594,18 @@ func (r *BarbicanReconciler) reconcileParallelGroup(
 	return barbicanSkeleton.RunParallelGroup(ctx, barbican, instrumenter.Instrument, subs)
 }
 
-// reconcileDelete drives the finalizer cleanup when the Barbican CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues
-// Delete on the MariaDB Database/User/Grant CRs (idempotent, NotFound-tolerant)
-// and, while at least one of them was still live (not yet issued a Delete),
-// holds the finalizer for one more pass so the schema teardown is triggered
-// before the owner-ref chain disappears. Once no live resource remains it drops
-// the per-CR metrics, evicts the health-probe cache, and releases the finalizer.
-//
-// A nil children client means the target cluster this CR named is no longer
-// registered. Its MariaDB CRs cannot be reached, so they stay behind on a
-// cluster that has not resolved for the whole abandon window, and the finalizer
-// is released anyway: holding it would only strand the CR in Terminating.
+// reconcileDelete releases the Barbican finalizer through
+// database.FinalizeService, which tears down the MariaDB CRs this Barbican
+// controls in managed mode, then drops the per-CR metrics and the health-probe
+// cache so a CR recreated under the same name never serves a stale probe.
 func (r *BarbicanReconciler) reconcileDelete(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(barbican, barbicanFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	key := client.ObjectKey{Name: barbican.Name, Namespace: barbican.Namespace}
-
-	if children == nil {
-		r.Recorder.Event(barbican, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
-			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it")
-	} else {
-		// Observe whether any MariaDB CR is still live BEFORE issuing the Delete: a
-		// Delete flips DeletionTimestamp, so a post-Delete check would always report
-		// none-live and release immediately. Gating on the pre-Delete observation
-		// keeps the CR alive one extra pass so the teardown is actually triggered.
-		hasLive, err := database.HasLiveResources(ctx, children, key)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := database.FinalizeResources(ctx, children, key); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if hasLive {
-			r.Recorder.Event(barbican, corev1.EventTypeNormal, "FinalizingDatabase",
-				"Cleaning up MariaDB Database, User, and Grant before removing Barbican")
-			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
-		}
-
-		r.Recorder.Event(barbican, corev1.EventTypeNormal, "DatabaseFinalized",
-			"MariaDB Database, User, and Grant marked for deletion; releasing finalizer")
-	}
-
-	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, barbican, barbicanFinalizer)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-	if outcome == commonreconcile.FinalizerConflict {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	barbicanmetrics.DeleteForBarbican(barbican.Name, barbican.Namespace)
-	// Drop the per-CR health-probe cache so a CR recreated under the same
-	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	r.healthProbeCache.Evict(key)
-	return ctrl.Result{}, nil
+	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, barbican, barbicanFinalizer,
+		barbican.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
+		"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it",
+		func() {
+			barbicanmetrics.DeleteForBarbican(barbican.Name, barbican.Namespace)
+			r.healthProbeCache.Evict(client.ObjectKeyFromObject(barbican))
+		})
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Barbican projected onto
@@ -717,24 +616,6 @@ func (r *BarbicanReconciler) reconcileDelete(ctx context.Context, children clien
 func (r *BarbicanReconciler) reconcileDeleteRemoteChildren(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		barbican, barbican.Spec.TargetClusterRef, children, BarbicanRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *BarbicanReconciler) updateStatus(ctx context.Context, barbican *barbicanv1alpha1.Barbican, statusBefore *barbicanv1alpha1.BarbicanStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return barbicanSkeleton.UpdateStatus(ctx, r.Client, barbican, statusBefore, &barbican.Status, func() {
-		barbican.Status.ObservedGeneration = barbican.Generation
-	}, result, reconcileErr)
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with barbican's
-// sub-condition vocabulary.
-func setReadyCondition(barbican *barbicanv1alpha1.Barbican) {
-	barbicanSkeleton.SetReady(barbican)
 }
 
 // SetupWithManager registers the BarbicanReconciler with the controller manager.
@@ -877,6 +758,8 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if err != nil {
 		return err
 	}
+
+	b = commonmulticluster.WatchPolicyConfigMaps[barbicanv1alpha1.BarbicanList](b, local.GetClient(), targets)
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so
 	// the operator reflects upstream database outages in DatabaseReady without

@@ -569,3 +569,43 @@ func TestReconcileSecretStores_ListErrorPropagates(t *testing.T) {
 	g.Expect(err).To(MatchError(ContainSubstring("listing BarbicanSecretStores")))
 	g.Expect(projection.valid).To(BeFalse())
 }
+
+// TestReconcileSecretStores_StaleStoreHoldsTheProjection pins the freshness of
+// the credential gate. A store whose spec changed after its controller last
+// reported CredentialsReady=True has not been checked against that spec, which
+// may repoint spec.openBao.server.url, so the projection is held on the
+// last-good config: nothing new is rendered, nothing is de-projected, no detach
+// warning fires, and the egress set stays on the recorded host.
+func TestReconcileSecretStores_StaleStoreHoldsTheProjection(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	barbican := testBarbican()
+	barbican.Status.ProjectedSecretStores = []string{"primary"}
+	barbican.Status.ProjectedSecretStoreHosts = []string{instanceURL(testInstanceName, testNamespace)}
+	store := readyStore(managedStoreNamed("primary", true))
+	store.Generation++ // the spec changed after CredentialsReady was stamped
+	r := newBarbicanTestReconciler(barbican, store,
+		managedApproleSecret("primary", "role-id-value", "secret-id-value"))
+
+	_, projection, err := r.reconcileSecretStores(context.Background(), r.Client, barbican)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(projection.valid).To(BeFalse(), "the config step keeps the last-good Secret")
+	g.Expect(projection.sections).To(BeEmpty())
+	g.Expect(projection.hosts).To(ConsistOf(instanceURL(testInstanceName, testNamespace)))
+	cond := barbicanCondition(barbican, conditionTypeSecretStoresReady)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForSecretStores))
+	g.Expect(cond.Message).To(ContainSubstring("primary"))
+	g.Expect(barbican.Status.ProjectedSecretStores).To(Equal([]string{"primary"}))
+	for _, event := range collectEvents(r.Recorder.(*record.FakeRecorder)) {
+		g.Expect(event).NotTo(ContainSubstring("SecretStoreDetached"))
+	}
+
+	// The store controller checks the new spec: the projection renders again.
+	r = newBarbicanTestReconciler(barbican, readyStore(managedStoreNamed("primary", true)),
+		managedApproleSecret("primary", "role-id-value", "secret-id-value"))
+	_, projection, err = r.reconcileSecretStores(context.Background(), r.Client, barbican)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(projection.valid).To(BeTrue())
+}

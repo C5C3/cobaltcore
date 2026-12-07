@@ -287,7 +287,10 @@ The `BarbicanSecretStoreReconciler` is the single writer of this status. The
 barbican-side sub-reconciler reads `CredentialsReady` alone (never the aggregate
 `Ready`, which also requires `ConfigProjected` and would deadlock, since
 `ConfigProjected` only turns True after the projection lands) and writes the
-aggregated `SecretStoresReady` condition onto the Barbican CR instead.
+aggregated `SecretStoresReady` condition onto the Barbican CR instead. It counts
+`CredentialsReady` only at the store's current generation: a store whose spec
+changed since the condition was set holds the whole projection until its
+controller has checked the new spec.
 
 The figure draws that order. A store the operator provisions sets
 `ProvisioningReady` before step 1, and the step does not read it.
@@ -313,12 +316,13 @@ lists the five steps and what differs per kind.
 | `ProvisioningReady` | BarbicanSecretStore | False | `ProvisioningDenied` | The operator may not mint a bound token for the provisioner ServiceAccount, or OpenBao answered 403. The TokenRequest grant is namespace- and account-scoped by design and is rendered per `rbac.secretStoreNamespaces` key, so an unlisted namespace lands here |
 | `ConfigProjected` | BarbicanSecretStore | True | `ConfigProjected` | The parent Barbican Deployment mounts a `barbican.conf` carrying this store's `[secretstore:<name>]` section |
 | `ConfigProjected` | BarbicanSecretStore | False | `WaitingForProjection` | The projection has not landed in the Deployment yet |
-| `Ready` | BarbicanSecretStore | True | `AllReady` | Every sub-condition of the store's mode is True |
-| `Ready` | BarbicanSecretStore | False | `NotAllReady` | At least one is not |
+| `Ready` | BarbicanSecretStore | True | `AllReady` | Every sub-condition of the store's mode is True for its current generation and the pass succeeded |
+| `Ready` | BarbicanSecretStore | False | `NotAllReady` | A sub-condition of the mode is missing, not True, or was last observed at an older generation |
+| `Ready` | BarbicanSecretStore | False | `ReconcileError` | Every sub-condition of the mode is current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass |
 | `SecretStoresReady` | Barbican | True | `AllStoresProjected` | Every attached store is credential-ready and projected, with a valid default |
 | `SecretStoresReady` | Barbican | False | `NoDefaultSecretStore` | Zero or more than one credential-ready store is marked `isDefault`; last-good config is retained |
 | `SecretStoresReady` | Barbican | False | `MultipleOpenBaoStores` | More than one credential-ready store is of type `OpenBao`; the reconcile-time backstop for a store that bypassed admission |
-| `SecretStoresReady` | Barbican | False | `WaitingForSecretStores` | The default store passed its own credential gate, but its credentials Secret could not be read this pass, or an assembled option carried a control character |
+| `SecretStoresReady` | Barbican | False | `WaitingForSecretStores` | An attached store's spec changed since its controller last set `CredentialsReady=True`, and the last-good config is retained until it checks the new one; or the default store passed its own credential gate, but its credentials Secret could not be read this pass, or an assembled option carried a control character |
 
 `ProvisioningReady` is managed-mode only. A brownfield store has no instance
 this operator provisions, so the condition is removed from the status on every

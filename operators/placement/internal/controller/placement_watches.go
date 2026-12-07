@@ -63,6 +63,11 @@ func placementDatabaseClusterRef(o client.Object) string {
 	return p.Spec.Database.ClusterRef.Name
 }
 
+// placementPolicyConfigMapRef is the watch.PolicyConfigMapIndexKey extractor for Placement.
+var placementPolicyConfigMapRef = watch.PolicyConfigMapRef(func(p *placementv1alpha1.Placement) *commonv1.PolicySpec {
+	return p.Spec.PolicyOverrides
+})
+
 // memcachedToPlacementMapper returns a MapFunc that maps Memcached events to
 // reconcile requests for Placement CRs whose spec.cache.clusterRef targets the
 // Memcached by name in the same namespace. It binds the shared

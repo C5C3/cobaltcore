@@ -94,6 +94,44 @@ func TestReconcileNorthd_ReadyRecordsTheInstalledImage(t *testing.T) {
 	g.Expect(cr.Status.InstalledImage).To(Equal(defaultOVNRepository + ":" + defaultOVNVersion))
 }
 
+// TestReconcileNorthd_StalledRolloutRecordsNoImage pins the chassis upgrade
+// gate's input. Under the surge strategy the northd pods of the previous image
+// keep the Deployment available while a pod of the new image fails, so
+// availability alone would record an image the central never ran and let every
+// chassis roll ahead of its databases.
+func TestReconcileNorthd_StalledRolloutRecordsNoImage(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cr := publishEndpoints(testOVNCentral())
+	cr.Status.InstalledImage = "previous"
+	r := newTestOVNCentralReconciler(t, cr)
+
+	_, err := r.reconcileNorthd(ctx, r.Client, cr)
+	g.Expect(err).NotTo(HaveOccurred())
+	var deploy appsv1.Deployment
+	g.Expect(r.Get(ctx, centralKey("ovn-northd"), &deploy)).To(Succeed())
+	replicas := *deploy.Spec.Replicas
+	deploy.Status.ObservedGeneration = deploy.Generation
+	deploy.Status.ReadyReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
+	deploy.Status.UpdatedReplicas = 1
+	deploy.Status.Replicas = replicas + 1
+	deploy.Status.Conditions = []appsv1.DeploymentCondition{{
+		Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue,
+	}}
+	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
+
+	res, err := r.reconcileNorthd(ctx, r.Client, cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+	cond := ovnCentralCondition(cr, conditionTypeNorthdReady)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonDeploymentProgressing))
+	g.Expect(cr.Status.InstalledImage).To(Equal("previous"),
+		"the image is recorded once every northd pod runs it")
+}
+
 // A target cluster that grants the operator no deployments verb fails here. The
 // condition has to flip on that pass: the aggregate Ready is re-derived from the
 // sub-conditions at the new observedGeneration, so a condition left untouched

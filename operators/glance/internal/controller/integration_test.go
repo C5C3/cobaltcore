@@ -65,6 +65,8 @@ func setupEnvTestWithController(t testing.TB, skipNameValidation bool, opts ...f
 			return (&glancev1alpha1.GlanceBackendWebhook{Client: mgr.GetAPIReader()}).SetupWebhookWithManager(mgr)
 		},
 		func(mgr ctrl.Manager) error {
+			hc := mgr.GetHTTPClient() // every manager client sends through it
+			hc.Transport = writeRecorder{hc.Transport}
 			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)
 			if err != nil {
 				return err

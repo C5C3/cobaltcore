@@ -1353,6 +1353,9 @@ func TestKeystoneService_AggregateReadyOnceBothBlocksConverge(t *testing.T) {
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(got.Status.ObservedGeneration).To(Equal(ks.Generation))
+	got.Generation++
+	_, _ = (&KeystoneServiceReconciler{}).updateStatus(context.Background(), got, &got.Status, ctrl.Result{}, nil)
+	g.Expect(ksCondition(got, conditionTypeReady).Message).To(ContainSubstring("last observed generation"))
 }
 
 func TestKeystoneService_AggregateNotReadyWhileOneBlockIsPending(t *testing.T) {

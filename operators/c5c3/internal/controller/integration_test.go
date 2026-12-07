@@ -569,194 +569,150 @@ func simulateRabbitmqClusterReadyWhenPresent(t testing.TB, ctx context.Context, 
 		To(Succeed(), "simulate RabbitmqCluster ready")
 }
 
-// simulateKeystoneReadyWhenPresent waits for the projected Keystone child, then
-// sets its Ready condition True inline (there is no Keystone simulator — the
-// reconcileKeystone gate mirrors the child Ready condition).
-func simulateKeystoneReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
+// reportServiceChildReady waits for the projected first-party service child at
+// key, then reports it Ready the way its operator does: Ready=True observed for
+// the generation the operator reconciled, beside whatever report writes with it
+// (the installed release, a status.observedGeneration). No service operator runs
+// in envtest. Every one of them stamps its aggregate Ready with the generation it
+// reconciled, and the ControlPlane mirrors a child's Ready only when it was
+// observed for the child's current generation, so an unstamped Ready would hold
+// the projection at WaitingFor<Service> for good.
+//
+// Each attempt re-reads the child and stamps its live generation. The
+// ControlPlane re-applies the child on every pass, and an apply that moves the
+// spec between the read and the status write fails that write on the
+// resourceVersion; the retry then stamps the generation the apply produced, not
+// the one it replaced. A spec change projected AFTER the write leaves the Ready
+// behind on the earlier generation, as a real operator's stays until its next
+// pass: calling the simulator again reports the new generation.
+func reportServiceChildReady[T client.Object](
+	t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey,
+	kind string, child T, statusConditions func(T) *[]metav1.Condition, report func(T),
+) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
-	ks := &keystonev1alpha1.Keystone{}
 	g.Eventually(func() error {
-		return c.Get(ctx, key, ks)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Keystone child should be created")
+		if err := c.Get(ctx, key, child); err != nil {
+			return err
+		}
+		meta.SetStatusCondition(statusConditions(child), metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: child.GetGeneration(),
+			Reason:             "AllReady",
+			Message:            "simulated ready",
+		})
+		report(child)
+		return c.Status().Update(ctx, child)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+		"the %s child should be projected and reported Ready for its live generation", kind)
+}
 
-	meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "KeystoneReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	ks.Status.InstalledRelease = ks.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, ks)).To(Succeed(), "set Keystone Ready=True")
+// simulateKeystoneReadyWhenPresent waits for the projected Keystone child, then
+// reports it Ready for its live generation through reportServiceChildReady
+// (there is no Keystone simulator — the reconcileKeystone gate mirrors the child
+// Ready condition).
+func simulateKeystoneReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
+	t.Helper()
+	reportServiceChildReady(t, ctx, c, key, "Keystone", &keystonev1alpha1.Keystone{},
+		func(ks *keystonev1alpha1.Keystone) *[]metav1.Condition { return &ks.Status.Conditions },
+		func(ks *keystonev1alpha1.Keystone) {
+			// The release the operator writes once its migrations completed.
+			ks.Status.InstalledRelease = ks.Spec.Image.Tag
+		})
 }
 
 // simulateHorizonReadyWhenPresent waits for the projected Horizon child, then
-// sets its aggregate Ready condition True so reconcileHorizon's mirror flips
+// reports it Ready for its live generation so reconcileHorizon's mirror flips
 // HorizonReady (there is no horizon-operator running in envtest).
 func simulateHorizonReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	hz := &horizonv1alpha1.Horizon{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, hz)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Horizon child should be created")
-
-	meta.SetStatusCondition(&hz.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The generation the operator reports Ready for.
-	hz.Status.ObservedGeneration = hz.Generation
-	g.Expect(c.Status().Update(ctx, hz)).To(Succeed(), "set Horizon Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Horizon", &horizonv1alpha1.Horizon{},
+		func(hz *horizonv1alpha1.Horizon) *[]metav1.Condition { return &hz.Status.Conditions },
+		func(hz *horizonv1alpha1.Horizon) {
+			// The generation the operator reports Ready for, which status.services
+			// reads beside the condition's own.
+			hz.Status.ObservedGeneration = hz.Generation
+		})
 }
 
-// simulateGlanceReadyWhenPresent waits for the projected Glance child, then sets
-// its aggregate Ready condition True so reconcileGlance's mirror flips GlanceReady
-// (there is no glance-operator running in envtest). Mirrors
-// simulateHorizonReadyWhenPresent.
+// simulateGlanceReadyWhenPresent waits for the projected Glance child, then
+// reports it Ready for its live generation so reconcileGlance's mirror flips
+// GlanceReady (there is no glance-operator running in envtest).
 func simulateGlanceReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	gl := &glancev1alpha1.Glance{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, gl)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Glance child should be created")
-
-	meta.SetStatusCondition(&gl.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	gl.Status.InstalledRelease = gl.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, gl)).To(Succeed(), "set Glance Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Glance", &glancev1alpha1.Glance{},
+		func(gl *glancev1alpha1.Glance) *[]metav1.Condition { return &gl.Status.Conditions },
+		func(gl *glancev1alpha1.Glance) {
+			// The release the operator writes once its migrations completed.
+			gl.Status.InstalledRelease = gl.Spec.Image.Tag
+		})
 }
 
-// simulatePlacementReadyWhenPresent waits for the projected Placement child, then
-// sets its aggregate Ready condition True so reconcilePlacement's mirror flips
-// PlacementReady (there is no placement-operator running in envtest). Mirrors
-// simulateGlanceReadyWhenPresent.
+// simulatePlacementReadyWhenPresent waits for the projected Placement child,
+// then reports it Ready for its live generation so reconcilePlacement's mirror
+// flips PlacementReady (there is no placement-operator running in envtest).
 func simulatePlacementReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	pl := &placementv1alpha1.Placement{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, pl)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Placement child should be created")
-
-	meta.SetStatusCondition(&pl.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	pl.Status.InstalledRelease = pl.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, pl)).To(Succeed(), "set Placement Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Placement", &placementv1alpha1.Placement{},
+		func(pl *placementv1alpha1.Placement) *[]metav1.Condition { return &pl.Status.Conditions },
+		func(pl *placementv1alpha1.Placement) {
+			// The release the operator writes once its migrations completed.
+			pl.Status.InstalledRelease = pl.Spec.Image.Tag
+		})
 }
 
 // simulateBarbicanReadyWhenPresent waits for the projected Barbican child, then
-// sets its aggregate Ready condition True so reconcileBarbican's mirror flips
-// BarbicanReady (there is no barbican-operator running in envtest). Mirrors
-// simulatePlacementReadyWhenPresent.
+// reports it Ready for its live generation so reconcileBarbican's mirror flips
+// BarbicanReady (there is no barbican-operator running in envtest).
 func simulateBarbicanReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	bn := &barbicanv1alpha1.Barbican{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, bn)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Barbican child should be created")
-
-	meta.SetStatusCondition(&bn.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	bn.Status.InstalledRelease = bn.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, bn)).To(Succeed(), "set Barbican Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Barbican", &barbicanv1alpha1.Barbican{},
+		func(bn *barbicanv1alpha1.Barbican) *[]metav1.Condition { return &bn.Status.Conditions },
+		func(bn *barbicanv1alpha1.Barbican) {
+			// The release the operator writes once its migrations completed.
+			bn.Status.InstalledRelease = bn.Spec.Image.Tag
+		})
 }
 
 // simulateNeutronReadyWhenPresent waits for the projected Neutron child, then
-// sets its aggregate Ready condition True so reconcileNeutron's mirror flips
-// NeutronReady (there is no neutron-operator running in envtest). Mirrors
-// simulateBarbicanReadyWhenPresent.
+// reports it Ready for its live generation so reconcileNeutron's mirror flips
+// NeutronReady (there is no neutron-operator running in envtest).
 func simulateNeutronReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	nn := &neutronv1alpha1.Neutron{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, nn)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Neutron child should be created")
-
-	meta.SetStatusCondition(&nn.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	nn.Status.InstalledRelease = nn.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, nn)).To(Succeed(), "set Neutron Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Neutron", &neutronv1alpha1.Neutron{},
+		func(nn *neutronv1alpha1.Neutron) *[]metav1.Condition { return &nn.Status.Conditions },
+		func(nn *neutronv1alpha1.Neutron) {
+			// The release the operator writes once its migrations completed.
+			nn.Status.InstalledRelease = nn.Spec.Image.Tag
+		})
 }
 
-// simulateCinderReadyWhenPresent waits for the projected Cinder child, then sets
-// its aggregate Ready condition True so reconcileCinder's mirror flips
-// CinderReady (there is no cinder-operator running in envtest). Mirrors
-// simulateNeutronReadyWhenPresent.
+// simulateCinderReadyWhenPresent waits for the projected Cinder child, then
+// reports it Ready for its live generation so reconcileCinder's mirror flips
+// CinderReady (there is no cinder-operator running in envtest).
 func simulateCinderReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	cn := &cinderv1alpha1.Cinder{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, cn)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Cinder child should be created")
-
-	meta.SetStatusCondition(&cn.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	cn.Status.InstalledRelease = cn.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, cn)).To(Succeed(), "set Cinder Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Cinder", &cinderv1alpha1.Cinder{},
+		func(cn *cinderv1alpha1.Cinder) *[]metav1.Condition { return &cn.Status.Conditions },
+		func(cn *cinderv1alpha1.Cinder) {
+			// The release the operator writes once its migrations completed.
+			cn.Status.InstalledRelease = cn.Spec.Image.Tag
+		})
 }
 
-// simulateNovaReadyWhenPresent waits for the projected Nova child, then sets its
-// aggregate Ready condition True so reconcileNova's mirror flips NovaReady (there
-// is no nova-operator running in envtest). Mirrors
-// simulateCinderReadyWhenPresent.
+// simulateNovaReadyWhenPresent waits for the projected Nova child, then reports
+// it Ready for its live generation so reconcileNova's mirror flips NovaReady
+// (there is no nova-operator running in envtest).
 func simulateNovaReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
-	g := NewGomegaWithT(t)
-
-	nv := &novav1alpha1.Nova{}
-	g.Eventually(func() error {
-		return c.Get(ctx, key, nv)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Nova child should be created")
-
-	meta.SetStatusCondition(&nv.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllReady",
-		Message: "simulated ready",
-	})
-	// The release the operator writes once its migrations completed.
-	nv.Status.InstalledRelease = nv.Spec.Image.Tag
-	g.Expect(c.Status().Update(ctx, nv)).To(Succeed(), "set Nova Ready=True")
+	reportServiceChildReady(t, ctx, c, key, "Nova", &novav1alpha1.Nova{},
+		func(nv *novav1alpha1.Nova) *[]metav1.Condition { return &nv.Status.Conditions },
+		func(nv *novav1alpha1.Nova) {
+			// The release the operator writes once its migrations completed.
+			nv.Status.InstalledRelease = nv.Spec.Image.Tag
+		})
 }
 
 // simulateOVNCentralReadyWhenPresent waits for the OVNCentral
@@ -1959,7 +1915,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	glanceVDS := &esgenv1alpha1.VaultDynamicSecret{}
 	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: glanceDBCredentialSecretName(cp)}, glanceVDS)).
 		To(Succeed(), "operator must create the per-CP Glance VaultDynamicSecret generator")
-	g.Expect(glanceVDS.Spec.Path).To(Equal(glanceDBDynamicCredsPathFor(cp)))
+	g.Expect(glanceVDS.Spec.Path).To(Equal(glanceDBCredentialTarget(cp).credsPath))
 	g.Expect(glanceVDS.Spec.Provider.Auth.Kubernetes.Role).To(Equal(glanceDBDynamicVaultRole))
 	g.Expect(metav1.GetControllerOf(glanceVDS)).NotTo(BeNil(), "Glance VaultDynamicSecret must be owned by the ControlPlane")
 
@@ -3781,6 +3737,82 @@ func TestIntegration_SuspendedControlPlaneStopsProjection(t *testing.T) {
 		g.Expect(c.Get(ctx, cpKey, cp)).To(Succeed())
 		g.Expect(meta.FindStatusCondition(cp.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+}
+
+// TestIntegration_ServiceReadyGoesStaleOnSpecEditThenRecovers pins, through the
+// ControlPlane's own reconcile loop, that a projected service is ready only for
+// the spec it was last projected with (#1809). A ControlPlane spec edit moves the
+// Keystone child to a new generation while the Ready its operator reported for
+// the previous one still reads True. That Ready says nothing about the edited
+// spec, so KeystoneReady waits on the child and the aggregate Ready drops, both
+// at the edited ControlPlane generation, until the operator reports the new child
+// generation; then both recover. Keystone stands in for every service projected
+// through commonreconcile.ProjectChild.
+func TestIntegration_ServiceReadyGoesStaleOnSpecEditThenRecovers(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	cpKey, childKey := suspendTestControlPlane(t, ctx, c, "test-stale-ready-")
+	cp := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(c.Get(ctx, cpKey, cp)).To(Succeed(), "get ControlPlane")
+	simulateCatalogServiceEndpointAvailableWhenPresent(t, ctx, c, cp)
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeReady, metav1.ConditionTrue, itEventuallyTimeout)
+
+	before := &keystonev1alpha1.Keystone{}
+	g.Expect(c.Get(ctx, childKey, before)).To(Succeed(), "get projected Keystone child")
+	g.Expect(conditions.IsReadyAt(before.Status.Conditions, before.Generation)).To(BeTrue(),
+		"the child starts out Ready for its current generation")
+
+	setControlPlaneSpec(t, ctx, c, cpKey, func(cp *c5c3v1alpha1.ControlPlane) {
+		cp.Spec.Sizing = sizingOf(c5c3v1alpha1.SizingSpec{
+			Keystone: &c5c3v1alpha1.KeystoneSizingSpec{API: apiReplicas(2)},
+		})
+	}, "raise the Keystone API replicas on the ControlPlane")
+
+	// The edit reaches the child. Nothing has reported on it, so the child still
+	// carries the Ready reported for the earlier generation, True.
+	edited := &keystonev1alpha1.Keystone{}
+	g.Eventually(func(g Gomega) {
+		g.Expect(c.Get(ctx, childKey, edited)).To(Succeed())
+		g.Expect(edited.Spec.Deployment.Replicas).To(Equal(int32(2)), "the replica change must be projected")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	g.Expect(edited.Generation).To(BeNumerically(">", before.Generation), "the projected edit moves the child's generation")
+	childReady := meta.FindStatusCondition(edited.Status.Conditions, conditionTypeReady)
+	g.Expect(childReady).NotTo(BeNil())
+	g.Expect(childReady.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(childReady.ObservedGeneration).To(Equal(before.Generation))
+
+	// The ControlPlane must not mirror that Ready, on the pass that projected the
+	// edit or on any pass after it.
+	waitingOnStaleChild := func(g Gomega) {
+		live := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+		g.Expect(conditions.Observe(live.Status.Conditions, conditionTypeKeystoneReady, live.Generation)).
+			To(Equal(conditions.ObservationFalse), "KeystoneReady must be False for the edited generation")
+		g.Expect(meta.FindStatusCondition(live.Status.Conditions, conditionTypeKeystoneReady).Reason).
+			To(Equal("WaitingForKeystone"))
+		g.Expect(conditions.Observe(live.Status.Conditions, conditionTypeReady, live.Generation)).
+			To(Equal(conditions.ObservationFalse), "the aggregate Ready must be False for the edited generation")
+	}
+	g.Eventually(waitingOnStaleChild, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+		"a Ready the child reported before the edit must not report the edited service ready")
+	g.Consistently(waitingOnStaleChild, 3*time.Second, itPollInterval).Should(Succeed(),
+		"the ControlPlane must keep waiting while the child's Ready predates its spec")
+
+	// The keystone-operator reports on the edited spec. The ControlPlane mirrors it
+	// and the aggregate recovers, both for the edited generation.
+	simulateKeystoneReadyWhenPresent(t, ctx, c, childKey)
+	g.Eventually(func(g Gomega) {
+		live := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+		g.Expect(conditions.IsTrueAt(live.Status.Conditions, conditionTypeKeystoneReady, live.Generation)).To(BeTrue(),
+			"KeystoneReady must recover for the edited generation")
+		g.Expect(conditions.IsReadyAt(live.Status.Conditions, live.Generation)).To(BeTrue(),
+			"the aggregate Ready must recover for the edited generation")
+		g.Expect(live.Status.ObservedGeneration).To(Equal(live.Generation))
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+		"a Ready reported for the child's current generation must be mirrored")
 }
 
 // TestIntegration_DBCredentialsGate_BlocksKeystoneUntilSecretExists proves the

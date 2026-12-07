@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -379,23 +380,31 @@ func TestReconcileVolumeServices_ApplyFailureNamesTheDeployment(t *testing.T) {
 
 // TestReconcileVolumeServices_RollingUpdateHoldsUntilConverged covers the upgrade
 // gate: the contract phase runs migrations the old volume services have no code
-// for, so the pass polls until every one of them runs the new image.
+// for, so the pass polls until every one of them runs the new image. The Recreate
+// old pod still counted ready keeps VolumeServicesReady False outside an upgrade
+// too, without holding the pass.
 func TestReconcileVolumeServices_RollingUpdateHoldsUntilConverged(t *testing.T) {
 	ctx := context.Background()
 	backend := testBackendProjection("nfs")
 
 	t.Run("a replica still on the old template holds the pass", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cinder := rollingUpdateCinder()
-		lagging := readyVolumeDeployment(cinder, backend)
-		lagging.Status.UpdatedReplicas = 0
-		r := newCinderTestReconciler(cinder, lagging)
+		for _, tc := range []struct {
+			cinder  *cinderv1alpha1.Cinder
+			requeue time.Duration
+		}{{workloadCinder(), 0}, {rollingUpdateCinder(), commonreconcile.RequeueDeploymentPolling}} {
+			g := NewGomegaWithT(t)
+			lagging := readyVolumeDeployment(tc.cinder, backend)
+			lagging.Status.UpdatedReplicas = 0
+			r := newCinderTestReconciler(tc.cinder, lagging)
 
-		res, err := r.reconcileVolumeServices(ctx, r.Client, cinder, []backendProjection{backend},
-			workloadArtifacts(), workloadDigests{}, testEgressPort)
+			res, err := r.reconcileVolumeServices(ctx, r.Client, tc.cinder, []backendProjection{backend},
+				workloadArtifacts(), workloadDigests{}, testEgressPort)
 
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(tc.requeue))
+			g.Expect(cinderCondition(tc.cinder, "VolumeServicesReady").Reason).
+				To(Equal(conditionReasonWaitingForVolumeServices))
+		}
 	})
 
 	t.Run("a converged rollout releases the pass", func(t *testing.T) {

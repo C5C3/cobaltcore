@@ -255,37 +255,8 @@ type (
 	GatewayParentRefSpec       = commonv1.GatewayParentRefSpec
 )
 
-// ServiceUserSpec identifies the Keystone service account Placement uses to
-// validate tokens and call other services, and references the Secret holding its
-// password. The name and domain fields are optional; the defaulting webhook
-// materializes them (username placement, projectName service, userDomainName and
-// projectDomainName Default), so a minimal CR need only supply the password
-// Secret reference.
-type ServiceUserSpec struct {
-	// Username is the Keystone username Placement authenticates as
-	// ([keystone_authtoken] username). Webhook-defaulted to "placement".
-	// +optional
-	Username string `json:"username,omitempty"`
-
-	// ProjectName is the Keystone project the service user scopes to
-	// ([keystone_authtoken] project_name). Webhook-defaulted to "service".
-	// +optional
-	ProjectName string `json:"projectName,omitempty"`
-
-	// UserDomainName is the domain the service user lives in
-	// ([keystone_authtoken] user_domain_name). Webhook-defaulted to "Default".
-	// +optional
-	UserDomainName string `json:"userDomainName,omitempty"`
-
-	// ProjectDomainName is the domain the service project lives in
-	// ([keystone_authtoken] project_domain_name). Webhook-defaulted to "Default".
-	// +optional
-	ProjectDomainName string `json:"projectDomainName,omitempty"`
-
-	// SecretRef references the Secret holding the service user's password. The
-	// key is webhook-defaulted to "password".
-	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
-}
+// ServiceUserSpec identifies the Placement service account. Its username defaults to placement.
+type ServiceUserSpec = commonv1.ServiceUserSpec
 
 // APIServerSpec tunes the Placement API server process. It carries the uWSGI
 // parameters alone: placement has only ever shipped a WSGI application and no
@@ -352,6 +323,11 @@ func (s *PlacementSpec) EffectiveKeystonePublicEndpoint() string {
 		return s.KeystonePublicEndpoint
 	}
 	return s.KeystoneEndpoint
+}
+
+// EffectiveServiceUser resolves the same identity during admission and reconciliation.
+func (s *PlacementSpec) EffectiveServiceUser() ServiceUserSpec {
+	return s.ServiceUser.WithDefaults("placement")
 }
 
 func init() {

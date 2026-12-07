@@ -22,8 +22,9 @@ resources, and aggregates their readiness.
 | CRD | API group | Description |
 | --- | --- | --- |
 | `ControlPlane` | `c5c3.io/v1alpha1` | Top-level resource for a whole control plane: infrastructure, services, identity plane ([CRD reference](../reference/c5c3/controlplane-crd.md)) |
-| `CredentialRotation` | `c5c3.io/v1alpha1` | Rotates the admin application credential ([reconciler reference](../reference/c5c3/controlplane-reconciler.md)) |
-| `SecretAggregate` | `c5c3.io/v1alpha1` | Aggregates secrets from multiple sources into one consumer Secret ([CRD reference](../reference/c5c3/controlplane-crd.md#secretaggregate)) |
+| `CredentialRotation` | `c5c3.io/v1alpha1` | Rotates the admin application credential, or the service-account password of a KeystoneService, once on request ([reconciler reference](../reference/c5c3/controlplane-reconciler.md)) |
+| `SizingProfile` | `c5c3.io/v1alpha1` | Cluster-scoped sizing a ControlPlane references between its built-in base profile and its own `spec.sizing`; it has no controller of its own ([CRD reference](../reference/c5c3/controlplane-crd.md#sizingprofile)) |
+| `SecretAggregate` | `c5c3.io/v1alpha1` | Reserved for aggregating secrets into one consumer Secret; the kind ships its types only, with no controller yet ([CRD reference](../reference/c5c3/controlplane-crd.md#secretaggregate)) |
 | `KeystoneService` | `c5c3.io/v1alpha1` | Registers one service against a ControlPlane's identity plane: catalog entry and service account, from the service's own namespace ([CRD reference](../reference/c5c3/keystoneservice-crd.md)) |
 | `KeystoneUser` | `c5c3.io/v1alpha1` | Orders one Keystone user from a namespace a ControlPlane assigns, on the management cluster or a target cluster, and delivers its credentials as a Secret beside the order ([CRD reference](../reference/c5c3/keystoneuser-crd.md)) |
 | `KeystoneProject` | `c5c3.io/v1alpha1` | Orders one Keystone project in the ControlPlane's admin domain from an assigned namespace ([CRD reference](../reference/c5c3/keystoneproject-crd.md)) |
@@ -37,7 +38,9 @@ resources, and aggregates their readiness.
 
 One operator per OpenStack service (`operators/<service>/`), all built on the
 scaffolding the Keystone operator establishes and all following the API-group
-convention `<service>.openstack.c5c3.io`.
+convention `<service>.openstack.c5c3.io`. The lifecycle, configuration and
+readiness contracts they share, and where each controller departs from them,
+are listed on [Operator Contracts](../reference/operator-contracts.md).
 
 | Operator | CRDs | Service | Reference |
 | --- | --- | --- | --- |
@@ -49,7 +52,7 @@ convention `<service>.openstack.c5c3.io`.
 | ovn-operator | `OVNCentral`, `OVNChassis` | SDN control plane and chassis | [Overview](../reference/ovn/) |
 | neutron-operator | `Neutron`, `NeutronMetadataAgent` | Networking | [Overview](../reference/neutron/) |
 | cinder-operator | `Cinder`, `CinderBackend`, `CinderBackupBackend` | Block storage | [Overview](../reference/cinder/) |
-| nova-operator | `Nova` | Compute control plane | [Overview](../reference/nova/) |
+| nova-operator | `Nova`, `NovaCompute` | Compute control plane and compute pools | [Overview](../reference/nova/) |
 
 The ovn-operator is the exception to the one-operator-per-service rule. It
 manages no OpenStack service of its own; it owns the OVN and Open vSwitch

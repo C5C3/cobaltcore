@@ -22,6 +22,8 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
+	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -194,6 +196,11 @@ type configArtifacts struct {
 	// own subset of them, so they need to know which optional file (logging.ini)
 	// this render produced.
 	dataKeys []string
+	// rendered is set when this pass rendered the ConfigMap from the current
+	// spec, and left unset when it fell back to the last-good one. The history
+	// is pruned only behind a rendered revision, so a CR serving its last-good
+	// config keeps the revisions a fix could return to.
+	rendered bool
 }
 
 // reconcileConfig renders nova.conf and the four role overlays into an immutable
@@ -206,6 +213,9 @@ type configArtifacts struct {
 // the artefacts the live API Deployment currently mounts, so the running pods
 // keep their last-good config instead of a document with injected INI lines, and
 // empty names on first install.
+//
+// The step publishes a revision and never deletes one: the history is pruned by
+// pruneConfigHistory once the pass has rolled every consumer onto it.
 func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova,
 ) (ctrl.Result, configArtifacts, error) {
@@ -258,27 +268,79 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 		data[loggingINIDataKey] = config.RenderLoggingConf(logging.Level)
 	}
 
-	baseName := nova.Name + "-config"
 	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, nova,
-		baseName, nova.Namespace, data)
+		configBaseName(nova), nova.Namespace, data)
 	if err != nil {
 		markConfigFailed(nova, err)
 		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("creating config ConfigMap: %w", err)
-	}
-	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, nova, config.PruneOptions{
-		BaseName:    baseName,
-		Namespace:   nova.Namespace,
-		CurrentName: configMapName,
-		Retain:      defaultConfigMapRetainCount,
-	}); err != nil {
-		markConfigFailed(nova, err)
-		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}
 
 	return ctrl.Result{}, configArtifacts{
 		configMapName: configMapName,
 		dataKeys:      slices.Sorted(maps.Keys(data)),
+		rendered:      true,
 	}, nil
+}
+
+// configBaseName is the base name the content-hashed config ConfigMaps of a Nova
+// share, and the label their history is selected by.
+func configBaseName(nova *novav1alpha1.Nova) string {
+	return nova.Name + "-config"
+}
+
+// configConsumerConditionTypes are the readiness conditions of the workload
+// steps whose pods mount the rendered config. Each is True once its Deployment
+// rolled out onto the current pod template, or once a disabled console proxy's
+// deletion is issued; pruneConfigHistory pins what retiring pods still mount.
+var configConsumerConditionTypes = []string{
+	"ConductorReady",
+	"SchedulerReady",
+	"MetadataReady",
+	"ConsoleProxyReady",
+	"DeploymentReady",
+}
+
+// pruneConfigHistory deletes the config revisions beyond the current one and
+// the defaultConfigMapRetainCount newest before it, once reconcileService saw
+// every Deployment roll out. A revision stays while a not yet terminated pod of
+// this Nova, a retiring console proxy or old-template replica included, or any
+// Job in the namespace mounts it: migration Jobs carry no app labels and a
+// NovaCompute creates the discovery Job. The archive CronJob was re-applied in
+// this pass and its started runs are Jobs. A failed read deletes nothing.
+func (r *NovaReconciler) pruneConfigHistory(ctx context.Context, children client.Client,
+	nova *novav1alpha1.Nova, art configArtifacts,
+) error {
+	inUse := config.NewInUseLookup(config.JobReferences(children, nova.Namespace), r.podReferences(children, nova))
+	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, nova, config.PruneOptions{
+		BaseName:    configBaseName(nova),
+		Namespace:   nova.Namespace,
+		CurrentName: art.configMapName,
+		Retain:      defaultConfigMapRetainCount,
+		InUse:       inUse.ConfigMaps,
+	}); err != nil {
+		return fmt.Errorf("pruning config ConfigMaps: %w", err)
+	}
+	return nil
+}
+
+// podReferences observes the pods of this Nova through the uncached reader of
+// the cluster that holds them, as jobPodTerminationMessage reads Job pods: the
+// operator may list pods but not watch them. A deleted Deployment's pods keep
+// their revision mounted until they are gone, which no readiness condition
+// waits for.
+func (r *NovaReconciler) podReferences(children client.Client, nova *novav1alpha1.Nova) config.ReferenceSource {
+	return func(ctx context.Context, refs *config.References) error {
+		reader, err := commonmulticluster.ResolveChildrenAPIReader(ctx, r.Resolver, r.apiReader, nova.Spec.TargetClusterRef)
+		if err != nil {
+			return fmt.Errorf("resolving the reader for the pods of Nova %s: %w", nova.Name, err)
+		}
+		if reader == nil {
+			// No manager behind this reconciler (unit tests).
+			reader = children
+		}
+		return config.PodReferences(reader, nova.Namespace,
+			client.MatchingLabels(naming.SelectorLabels(novaAppName, nova.Name)))(ctx, refs)
+	}
 }
 
 // operatorDefaults builds the operator-owned nova.conf sections from the CRD
@@ -405,13 +467,14 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 // the control plane's token middleware caches, and operatorDefaults sets it
 // there from the resolved server list.
 func clientSectionParams(spec *novav1alpha1.NovaSpec) keystoneauth.SectionParams {
+	user := spec.EffectiveServiceUser()
 	return keystoneauth.SectionParams{
 		AuthURL:            spec.KeystoneEndpoint,
 		WWWAuthenticateURI: spec.EffectiveKeystonePublicEndpoint(),
-		Username:           spec.ServiceUser.Username,
-		ProjectName:        spec.ServiceUser.ProjectName,
-		UserDomainName:     spec.ServiceUser.UserDomainName,
-		ProjectDomainName:  spec.ServiceUser.ProjectDomainName,
+		Username:           user.Username,
+		ProjectName:        user.ProjectName,
+		UserDomainName:     user.UserDomainName,
+		ProjectDomainName:  user.ProjectDomainName,
 		RegionName:         spec.Region,
 	}
 }

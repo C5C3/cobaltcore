@@ -7,20 +7,20 @@
 <text x="385.5" y="145.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileDelete() (deletionTimestamp set)</text>
 <polyline points="90,138 130,138" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="160,196 188,196" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="203.2" font-size="20" font-weight="400" fill="#2B3440">MariaDB CRs still live</text>
-<rect x="446" y="182" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="489" y="202.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="546" y="203.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingDatabase</text>
+<text x="200" y="203.2" font-size="20" font-weight="400" fill="#2B3440">Delete issued on an owned MariaDB CR</text>
+<rect x="615" y="182" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="658" y="202.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="715" y="203.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingDatabase</text>
 <polyline points="160,228 188,228" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="235.2" font-size="20" font-weight="400" fill="#2B3440">MariaDB cleanup done</text>
-<rect x="446" y="214" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="489" y="234.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="546" y="235.2" font-size="20" font-weight="700" fill="#2B3440">DatabaseFinalized</text>
+<text x="200" y="235.2" font-size="20" font-weight="400" fill="#2B3440">owned MariaDB CRs terminating or gone</text>
+<rect x="615" y="214" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="658" y="234.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="715" y="235.2" font-size="20" font-weight="700" fill="#2B3440">DatabaseFinalized</text>
 <polyline points="160,260 188,260" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="267.2" font-size="20" font-weight="400" fill="#2B3440">target cluster gone</text>
-<rect x="446" y="246" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="495" y="266.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="558" y="267.2" font-size="20" font-weight="700" fill="#2B3440">RemoteChildrenAbandoned</text>
+<rect x="615" y="246" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="664" y="266.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="727" y="267.2" font-size="20" font-weight="700" fill="#2B3440">RemoteChildrenAbandoned</text>
 <polyline points="160,162 160,260" fill="none" stroke="#7D8794" stroke-width="2"/>
 <rect x="130" y="290" width="404" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="332" y="321.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileDBConnectionSecrets()</text>

@@ -5,6 +5,8 @@
 package v1alpha1
 
 import (
+	"cmp"
+
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -321,6 +323,18 @@ type HorizonSpec struct {
 	Suspend bool `json:"suspend,omitempty"`
 }
 
+// EffectiveCacheBackend resolves spec.cache.backend the same way during
+// admission and reconciliation.
+func (s *HorizonSpec) EffectiveCacheBackend() string {
+	return cmp.Or(s.Cache.Backend, DefaultCacheBackend)
+}
+
+// EffectiveSecretKeyKey resolves spec.secretKeyRef.key the same way during
+// admission and reconciliation.
+func (s *HorizonSpec) EffectiveSecretKeyKey() string {
+	return cmp.Or(s.SecretKeyRef.Key, DefaultSecretKeyKey)
+}
+
 // WebSSOSpec configures Horizon's federated single-sign-on surface. Each
 // field maps onto one upstream WEBSSO_* Django setting, rendered by the
 // settings renderer so operators never hand-write Python literals into
@@ -450,6 +464,12 @@ type MultiDomainSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	DomainChoices []DomainChoice `json:"domainChoices,omitempty"`
+}
+
+// EffectiveDefaultDomain resolves defaultDomain the same way during admission
+// and reconciliation.
+func (m *MultiDomainSpec) EffectiveDefaultDomain() string {
+	return cmp.Or(m.DefaultDomain, DefaultMultiDomainDefaultDomain)
 }
 
 // DomainChoice is one entry of the login page's domain dropdown.

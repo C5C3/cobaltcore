@@ -55,6 +55,13 @@ reference, for the ControlPlane watch.
 carries an order's name, namespace and cluster, the kind's prefix segment and
 its three ownership label keys.
 
+The five reconcilers, like the MariaDBDatabase and RabbitMQVhost reconcilers,
+run `Reconcile` through `reconcileOrder`: it resolves the order's cluster, reads
+the order there, hands a deleting order to the kind's `reconcileDelete` and a
+live one to its `reconcileNormal`, and persists the status `reconcileNormal`
+wrote. [Operator Contracts](../operator-contracts.md) compares that pass with
+the other controllers'.
+
 | Function | Purpose |
 | --- | --- |
 | `orderRef.childPrefix` | `<name>-<first 8 hex of sha256(<cluster>/<namespace>/<name>)>-<segment>-`, the prefix of every child |

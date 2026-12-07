@@ -10,8 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
@@ -476,19 +479,60 @@ func TestReconcileConfig_InvalidProjectionOnFirstInstall(t *testing.T) {
 	g.Expect(name).To(BeEmpty())
 }
 
-// TestReconcileConfig_PrunesToRetainCount pins the rollback depth: three
-// historical Secrets survive beside the current one.
+// TestReconcileConfig_PrunesToRetainCount pins where the history is pruned and
+// the rollback depth: the config step publishes without pruning, and a
+// converged pass leaves three historical Secrets beside the current one.
 func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
 	g := NewGomegaWithT(t)
 	barbican := testBarbican()
 
-	stale := make([]client.Object, 0, 5)
-	for i := range 5 {
+	stale := staleConfigSecrets(barbican, 5)
+	r, current := renderConfig(t, barbican, validProjection(), stale...)
+	g.Expect(configSecretNames(t, r, barbican)).To(HaveLen(len(stale)+1), "the config step publishes without pruning")
+
+	g.Expect(r.pruneConfigHistory(context.Background(), r.Client, barbican, current.Name)).To(Succeed())
+	names := configSecretNames(t, r, barbican)
+	g.Expect(names).To(HaveLen(defaultConfigRetainCount+1),
+		"the current Secret plus %d historical ones", defaultConfigRetainCount)
+	g.Expect(names).To(ContainElement(current.Name))
+}
+
+// TestPruneConfigHistory_KeepsRevisionsJobsRead pins the Job pin: a db-clean run
+// the CronJob started from an earlier template keeps the revision it reads,
+// however far past the rollback depth it is.
+func TestPruneConfigHistory_KeepsRevisionsJobsRead(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := testBarbican()
+
+	stale := staleConfigSecrets(barbican, 5)
+	oldest := stale[0].GetName()
+	run := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: barbican.Name + "-db-clean-29000000", Namespace: testNamespace},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+			Name:         "config",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: oldest}},
+		}}}}},
+	}
+	r, current := renderConfig(t, barbican, validProjection(), append(stale, run)...)
+
+	g.Expect(r.pruneConfigHistory(context.Background(), r.Client, barbican, current.Name)).To(Succeed())
+	g.Expect(configSecretNames(t, r, barbican)).To(ConsistOf(current.Name, oldest,
+		stale[2].GetName(), stale[3].GetName(), stale[4].GetName()),
+		"the current Secret, the %d newest historical ones, and the one a Job reads", defaultConfigRetainCount)
+}
+
+// staleConfigSecrets returns n historical config Secrets the Barbican owns, the
+// first one the oldest.
+func staleConfigSecrets(barbican *barbicanv1alpha1.Barbican, n int) []client.Object {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stale := make([]client.Object, 0, n)
+	for i := range n {
 		stale = append(stale, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-config-stale%d", barbican.Name, i),
-				Namespace: testNamespace,
-				Labels:    map[string]string{config.ConfigBaseLabelKey: barbican.Name + "-config"},
+				Name:              fmt.Sprintf("%s-config-stale%d", barbican.Name, i),
+				Namespace:         testNamespace,
+				CreationTimestamp: metav1.NewTime(created.Add(time.Duration(i) * time.Hour)),
+				Labels:            map[string]string{config.ConfigBaseLabelKey: barbican.Name + "-config"},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: barbicanv1alpha1.GroupVersion.String(),
 					Kind:       "Barbican",
@@ -499,19 +543,120 @@ func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
 			},
 		})
 	}
-	r, current := renderConfig(t, barbican, validProjection(), stale...)
+	return stale
+}
 
+// configSecretNames lists the config Secret revisions left in the namespace.
+func configSecretNames(t *testing.T, r *BarbicanReconciler, barbican *barbicanv1alpha1.Barbican) []string {
+	t.Helper()
 	var secrets corev1.SecretList
-	g.Expect(r.List(context.Background(), &secrets, client.InNamespace(testNamespace),
-		client.MatchingLabels{config.ConfigBaseLabelKey: barbican.Name + "-config"})).To(Succeed())
-
+	if err := r.List(context.Background(), &secrets, client.InNamespace(testNamespace),
+		client.MatchingLabels{config.ConfigBaseLabelKey: barbican.Name + "-config"}); err != nil {
+		t.Fatalf("listing config Secrets: %v", err)
+	}
 	names := make([]string, 0, len(secrets.Items))
 	for i := range secrets.Items {
 		names = append(names, secrets.Items[i].Name)
 	}
-	g.Expect(names).To(HaveLen(defaultConfigRetainCount+1),
-		"the current Secret plus %d historical ones", defaultConfigRetainCount)
-	g.Expect(names).To(ContainElement(current.Name))
+	return names
+}
+
+// TestReconcileService_UnconvergedPassKeepsConfigHistory pins that a pass the
+// pipeline did not finish prunes nothing: with a valid store projection and a
+// migrated schema the pass holds on the API Deployment rollout, so a revision
+// a pod of the old template still mounts may be among the historical ones.
+func TestReconcileService_UnconvergedPassKeepsConfigHistory(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	barbican := testBarbican()
+	stale := staleConfigSecrets(barbican, 5)
+	r := newBarbicanTestReconciler(append(stale, barbican,
+		readyClusterSecretStore(openBaoClusterStoreName), barbicanDBSecret(), barbicanServiceUserSecret("pw"),
+		readyStore(managedStoreNamed(testStoreName, true)), managedApproleSecret(testStoreName, testRoleID, testSecretID))...)
+
+	// The schema is already migrated against the revision the pass renders.
+	_, projection, err := r.reconcileSecretStores(ctx, r.Client, barbican)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(projection.valid).To(BeTrue())
+	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection)
+	g.Expect(err).NotTo(HaveOccurred())
+	jobs := barbicanJobSetParams(barbican, current)
+	g.Expect(r.Create(ctx, terminatedJob(database.SyncJob(jobs), batchv1.JobComplete, "sync-uid"))).To(Succeed())
+	g.Expect(r.Create(ctx, terminatedJob(dbIndexJob(jobs), batchv1.JobComplete, "index-uid"))).To(Succeed())
+
+	res, err := r.reconcileService(ctx, r.Client, barbican)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).NotTo(BeZero())
+	g.Expect(barbicanCondition(barbican, "DeploymentReady").Reason).To(Equal(conditionReasonWaitingForDeployment))
+	g.Expect(configSecretNames(t, r, barbican)).To(HaveLen(len(stale)+1),
+		"a pass waiting on the rollout keeps every revision past the %d retained", defaultConfigRetainCount)
+}
+
+// TestReconcileConfig_ServiceUserDefaultsWithoutWebhook pins that a CR which
+// bypassed the defaulting webhook renders the same identity the webhook would
+// have stored, and reads the password from the defaulted key.
+func TestReconcileConfig_ServiceUserDefaultsWithoutWebhook(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := testBarbican() // identity fields left empty
+	_, secret := renderConfig(t, barbican, validProjection())
+
+	authtoken := sectionOf(t, string(secret.Data[barbicanConfDataKey]), "keystone_authtoken")
+	g.Expect(authtoken).To(ContainElements(
+		"username = barbican", "project_name = service",
+		"user_domain_name = Default", "project_domain_name = Default"))
+	g.Expect(effectiveServiceUserKey(barbican)).To(Equal("password"))
+
+	defaulted := testBarbican()
+	defaulted.Spec.ServiceUser = defaulted.Spec.EffectiveServiceUser()
+	want, err := renderBarbicanConfig(defaulted, validProjection(), "mc:11211", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	got, err := renderBarbicanConfig(barbican, validProjection(), "mc:11211", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(got).To(Equal(want), "admission and reconciliation resolve the same service user")
+}
+
+// TestReconcileConfig_PolicyConfigMapRevisions covers the referenced policy
+// input: its rules render under the inline ones, an edit publishes a new
+// revision, and a ConfigMap that goes away fails the step without touching the
+// revision the Deployment still mounts.
+func TestReconcileConfig_PolicyConfigMapRevisions(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	barbican := testBarbican()
+	rules := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "rules", Namespace: testNamespace},
+		Data:       map[string]string{"policy.yaml": "secrets:get: role:admin"},
+	}
+	barbican.Spec.PolicyOverrides = &commonv1.PolicySpec{
+		ConfigMapRef: &corev1.LocalObjectReference{Name: rules.Name},
+		Rules:        map[string]string{"secrets:post": "role:member"},
+	}
+	r := newBarbicanTestReconciler(barbican, rules)
+	read := func(name string) *corev1.Secret {
+		var secret corev1.Secret
+		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &secret)).To(Succeed())
+		return &secret
+	}
+
+	_, first, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	g.Expect(err).NotTo(HaveOccurred())
+	policyYAML := string(read(first).Data[policyFileDataKey])
+	g.Expect(policyYAML).To(ContainSubstring("role:admin"), "the referenced rules render")
+	g.Expect(policyYAML).To(ContainSubstring("role:member"), "the inline rules render over them")
+
+	rules.Data["policy.yaml"] = "secrets:get: role:reader"
+	g.Expect(r.Update(ctx, rules)).To(Succeed())
+	_, edited, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(edited).NotTo(Equal(first), "a policy edit publishes a new revision")
+
+	g.Expect(r.Delete(ctx, rules)).To(Succeed())
+	_, name, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	g.Expect(err).To(MatchError(ContainSubstring("building policy")))
+	g.Expect(name).To(BeEmpty(), "the Deployment step never runs on a failed render")
+	g.Expect(barbicanCondition(barbican, "SecretsReady").Reason).To(Equal(conditionReasonConfigError))
+	read(edited) // the last revision that rendered survives
 }
 
 // TestRenderPasteINI_Layout grounds the rendered file in the one the 2026.1 and

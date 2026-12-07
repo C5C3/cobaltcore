@@ -505,21 +505,29 @@ func (r *ControlPlaneReconciler) reclaimBuiltinRegistrationFields(
 // the ControlPlane without opening the registration. A nil child — one applied
 // but not readable back yet — is the same bounded wait, named after the desired
 // object.
+// Only an AccountReady written for the generation the apply produced, which
+// desired carries, counts; a cached read older than that is the same wait.
 func builtinRegistrationAccountReady(desired, child *c5c3v1alpha1.KeystoneService) (bool, string) {
 	if child == nil {
 		return false, fmt.Sprintf("KeystoneService child %q is not readable yet", desired.Name)
 	}
+	if child.Generation < desired.Generation {
+		return false, fmt.Sprintf("KeystoneService child %q is not readable at generation %d yet",
+			desired.Name, desired.Generation)
+	}
 	cond := conditions.GetCondition(child.Status.Conditions, conditionTypeKeystoneServiceAccountReady)
-	switch {
-	case cond == nil:
+	switch conditions.Observe(child.Status.Conditions, conditionTypeKeystoneServiceAccountReady, child.Generation) {
+	case conditions.ObservationMissing:
 		// A child created moments ago, before its controller reconciled it.
 		return false, fmt.Sprintf("KeystoneService child %q has not reported %s yet",
 			child.Name, conditionTypeKeystoneServiceAccountReady)
-	case cond.Status == metav1.ConditionTrue:
+	case conditions.ObservationStale:
+		return false, builtinRegistrationStaleMessage(child, conditionTypeKeystoneServiceAccountReady)
+	case conditions.ObservationTrue:
 		return true, ""
-	default:
-		return false, builtinRegistrationConditionMessage(child, cond)
+	case conditions.ObservationFalse, conditions.ObservationUnknown:
 	}
+	return false, builtinRegistrationConditionMessage(child, cond)
 }
 
 // foldBuiltinRegistrationReady folds the registration's readiness — account
@@ -533,11 +541,14 @@ func builtinRegistrationAccountReady(desired, child *c5c3v1alpha1.KeystoneServic
 // CatalogReady says what and admits a fix. The aggregate answers only when no
 // sub-condition is False, which is what a registration reports while its
 // controller has not written them yet.
+// A Ready written for an earlier generation of the child waits like an
+// unreported one, relaying none of the equally old sub-conditions.
 func foldBuiltinRegistrationReady(
 	cp *c5c3v1alpha1.ControlPlane, child *c5c3v1alpha1.KeystoneService, conditionType string,
 ) (ctrl.Result, bool) {
 	ready := conditions.GetCondition(child.Status.Conditions, conditionTypeReady)
-	if ready != nil && ready.Status == metav1.ConditionTrue {
+	readiness := conditions.Observe(child.Status.Conditions, conditionTypeReady, child.Generation)
+	if readiness == conditions.ObservationTrue {
 		return ctrl.Result{}, false
 	}
 	fail := func(reason, message string) (ctrl.Result, bool) {
@@ -549,6 +560,9 @@ func foldBuiltinRegistrationReady(
 			Message:            message,
 		})
 		return ctrl.Result{RequeueAfter: korcRequeueAfter}, true
+	}
+	if readiness == conditions.ObservationStale {
+		return fail(reasonWaitingForServiceRegistration, builtinRegistrationStaleMessage(child, conditionTypeReady))
 	}
 	for _, subConditionType := range keystoneServiceSubConditionTypes {
 		cond := conditions.GetCondition(child.Status.Conditions, subConditionType)
@@ -569,6 +583,13 @@ func foldBuiltinRegistrationReady(
 func builtinRegistrationConditionMessage(child *c5c3v1alpha1.KeystoneService, cond *metav1.Condition) string {
 	return fmt.Sprintf("KeystoneService child %s: %s=%s/%s: %s",
 		child.Name, cond.Type, cond.Status, cond.Reason, cond.Message)
+}
+
+// builtinRegistrationStaleMessage is the wait the ControlPlane relays while the
+// child's conditionType still describes an earlier generation of the child.
+func builtinRegistrationStaleMessage(child *c5c3v1alpha1.KeystoneService, conditionType string) string {
+	return fmt.Sprintf("KeystoneService child %q has not reported %s for generation %d yet",
+		child.Name, conditionType, child.Generation)
 }
 
 // ensureBuiltinRegistrationMirror materializes the registration's consumer Secret

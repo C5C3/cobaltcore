@@ -19,32 +19,33 @@ enumerated per operator.
 
 Build the operator on the shared scaffolding.
 The keystone operator is the reference consumer for most packages listed (for
-`pysettings` it is the horizon operator).
+`pysettings` it is the horizon operator, for `lifecycle` the glance operator).
 
 | Package | Provides |
 | --- | --- |
-| `internal/common/types` | Shared CRD spec types (`DatabaseSpec`, `CacheSpec`, `GatewaySpec`, `ImageSpec`, `DeploymentSpec`, `AutoscalingSpec`, `NetworkPolicySpec`, `LoggingSpec`, ...) with their CEL rules and `Default()` methods |
+| `internal/common/lifecycle` | `Service[T,S]`, the driver of one reconcile pass ([Lifecycle stages](../reference/operator-contracts.md#lifecycle-stages)) |
+| `internal/common/types` | Shared CRD spec types (`DatabaseSpec`, `CacheSpec`, `GatewaySpec`, `ImageSpec`, `DeploymentSpec`, `AutoscalingSpec`, `NetworkPolicySpec`, `LoggingSpec`, `ServiceUserSpec`, ...) with their CEL rules, `Default()` methods and `ServiceUserSpec.WithDefaults`, which the defaulting webhook and the reconciler both resolve |
 | `internal/common/naming` | Label keys and `CommonLabels`/`SelectorLabels`, the workload naming convention (and the cross-service endpoint contract, see below); the sub-resource name is the bare CR name, so each operator keeps its own one-line helper |
-| `internal/common/reconcile` | Table-driven pipeline (`Step`/`RunPipeline`), parallel groups (`ParallelStep`/`RunParallelGroup`), non-short-circuiting sequential groups (`RunSequentialGroup`), `ShortestRequeue`, `SetAggregateReady`, the no-op-skipping `UpdateStatus`, `EnsureFinalizer` and `RemoveFinalizer` (which ends the pass on a 404 and requeues after `RequeueNextPass` on a 409), `SweepRemoteChildren` (the remote-children teardown of a CR on a target cluster), the shared requeue constants (`RequeueDeploymentPolling`/`RequeueSecretPolling`/`RequeueNextPass`), the `Skeleton[T,S]` controller-skeleton glue (Ready aggregation, status write, `MarkFailed`, parallel-group), and `ProjectChild`/`DeleteOrphanedChild` for orchestrating operators that project child CRs |
-| `internal/common/conditions` | `SetCondition` (a `LastTransitionTime`-preserving upsert), `GetCondition`, `IsReady`, `AllTrue` |
+| `internal/common/reconcile` | Table-driven pipeline (`Step`/`RunPipeline`), parallel groups (`ParallelStep`/`RunParallelGroup`), non-short-circuiting sequential groups (`RunSequentialGroup`), `ShortestRequeue`, `SetAggregateReady`, the no-op-skipping `UpdateStatus`, `EnsureFinalizer` and `RemoveFinalizer` (which ends the pass on a 404 and requeues after `RequeueNextPass` on a 409), `SweepRemoteChildren` (the remote-children teardown of a CR on a target cluster), the shared requeue constants (`RequeueDeploymentPolling`/`RequeueSecretPolling`/`RequeueNextPass`), `GateSuspend` (the `spec.suspend` gate and its `Suspended` condition), the `Skeleton[T,S]` controller-skeleton glue (Ready aggregation, with `RequireCurrentGeneration` for the generation-aware mode, status write, `MarkFailed`, parallel-group), and `ProjectChild`/`DeleteOrphanedChild` for orchestrating operators that project child CRs |
+| `internal/common/conditions` | `SetCondition` (a `LastTransitionTime`-preserving upsert), `GetCondition`, `IsReady`, `AllTrue` (status only), and the generation-aware `IsReadyAt`, `IsTrueAt`, `AllTrueAt` and `Observe` |
 | `internal/common/watch` | `CRUpdatePredicate` for the `For(...)` watch, `SecretToOwnersMapper` + `RegisterSecretNameIndex`, `StoreRefFanOut` (enqueues only the CRs whose effective `spec.secretStoreRef` matches a changed cluster-scoped `ClusterSecretStore` or namespaced `SecretStore`), `ClusterRefMapper` (database-cluster reference to owning CRs), `ParentRefIndexer`/`RegisterParentRefIndex` (the satellite parent-reference index), `SatelliteToParentMapper`/`ParentToSatellitesMapper`/`SecretToParentsViaSatellitesMapper` (the three satellite event mappers) |
 | `internal/common/satellite` | Satellite-CRD mechanics: `ResolveParentChildren` (parent Get plus target-cluster resolve, holding the pass on the satellite's gate condition), `SectionProjected`/`SecretNameForVolume`/`SectionPresent` (projection observation through the parent's Deployment), `Collect` (sort-skip-gate-default collection); `GlanceBackend` is the reference consumer, and Keystone's satellite controller stays in the keystone operator by design |
 | `internal/common/bootstrap` | `Run`/`ManagerConfig` manager bootstrap and the `SetupOptions` its `SetupFunc` receives (register the reconcilers under `opts.Controllers`, the webhooks under `opts.Webhooks`), `NewScheme` scheme assembly (client-go baseline first, then the per-operator extras), `ControllerOptions` (concurrency + tuned rate limiter), `DetectOperatorNamespace` |
 | `internal/common/instrumentation` | Sub-reconciler duration/error metrics; declare a `NewSubReconcilerInstrumenter("<op>_operator", conditionTypes)` in the operator and pass its bound `Instrument` method to the reconcile pipeline, then register it from a `RegisterMetrics()` wired into `main.go` (registration returns an error instead of panicking) |
 | `internal/common/deployment` | SSA ensure primitives, `BuildWorkload`/`BuildService` (shared pod-template and Service assembly), `BuildDaemonSet`/`EnsureDaemonSet` for node-level workloads, `RestrictedSecurityContext` beside the `CapabilitySecurityContext`/`PrivilegedSecurityContext` escapes, PDB/HPA builders, `ReconcileHPA` flow, replica normalization, pod-default helpers |
-| `internal/common/apply` | The SSA apply primitives under every ensure helper: `EnsureObject` (owner-referenced) and `EnsureUnownedObject` |
+| `internal/common/apply` | The SSA apply primitives under every ensure helper: `EnsureObject` (owner-referenced), `EnsureObjectIfChanged` (the same for a kind the operator may get, skipping a no-op apply) and `EnsureUnownedObject` |
 | `internal/common/networkpolicy` | `Ensure`/`Delete`, the auto-derived egress rules (`DNSEgressRule`/`DatabaseEgressRule`/`CacheEgressRule`/`CacheEgressPorts`), `IngressPeers`, and the three-path `Reconcile` flow with the fail-closed empty-ingress guard |
 | `internal/common/gateway` | `IsGVKAvailable` CRD probe, HTTPRoute builder/acceptance/ensure/delete over the shared `GatewaySpec`, and the three-path `ReconcileHTTPRoute` flow |
 | `internal/common/secrets` | ESO primitives, `OpenBaoClusterStoreName`, per-CR store-ref resolution (`EffectiveStoreRef`, `IsStoreRefReady`, `ESOSecretStoreRef`, `PushSecretStoreRefs`), the `GateSyncedSecret` ladder, the `GateStoreReady` store-ref gate and `GateCredential`/`GateCredentials` condition-reporting loop |
 | `internal/common/validation` | Shared webhook validators (DB/cache XOR, dynamic-credentials rule, cron parse, TSC selector, PriorityClass lookup), `AttachedSiblings` (the List-and-filter skeleton the cross-CR sibling rules share), `ExtraOptions` with `ExtraOptionsRules`/`DefaultExtraOptionKeyPattern` (the extraOptions validator), `HasControlChars` |
 | `internal/common/webhook` | `NoopDeleteValidator` (the never-invoked `ValidateDelete` embed for webhooks that guard create and update only) |
-| `internal/common/database`, `internal/common/cache` | MariaDB CR apply, `BuildDatabase`/`BuildUser`/`BuildGrant` provisioning builders, host/port/username resolution, pymysql DSN + TLS params + rollout digest, memcache server resolution; plus the reconcile flows layered on top: `ReconcileProvision` (cluster gate + Database/User/Grant ensure + Dynamic-credentials skip, `AdditionalDatabaseNames` for a block's extra schemas), `ReconcileSyncJobs` (db-sync + schema-check via the parameterized `JobSetParams` table, `InstalledRelease` tracking), `ReconcileConnectionSecret` + `ConnectionEnvVar`/`ConnectionSecretName` (derived `<name>-db-connection` Secret + DSN digest), and `FinalizeResources`/`HasLiveResources` finalizer cleanup |
+| `internal/common/database`, `internal/common/cache` | MariaDB CR apply, `BuildDatabase`/`BuildUser`/`BuildGrant` provisioning builders, host/port/username resolution, pymysql DSN + TLS params + rollout digest, memcache server resolution; plus the reconcile flows layered on top: `ReconcileProvision` (cluster gate + Database/User/Grant ensure + Dynamic-credentials skip, `AdditionalDatabaseNames` for a block's extra schemas), `ReconcileSyncJobs` (db-sync + schema-check via the parameterized `JobSetParams` table, `InstalledRelease` tracking), `ReconcileConnectionSecret` + `ConnectionEnvVar`/`ConnectionSecretName` (derived `<name>-db-connection` Secret + DSN digest), and the finalizer cleanup `FinalizeOwnedResources`/`FinalizeOwnedInstance`, which deletes only the MariaDB CRs the owner controls |
 | `internal/common/rotation` | Split-compute-write credential rotation: `EnsureStagingSecret`, `CommitStaged`/`CommitSpec`, `EnsureRBAC`, `CompletedAt`/`ObserveAge`, `BuildCronJob`/`CronJobParams` |
 | `internal/common/tls` | `EnsureCertificate` for cert-manager Certificate objects |
 | `internal/common/release` | OpenStack release parsing and upgrade/downgrade classification |
-| `internal/common/healthcheck` | `HTTPDoer` seam, probe-error classifier, TTL probe cache, the shared timing constants, the `ReconcileProbe` flow, and `ScheduleReprobe`, which a new operator's `Reconcile` calls between `RunPipeline` and `updateStatus` so a Ready CR re-probes its API when the probe-cache entry expires |
+| `internal/common/healthcheck` | `HTTPDoer` seam, probe-error classifier, TTL probe cache, the shared timing constants, the `ReconcileProbe` flow, and `ScheduleReprobe`, which a new operator's `Sync` hook calls after `RunPipeline` so a Ready CR re-probes its API when the probe-cache entry expires |
 | `internal/common/job` | `RunJob`/`RunJobWithRerunKey`/`EnsureCronJob`/`DeleteCronJob`, the `BuildMigrationJob` skeleton, and the at-most-once `RecordJobTerminalState` recorder |
-| `internal/common/config` | oslo INI rendering + immutable-ConfigMap lifecycle, the extraConfig overlay (`MergeDefaults`) with owned-key health tracking, the option-catalog machinery (`ParseOptionCatalog`, `MustParseEmbeddedCatalogs`), and `CheckNoControlChars`/`IsControlCharError` (the typed `ControlCharError` guard renderers run on assembled sections); see the design decisions below for non-INI services |
+| `internal/common/config` | oslo INI rendering + immutable-ConfigMap lifecycle (`CreateImmutableConfigMap`/`CreateImmutableSecret`, `PruneImmutableConfigMaps`/`PruneImmutableSecrets` with an `InUse` pin, and `InUseLookup` over `JobReferences`/`PodReferences` for that pin), the extraConfig overlay (`MergeDefaults`) with owned-key health tracking (`OwnedKey`, `FindOwnedOverrides`, `RecordExtraConfigHealth`), the option-catalog machinery (`ParseOptionCatalog`, `MustParseEmbeddedCatalogs`, `CatalogExemptions`, `KeyExemptionsFromRegistry`, and `OptionCatalog.ValidateOverrides`, which turns catalog findings into admission errors and warnings), and `CheckNoControlChars`/`IsControlCharError` (the typed `ControlCharError` guard renderers run on assembled sections); see the design decisions below for non-INI services |
 | `internal/common/keystoneauth` | `[keystone_authtoken]` section rendering without the password (`Section`) plus the `OS_KEYSTONE_AUTHTOKEN__PASSWORD` env-var injection (`PasswordEnvVar`) |
 | `internal/common/policy` | oslo policy handling: `LoadPolicyFromConfigMap`, `RenderPolicyYAML`, `MergePolicies`, `ValidatePolicyRules` |
 | `internal/common/plugins` | Paste-pipeline and middleware/plugin config rendering for services with a paste-deploy stack |
@@ -52,7 +53,7 @@ The keystone operator is the reference consumer for most packages listed (for
 | `internal/common/testutil/envtest` | envtest bootstrap, `BuildScheme`, `CommonExternalSchemes`, `CommonFakeCRDDirs`, `StartManagedEnvTest`, `SetupEnvTestWithCRDs` (webhook-less), `SetupUnstartedManager` |
 
 A second database block on one CR passes a derived instance name (`<cr>-api`)
-to `ReconcileProvision`, `ReconcileConnectionSecret` and `FinalizeResources`, so
+to `ReconcileProvision`, `ReconcileConnectionSecret` and `FinalizeOwnedInstance`, so
 it gets its own Database, User, Grant and `<cr>-api-db-connection` Secret from
 the naming convention alone. It reaches its own config section through
 `ConnectionEnvVarForSection`; placement's `placement_database` section is the
@@ -67,6 +68,24 @@ connection env vars in `JobSetParams.Env` (the two-entry env in
 `neutronJobSetParams`, `operators/neutron/internal/controller/reconcile_database.go`). The
 block's OpenBao engine role is one row of `SERVICE_TENANTS` in
 `deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh`.
+
+## Lifecycle and configuration contracts
+
+Copy Glance and meet each contract on
+[Operator Contracts](../reference/operator-contracts.md): drive the pass with
+`lifecycle.Service`, aggregate `Ready` with `RequireCurrentGeneration: true`,
+delete MariaDB CRs with `database.FinalizeOwnedResources`, and project from the
+ControlPlane with the helpers its inventory names. Beyond that page:
+
+- Drop per-CR metrics and probe-cache entries in `OnNotFound` and `Finalize`.
+- Ship `spec.suspend` with a `Suspended` printer column in the first release.
+- Sort every map the render iterates, because the content hash names the
+  revision, and mark `Rejected` the owned keys an override would weaken or the
+  environment overrides.
+- Name a credential digest annotation `<service>.c5c3.io/<credential>-hash`.
+- Test the hooks, not the shared ordering (`lifecycle_test.go`), and run the
+  integration tests through the production controller registration, as
+  `operators/glance/internal/controller/integration_test.go` does.
 
 ## Residual touch list
 
@@ -152,7 +171,9 @@ bottom when scaffolding `operators/<op>/`:
   operator missing from the un-suspend list wedges the ControlPlane cache
   sync.
 - **Docs:** a CRD reference and reconciler reference under
-  `docs/reference/<op>/`, wired into the sidebar in `docs/.vitepress/sidebar.ts`, and, for a
+  `docs/reference/<op>/`, wired into the sidebar in `docs/.vitepress/sidebar.ts`,
+  a row for every CR in the inventory of
+  [Operator Contracts](../reference/operator-contracts.md#inventory), and, for a
   user-facing option, a guide under `docs/guides/<op>/` per the
   [guide conventions](./guide-conventions.md), plus a naming-convention test in
   `tests/unit/docs/` (discovered by glob, so nothing fails while it is

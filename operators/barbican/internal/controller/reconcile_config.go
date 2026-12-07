@@ -71,12 +71,18 @@ const dbConnectionPlaceholder = "mysql+pymysql://placeholder"
 // rendered barbican.conf carries the vault plugin's approle_role_id, and
 // barbican reads exactly one configuration file, so the whole document is
 // credential-bearing. Config failures flip SecretsReady=False (the
-// Config→SecretsReady mapping the sibling operators use) so the aggregate Ready
-// cannot stay stale-True at the new generation.
+// Config→SecretsReady mapping the sibling operators use) so the aggregate
+// Ready cannot stay stale-True at the new generation.
 //
 // When the secret-store projection is invalid, it does NOT re-render: it returns
 // the Secret name the live Deployment currently mounts so downstream steps keep
 // using the last-good config, or an empty name on first install.
+//
+// Every input that needs a cluster read (the managed cache's server list, the
+// policy ConfigMap) is resolved before anything is rendered. A failed read
+// writes no Secret and short-circuits the pipeline, so the Deployment keeps
+// mounting the last revision that rendered and the next pass retries. The
+// history is pruned by reconcileService once the pipeline converged, not here.
 func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection) (ctrl.Result, string, error) {
 	// The extraConfig ownership guard is a pure function of the spec, so it runs
 	// before the invalid-projection short-circuit: the condition is maintained on
@@ -92,78 +98,84 @@ func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children clien
 		return r.lastGoodConfigSecret(ctx, children, barbican)
 	}
 
-	// A failed read of the managed cache's server list writes no Secret: the
-	// running pods keep their configuration and the next pass retries.
 	managed, err := cache.ManagedServers(ctx, children, barbican.Namespace, &barbican.Spec.Cache)
 	if err != nil {
 		err = fmt.Errorf("resolving cache servers: %w", err)
 		markConfigFailed(barbican, err)
 		return ctrl.Result{}, "", err
 	}
-
-	merged := operatorDefaults(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, managed))
-
-	// Merge plugin config (operator defaults win over plugin sections that
-	// collide, then user extraConfig wins over both).
-	if len(barbican.Spec.Plugins) > 0 {
-		pluginConfig, err := plugins.RenderPluginConfig(barbican.Spec.Plugins)
-		if err != nil {
-			markConfigFailed(barbican, err)
-			return ctrl.Result{}, "", fmt.Errorf("rendering plugin config: %w", err)
-		}
-		merged = config.MergeDefaults(merged, pluginConfig)
-	}
-
-	// extraConfig overrides everything (the true escape hatch).
-	if barbican.Spec.ExtraConfig != nil {
-		merged = config.MergeDefaults(barbican.Spec.ExtraConfig, merged)
-	}
-
-	// Handle PolicyOverrides: render policy.yaml and wire oslo_policy.policy_file.
-	var policyYAML string
-	if barbican.Spec.PolicyOverrides != nil {
-		rendered, err := policy.BuildPolicyYAML(ctx, children, barbican.Namespace, barbican.Spec.PolicyOverrides)
-		if err != nil {
-			markConfigFailed(barbican, err)
-			return ctrl.Result{}, "", fmt.Errorf("building policy: %w", err)
-		}
-		policyYAML = rendered
-		if policyYAML != "" {
-			merged = config.InjectOsloPolicyConfig(merged, policyFilePath)
-		}
-	}
-
-	pasteINI, err := renderPasteINI(barbican)
+	policyYAML, err := policy.BuildPolicyYAML(ctx, children, barbican.Namespace, barbican.Spec.PolicyOverrides)
 	if err != nil {
 		markConfigFailed(barbican, err)
-		return ctrl.Result{}, "", fmt.Errorf("rendering barbican-api-paste.ini: %w", err)
+		return ctrl.Result{}, "", fmt.Errorf("building policy: %w", err)
 	}
 
-	data := map[string][]byte{
-		barbicanConfDataKey:  []byte(config.RenderINI(merged)),
-		barbicanPasteDataKey: []byte(pasteINI),
+	data, err := renderBarbicanConfig(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, managed), policyYAML)
+	if err != nil {
+		markConfigFailed(barbican, err)
+		return ctrl.Result{}, "", err
 	}
-	if policyYAML != "" {
-		data[policyFileDataKey] = []byte(policyYAML)
-	}
-
 	secretName, err := config.CreateImmutableSecret(ctx, children, r.Scheme, barbican,
 		barbican.Name+"-config", barbican.Namespace, data)
 	if err != nil {
 		markConfigFailed(barbican, err)
 		return ctrl.Result{}, "", fmt.Errorf("creating config Secret: %w", err)
 	}
+	return ctrl.Result{}, secretName, nil
+}
+
+// renderBarbicanConfig renders the immutable config Secret payload from the CR,
+// the secret-store projection and the inputs reconcileConfig resolved. It reads
+// no cluster state, so a failed observation can never feed a partial render.
+// Precedence follows config.RenderServiceINI: the operator defaults over the
+// plugin sections, spec.extraConfig over both, then [oslo_policy] policy_file
+// when a policy renders.
+func renderBarbicanConfig(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers, policyYAML string) (map[string][]byte, error) {
+	pluginConfig, err := plugins.RenderPluginConfig(barbican.Spec.Plugins)
+	if err != nil {
+		return nil, fmt.Errorf("rendering plugin config: %w", err)
+	}
+	var policyPath string
+	if policyYAML != "" {
+		policyPath = policyFilePath
+	}
+	pasteINI, err := renderPasteINI(barbican)
+	if err != nil {
+		return nil, fmt.Errorf("rendering barbican-api-paste.ini: %w", err)
+	}
+
+	conf := config.RenderServiceINI(operatorDefaults(barbican, projection, cacheServers), pluginConfig, barbican.Spec.ExtraConfig, policyPath)
+	data := map[string][]byte{
+		barbicanConfDataKey:  []byte(conf),
+		barbicanPasteDataKey: []byte(pasteINI),
+	}
+	if policyYAML != "" {
+		data[policyFileDataKey] = []byte(policyYAML)
+	}
+	return data, nil
+}
+
+// pruneConfigHistory deletes the config Secrets beyond the current revision and
+// the defaultConfigRetainCount newest older ones. reconcileService calls it only
+// after the pipeline converged on a valid projection: the Deployment and the
+// db-clean CronJob template reference the current revision and the db-sync and
+// db-index Jobs that read it have finished, so no revision a rolling pod or a
+// migration Job mounts is among the ones deleted. A db-clean run the CronJob
+// started from an earlier template still reads the revision it started with, so
+// a revision any Job in the namespace reads is kept however old it is; a failed
+// read of the Jobs deletes nothing.
+func (r *BarbicanReconciler) pruneConfigHistory(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican, secretName string) error {
+	jobs := config.NewInUseLookup(config.JobReferences(children, barbican.Namespace))
 	if err := config.PruneImmutableSecrets(ctx, children, r.Scheme, barbican, config.PruneOptions{
 		BaseName:    barbican.Name + "-config",
 		Namespace:   barbican.Namespace,
 		CurrentName: secretName,
 		Retain:      defaultConfigRetainCount,
+		InUse:       jobs.Secrets,
 	}); err != nil {
-		markConfigFailed(barbican, err)
-		return ctrl.Result{}, "", fmt.Errorf("pruning config Secrets: %w", err)
+		return fmt.Errorf("pruning config Secrets: %w", err)
 	}
-
-	return ctrl.Result{}, secretName, nil
+	return nil
 }
 
 // operatorDefaults builds the operator-owned barbican.conf sections from the CRD
@@ -172,6 +184,7 @@ func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children clien
 // cluster access), so it can be called directly to assert the rendered defaults
 // stay in lockstep with barbicanv1alpha1.OwnedConfigKeys.
 func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers string) map[string]map[string]string {
+	user := barbican.Spec.EffectiveServiceUser()
 	defaults := map[string]map[string]string{
 		"DEFAULT": {
 			// Barbican defaults this to true and creates its tables from the models
@@ -197,10 +210,10 @@ func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStor
 		"keystone_authtoken": keystoneauth.Section(keystoneauth.SectionParams{
 			AuthURL:            barbican.Spec.KeystoneEndpoint,
 			WWWAuthenticateURI: barbican.Spec.EffectiveKeystonePublicEndpoint(),
-			Username:           barbican.Spec.ServiceUser.Username,
-			ProjectName:        barbican.Spec.ServiceUser.ProjectName,
-			UserDomainName:     barbican.Spec.ServiceUser.UserDomainName,
-			ProjectDomainName:  barbican.Spec.ServiceUser.ProjectDomainName,
+			Username:           user.Username,
+			ProjectName:        user.ProjectName,
+			UserDomainName:     user.UserDomainName,
+			ProjectDomainName:  user.ProjectDomainName,
 			RegionName:         barbican.Spec.Region,
 			MemcachedServers:   cacheServers,
 		}),

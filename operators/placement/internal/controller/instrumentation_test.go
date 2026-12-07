@@ -136,7 +136,7 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	// The parallel-group step carries no name of its own by design: it
 	// self-instruments its members (see commonreconcile.Step), which are
 	// collected from parallelSteps below.
-	for _, step := range r.pipelineSteps(r.Client, testPlacement()) {
+	for _, step := range r.pipelineSteps(r.Client, testPlacement(), new(string)) {
 		if step.Name != "" {
 			names = append(names, step.Name)
 		}

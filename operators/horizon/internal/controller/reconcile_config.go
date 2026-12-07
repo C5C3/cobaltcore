@@ -138,7 +138,7 @@ func renderLocalSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) 
 	// request, the probes included. The error writes no ConfigMap, so the
 	// running pods keep theirs.
 	if errs := horizonv1alpha1.ValidateSession(field.NewPath("spec", "session"), field.NewPath("spec", "extraConfig"),
-		horizon.Spec.Session, effectiveCacheBackend(horizon), horizon.Spec.ExtraConfig); len(errs) > 0 {
+		horizon.Spec.Session, horizon.Spec.EffectiveCacheBackend(), horizon.Spec.ExtraConfig); len(errs) > 0 {
 		return "", fmt.Errorf("spec.session: %w", errs.ToAggregate())
 	}
 
@@ -175,7 +175,7 @@ func renderLocalSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) 
 func defaultSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) (map[string]apiextensionsv1.JSON, error) {
 	logging := commonv1.EffectiveLogging(horizon.Spec.Logging)
 
-	backend := effectiveCacheBackend(horizon)
+	backend := horizon.Spec.EffectiveCacheBackend()
 	cacheDefault := map[string]any{
 		"BACKEND":    backend,
 		"KEY_PREFIX": cacheKeyPrefix(horizon),
@@ -409,13 +409,9 @@ func multiDomainSettings(horizon *horizonv1alpha1.Horizon) map[string]any {
 		return nil
 	}
 
-	defaultDomain := md.DefaultDomain
-	if defaultDomain == "" {
-		defaultDomain = horizonv1alpha1.DefaultMultiDomainDefaultDomain
-	}
 	values := map[string]any{
 		horizonv1alpha1.SettingMultiDomainSupport:       true,
-		horizonv1alpha1.SettingMultiDomainDefaultDomain: defaultDomain,
+		horizonv1alpha1.SettingMultiDomainDefaultDomain: md.EffectiveDefaultDomain(),
 	}
 
 	if md.DomainDropdown {
@@ -516,16 +512,6 @@ func djangoLogging(logging horizonv1alpha1.LoggingSpec) map[string]any {
 	loggers["django"] = map[string]any{"level": djangoLevel, "handlers": []any{"mail_admins"}}
 	cfg["loggers"] = loggers
 	return cfg
-}
-
-// effectiveCacheBackend returns the Django cache backend, defaulting to
-// PyMemcacheCache when spec.cache.backend is empty (a CR that bypassed the
-// defaulting webhook).
-func effectiveCacheBackend(horizon *horizonv1alpha1.Horizon) string {
-	if backend := horizon.Spec.Cache.Backend; backend != "" {
-		return backend
-	}
-	return horizonv1alpha1.DefaultCacheBackend
 }
 
 // cacheLocations splits the comma-joined server list cache.ResolveServers

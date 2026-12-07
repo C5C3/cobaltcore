@@ -38,14 +38,11 @@ type secretValues struct {
 }
 
 // effectiveServiceUserKey returns the Secret data key holding the service-user
-// password, defaulting to novav1alpha1.DefaultServiceUserSecretKey when
-// spec.serviceUser.secretRef.key is empty (a CR that bypassed the defaulting
-// webhook).
+// password, resolved through the same defaults the defaulting webhook applies
+// (novav1alpha1.DefaultServiceUserSecretKey when spec.serviceUser.secretRef.key
+// is empty, as on a CR that bypassed the webhook).
 func effectiveServiceUserKey(nova *novav1alpha1.Nova) string {
-	if key := nova.Spec.ServiceUser.SecretRef.Key; key != "" {
-		return key
-	}
-	return novav1alpha1.DefaultServiceUserSecretKey
+	return nova.Spec.EffectiveServiceUser().SecretRef.Key
 }
 
 // effectiveSharedSecretKey returns the Secret data key holding the metadata

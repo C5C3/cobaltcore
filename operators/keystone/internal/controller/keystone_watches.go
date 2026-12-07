@@ -90,6 +90,11 @@ func memcachedToKeystoneMapper(c client.Reader) handler.MapFunc {
 		})
 }
 
+// keystonePolicyConfigMapRef is the watch.PolicyConfigMapIndexKey extractor for Keystone.
+var keystonePolicyConfigMapRef = watch.PolicyConfigMapRef(func(ks *keystonev1alpha1.Keystone) *commonv1.PolicySpec {
+	return ks.Spec.PolicyOverrides
+})
+
 // storeToKeystoneMapper returns a MapFunc that enqueues the Keystone CRs whose
 // effective secret store reference resolves to the changed store object.
 // watchedKind selects which store scope this mapper is registered against — a

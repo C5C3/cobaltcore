@@ -62,6 +62,12 @@ const dbConnectionPlaceholder = "mysql+pymysql://placeholder"
 // the database and deployment steps. Config failures flip SecretsReady=False
 // (the Config→SecretsReady mapping the sibling operators use) so the aggregate
 // Ready cannot stay stale-True at the new generation.
+//
+// Every input that needs a cluster read (the managed cache's server list, the
+// policy ConfigMap) is resolved before anything is rendered. A failed read
+// writes no ConfigMap and short-circuits the pipeline, so the Deployment keeps
+// mounting the last revision that rendered and the next pass retries. The
+// history is pruned by reconcileService once the pipeline converged, not here.
 func (r *PlacementReconciler) reconcileConfig(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, string, error) {
 	// The extraConfig ownership guard is a pure function of the spec. The
 	// ExtraConfigHealthy condition is informational and deliberately stays out of
@@ -69,67 +75,70 @@ func (r *PlacementReconciler) reconcileConfig(ctx context.Context, children clie
 	config.RecordExtraConfigHealth(r.Recorder, placement, &placement.Status.Conditions, placement.Generation,
 		config.FindOwnedOverrides(placement.Spec.ExtraConfig, placementv1alpha1.OwnedConfigKeys))
 
-	// A failed read of the managed cache's server list writes no ConfigMap: the
-	// running pods keep their configuration and the next pass retries.
 	managed, err := cache.ManagedServers(ctx, children, placement.Namespace, &placement.Spec.Cache)
 	if err != nil {
 		err = fmt.Errorf("resolving cache servers: %w", err)
 		markConfigFailed(placement, err)
 		return ctrl.Result{}, "", err
 	}
-
-	merged := operatorDefaults(placement, cache.ResolveServers(&placement.Spec.Cache, managed))
-
-	// logging is re-derived here (operatorDefaults keeps its own copy) for the
-	// logging.conf data-key decision below.
-	logging := commonv1.EffectiveLogging(placement.Spec.Logging)
-
-	// extraConfig overrides everything (the true escape hatch).
-	if placement.Spec.ExtraConfig != nil {
-		merged = config.MergeDefaults(placement.Spec.ExtraConfig, merged)
+	policyYAML, err := policy.BuildPolicyYAML(ctx, children, placement.Namespace, placement.Spec.PolicyOverrides)
+	if err != nil {
+		markConfigFailed(placement, err)
+		return ctrl.Result{}, "", fmt.Errorf("building policy: %w", err)
 	}
 
-	// Handle PolicyOverrides: render policy.yaml and wire oslo_policy.policy_file.
-	var policyYAML string
-	if placement.Spec.PolicyOverrides != nil {
-		rendered, err := policy.BuildPolicyYAML(ctx, children, placement.Namespace, placement.Spec.PolicyOverrides)
-		if err != nil {
-			markConfigFailed(placement, err)
-			return ctrl.Result{}, "", fmt.Errorf("building policy: %w", err)
-		}
-		policyYAML = rendered
-		if policyYAML != "" {
-			merged = config.InjectOsloPolicyConfig(merged, policyFilePath)
-		}
-	}
-
-	data := map[string]string{
-		"placement.conf": config.RenderINI(merged),
-	}
-	if policyYAML != "" {
-		data["policy.yaml"] = policyYAML
-	}
-	if logging.Format == "json" {
-		data["logging.conf"] = config.RenderLoggingConf(logging.Level)
-	}
-
+	data := renderPlacementConfig(placement, cache.ResolveServers(&placement.Spec.Cache, managed), policyYAML)
 	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, placement,
 		placement.Name+"-config", placement.Namespace, data)
 	if err != nil {
 		markConfigFailed(placement, err)
 		return ctrl.Result{}, "", fmt.Errorf("creating config ConfigMap: %w", err)
 	}
+	return ctrl.Result{}, configMapName, nil
+}
+
+// renderPlacementConfig renders the immutable ConfigMap payload from the CR and
+// the inputs reconcileConfig resolved. It reads no cluster state, so a failed
+// observation can never feed a partial render. Precedence follows
+// config.RenderServiceINI: the operator defaults, then spec.extraConfig over
+// them, then [oslo_policy] policy_file when a policy renders.
+func renderPlacementConfig(placement *placementv1alpha1.Placement, cacheServers, policyYAML string) map[string]string {
+	var policyPath string
+	if policyYAML != "" {
+		policyPath = policyFilePath
+	}
+	data := map[string]string{
+		"placement.conf": config.RenderServiceINI(operatorDefaults(placement, cacheServers), nil, placement.Spec.ExtraConfig, policyPath),
+	}
+	if policyYAML != "" {
+		data["policy.yaml"] = policyYAML
+	}
+	if logging := commonv1.EffectiveLogging(placement.Spec.Logging); logging.Format == "json" {
+		data["logging.conf"] = config.RenderLoggingConf(logging.Level)
+	}
+	return data
+}
+
+// pruneConfigHistory deletes the config ConfigMaps beyond the current revision
+// and the defaultConfigMapRetainCount newest older ones. reconcileService calls
+// it only after the pipeline converged: the Deployment mounts the current
+// revision and the db-sync Job that read it has finished, so no revision a
+// rolling pod or a running Job mounts is among the ones deleted. A revision a
+// Job still reads is kept regardless, however old it is: the migration Jobs
+// carry no app labels, so every Job in the namespace is inspected, and a failed
+// read of the Jobs deletes nothing.
+func (r *PlacementReconciler) pruneConfigHistory(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName string) error {
+	jobs := config.NewInUseLookup(config.JobReferences(children, placement.Namespace))
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, placement, config.PruneOptions{
 		BaseName:    placement.Name + "-config",
 		Namespace:   placement.Namespace,
 		CurrentName: configMapName,
 		Retain:      defaultConfigMapRetainCount,
+		InUse:       jobs.ConfigMaps,
 	}); err != nil {
-		markConfigFailed(placement, err)
-		return ctrl.Result{}, "", fmt.Errorf("pruning config ConfigMaps: %w", err)
+		return fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}
-
-	return ctrl.Result{}, configMapName, nil
+	return nil
 }
 
 // operatorDefaults builds the operator-owned placement.conf sections from the
@@ -145,6 +154,7 @@ func (r *PlacementReconciler) reconcileConfig(ctx context.Context, children clie
 // two CRs differing only in their release render byte-identical files.
 func operatorDefaults(placement *placementv1alpha1.Placement, cacheServers string) map[string]map[string]string {
 	logging := commonv1.EffectiveLogging(placement.Spec.Logging)
+	user := placement.Spec.EffectiveServiceUser()
 	defaults := map[string]map[string]string{
 		"DEFAULT": {
 			// Route oslo.log records to stderr so kubectl logs surfaces them.
@@ -171,10 +181,10 @@ func operatorDefaults(placement *placementv1alpha1.Placement, cacheServers strin
 		"keystone_authtoken": keystoneauth.Section(keystoneauth.SectionParams{
 			AuthURL:            placement.Spec.KeystoneEndpoint,
 			WWWAuthenticateURI: placement.Spec.EffectiveKeystonePublicEndpoint(),
-			Username:           placement.Spec.ServiceUser.Username,
-			ProjectName:        placement.Spec.ServiceUser.ProjectName,
-			UserDomainName:     placement.Spec.ServiceUser.UserDomainName,
-			ProjectDomainName:  placement.Spec.ServiceUser.ProjectDomainName,
+			Username:           user.Username,
+			ProjectName:        user.ProjectName,
+			UserDomainName:     user.UserDomainName,
+			ProjectDomainName:  user.ProjectDomainName,
 			RegionName:         placement.Spec.Region,
 			MemcachedServers:   cacheServers,
 		}),

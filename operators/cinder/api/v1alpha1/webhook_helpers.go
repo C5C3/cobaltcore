@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
-	"github.com/c5c3/cobaltcore/internal/common/release"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
 )
@@ -273,7 +272,8 @@ func validateExtraConfigShape(specPath *field.Path, extraConfig map[string]map[s
 }
 
 // validateExtraConfigOptions validates the option names in extraConfig against
-// the option catalog embedded for the release named by openStackRelease.
+// the option catalog embedded for the release named by openStackRelease, through
+// the shared config.OptionCatalog.ValidateOverrides diagnostics.
 //
 // It fails open: when openStackRelease cannot be resolved to an embedded catalog
 // it returns exactly one warning and no errors, so a value that does not name a
@@ -285,71 +285,18 @@ func validateExtraConfigShape(specPath *field.Path, extraConfig map[string]map[s
 // runtime and no catalog enumerates them. Every remaining unknown option or
 // unknown section becomes a field error; a backend's own [<name>] section is one
 // of those, because the operator renders it from the CinderBackend CR rather
-// than from extraConfig. Every deprecated-but-accepted option becomes a warning
-// naming its replacement.
+// than from extraConfig, and the unknown-section error says so. Every
+// deprecated-but-accepted option becomes a warning naming its replacement.
 func validateExtraConfigOptions(
 	specPath *field.Path,
 	openStackRelease string,
 	extraConfig map[string]map[string]string,
 	registry []config.OwnedKey,
 ) (admission.Warnings, field.ErrorList) {
-	if len(extraConfig) == 0 {
-		return nil, nil
-	}
-
-	catalog, ok := OptionCatalogForRelease(openStackRelease)
-	if !ok {
-		// Fail open with exactly one warning. Distinguish a value that does not name
-		// a release at all from a parseable release the operator ships no catalog
-		// for.
-		rel, err := release.ParseRelease(openStackRelease)
-		if err != nil {
-			return admission.Warnings{
-				"spec.extraConfig was not validated against an option catalog: " +
-					"spec.openStackRelease does not name an OpenStack release",
-			}, nil
-		}
-		return admission.Warnings{
-			fmt.Sprintf("spec.extraConfig was not validated against an option catalog: "+
-				"no catalog for release %q is embedded in this operator build",
-				fmt.Sprintf("%d.%d", rel.Year, rel.Minor)),
-		}, nil
-	}
-
-	base := catalog.Release
-	unknown, deprecated := catalog.FindUnknownOptions(extraConfig, config.CatalogExemptions{
-		Keys: config.KeyExemptionsFromRegistry(registry),
-	})
-
-	extraConfigPath := specPath.Child("extraConfig")
-	var errs field.ErrorList
-	for _, u := range unknown {
-		fldPath := extraConfigPath.Key(u.Section).Key(u.Key)
-		if u.SectionUnknown {
-			errs = append(errs, field.Invalid(fldPath, u.Key,
-				fmt.Sprintf("no such section in the cinder %s option catalog "+
-					"(a volume backend's own section is rendered from its CinderBackend CR, not from extraConfig)", base)))
-			continue
-		}
-		errs = append(errs, field.Invalid(fldPath, u.Key,
-			fmt.Sprintf("no such option in the cinder %s option catalog", base)))
-	}
-
-	var warnings admission.Warnings
-	for _, d := range deprecated {
-		if d.Replacement == "" {
-			warnings = append(warnings, fmt.Sprintf(
-				"spec.extraConfig [%s] %s: deprecated option in cinder %s with no replacement",
-				d.Section, d.Key, base,
-			))
-			continue
-		}
-		warnings = append(warnings, fmt.Sprintf(
-			"spec.extraConfig [%s] %s: deprecated option in cinder %s, replaced by %s",
-			d.Section, d.Key, base, d.Replacement,
-		))
-	}
-	return warnings, errs
+	catalog, _ := OptionCatalogForRelease(openStackRelease)
+	return catalog.ValidateOverrides(specPath.Child("extraConfig"), extraConfig, openStackRelease,
+		config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(registry)},
+		" (a volume backend's own section is rendered from its CinderBackend CR, not from extraConfig)")
 }
 
 // extraConfigCatalogInputsChanged reports whether anything the extraConfig

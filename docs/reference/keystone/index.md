@@ -21,7 +21,7 @@ The figure shows the pipeline one pass runs.
 [Reconciliation Flow](./keystone-reconciler.md#reconciliation-flow) lists every
 entry with its condition and its requeue interval.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
 
 - **Sub-reconciler chain.** A pipeline of sub-reconcilers: Secrets →
   DatabaseTLS → DBConnectionSecret → IdentityBackends → Config → FernetKeys /
@@ -182,8 +182,9 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
 - **Topology spread + PriorityClass.** Sensible defaults across zone and
   hostname; webhook validates that referenced PriorityClasses exist.
 - **ConfigMap rotation pruning.** Stale `<name>-config-<hash>` ConfigMaps
-  are pruned after rollout, keeping the current revision and the three newest
-  before it for fast rollback.
+  are pruned once every API replica runs the current revision, keeping the
+  current revision and the three newest before it for fast rollback, plus any
+  revision an unfinished Job or a CronJob template still mounts.
 
 ## Owned resources
 

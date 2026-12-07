@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -511,24 +512,29 @@ func TestReconcileBackupService_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 
 // TestReconcileBackupService_RollingUpdateHoldsUntilConverged covers the upgrade
 // gate, which the backup service shares with the scheduler and the volume
-// services.
+// services. The Recreate old pod still counted ready keeps BackupServiceReady
+// False outside an upgrade too, without holding the pass.
 func TestReconcileBackupService_RollingUpdateHoldsUntilConverged(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("a replica still on the old template holds the pass", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cinder := rollingUpdateCinder()
-		lagging := readyBackupDeployment(cinder, nil)
-		lagging.Status.UpdatedReplicas = 0
-		r := newCinderTestReconciler(cinder, lagging)
+		for _, tc := range []struct {
+			cinder  *cinderv1alpha1.Cinder
+			requeue time.Duration
+		}{{workloadCinder(), 0}, {rollingUpdateCinder(), commonreconcile.RequeueDeploymentPolling}} {
+			g := NewGomegaWithT(t)
+			lagging := readyBackupDeployment(tc.cinder, nil)
+			lagging.Status.UpdatedReplicas = 0
+			r := newCinderTestReconciler(tc.cinder, lagging)
 
-		res, err := r.reconcileBackupService(ctx, r.Client, cinder, testBackupProjection(), nil,
-			workloadArtifacts(), workloadDigests{}, testEgressPort)
+			res, err := r.reconcileBackupService(ctx, r.Client, tc.cinder, testBackupProjection(), nil,
+				workloadArtifacts(), workloadDigests{}, testEgressPort)
 
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
-		g.Expect(cinderCondition(cinder, "BackupServiceReady").Reason).
-			To(Equal(conditionReasonWaitingForBackupService))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(tc.requeue))
+			g.Expect(cinderCondition(tc.cinder, "BackupServiceReady").Reason).
+				To(Equal(conditionReasonWaitingForBackupService))
+		}
 	})
 
 	t.Run("a converged rollout releases the pass", func(t *testing.T) {

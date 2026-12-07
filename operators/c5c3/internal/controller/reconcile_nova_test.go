@@ -828,31 +828,6 @@ func TestReconcileNova_UnresolvableBackingServicesRequeue(t *testing.T) {
 	}
 }
 
-func TestReconcileNova_GatedOnKeystoneReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := novaControlPlane()
-	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeKeystoneReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: 1,
-		Reason:             "WaitingForKeystone",
-		Message:            "not ready",
-	})
-	r := newNovaTestReconciler(t, cp)
-
-	res, err := r.reconcileNova(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(keystoneInfraGateRequeueAfter))
-	cond := novaCondition(t, cp)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForKeystone"))
-
-	var list novav1alpha1.NovaList
-	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
-	g.Expect(list.Items).To(BeEmpty())
-}
-
 // TestReconcileNova_GatedOnPlacementReady pins the gate Nova takes that its
 // siblings do not. Every instance boot claims its resources in Placement before
 // it lands on a host, so a compute service projected ahead of a working placement

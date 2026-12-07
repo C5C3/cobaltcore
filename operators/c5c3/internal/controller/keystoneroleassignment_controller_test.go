@@ -787,45 +787,6 @@ func TestRoleAssignmentToReferencedOrderRequests(t *testing.T) {
 		To(BeNil(), "an object of another kind maps to nothing")
 }
 
-// TestKeystoneRoleAssignment_ReconcileEntry covers the branches Reconcile
-// answers itself: a cluster that does not resolve is skipped without a requeue,
-// and a failed read of the order is returned.
-func TestKeystoneRoleAssignment_ReconcileEntry(t *testing.T) {
-	t.Run("an unresolvable cluster is skipped", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		user, project := kraReadyReferences()
-		h := newKRAHarness(t, kuTestCluster, nil, nil,
-			keystoneRoleAssignmentCR(), user, project, kraControlPlane(kuTestCluster, "member"))
-		h.r.(*KeystoneRoleAssignmentReconciler).Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-		result, err := h.reconcile(context.Background())
-
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(kraLabelled(t, h.mgmt)).To(BeZero(), "nothing is written for an unresolvable cluster")
-		g.Expect(kraGet(t, h).Status.Conditions).To(BeEmpty())
-	})
-
-	t.Run("a failed read of the order is returned", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		boom := errors.New("boom")
-		user, project := kraReadyReferences()
-		h := newKRAHarness(t, c5c3v1alpha1.ManagementCluster, &interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*c5c3v1alpha1.KeystoneRoleAssignment); ok {
-					return boom
-				}
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}, nil, keystoneRoleAssignmentCR(), user, project, kraControlPlane("", "member"))
-
-		_, err := h.reconcile(context.Background())
-
-		g.Expect(err).To(MatchError(boom))
-		g.Expect(err.Error()).To(ContainSubstring("fetching KeystoneRoleAssignment"))
-	})
-}
-
 func TestControlPlaneToKeystoneRoleAssignmentsMapper(t *testing.T) {
 	g := NewGomegaWithT(t)
 

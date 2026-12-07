@@ -24,15 +24,15 @@ up only the spec field is the drift it exists to catch:
   `EngageNoProviderClusters`), remote requests mapped via
   `commonmulticluster.TargetClusterOf`, remote child watches via
   `AddRemoteChildWatches`, and **every** child write through the
-  resolved children client (`ResolveChildrenClient`; a resolver miss
-  fails the operator's first gate condition with reason
+  children client `lifecycle.Service` resolves and hands `Sync` (a
+  resolver miss fails its `TargetCondition` with reason
   `TargetClusterUnavailable`). Remote children are written label-owned
   via the ownership claim (`Claim` stamps labels instead of a
   cross-cluster ownerReference, which cannot exist).
-- **Deletion** — a conditional `RemoteChildrenFinalizer` plus
-  `SweepRemoteChildren`: nothing cascades for label-owned remote
-  children, so an operator that skips the sweep leaks every placed
-  child.
+- **Deletion** — a `Sweep` hook on `SweepRemoteChildren`; the driver adds
+  `RemoteChildrenFinalizer` to a placed CR only. Nothing cascades for
+  label-owned remote children, so an operator without the sweep leaks
+  every placed child.
 
 The profile question is
 what *breaks* when the children live elsewhere: an operator that dials

@@ -92,46 +92,16 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 	}
 	obj.Spec.Logging.Default()
 
-	// ServiceUser identity defaults: fill each only when empty so an explicit
+	// ServiceUser identity defaults: each empty field is filled and an explicit
 	// value is never clobbered. A minimal CR need only supply the password Secret
-	// reference.
-	su := &obj.Spec.ServiceUser
-	if su.Username == "" {
-		su.Username = "neutron"
-	}
-	if su.ProjectName == "" {
-		su.ProjectName = "service"
-	}
-	if su.UserDomainName == "" {
-		su.UserDomainName = "Default"
-	}
-	if su.ProjectDomainName == "" {
-		su.ProjectDomainName = "Default"
-	}
-	if su.SecretRef.Key == "" {
-		su.SecretRef.Key = "password"
-	}
+	// reference. The reconciler renders the same effective identity.
+	obj.Spec.ServiceUser = obj.Spec.EffectiveServiceUser()
 
 	// The Nova notifier identity is defaulted the same way, but inside a present
 	// block alone: an absent spec.nova is what keeps the port notifications off,
 	// so materializing the block here would switch them on for every CR.
 	if nova := obj.Spec.Nova; nova != nil {
-		nu := &nova.ServiceUser
-		if nu.Username == "" {
-			nu.Username = "neutron-nova"
-		}
-		if nu.ProjectName == "" {
-			nu.ProjectName = "service"
-		}
-		if nu.UserDomainName == "" {
-			nu.UserDomainName = "Default"
-		}
-		if nu.ProjectDomainName == "" {
-			nu.ProjectDomainName = "Default"
-		}
-		if nu.SecretRef.Key == "" {
-			nu.SecretRef.Key = "password"
-		}
+		nova.ServiceUser = nova.EffectiveServiceUser()
 	}
 
 	// The OVN control plane is resolved by name and namespace. An empty namespace

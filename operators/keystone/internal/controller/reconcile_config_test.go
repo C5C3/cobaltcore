@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -761,7 +762,7 @@ func TestPruneStaleConfigMaps_deletesOldConfigMaps(t *testing.T) {
 	}
 	r := newConfigTestReconciler(s, objs...)
 
-	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1")
+	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1", jobMountLookup(r.Client, ks.Namespace))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// The 2 oldest historical ConfigMaps (T0, T1) should be deleted.
@@ -802,7 +803,7 @@ func TestPruneStaleConfigMaps_retainsRecentConfigMaps(t *testing.T) {
 	}
 	r := newConfigTestReconciler(s, objs...)
 
-	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1")
+	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1", jobMountLookup(r.Client, ks.Namespace))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Exactly 4 ConfigMaps should remain: current + 3 newest historical.
@@ -823,6 +824,63 @@ func TestPruneStaleConfigMaps_retainsRecentConfigMaps(t *testing.T) {
 	}
 }
 
+// TestPruneStaleConfigMaps_KeepsRevisionsJobsStillMount verifies that the prune
+// keeps a revision past the retain count while an unfinished Job mounts it or a
+// CronJob template references it (through a projected volume here), and still
+// deletes one only a finished Job mounted. The Deployment rollout gate in front
+// of the prune does not cover these workloads.
+func TestPruneStaleConfigMaps_KeepsRevisionsJobsStillMount(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := configTestScheme()
+	ctx := context.Background()
+
+	ks := configTestKeystone()
+	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	base := "test-keystone-config"
+	objs := []client.Object{ks, pruneTestConfigMap("test-keystone-config-current1", "default", base, ks, baseTime.Add(9*time.Hour))}
+	for i, name := range []string{"done0001", "jobs0002", "cron0003", "keep0004", "keep0005", "keep0006"} {
+		objs = append(objs, pruneTestConfigMap(base+"-"+name, "default", base, ks, baseTime.Add(time.Duration(i)*time.Hour)))
+	}
+	configVolume := func(name string) corev1.Volume {
+		return corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}},
+		}}
+	}
+	finished := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-db-sync-old", Namespace: "default"},
+		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{configVolume(base + "-done0001")}}}},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}},
+	}
+	running := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-bootstrap", Namespace: "default"},
+		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{configVolume(base + "-jobs0002")}}}},
+	}
+	cron := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-trust-flush", Namespace: "default"},
+		Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+				Name: "config",
+				VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
+					ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: base + "-cron0003"}},
+				}}}},
+			}}}},
+		}}},
+	}
+	r := newConfigTestReconciler(s, append(objs, finished, running, cron)...)
+
+	g.Expect(r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1", jobMountLookup(r.Client, ks.Namespace))).To(Succeed())
+
+	cm := &corev1.ConfigMap{}
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: base + "-done0001"}, cm))).
+		To(BeTrue(), "a revision only a finished Job mounted must be pruned")
+	for _, name := range []string{"jobs0002", "cron0003", "keep0004", "keep0005", "keep0006", "current1"} {
+		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: base + "-" + name}, cm)).To(Succeed(),
+			"expected %s to be retained", name)
+	}
+}
+
 // TestPruneStaleConfigMaps_noopWithNoCandidates verifies that
 // pruneStaleConfigMaps returns nil when only the current ConfigMap exists
 func TestPruneStaleConfigMaps_noopWithNoCandidates(t *testing.T) {
@@ -836,7 +894,7 @@ func TestPruneStaleConfigMaps_noopWithNoCandidates(t *testing.T) {
 	currentCM := pruneTestConfigMap("test-keystone-config-current1", "default", "test-keystone-config", ks, baseTime)
 	r := newConfigTestReconciler(s, ks, currentCM)
 
-	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1")
+	err := r.pruneStaleConfigMaps(ctx, r.Client, ks, "test-keystone-config-current1", jobMountLookup(r.Client, ks.Namespace))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// The current ConfigMap must still exist.

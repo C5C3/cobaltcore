@@ -263,9 +263,12 @@ spec:
   # status fields of the assert. kubectl rollout status waits for
   # status.observedGeneration to reach the patched generation and for the
   # 2026.1 ReplicaSet to retire, so step 6 cannot reach the old pod through
-  # the Service. The one-replica rolling update (maxSurge 1,
-  # maxUnavailable 0) keeps DeploymentReady False for one reconcile pass
-  # only, so "Ready again" is proven by the settled state plus
+  # the Service. During the one-replica rolling update (maxSurge 1,
+  # maxUnavailable 0) the operator keeps DeploymentReady False under
+  # WaitingForDeployment until the 2026.2 pod has replaced the 2026.1 one,
+  # however available the old pod keeps the Deployment, so a Ready=True read
+  # after the rollout belongs to a pass that saw it converge. "Ready again" is
+  # proven by the settled state plus
   # status.observedGeneration == metadata.generation, read with kubectl
   # because chainsaw's JMESPath cannot reach metadata.generation from inside
   # a condition filter. Two config ConfigMaps is deterministic: the rendered

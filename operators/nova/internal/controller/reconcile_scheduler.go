@@ -64,14 +64,7 @@ func (r *NovaReconciler) reconcileScheduler(ctx context.Context, children client
 	}
 
 	if nova.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!novaDeploymentRolledOut(deploy) {
-		conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-			Type:               "SchedulerReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: nova.Generation,
-			Reason:             conditionReasonWaitingForScheduler,
-			Message:            "Waiting for the upgraded image to finish rolling out on the scheduler",
-		})
+		markRolloutPending(nova, deploy, "SchedulerReady", conditionReasonWaitingForScheduler, "Nova scheduler") {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
@@ -83,6 +76,11 @@ func (r *NovaReconciler) reconcileScheduler(ctx context.Context, children client
 			Reason:             conditionReasonWaitingForScheduler,
 			Message:            "Nova scheduler deployment is not yet available",
 		})
+		return ctrl.Result{}, nil
+	}
+
+	// Available is not Ready while old-template replicas still serve.
+	if markRolloutPending(nova, deploy, "SchedulerReady", conditionReasonWaitingForScheduler, "Nova scheduler") {
 		return ctrl.Result{}, nil
 	}
 

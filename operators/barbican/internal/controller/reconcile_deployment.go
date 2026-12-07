@@ -133,7 +133,7 @@ func componentLabels(barbican *barbicanv1alpha1.Barbican, component string) map[
 
 // reconcileDeployment ensures the Barbican API Deployment, Service, and PDB
 // exist with the correct spec. It sets the DeploymentReady condition and stamps
-// the status endpoint when the Deployment becomes available.
+// the status endpoint once the Deployment has rolled out.
 //
 // projection is the secret-store aggregation. While it is invalid no workload is
 // created at all: barbican resolves its secret store at process start and exits
@@ -218,7 +218,10 @@ func (r *BarbicanReconciler) reconcileDeployment(
 		return ctrl.Result{}, fmt.Errorf("ensuring PodDisruptionBudget: %w", err)
 	}
 
-	if !ready {
+	// IsDeploymentReady behind `ready` is surge-tolerant: old-template pods keep
+	// it true while a new template never becomes ready. RolledOut holds the
+	// condition, and the config prune behind this step, until the rollout lands.
+	if !ready || !deployment.RolledOut(deploy) {
 		log.FromContext(ctx).Info("Barbican API deployment not ready, requeuing")
 		conditions.SetCondition(&barbican.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",

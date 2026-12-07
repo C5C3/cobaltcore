@@ -11,7 +11,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,6 +29,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -93,9 +93,11 @@ var agentSubConditionTypes = []string{
 
 // agentSkeleton bundles the shared controller-skeleton glue (Ready aggregation,
 // no-op-skipping status writes, config-failure marking) with the
-// NeutronMetadataAgent sub-condition vocabulary and status accessor.
+// NeutronMetadataAgent sub-condition vocabulary and status accessor. Ready
+// requires every sub-condition at the current generation and a successful pass.
 var agentSkeleton = commonreconcile.Skeleton[*neutronv1alpha1.NeutronMetadataAgent, neutronv1alpha1.NeutronMetadataAgentStatus]{
-	SubConditionTypes: agentSubConditionTypes,
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        agentSubConditionTypes,
 	Conditions: func(cr *neutronv1alpha1.NeutronMetadataAgent) *[]metav1.Condition {
 		return &cr.Status.Conditions
 	},
@@ -266,113 +268,73 @@ type NeutronMetadataAgentReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the NeutronMetadataAgent CR. It
-// fetches the CR, drives the teardown of a terminating one, ensures the
-// remote-children finalizer, then runs the sub-reconciler pipeline. Every exit
-// funnels through updateStatus, which re-aggregates the Ready condition and
-// stamps ObservedGeneration.
+// Reconcile runs the shared service lifecycle around the NeutronMetadataAgent
+// pipeline. The agent installs no finalizer of its own: a CR that keeps its
+// children on the management cluster leaves them to the garbage collection
+// cascade, and a placed CR carries the remote-children finalizer alone, which
+// the lifecycle installs after the target has resolved and before Sync can
+// create a child. An unresolvable target reports under ChassisReady, the first
+// gate of the pipeline. The agent has no spec.suspend, so the suspend gate never
+// stops it.
+//
+// On deletion of a placed CR, reconcileDeleteMirrors reaps the metadata
+// shared-secret copies the ControlPlane delivered before the sweep releases the
+// finalizer: once it is released, nothing on this agent's side would reap them.
 func (r *NeutronMetadataAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cr neutronv1alpha1.NeutronMetadataAgent
-	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("NeutronMetadataAgent resource not found; likely deleted")
+	driver := lifecycle.Service[*neutronv1alpha1.NeutronMetadataAgent, neutronv1alpha1.NeutronMetadataAgentStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        agentSkeleton,
+		TargetCondition: conditionTypeChassisReady,
+		Fields: func(cr *neutronv1alpha1.NeutronMetadataAgent) lifecycle.Fields[neutronv1alpha1.NeutronMetadataAgentStatus] {
+			return lifecycle.Fields[neutronv1alpha1.NeutronMetadataAgentStatus]{
+				Target:             cr.Spec.TargetClusterRef,
+				Status:             &cr.Status,
+				CopyStatus:         cr.Status.DeepCopy,
+				ObservedGeneration: &cr.Status.ObservedGeneration,
+			}
+		},
+		Sync:     r.reconcileAgent,
+		Finalize: r.reconcileDeleteMirrors,
+		Sweep:    r.reconcileDeleteRemoteChildren,
+		OnNotFound: func(ctrl.Request) {
 			// Nothing to drop here, unlike the Neutron path: the operator's per-CR
 			// collectors count db-sync runs, and only a Neutron owns a schema.
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching NeutronMetadataAgent: %w", err)
+			log.FromContext(ctx).V(1).Info("NeutronMetadataAgent resource not found; likely deleted")
+		},
 	}
+	return driver.Reconcile(ctx, req, &neutronv1alpha1.NeutronMetadataAgent{})
+}
 
-	// Handle deletion: sweep what this CR projected onto the target cluster it
-	// names and release the finalizer that held it open for the sweep. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on: engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !cr.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, cr.Spec.TargetClusterRef, *cr.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := cr.Status.DeepCopy()
-			agentSkeleton.MarkFailed(&cr, conditionTypeChassisReady,
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					cr.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &cr, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		// The metadata shared-secret copy the ControlPlane delivered goes
-		// before the finalizer does: once the sweep releases it, nothing on
-		// this agent's side would ever reap the copy. An abandoned target
-		// (children == nil) is skipped, and a local agent carries no finalizer
-		// and gets no copy.
-		if children != nil && controllerutil.ContainsFinalizer(&cr, commonmulticluster.RemoteChildrenFinalizer) {
-			if err := r.reapMetadataSharedSecretMirrors(ctx, children, &cr); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return r.reconcileDeleteRemoteChildren(ctx, children, &cr)
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status,
-	// its finalizer and the two OVN CRs it reads live there); children carries
-	// everything the CR projects into the target cluster. The resolution runs
-	// before the finalizer is added so a CR naming an unresolvable cluster stays
-	// clean of finalizers: nothing was created for it, so there is nothing to
-	// clean up, and a finalizer would only block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, cr.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write. ChassisReady is the pipeline's
-		// first gate, so the failure lands on the condition the rest of the graph
-		// waits behind.
-		statusBefore := cr.Status.DeepCopy()
-		agentSkeleton.MarkFailed(&cr, conditionTypeChassisReady, commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &cr, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster, and it is the only finalizer this controller installs. A CR
-	// that keeps its children on the management cluster keeps the garbage
-	// collection cascade, which reaps them from their owner references, so it has
-	// nothing for a finalizer to hold it open for. spec.targetClusterRef is
-	// immutable, so the condition cannot flip under a live CR.
-	//
-	// It is installed before any sub-reconciler runs, so a deletion issued
-	// between this pass and the next still funnels through the sweep. Requeuing
-	// after the Update guarantees the next reconcile observes the persisted
-	// finalizer rather than the in-memory copy.
-	if cr.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &cr,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
+// reconcileAgent runs the sub-reconciler pipeline of one NeutronMetadataAgent.
+// The DaemonSet step converges only once every node runs a ready pod of the
+// current template, so the config history is pruned only then: a DaemonSet rolls
+// node by node, and a pod of an earlier template restarting on a node the
+// rollout has not reached yet still mounts its revision.
+func (r *NeutronMetadataAgentReconciler) reconcileAgent(ctx context.Context, children client.Client,
+	cr *neutronv1alpha1.NeutronMetadataAgent,
+) (ctrl.Result, error) {
+	var configMapName string
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, cr, &configMapName))
+	if err == nil && result.IsZero() {
+		if err = r.pruneAgentConfigHistory(ctx, children, cr, configMapName); err != nil {
+			agentSkeleton.MarkFailed(cr, "SecretsReady", conditionReasonConfigError, err)
 		}
 	}
+	return result, err
+}
 
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn). Taken after the finalizer add so an early requeue
-	// there does not race a status write.
-	statusBefore := cr.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, &cr))
-	return r.updateStatus(ctx, &cr, statusBefore, result, err)
+// reconcileDeleteMirrors reaps the metadata shared-secret copies of a placed
+// agent being deleted. An abandoned target (children == nil) is skipped, and a
+// local agent carries no finalizer and gets no copy.
+func (r *NeutronMetadataAgentReconciler) reconcileDeleteMirrors(ctx context.Context, children client.Client,
+	cr *neutronv1alpha1.NeutronMetadataAgent,
+) (ctrl.Result, error) {
+	if children == nil || !controllerutil.ContainsFinalizer(cr, commonmulticluster.RemoteChildrenFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{}, r.reapMetadataSharedSecretMirrors(ctx, children, cr)
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one
@@ -395,7 +357,7 @@ func (r *NeutronMetadataAgentReconciler) Reconcile(ctx context.Context, req ctrl
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
 func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
-	cr *neutronv1alpha1.NeutronMetadataAgent,
+	cr *neutronv1alpha1.NeutronMetadataAgent, renderedConfig *string,
 ) []commonreconcile.Step {
 	var (
 		chassis                                            resolvedChassis
@@ -415,6 +377,7 @@ func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
 		}},
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, configMapName, err = r.reconcileAgentConfig(ctx, children, cr, chassis)
+			*renderedConfig = configMapName
 			return res, err
 		}},
 		{Name: "DaemonSet", Fn: func(ctx context.Context) (ctrl.Result, error) {
@@ -438,19 +401,6 @@ func (r *NeutronMetadataAgentReconciler) reconcileDeleteRemoteChildren(ctx conte
 ) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		cr, cr.Spec.TargetClusterRef, children, NeutronMetadataAgentRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates
-// the Ready condition on every persist and stamps status.observedGeneration.
-func (r *NeutronMetadataAgentReconciler) updateStatus(ctx context.Context, cr *neutronv1alpha1.NeutronMetadataAgent,
-	statusBefore *neutronv1alpha1.NeutronMetadataAgentStatus, result ctrl.Result, reconcileErr error,
-) (ctrl.Result, error) {
-	return agentSkeleton.UpdateStatus(ctx, r.Client, cr, statusBefore, &cr.Status, func() {
-		cr.Status.ObservedGeneration = cr.Generation
-	}, result, reconcileErr)
 }
 
 // SetupWithManager registers the NeutronMetadataAgentReconciler with the

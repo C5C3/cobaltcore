@@ -151,6 +151,44 @@ func TestReconcileScheduler_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 	})
 }
 
+// TestReconcileScheduler_ReadyWaitsForTheWholeRollout pins that SchedulerReady
+// does not take the replicas of the previous template for a finished update,
+// outside an upgrade too, and reports a rollout that ran out of its progress
+// deadline. Neither holds the pass: the API step runs behind it.
+func TestReconcileScheduler_ReadyWaitsForTheWholeRollout(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		name := "an old replica still serving"
+		if deadline {
+			name = "a progress deadline exceeded"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cinder := workloadCinder()
+			deploy := readySchedulerDeployment(cinder)
+			wantReason := conditionReasonWaitingForScheduler
+			if deadline {
+				wantReason = "ProgressDeadlineExceeded"
+				deploy.Status.Conditions = append(deploy.Status.Conditions, appsv1.DeploymentCondition{
+					Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse,
+					Reason: wantReason, Message: "ReplicaSet has timed out progressing",
+				})
+			} else {
+				deploy.Status.UpdatedReplicas--
+			}
+			r := newCinderTestReconciler(cinder, deploy)
+
+			res, err := r.reconcileScheduler(context.Background(), r.Client, cinder, workloadArtifacts(),
+				workloadDigests{}, testEgressPort, 0)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.IsZero()).To(BeTrue())
+			cond := cinderCondition(cinder, "SchedulerReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(wantReason))
+		})
+	}
+}
+
 // TestReconcileScheduler_RollingUpdateHoldsUntilConverged covers the upgrade
 // gate: the contract phase runs data migrations the old scheduler has no code
 // for, so the pass polls until every replica runs the new image.

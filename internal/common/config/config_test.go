@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 )
@@ -590,6 +591,24 @@ func testOwner() *corev1.ConfigMap {
 	}
 }
 
+// countingClient is a fake client holding objs that counts its creates and
+// fails its first misses reads, as a lagging or refusing cache would.
+func countingClient(s *runtime.Scheme, creates *int, misses int, objs ...client.Object) client.Client {
+	return fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if misses > 0 {
+				misses--
+				return errors.New("cache miss")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			*creates++
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+}
+
 func TestCreateImmutableConfigMap_creates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()
@@ -617,7 +636,8 @@ func TestCreateImmutableConfigMap_idempotent(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()
 	owner := testOwner()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
+	creates := 0
+	c := countingClient(s, &creates, 0, owner)
 	ctx := context.Background()
 
 	data := map[string]string{"key": "value"}
@@ -627,23 +647,7 @@ func TestCreateImmutableConfigMap_idempotent(t *testing.T) {
 	name2, err := CreateImmutableConfigMap(ctx, c, s, owner, "my-config", "default", data)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(name2).To(Equal(name1))
-}
-
-func TestCreateImmutableConfigMap_deterministic(t *testing.T) {
-	g := NewGomegaWithT(t)
-	s := newScheme()
-	owner := testOwner()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
-	ctx := context.Background()
-
-	data := map[string]string{"a": "1", "b": "2"}
-	name1, err := CreateImmutableConfigMap(ctx, c, s, owner, "cfg", "default", data)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	// Second call with same data must produce the same name.
-	name2, err := CreateImmutableConfigMap(ctx, c, s, owner, "cfg", "default", data)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(name2).To(Equal(name1))
+	g.Expect(creates).To(Equal(1), "an unchanged pass reads the ConfigMap and writes nothing")
 }
 
 func TestCreateImmutableConfigMap_differentData(t *testing.T) {
@@ -684,39 +688,47 @@ func TestCreateImmutableConfigMap_newlineInValueIsUnambiguous(t *testing.T) {
 	g.Expect(name1).NotTo(Equal(name2), "length-prefixed encoding must distinguish values with embedded newlines")
 }
 
-func TestCreateImmutableConfigMap_rejectsUnownedExisting(t *testing.T) {
-	g := NewGomegaWithT(t)
-	s := newScheme()
-	owner := testOwner()
-	ctx := context.Background()
-
-	data := map[string]string{"key": "value"}
-
-	// Create once to learn the content-hashed name.
-	c1 := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
-	name, err := CreateImmutableConfigMap(ctx, c1, s, owner, "my-config", "default", data)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	// Pre-create a ConfigMap with the same name but a different controller owner.
-	isController := true
-	conflicting := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1",
-				Kind:       "ConfigMap",
-				Name:       "other-owner",
-				UID:        "other-uid",
-				Controller: &isController,
-			}},
-		},
+// An owned ConfigMap already holding the name is returned without a write and a
+// foreign one is refused. A missed read falls back to the create, and the object
+// its AlreadyExists points at faces the same ownership check.
+func TestCreateImmutableConfigMap_existing(t *testing.T) {
+	s, data := newScheme(), map[string]string{"key": "value"}
+	name, err := CreateImmutableConfigMap(context.Background(), fake.NewClientBuilder().WithScheme(s).Build(),
+		s, testOwner(), "my-config", "default", data)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	c2 := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, conflicting).Build()
-	_, err = CreateImmutableConfigMap(ctx, c2, s, owner, "my-config", "default", data)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("not owned by"))
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other-owner", UID: "other-uid"}}
+	for _, tc := range []struct {
+		desc    string
+		misses  int
+		owner   *corev1.ConfigMap // controller of the ConfigMap holding the name
+		wantErr string
+	}{
+		{desc: "foreign", owner: other, wantErr: "is not owned by default/test-owner"},
+		{desc: "missed read, absent", misses: 1},
+		{desc: "missed read, owned", misses: 1, owner: testOwner()},
+		{desc: "missed read, foreign", misses: 1, owner: other, wantErr: "is not owned by default/test-owner"},
+		{desc: "both reads missed", misses: 2, owner: testOwner(), wantErr: "fetching existing ConfigMap default/" + name},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			owner, creates := testOwner(), 0
+			objs := []client.Object{owner}
+			if tc.owner != nil {
+				objs = append(objs, ownedConfigMap(name, "default", "my-config", tc.owner, time.Now()))
+			}
+			got, err := CreateImmutableConfigMap(context.Background(), countingClient(s, &creates, tc.misses, objs...),
+				s, owner, "my-config", "default", data)
+			g.Expect(creates).To(Equal(min(tc.misses, 1)), "only a missed read may lead to a create")
+			if tc.wantErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(Equal(name))
+		})
+	}
 }
 
 // testOwnerLabels are the ownership labels a child of testOwner carries on a
@@ -731,15 +743,16 @@ func testOwnerLabels() map[string]string {
 
 // TestCreateImmutableConfigMap_remoteLabelledAndUnowned pins the target-cluster
 // path: the ConfigMap is stamped with the ownership labels next to the base
-// label and carries no owner reference. The second call proves the AlreadyExists
-// verification recognizes such a label-owned child as its own.
+// label and carries no owner reference. The second call proves the ownership
+// check recognizes such a label-owned child as its own and writes nothing.
 func TestCreateImmutableConfigMap_remoteLabelledAndUnowned(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()
 	owner := testOwner()
 	ctx := context.Background()
 
-	c := multicluster.Remote(fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build())
+	creates := 0
+	c := multicluster.Remote(countingClient(s, &creates, 0, owner))
 	data := map[string]string{"key": "value"}
 
 	name, err := CreateImmutableConfigMap(ctx, c, s, owner, "cfg", "default", data)
@@ -756,6 +769,7 @@ func TestCreateImmutableConfigMap_remoteLabelledAndUnowned(t *testing.T) {
 	again, err := CreateImmutableConfigMap(ctx, c, s, owner, "cfg", "default", data)
 	g.Expect(err).NotTo(HaveOccurred(), "a label-owned ConfigMap must pass the ownership verification")
 	g.Expect(again).To(Equal(name))
+	g.Expect(creates).To(Equal(1))
 }
 
 // TestCreateImmutableConfigMap_remoteRejectsForeignExisting is the other side of
@@ -789,8 +803,7 @@ func TestCreateImmutableConfigMap_remoteRejectsForeignExisting(t *testing.T) {
 }
 
 // TestCreateImmutableSecret_remoteLabelledAndUnowned is
-// TestCreateImmutableConfigMap_remoteLabelledAndUnowned for the Secret flavor,
-// which carries its own copy of the create-and-verify sequence.
+// TestCreateImmutableConfigMap_remoteLabelledAndUnowned for the Secret flavor.
 func TestCreateImmutableSecret_remoteLabelledAndUnowned(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()
@@ -1427,7 +1440,8 @@ func TestCreateImmutableSecret_idempotentAndDeterministic(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()
 	owner := testOwner()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
+	creates := 0
+	c := countingClient(s, &creates, 0, owner)
 	ctx := context.Background()
 
 	data := map[string][]byte{"a": []byte("1"), "b": []byte("2")}
@@ -1437,47 +1451,13 @@ func TestCreateImmutableSecret_idempotentAndDeterministic(t *testing.T) {
 	name2, err := CreateImmutableSecret(ctx, c, s, owner, "domains", "default", data)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(name2).To(Equal(name1))
+	g.Expect(creates).To(Equal(1), "an unchanged pass reads the Secret and writes nothing")
 
 	// Different data must yield a different content-hashed name.
 	name3, err := CreateImmutableSecret(ctx, c, s, owner, "domains", "default",
 		map[string][]byte{"a": []byte("changed")})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(name3).NotTo(Equal(name1))
-}
-
-func TestCreateImmutableSecret_rejectsUnownedExisting(t *testing.T) {
-	g := NewGomegaWithT(t)
-	s := newScheme()
-	owner := testOwner()
-	ctx := context.Background()
-
-	data := map[string][]byte{"key": []byte("value")}
-
-	// Create once to learn the content-hashed name.
-	c1 := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
-	name, err := CreateImmutableSecret(ctx, c1, s, owner, "my-domains", "default", data)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	// Pre-create a Secret with the same name but a different controller owner.
-	isController := true
-	conflicting := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1",
-				Kind:       "ConfigMap",
-				Name:       "other-owner",
-				UID:        "other-uid",
-				Controller: &isController,
-			}},
-		},
-	}
-
-	c2 := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, conflicting).Build()
-	_, err = CreateImmutableSecret(ctx, c2, s, owner, "my-domains", "default", data)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("not owned by"))
 }
 
 func ownedSecret(name, namespace, baseName string, owner *corev1.ConfigMap, creationTime time.Time) *corev1.Secret {

@@ -347,43 +347,43 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // operator and reconciled by the keystone-operator, never written here.
 // +kubebuilder:rbac:groups=keystone.openstack.c5c3.io,resources=keystoneidentitybackends,verbs=get;list;watch
 // The ControlPlane reconciler projects and Owns a Horizon child.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:541 (deleteOrphanedHorizon) to delete horizons.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:209 (reconcileHorizon) to update horizons.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:685 (deleteOrphanedHorizon) to delete horizons.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:207 (reconcileHorizon) to update horizons.
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons,verbs=get;list;watch;create;update;delete
 // glancebackends, glances:
 // The ControlPlane reconciler projects and Owns a Glance child plus one
 // GlanceBackend child per services.glance.backends entry. Both are
 // operator-written children, so both get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:456 (deleteOrphanedGlance) to delete glances.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:425 (deleteOrphanedGlance) to delete glances.
 // +kubebuilder:rbac:groups=glance.openstack.c5c3.io,resources=glances,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:566 (reconcileGlanceBackends) to delete glancebackends.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:535 (reconcileGlanceBackends) to delete glancebackends.
 // +kubebuilder:rbac:groups=glance.openstack.c5c3.io,resources=glancebackends,verbs=get;list;watch;create;patch;delete
 // The ControlPlane reconciler projects and Owns a Placement child. Placement has
 // no satellite kind, so placements is the single operator-written child kind.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_placement.go:404 (deleteOrphanedPlacement) to delete placements.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_placement.go:373 (deleteOrphanedPlacement) to delete placements.
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements,verbs=get;list;watch;create;patch;delete
 // barbicans, barbicansecretstores:
 // The ControlPlane reconciler projects and Owns a Barbican child plus the
 // BarbicanSecretStore that points it at its secret backend. Both are
 // operator-written children, so both get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:739 (deleteOrphanedBarbican) to delete barbicans.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:711 (deleteOrphanedBarbican) to delete barbicans.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:652 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:623 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicansecretstores,verbs=get;list;watch;create;patch;delete
 // The ControlPlane reconciler projects and Owns a Neutron child, the network
 // service the OVN control plane below carries the logical model for.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_neutron.go:601 (deleteOrphanedNeutron) to delete neutrons.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_neutron.go:566 (deleteOrphanedNeutron) to delete neutrons.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons,verbs=get;list;watch;create;patch;delete
 // cinders, cinderbackends, cinderbackupbackends:
 // The ControlPlane reconciler projects and Owns a Cinder child plus one
 // CinderBackend per services.cinder.backends entry and one CinderBackupBackend
 // for services.cinder.backupBackend. All three are operator-written children, so
 // all three get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:283 (reconcileCinderBackends) to delete cinderbackends.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:323 (reconcileCinderBackupBackend) to delete cinderbackupbackends.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:790 (deleteOrphanedCinder) to delete cinders.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:282 (reconcileCinderBackends) to delete cinderbackends.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:322 (reconcileCinderBackupBackend) to delete cinderbackupbackends.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:758 (deleteOrphanedCinder) to delete cinders.
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinders;cinderbackends;cinderbackupbackends,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:954 (deleteOrphanedNova) to delete novas.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:914 (deleteOrphanedNova) to delete novas.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas,verbs=get;list;watch;create;patch;delete
 // The NovaComputes of a projected Nova are user-authored and only READ, to find
 // the clusters the compute contract has to be mirrored to: read-only verbs.
@@ -403,11 +403,11 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // may carry a quota and a LimitRange, and a same-named tenant this ControlPlane
 // did not create there is refused. A Server-Side Apply that creates the tenant is
 // authorized as create as well as patch.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:766 (deleteOrphanedBarbican) to delete openbaoclusters.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:738 (deleteOrphanedBarbican) to delete openbaoclusters.
 // +kubebuilder:rbac:groups=openbao.org,resources=openbaoclusters,verbs=get;list;watch;create;update;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:354 (ensureBarbicanOpenBaoTenant) to create openbaotenants.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:360 (ensureBarbicanOpenBaoTenant) to create and patch openbaotenants.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:830 (deleteOwnedEnsembleObject) to delete openbaotenants.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:801 (deleteOwnedEnsembleObject) to delete openbaotenants.
 // +kubebuilder:rbac:groups=openbao.org,resources=openbaotenants,verbs=get;list;watch;create;patch;delete
 // rolebindings, roles:
 // The dedicated OpenBao instance comes with its own RBAC: the Role/RoleBinding
@@ -433,8 +433,8 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // object before deleting. Removing the grant entirely needs the binding to move
 // to the openbao-operator, which already creates the ServiceAccount it binds.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1355 (deleteBarbicanAuthDelegatorBinding) to delete clusterrolebindings.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:830 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:820 (deleteOwnedEnsembleObject) to get rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:801 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:792 (deleteOwnedEnsembleObject) to get rolebindings and roles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterrolebindings,verbs=get;create;patch;delete
 // Kubernetes refuses a binding to a ClusterRole whose permissions the author
 // does not hold. bind on that single name is the narrow exception that lets the
@@ -481,7 +481,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=passwords,verbs=get;create;patch;delete
 // Required so reconcileDBCredentials can project the per-ControlPlane mTLS client
 // Certificate the VaultDynamicSecret generator presents to the OpenBao listener.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_dbcredentials.go:747 (ensureDynamicDBCredentialObjects) to update certificates.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_dbcredentials.go:800 (ensureDynamicDBCredentialObjects) to update certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // Required so reconcileDBCredentials can project (and clean up on a Static flip)
@@ -885,17 +885,18 @@ func (r *ControlPlaneReconciler) updateStatus(ctx context.Context, cp *c5c3v1alp
 
 // controlPlaneSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation and the no-op-skipping status write) with the ControlPlane's
-// sub-condition vocabulary and status accessor.
+// sub-condition vocabulary and status accessor. Every sub-reconciler stamps
+// cp.Generation on what it writes, so Ready requires current observations.
 var controlPlaneSkeleton = commonreconcile.Skeleton[*c5c3v1alpha1.ControlPlane, c5c3v1alpha1.ControlPlaneStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(cp *c5c3v1alpha1.ControlPlane) *[]metav1.Condition { return &cp.Status.Conditions },
+	SubConditionTypes:        subConditionTypes,
+	RequireCurrentGeneration: true,
+	Conditions:               func(cp *c5c3v1alpha1.ControlPlane) *[]metav1.Condition { return &cp.Status.Conditions },
 }
 
 // setReadyCondition sets the aggregate Ready condition based on all
 // sub-conditions, delegating to the shared skeleton with the ControlPlane
-// sub-condition vocabulary. conditions.AllTrue checks only the
-// subConditionTypes, not the Ready condition itself, so this is not
-// self-referential.
+// sub-condition vocabulary. The aggregation reads only the subConditionTypes,
+// not the Ready condition itself, so this is not self-referential.
 func setReadyCondition(cp *c5c3v1alpha1.ControlPlane) {
 	controlPlaneSkeleton.SetReady(cp)
 }
@@ -999,9 +1000,13 @@ const novaServiceKey = "nova"
 // state. status.services maps each projected service to its observed readiness,
 // derived from the corresponding sub-condition, with the release its child
 // reports installed: releases[<service key>], as observedServiceReleases reads
-// it. A nil releases map reports "" for every service.
+// it. A nil releases map reports "" for every service. A service is ready only
+// while its sub-condition is True for cp's current generation, as for Ready.
 func setServicesStatus(cp *c5c3v1alpha1.ControlPlane, releases map[string]string) {
 	cp.Status.UpdatePhase = c5c3v1alpha1.UpdatePhaseIdle
+	ready := func(conditionType string) bool {
+		return conditions.IsTrueAt(cp.Status.Conditions, conditionType, cp.Generation)
+	}
 	// Only report the Keystone service when it is actually managed by this
 	// ControlPlane (spec.services.keystone set). When unset the ControlPlane
 	// manages no Keystone, so status.services stays empty rather than reporting a
@@ -1017,56 +1022,56 @@ func setServicesStatus(cp *c5c3v1alpha1.ControlPlane, releases map[string]string
 	if cp.Spec.Services.Keystone != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    keystoneServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady),
+			Ready:   ready(conditionTypeKeystoneReady),
 			Release: releases[keystoneServiceKey],
 		})
 	}
 	if cp.Spec.Services.Horizon != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    horizonServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeHorizonReady),
+			Ready:   ready(conditionTypeHorizonReady),
 			Release: releases[horizonServiceKey],
 		})
 	}
 	if cp.Spec.Services.Glance != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    glanceServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeGlanceReady),
+			Ready:   ready(conditionTypeGlanceReady),
 			Release: releases[glanceServiceKey],
 		})
 	}
 	if cp.Spec.Services.Placement != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    placementServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypePlacementReady),
+			Ready:   ready(conditionTypePlacementReady),
 			Release: releases[placementServiceKey],
 		})
 	}
 	if cp.Spec.Services.Barbican != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    barbicanServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeBarbicanReady),
+			Ready:   ready(conditionTypeBarbicanReady),
 			Release: releases[barbicanServiceKey],
 		})
 	}
 	if cp.Spec.Services.Neutron != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    neutronServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeNeutronReady),
+			Ready:   ready(conditionTypeNeutronReady),
 			Release: releases[neutronServiceKey],
 		})
 	}
 	if cp.Spec.Services.Cinder != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    cinderServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeCinderReady),
+			Ready:   ready(conditionTypeCinderReady),
 			Release: releases[cinderServiceKey],
 		})
 	}
 	if cp.Spec.Services.Nova != nil {
 		services = append(services, c5c3v1alpha1.ServiceStatus{
 			Name:    novaServiceKey,
-			Ready:   conditions.AllTrue(cp.Status.Conditions, conditionTypeNovaReady),
+			Ready:   ready(conditionTypeNovaReady),
 			Release: releases[novaServiceKey],
 		})
 	}

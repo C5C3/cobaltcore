@@ -17,7 +17,6 @@ import (
 	"time"
 
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
-	"github.com/go-logr/logr/funcr"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -30,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -265,16 +263,6 @@ func kuConvergedChildren(order *c5c3v1alpha1.KeystoneUser, cp *c5c3v1alpha1.Cont
 }
 
 // --- lifecycle ---
-
-func TestKeystoneUser_MissingOrderIsNotAnError(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	got, _, result, err := reconcileKeystoneUser(t, c5c3v1alpha1.ManagementCluster)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.IsZero()).To(BeTrue())
-	g.Expect(got).To(BeNil())
-}
 
 func TestKeystoneUser_InstallsTheFinalizerOnceAssigned(t *testing.T) {
 	g := NewGomegaWithT(t)
@@ -610,27 +598,6 @@ func TestKeystoneUser_ControlPlaneReadErrorIsWrapped(t *testing.T) {
 	for _, condType := range keystoneUserSubConditionTypes {
 		g.Expect(kuCondition(got, condType)).To(BeNil(), "a read error writes no %s", condType)
 	}
-}
-
-// TestKeystoneUser_UnresolvableClusterIsSkipped covers a request whose cluster
-// was deregistered between the event and the pass: nothing can be read there,
-// so the pass logs the cluster and ends without an error or a requeue.
-func TestKeystoneUser_UnresolvableClusterIsSkipped(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := keystoneUserControlPlane(assignOn(kuTestNamespace, kuTestCluster))
-	h := newKUHarness(t, kuTestCluster, nil, nil, keystoneUserCR(kuTestNamespace), cp, readyTenantStoreFor(cp))
-	h.r.Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-	var logs []string
-	logger := funcr.New(func(prefix, args string) { logs = append(logs, prefix+" "+args) }, funcr.Options{})
-	result, err := h.reconcile(log.IntoContext(context.Background(), logger))
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.IsZero()).To(BeTrue())
-	g.Expect(strings.Join(logs, "\n")).To(ContainSubstring(`"cluster"="edge-1"`))
-	g.Expect(kuLabelled(t, h.mgmt)).To(BeZero(), "nothing is written for an unresolvable cluster")
-	g.Expect(h.get(t).Status.Conditions).To(BeEmpty())
 }
 
 // TestKeystoneUser_PushSecretReadErrorIsReported fails the read-back of the

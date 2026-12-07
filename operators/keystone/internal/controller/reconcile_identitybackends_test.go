@@ -10,7 +10,9 @@ import (
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -518,11 +520,44 @@ func TestPruneStaleDomainsSecrets_FullCleanupWhenNothingProjected(t *testing.T) 
 
 	// Backend detaches: nothing projected anymore, prune with empty current.
 	g.Expect(r.Client.Delete(ctx, backend)).To(Succeed())
-	g.Expect(r.pruneStaleDomainsSecrets(ctx, r.Client, ks, "")).To(Succeed())
+	g.Expect(r.pruneStaleDomainsSecrets(ctx, r.Client, ks, "", jobMountLookup(r.Client, ks.Namespace))).To(Succeed())
 
 	var secret corev1.Secret
 	err = r.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &secret)
 	g.Expect(err).To(HaveOccurred(), "the stale domains Secret must be pruned when nothing is projected")
+}
+
+// pruneStaleDomainsSecrets keeps a domains Secret an unfinished Job still
+// mounts, even with nothing projected anymore, and removes it once the Job has
+// finished.
+func TestPruneStaleDomainsSecrets_KeepsSecretARunningJobMounts(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := testKeystone()
+	backend := testIdentityBackend("corp-ldap", "corp")
+	r := newTestReconciler(ks, backend, testBindSecret("corp-ldap"))
+	ctx := context.Background()
+
+	name, err := reconcileIdentityBackendsDomains(ctx, r, ks)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(name).NotTo(BeEmpty())
+	domainsVolume, _ := domainsVolumeAndMount(name)
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-db-sync", Namespace: "default"},
+		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{domainsVolume}}}},
+	}
+	g.Expect(r.Create(ctx, job)).To(Succeed())
+
+	g.Expect(r.Client.Delete(ctx, backend)).To(Succeed())
+	g.Expect(r.pruneStaleDomainsSecrets(ctx, r.Client, ks, "", jobMountLookup(r.Client, ks.Namespace))).To(Succeed())
+	var secret corev1.Secret
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &secret)).To(Succeed(),
+		"a domains Secret a running Job mounts must survive the prune")
+
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	g.Expect(r.Status().Update(ctx, job)).To(Succeed())
+	g.Expect(r.pruneStaleDomainsSecrets(ctx, r.Client, ks, "", jobMountLookup(r.Client, ks.Namespace))).To(Succeed())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &secret))).To(BeTrue(),
+		"the domains Secret must go once no unfinished Job mounts it")
 }
 
 // The config render must flip the [identity] domain options with the

@@ -392,7 +392,8 @@ whose address is still being assembled.
 ### Conditions
 
 Eight sub-reconcilers each own one condition type. The aggregate `Ready` is
-`True` only when all eight are.
+`True` only when all eight are, for the current generation, and the pass
+succeeded.
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
@@ -424,7 +425,8 @@ Eight sub-reconcilers each own one condition type. The aggregate `Ready` is
 | `BackupReady` | False | `BackupError` | The claim, the CronJob, or the Job listing failed |
 | `BackupReady` | False | `WaitingForEndpoints` | Both database addresses reach the run as environment variables, and one is not published yet |
 | `Ready` | True | `AllReady` | All eight sub-conditions are True |
-| `Ready` | False | `NotAllReady` | At least one is not |
+| `Ready` | False | `NotAllReady` | At least one is missing, observed at an earlier generation, or not True |
+| `Ready` | False | `ReconcileError` | All eight are current and True, and the pass returned an error |
 | `VPAReady` | True | `VPAReady` | The VerticalPodAutoscaler of every opted-in workload is applied; the message names them. See [VerticalAutoscalingSpec](../keystone/keystone-crd.md#vpaready-condition) |
 | `VPAReady` | True | `VPANotRequired` | No workload opts in (every `verticalAutoscaling` block unset); a VPA the CR created before is deleted |
 | `VPAReady` | False | `VPANotInstalled` | A workload opts in, but the cluster the children land on does not serve `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`. Nothing is created, and the other conditions still converge |

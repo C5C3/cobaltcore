@@ -85,14 +85,7 @@ func (r *NovaReconciler) reconcileConsoleProxy(ctx context.Context, children cli
 	}
 
 	if nova.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!novaDeploymentRolledOut(deploy) {
-		conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-			Type:               "ConsoleProxyReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: nova.Generation,
-			Reason:             conditionReasonWaitingForConsoleProxy,
-			Message:            "Waiting for the upgraded image to finish rolling out on the console proxy",
-		})
+		markRolloutPending(nova, deploy, "ConsoleProxyReady", conditionReasonWaitingForConsoleProxy, "Nova console proxy") {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
@@ -104,6 +97,11 @@ func (r *NovaReconciler) reconcileConsoleProxy(ctx context.Context, children cli
 			Reason:             conditionReasonWaitingForConsoleProxy,
 			Message:            "Nova console proxy deployment is not yet available",
 		})
+		return ctrl.Result{}, nil
+	}
+
+	// Available is not Ready while old-template replicas still serve.
+	if markRolloutPending(nova, deploy, "ConsoleProxyReady", conditionReasonWaitingForConsoleProxy, "Nova console proxy") {
 		return ctrl.Result{}, nil
 	}
 

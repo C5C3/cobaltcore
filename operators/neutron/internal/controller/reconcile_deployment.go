@@ -175,35 +175,44 @@ func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children cl
 		return ctrl.Result{}, fmt.Errorf("ensuring PodDisruptionBudget: %w", err)
 	}
 
-	if !ready {
-		log.FromContext(ctx).Info("Neutron API deployment not ready, requeuing")
+	// A rollout past its progress deadline is reported as such: the Deployment
+	// keeps Available=True while the old pods serve, so the wait below would
+	// otherwise read as a rollout still under way.
+	if stalled := deployment.RolloutStalled(deploy); stalled != nil {
 		conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: neutron.Generation,
-			Reason:             conditionReasonWaitingForDeployment,
-			Message:            "Neutron API deployment is not yet available",
+			Reason:             stalled.Reason,
+			Message:            stalled.Message,
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
-	// Hold the RollingUpdate → Contracting flip until the Deployment has FULLY
-	// converged onto the target-release image. The `ready` signal above comes from
-	// deployment.IsDeploymentReady, which is surge-tolerant: under the default
-	// MaxSurge=1/MaxUnavailable=0 strategy a new pod is added before an old one is
-	// removed, so it turns true as soon as the first new-image pod is Ready while
-	// old-image pods still serve. The contract phase then drops what those old
-	// pods still read — so gate the flip on every replica being updated, ready,
-	// and counted, and requeue to wait otherwise. Only the RollingUpdate upgrade
-	// phase is stricter here; steady-state rollouts keep the surge-tolerant
-	// readiness above.
-	if neutron.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate && !neutronDeploymentRolledOut(deploy) {
+	// The `ready` signal comes from deployment.IsDeploymentReady, which is
+	// surge-tolerant: under the default MaxSurge=1/MaxUnavailable=0 strategy it
+	// turns true as soon as the first pod of the new template is Ready while pods
+	// of the old one still serve. DeploymentReady waits for the rollout to
+	// complete as well, so an old healthy replica never vouches for the current
+	// template, the config history is pruned only once no pod runs an old
+	// revision, and the RollingUpdate → Contracting flip below never drops what
+	// an old-image pod still reads.
+	if !ready || !deployment.RolledOut(deploy) {
+		message := "Neutron API deployment is not yet available"
+		switch {
+		case !ready:
+			log.FromContext(ctx).Info("Neutron API deployment not ready, requeuing")
+		case neutron.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate:
+			message = "Waiting for the upgraded image to finish rolling out before contracting the database schema"
+		default:
+			message = "Waiting for every Neutron API replica to run the current pod template and become available"
+		}
 		conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: neutron.Generation,
 			Reason:             conditionReasonWaitingForDeployment,
-			Message:            "Waiting for the upgraded image to finish rolling out before contracting the database schema",
+			Message:            message,
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
@@ -234,26 +243,6 @@ func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children cl
 		Message:            "Neutron API deployment is available",
 	})
 	return ctrl.Result{}, nil
-}
-
-// neutronDeploymentRolledOut reports whether the Neutron API Deployment has
-// fully converged onto its current pod template: the deployment controller has
-// observed the latest generation and every replica is updated, ready, and
-// counted, with no surge or old-template pod still present. It is stricter than
-// the surge-tolerant readiness deployment.EnsureDeployment reports, so the
-// shared upgrade flow's RollingUpdate → Contracting flip waits for the old image
-// to drain before the schema is contracted.
-func neutronDeploymentRolledOut(deploy *appsv1.Deployment) bool {
-	if deploy.Status.ObservedGeneration < deploy.Generation {
-		return false
-	}
-	desired := int32(1)
-	if deploy.Spec.Replicas != nil {
-		desired = *deploy.Spec.Replicas
-	}
-	return deploy.Status.UpdatedReplicas == desired &&
-		deploy.Status.ReadyReplicas == desired &&
-		deploy.Status.Replicas == desired
 }
 
 // neutronAPIMemory returns the memory the API container gets as request and

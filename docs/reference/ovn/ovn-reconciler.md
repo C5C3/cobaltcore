@@ -12,6 +12,17 @@ non-zero result or an error short-circuits the chain, and every exit path
 persists the conditions and the requeue through the shared status skeleton, which
 skips the write when a pass left status unchanged.
 
+The `OVNCentral` pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes its
+stages. An `OVNCentral` installs no finalizer of its own: a local CR leaves its
+children, the databases and their volumes included, to garbage collection, and a
+placed CR carries the remote-children finalizer alone, whose sweep is its whole
+teardown. Its target failures report on `TLSReady`, the first gate of the
+pipeline. The `OVNChassis` controller keeps the same stages in the same order
+but does not run on the driver: its Fabric step installs and releases its own
+finalizer from inside the pipeline, and the kind has no `spec.suspend`.
+
 Every step is instrumented under the `ovn_operator` metrics prefix. Two vectors
 cover the pipelines: `ovn_operator_reconcile_duration_seconds`, labelled by
 `sub_reconciler`, and `ovn_operator_reconcile_errors_total`, labelled by
@@ -28,7 +39,7 @@ pipeline vectors carry no CR name.
 
 ### OVNCentral
 
-![The sub-reconciler pipeline of the OVNCentral controller. A pass runs its entries one after another and ends at the first that returns a requeue or an error: TLS, Northbound, Southbound, Endpoints, then a parallel group of Northd, Relay, Backup and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition. TLS publishes status.clientSecretName, Endpoints stamps the internal and the external database address, Northd copies status.installedImage back onto the primary resource and Relay the relay addresses. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-ovncentral-pipeline.svg)
+![The sub-reconciler pipeline of the OVNCentral controller. A pass runs its entries one after another and ends at the first that returns a requeue or an error: TLS, Northbound, Southbound, Endpoints, then a parallel group of Northd, Relay, Backup and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition. TLS publishes status.clientSecretName, Endpoints stamps the internal and the external database address, Northd copies status.installedImage back onto the primary resource and Relay the relay addresses. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-ovncentral-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -41,7 +52,7 @@ describes that pattern in full. The table lists what each step does.
 | Northbound | Projects the Northbound Raft cluster: the shared scripts ConfigMap, the headless Service, one Service per member, the StatefulSet, and the PodDisruptionBudget | `NorthboundReady` |
 | Southbound | The same code against the Southbound database, picking its condition type off the `raftDB` it was handed | `SouthboundReady` |
 | Endpoints | Assembles both connection strings per database from the per-member Services and pods, and stamps `internalDbAddress` and `dbAddress` | `EndpointsReady` |
-| Northd | Projects the `ovn-northd` Deployment and stamps `status.installedImage` once it is available | `NorthdReady` |
+| Northd | Projects the `ovn-northd` Deployment and stamps `status.installedImage` once every replica runs the current pod template and the Deployment is available | `NorthdReady` |
 | Relay | Projects or removes the Southbound relay Deployment and Service, and stamps `status.relayAddress`, plus `status.relayDbAddress` when the relay is published outside the cluster | `RelayReady` |
 | Backup | Projects the snapshot claim and the CronJob, and reports on the newest terminal backup Job | `BackupReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscalers of northd, the relay and the two Raft StatefulSets through the shared VPA flow. A Raft VPA carries the request floor as `minAllowed` for each resource the block does not name | `VPAReady` |
@@ -98,7 +109,10 @@ every CR reconciled concurrently.
 ## Conditions
 
 Each aggregate `Ready` is `True` with reason `AllReady` when every sub-condition
-of that kind is `True`, and `False` with `NotAllReady` otherwise. An `OVNCentral`
+of that kind is `True` for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+every condition current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation). An `OVNCentral`
 aggregates eight, an `OVNChassis` seven.
 
 | Type | Kind | True reasons | False reasons |
@@ -300,9 +314,12 @@ no node to name, while the members beside it stay reachable.
 logical model into the Southbound flow table. Every replica connects to both
 databases and they coordinate through a lock in the Southbound, so the replica
 count buys failover. It buys no throughput. The step stamps
-`status.installedImage` once the Deployment is available: northd is the one
-process of the three that fails on a Southbound schema it cannot compile against,
-so it is what the image is judged by.
+`status.installedImage` once the Deployment is available and every replica runs
+the current pod template: northd is the one process of the three that fails on a
+Southbound schema it cannot compile against, so it is what the image is judged
+by. Availability alone would tolerate a surge, in which the pods of the previous
+image keep the Deployment available while a pod of the new one fails, and would
+open the chassis upgrade gate for an image the central never ran.
 
 **Condition Contract:**
 
@@ -310,7 +327,7 @@ so it is what the image is judged by.
 | --- | --- | --- | --- |
 | `False` | `WaitingForEndpoints` | "Waiting for both database addresses to be published" | `RequeueRaftWait` |
 | `False` | `DeploymentError` | "ensuring northd Deployment: \<error\>" | none (error returned) |
-| `False` | `DeploymentProgressing` | "Waiting for the northd Deployment to become available" | `RequeueDeploymentPolling` |
+| `False` | `DeploymentProgressing` | "Waiting for every northd replica to run the current pod template and become available" | `RequeueDeploymentPolling` |
 | `True` | `DeploymentReady` | "The northd Deployment is available" | none |
 
 **Error handling:** A failed apply sets `DeploymentError` and returns the error.
@@ -348,7 +365,7 @@ before any read, since the port it names is released.
 | `False` | `WaitingForEndpoints` | "Waiting for the Southbound database address to be published" | `RequeueRaftWait` |
 | `False` | `DeploymentError` | The wrapped error of the Deployment, the Service, the live read, the removal, or the relay pod list ("listing sb-relay pods: \<error\>") | none (error returned) |
 | `False` | `ServicePending` | "Waiting for Service \<name\> to be assigned a cluster IP" | `RequeueRaftWait` |
-| `False` | `DeploymentProgressing` | "Waiting for the sb-relay Deployment to become available" | `RequeueDeploymentPolling` |
+| `False` | `DeploymentProgressing` | "Waiting for every sb-relay replica to run the current pod template and become available" | `RequeueDeploymentPolling` |
 | `True` | `DeploymentReady` | "The sb-relay Deployment is available at \<relayAddress\>", followed by " and at \<relayDbAddress\> outside the cluster" when the node address is set | none |
 
 **Error handling:** All five failing reads and writes report `DeploymentError`

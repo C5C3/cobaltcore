@@ -256,6 +256,10 @@ const hashTruncateLen = 8
 // result in new ConfigMap names, triggering pod restarts. It returns the
 // actual name of the created ConfigMap (with hash suffix).
 //
+// A ConfigMap owner already controls under that name is returned as is: the
+// name is content-addressed, so it already carries data, and a repeated call
+// reads it and writes nothing.
+//
 // Note: Old ConfigMaps with the same baseName but different hash suffixes
 // accumulate during the owner's lifetime since GC only removes them when the
 // owner is deleted. Callers (reconcilers) should prune obsolete ConfigMaps
@@ -291,31 +295,9 @@ func CreateImmutableConfigMap(ctx context.Context, c client.Client, scheme *runt
 		Immutable: &immutable,
 	}
 
-	if err := multicluster.Claim(c, scheme, owner, cm); err != nil {
-		return "", fmt.Errorf("setting owner reference on ConfigMap %s/%s: %w", namespace, name, err)
+	if err := createImmutable(ctx, c, scheme, owner, cm, &corev1.ConfigMap{}, "ConfigMap"); err != nil {
+		return "", err
 	}
-
-	if err := c.Create(ctx, cm); err != nil {
-		if !errors.IsAlreadyExists(err) {
-			return "", fmt.Errorf("creating ConfigMap %s/%s: %w", namespace, name, err)
-		}
-		// Verify the existing ConfigMap is owned by the expected owner
-		// to guard against stale GC artefacts or accidental name
-		// collisions.
-		existingCM := &corev1.ConfigMap{}
-		if getErr := c.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, existingCM); getErr != nil {
-			return "", fmt.Errorf("fetching existing ConfigMap %s/%s: %w", namespace, name, getErr)
-		}
-		owned, ownErr := multicluster.Controls(scheme, owner, existingCM)
-		if ownErr != nil {
-			return "", fmt.Errorf("checking ownership of existing ConfigMap %s/%s: %w", namespace, name, ownErr)
-		}
-		if !owned {
-			return "", fmt.Errorf("existing ConfigMap %s/%s is not owned by %s/%s",
-				namespace, name, owner.GetNamespace(), owner.GetName())
-		}
-	}
-
 	return name, nil
 }
 
@@ -324,7 +306,9 @@ func CreateImmutableConfigMap(ctx context.Context, c client.Client, scheme *runt
 // data that must not live in a ConfigMap (e.g. rendered per-domain keystone
 // config files carrying LDAP bind passwords). The hash ensures content
 // changes result in new Secret names, triggering pod restarts. It returns the
-// actual name of the created Secret (with hash suffix).
+// actual name of the created Secret (with hash suffix). Like
+// CreateImmutableConfigMap, it reads an owned Secret already holding the name
+// and writes nothing.
 //
 // Note: Old Secrets with the same baseName but different hash suffixes
 // accumulate during the owner's lifetime since GC only removes them when the
@@ -360,31 +344,56 @@ func CreateImmutableSecret(ctx context.Context, c client.Client, scheme *runtime
 		Immutable: &immutable,
 	}
 
-	if err := multicluster.Claim(c, scheme, owner, secret); err != nil {
-		return "", fmt.Errorf("setting owner reference on Secret %s/%s: %w", namespace, name, err)
+	if err := createImmutable(ctx, c, scheme, owner, secret, &corev1.Secret{}, "Secret"); err != nil {
+		return "", err
 	}
-
-	if err := c.Create(ctx, secret); err != nil {
-		if !errors.IsAlreadyExists(err) {
-			return "", fmt.Errorf("creating Secret %s/%s: %w", namespace, name, err)
-		}
-		// Verify the existing Secret is owned by the expected owner to guard
-		// against stale GC artefacts or accidental name collisions.
-		existing := &corev1.Secret{}
-		if getErr := c.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, existing); getErr != nil {
-			return "", fmt.Errorf("fetching existing Secret %s/%s: %w", namespace, name, getErr)
-		}
-		owned, ownErr := multicluster.Controls(scheme, owner, existing)
-		if ownErr != nil {
-			return "", fmt.Errorf("checking ownership of existing Secret %s/%s: %w", namespace, name, ownErr)
-		}
-		if !owned {
-			return "", fmt.Errorf("existing Secret %s/%s is not owned by %s/%s",
-				namespace, name, owner.GetNamespace(), owner.GetName())
-		}
-	}
-
 	return name, nil
+}
+
+// createImmutable claims obj, the hash-named immutable child
+// CreateImmutableConfigMap or CreateImmutableSecret built, for owner and makes
+// sure it exists. existing is an empty object of obj's type for the reads to
+// land in, and kind names obj in errors.
+//
+// It reads before it creates. The name is content-addressed and the object
+// immutable, so an object owner controls under that name already holds the
+// wanted content and is left untouched. The steady-state pass then costs one
+// cached read instead of a create the API server rejects with AlreadyExists.
+//
+// The read only short-circuits a hit. When it misses, because the cache has not
+// caught up with an object an earlier pass created or because the read failed,
+// the create runs as before. An AlreadyExists from it falls back to a second
+// read, and either way the object found faces the same ownership check.
+func createImmutable(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner, obj, existing client.Object, kind string) error {
+	key := client.ObjectKeyFromObject(obj)
+	if err := multicluster.Claim(c, scheme, owner, obj); err != nil {
+		return fmt.Errorf("setting owner reference on %s %s/%s: %w", kind, key.Namespace, key.Name, err)
+	}
+
+	if c.Get(ctx, key, existing) != nil {
+		err := c.Create(ctx, obj)
+		if err == nil {
+			return nil
+		}
+		if !errors.IsAlreadyExists(err) {
+			return fmt.Errorf("creating %s %s/%s: %w", kind, key.Namespace, key.Name, err)
+		}
+		if getErr := c.Get(ctx, key, existing); getErr != nil {
+			return fmt.Errorf("fetching existing %s %s/%s: %w", kind, key.Namespace, key.Name, getErr)
+		}
+	}
+
+	// Verify the existing object is owned by the expected owner to guard
+	// against stale GC artefacts or accidental name collisions.
+	owned, err := multicluster.Controls(scheme, owner, existing)
+	if err != nil {
+		return fmt.Errorf("checking ownership of existing %s %s/%s: %w", kind, key.Namespace, key.Name, err)
+	}
+	if !owned {
+		return fmt.Errorf("existing %s %s/%s is not owned by %s/%s",
+			kind, key.Namespace, key.Name, owner.GetNamespace(), owner.GetName())
+	}
+	return nil
 }
 
 // InjectOsloPolicyConfig returns a config map with oslo_policy configuration

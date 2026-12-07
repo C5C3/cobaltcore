@@ -7,35 +7,35 @@
 <text x="343" y="145.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">finalizers (deletionTimestamp set)</text>
 <polyline points="90,138 130,138" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="160,196 188,196" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="203.2" font-size="20" font-weight="400" fill="#2B3440">MariaDB CRs still live</text>
-<rect x="535" y="182" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="578" y="202.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="635" y="203.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingDatabase</text>
+<text x="200" y="203.2" font-size="20" font-weight="400" fill="#2B3440">Delete issued on an owned MariaDB CR</text>
+<rect x="610" y="182" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="653" y="202.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="710" y="203.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingDatabase</text>
 <polyline points="160,228 188,228" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="235.2" font-size="20" font-weight="400" fill="#2B3440">MariaDB cleanup done</text>
-<rect x="535" y="214" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="578" y="234.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="635" y="235.2" font-size="20" font-weight="700" fill="#2B3440">DatabaseFinalized</text>
+<rect x="610" y="214" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="653" y="234.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="710" y="235.2" font-size="20" font-weight="700" fill="#2B3440">DatabaseFinalized</text>
 <polyline points="160,260 188,260" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="267.2" font-size="20" font-weight="400" fill="#2B3440">Backup PushSecrets still live</text>
-<rect x="535" y="246" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="578" y="266.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="635" y="267.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingOpenBaoSecrets</text>
+<rect x="610" y="246" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="653" y="266.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="710" y="267.2" font-size="20" font-weight="700" fill="#2B3440">FinalizingOpenBaoSecrets</text>
 <polyline points="160,292 188,292" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="299.2" font-size="20" font-weight="400" fill="#2B3440">ESO adoption wait exceeded</text>
-<rect x="535" y="278" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="584" y="298.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="647" y="299.2" font-size="20" font-weight="700" fill="#2B3440">ESOAdoptionTimedOut</text>
+<rect x="610" y="278" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="659" y="298.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="722" y="299.2" font-size="20" font-weight="700" fill="#2B3440">ESOAdoptionTimedOut</text>
 <polyline points="160,324 188,324" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="331.2" font-size="20" font-weight="400" fill="#2B3440">ESO purge gone-wait exceeded</text>
-<rect x="535" y="310" width="98" height="28" rx="25" fill="#2B3440"/>
-<text x="584" y="330.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
-<text x="647" y="331.2" font-size="20" font-weight="700" fill="#2B3440">OpenBaoCleanupStalled</text>
+<rect x="610" y="310" width="98" height="28" rx="25" fill="#2B3440"/>
+<text x="659" y="330.48" font-size="18" font-weight="700" fill="#FBFAF7" text-anchor="middle">Warning</text>
+<text x="722" y="331.2" font-size="20" font-weight="700" fill="#2B3440">OpenBaoCleanupStalled</text>
 <polyline points="160,356 188,356" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="363.2" font-size="20" font-weight="400" fill="#2B3440">PushSecrets deleted</text>
-<rect x="535" y="342" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="578" y="362.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
-<text x="635" y="363.2" font-size="20" font-weight="700" fill="#2B3440">OpenBaoSecretsFinalized</text>
+<rect x="610" y="342" width="86" height="28" rx="25" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="653" y="362.48" font-size="18" font-weight="700" fill="#2B3440" text-anchor="middle">Normal</text>
+<text x="710" y="363.2" font-size="20" font-weight="700" fill="#2B3440">OpenBaoSecretsFinalized</text>
 <polyline points="160,162 160,356" fill="none" stroke="#7D8794" stroke-width="2"/>
 <rect x="130" y="386" width="268" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="264" y="417.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">reconcileBootstrap()</text>

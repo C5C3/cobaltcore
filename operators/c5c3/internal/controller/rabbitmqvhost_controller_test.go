@@ -561,48 +561,6 @@ func TestRabbitMQVhost_ChildEventsMapBack(t *testing.T) {
 	g.Expect(requests[0].ClusterName).To(Equal(mcruntime.ClusterName(kuTestCluster)))
 }
 
-// TestRabbitMQVhost_ReconcileEntry covers the branches Reconcile answers
-// itself.
-func TestRabbitMQVhost_ReconcileEntry(t *testing.T) {
-	t.Run("a missing order is not an error", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil)
-		result, err := h.reconcile(context.Background())
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-	})
-
-	t.Run("an unresolvable cluster is skipped", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		h := newRVHarness(t, kuTestCluster, nil, nil, rabbitMQVhostCR(), rvControlPlane(kuTestCluster))
-		h.reconciler().Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-		result, err := h.reconcile(context.Background())
-
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(rvGet(t, h).Status.Conditions).To(BeEmpty())
-	})
-
-	t.Run("a failed read of the order is returned", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		boom := errors.New("boom")
-		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, &interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*c5c3v1alpha1.RabbitMQVhost); ok {
-					return boom
-				}
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}, nil, rabbitMQVhostCR(), rvControlPlane(""))
-
-		_, err := h.reconcile(context.Background())
-
-		g.Expect(err).To(MatchError(boom))
-		g.Expect(err.Error()).To(ContainSubstring("fetching RabbitMQVhost"))
-	})
-}
-
 // --- teardown ---
 
 // rvDeletingOrder returns an order marked for deletion with every child

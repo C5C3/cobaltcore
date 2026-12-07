@@ -114,8 +114,10 @@ func readyDeployment(ks *keystonev1alpha1.Keystone, configMapName string) *appsv
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
 	// A ready Deployment in these tests is also fully rolled out — every replica
-	// updated and counted, no surge pod left — so the RollingUpdate → Contracting
-	// flip (which gates on full convergence, not surge-tolerant readiness) fires.
+	// updated, available and counted, no surge pod left — so the RollingUpdate →
+	// Contracting flip (which gates on full convergence, not surge-tolerant
+	// readiness) fires.
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
@@ -1705,6 +1707,64 @@ func TestReconcileDeployment_RollingUpdate_SurgeReady_HoldsContract(t *testing.T
 
 	// No premature rollout-complete event while an old-image pod still serves.
 	expectNoEvent(g, r)
+}
+
+// TestReconcileDeployment_SurgeReadyOutsideUpgrade_HoldsDeploymentReady pins
+// rollout convergence outside an upgrade. A new template whose pod never becomes
+// ready leaves the old pods serving, so the surge-tolerant readiness stays true.
+// DeploymentReady must still stay False at the new generation, the pipeline
+// behind it (config pruning included) must wait, and the status endpoint must
+// not be stamped from the stalled update.
+func TestReconcileDeployment_SurgeReadyOutsideUpgrade_HoldsDeploymentReady(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := deployTestScheme()
+	ks := deployTestKeystone()
+	deploy := readyDeployment(ks, "keystone-config-abc123")
+	deploy.Status.UpdatedReplicas = 1
+	deploy.Status.Replicas = *deploy.Spec.Replicas + 1
+	r := newDeployTestReconciler(s, ks, deploy)
+
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DeploymentReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("WaitingForDeployment"))
+	g.Expect(cond.Message).To(Equal("Waiting for all Keystone API replicas to finish rolling out and become available"))
+	g.Expect(cond.ObservedGeneration).To(Equal(ks.Generation))
+	g.Expect(ks.Status.Endpoint).To(BeEmpty())
+}
+
+// TestReconcileDeployment_ProgressDeadlineExceeded_SurfacesStall pins that a
+// rollout past its progress deadline reports the deployment controller's
+// reason and message on DeploymentReady, although the Deployment keeps
+// Available=True from the previous template's pods.
+func TestReconcileDeployment_ProgressDeadlineExceeded_SurfacesStall(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := deployTestScheme()
+	ks := deployTestKeystone()
+	deploy := readyDeployment(ks, "keystone-config-abc123")
+	deploy.Status.UpdatedReplicas = 1
+	deploy.Status.Replicas = *deploy.Spec.Replicas + 1
+	deploy.Status.Conditions = append(deploy.Status.Conditions, appsv1.DeploymentCondition{
+		Type:    appsv1.DeploymentProgressing,
+		Status:  corev1.ConditionFalse,
+		Reason:  "ProgressDeadlineExceeded",
+		Message: `ReplicaSet "test-keystone-abc" has timed out progressing.`,
+	})
+	r := newDeployTestReconciler(s, ks, deploy)
+
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DeploymentReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("ProgressDeadlineExceeded"))
+	g.Expect(cond.Message).To(ContainSubstring("has timed out progressing"))
 }
 
 // TestReconcileDeployment_NoUpgrade_Ready_SetsEndpoint verifies that when there is no active

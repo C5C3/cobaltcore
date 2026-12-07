@@ -25,6 +25,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
@@ -379,4 +380,47 @@ func TestIdentityBackendSecretNameExtractor_UnionsBindAndCA(t *testing.T) {
 	// No LDAP block (bypassed admission): nothing indexed.
 	b.Spec.LDAP = nil
 	g.Expect(identityBackendSecretNameExtractor(b)).To(BeEmpty())
+}
+
+// --- policy ConfigMap watch ---
+
+// TestKeystonePolicyConfigMapRef covers the index extractor: a Keystone
+// without policy overrides, one with inline rules only, one with a
+// configMapRef, and an object of another type.
+func TestKeystonePolicyConfigMapRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := &keystonev1alpha1.Keystone{}
+	g.Expect(keystonePolicyConfigMapRef(ks)).To(BeEmpty())
+	ks.Spec.PolicyOverrides = &commonv1.PolicySpec{Rules: map[string]string{"identity:get_user": "role:reader"}}
+	g.Expect(keystonePolicyConfigMapRef(ks)).To(BeEmpty())
+	ks.Spec.PolicyOverrides.ConfigMapRef = &corev1.LocalObjectReference{Name: "keystone-policy"}
+	g.Expect(keystonePolicyConfigMapRef(ks)).To(Equal("keystone-policy"))
+	g.Expect(keystonePolicyConfigMapRef(&corev1.ConfigMap{})).To(BeEmpty())
+}
+
+// TestPolicyConfigMapToKeystoneMapper_EnqueuesReferencingKeystone verifies a
+// ConfigMap event enqueues exactly the Keystone in the same namespace whose
+// spec.policyOverrides.configMapRef names it, so an idle Keystone re-renders
+// policy.yaml when the user edits or restores the ConfigMap.
+func TestPolicyConfigMapToKeystoneMapper_EnqueuesReferencingKeystone(t *testing.T) {
+	g := NewGomegaWithT(t)
+	withPolicy := func(name, namespace, configMap string) *keystonev1alpha1.Keystone {
+		ks := mapperManagedKeystone(name, namespace, "openstack-db")
+		ks.Spec.PolicyOverrides = &commonv1.PolicySpec{ConfigMapRef: &corev1.LocalObjectReference{Name: configMap}}
+		return ks
+	}
+	c := newMapperFakeClient(
+		withPolicy("ks-a", "openstack", "keystone-policy"),
+		withPolicy("ks-b", "openstack", "other-policy"),
+		withPolicy("ks-c", "elsewhere", "keystone-policy"),
+		mapperManagedKeystone("ks-d", "openstack", "openstack-db"),
+	)
+
+	reqs := watch.PolicyConfigMapMapper[keystonev1alpha1.KeystoneList](c)(context.Background(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "keystone-policy", Namespace: "openstack"},
+	})
+
+	g.Expect(reqs).To(ConsistOf(reconcile.Request{
+		NamespacedName: types.NamespacedName{Namespace: "openstack", Name: "ks-a"},
+	}))
 }

@@ -53,6 +53,14 @@ func backend(name string, typ keystonev1alpha1.IdentityBackendType, domain strin
 	return b
 }
 
+// staleBackend is a backend fixture whose Ready describes generation 1 while its
+// spec is at generation 2: an edit its operator has not run a pass on yet.
+func staleBackend(name string, typ keystonev1alpha1.IdentityBackendType, domain string, ready bool) keystonev1alpha1.KeystoneIdentityBackend {
+	b := backend(name, typ, domain, ready)
+	b.Generation, b.Status.Conditions[0].ObservedGeneration = 2, 1
+	return b
+}
+
 // TestListIdentityBackends_SkipsTerminatingAndForeignKeystoneRef guards the two
 // filters the projection depends on. The Terminating case is the sharp one: a
 // backend under teardown keeps Ready=True, because its own reconcileDelete parks
@@ -94,6 +102,7 @@ func TestReadyFederationBackends_SkipsNotReadyAndNonOIDC(t *testing.T) {
 	backends := []keystonev1alpha1.KeystoneIdentityBackend{
 		backend("keycloak", keystonev1alpha1.IdentityBackendTypeOIDC, "federated", true),
 		backend("pending-idp", keystonev1alpha1.IdentityBackendTypeOIDC, "federated", false),
+		staleBackend("edited-idp", keystonev1alpha1.IdentityBackendTypeOIDC, "federated", true),
 		backend("ldap", keystonev1alpha1.IdentityBackendTypeLDAP, "planetexpress", true),
 	}
 
@@ -139,6 +148,10 @@ func TestHasReadyDomainBackend_LDAPOnly(t *testing.T) {
 		backend("ldap-pending", keystonev1alpha1.IdentityBackendTypeLDAP, "bender", false),
 		backend("ldap-ready", keystonev1alpha1.IdentityBackendTypeLDAP, "amy", true),
 	})).To(BeTrue())
+
+	g.Expect(hasReadyDomainBackend([]keystonev1alpha1.KeystoneIdentityBackend{
+		staleBackend("ldap-edited", keystonev1alpha1.IdentityBackendTypeLDAP, "amy", true),
+	})).To(BeFalse(), "a Ready from before a spec edit backs no domain field yet")
 }
 
 // TestWebSSOChoiceID pins the "<idp>_<protocol>" contract the choice id, the

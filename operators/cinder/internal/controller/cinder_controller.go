@@ -18,7 +18,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -27,8 +26,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -37,11 +34,11 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
-	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -53,9 +50,9 @@ import (
 
 // subConditionTypes lists the condition types set by the individual Cinder
 // sub-reconcilers. The aggregate Ready condition is True only when all of these
-// are True. Every parallel-group member (HTTPRoute, HealthCheck, HPA,
-// NetworkPolicy) always sets its condition, configured-ready, NotRequired, or
-// waiting, so a gateway-less or autoscaling-less cluster still resolves the
+// are True. NetworkPolicy and every parallel-group member (HTTPRoute,
+// HealthCheck, HPA) always set their condition, configured-ready, NotRequired,
+// or waiting, so a gateway-less or autoscaling-less cluster still resolves the
 // aggregate (the NotRequired paths report True), exactly as the sibling
 // operators aggregate their optional conditions.
 //
@@ -97,9 +94,14 @@ var httpRouteGVK = schema.GroupVersionKind{
 // aggregation, no-op-skipping status writes, config-failure marking) with
 // cinder's sub-condition vocabulary and status accessor. The wrapper helpers
 // below delegate to it.
+//
+// Ready requires every sub-condition at the current generation and a pass that
+// returned no error, so an observation made for an older spec never stands in
+// for the current one.
 var cinderSkeleton = commonreconcile.Skeleton[*cinderv1alpha1.Cinder, cinderv1alpha1.CinderStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(c *cinderv1alpha1.Cinder) *[]metav1.Condition { return &c.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(c *cinderv1alpha1.Cinder) *[]metav1.Condition { return &c.Status.Conditions },
 }
 
 // CinderReconciler reconciles a Cinder object: it drives the sub-reconciler
@@ -193,20 +195,15 @@ const conditionReasonConfigError = "ConfigError"
 // cannot leave the aggregate Ready condition stale-True at the new
 // ObservedGeneration. It mirrors the sibling operators' markConfigFailed helper.
 func markConfigFailed(cinder *cinderv1alpha1.Cinder, err error) {
-	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
-		Type:               "SecretsReady",
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: cinder.Generation,
-		Reason:             conditionReasonConfigError,
-		Message:            err.Error(),
-	})
+	cinderSkeleton.MarkFailed(cinder, "SecretsReady", conditionReasonConfigError, err)
 }
 
-// registerCinderIndexes registers the five field indexers this operator relies
+// registerCinderIndexes registers the six field indexers this operator relies
 // on: the Cinder Secret-name union and the key Secret names of the
 // CinderBackends and CinderBackupBackends the Secret watch resolves through,
-// and the two satellite parent references the projections list their attached
-// CinderBackends and CinderBackupBackends by. It
+// the policy ConfigMap a Cinder names, and the two satellite parent references
+// the projections list their attached CinderBackends and CinderBackupBackends
+// by. It
 // is the single registration site for the operator: main.go and the envtest
 // helper set the Cinder reconciler up before the two satellite ones, so all
 // three controllers find the indexes in place.
@@ -221,6 +218,10 @@ func registerCinderIndexes(ctx context.Context, indexer client.FieldIndexer) err
 	}
 	if err := watch.RegisterSecretNameIndex(ctx, indexer, &cinderv1alpha1.CinderBackupBackend{},
 		CinderBackupBackendSecretNameIndexKey, cinderBackupBackendSecretNameExtractor); err != nil {
+		return err
+	}
+	if err := watch.RegisterParentRefIndex(ctx, indexer, &cinderv1alpha1.Cinder{},
+		watch.PolicyConfigMapIndexKey, cinderPolicyConfigMapRef); err != nil {
 		return err
 	}
 	if err := watch.RegisterParentRefIndex(ctx, indexer, &cinderv1alpha1.CinderBackend{},
@@ -273,7 +274,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinderbackends/status;cinderbackupbackends/status,verbs=get;update
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_deployment.go:173 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_config.go:209 (reconcileConfig) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_config.go:279 (pruneArtifactHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_messaging.go:41 (reconcileTransportURLSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
@@ -320,7 +321,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_hpa.go:32 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_vpa.go:24 (reconcileVPA) to create, patch and delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/cinder/internal/controller/cinder_controller.go:908 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/cinder/internal/controller/cinder_controller.go:782 (setupWithOptions) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Cinder API
@@ -334,121 +335,60 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Cinder CR. It fetches the
-// CR, drives the finalizer-gated deletion path, ends the pass for a suspended
-// CR, ensures the finalizers, then runs the sub-reconciler pipeline. Every exit
-// funnels through updateStatus, which re-aggregates the Ready condition and
-// stamps ObservedGeneration.
+// Reconcile drives the Cinder CR through the stages lifecycle.Service
+// documents. r.Client reads the Cinder and its two satellite kinds on the
+// management cluster; the hooks receive the target cluster's client, or
+// r.Client for a local Cinder.
+//
+// Deletion runs reconcileDelete before reconcileDeleteRemoteChildren, never the
+// other way round: the database cleanup waits one pass on the MariaDB CRs it
+// deletes by name, and a label-selected sweep running first would delete them
+// out from under it. The ordering mirrors the local one, where the garbage
+// collection cascade starts only once every finalizer has been released.
 func (r *CinderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cinder cinderv1alpha1.Cinder
-	if err := r.Get(ctx, req.NamespacedName, &cinder); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("Cinder resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Cinder: %w", err)
+	driver := lifecycle.Service[*cinderv1alpha1.Cinder, cinderv1alpha1.CinderStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        cinderSkeleton,
+		Finalizer:       cinderFinalizer,
+		TargetCondition: "SecretsReady",
+		Fields: func(c *cinderv1alpha1.Cinder) lifecycle.Fields[cinderv1alpha1.CinderStatus] {
+			return lifecycle.Fields[cinderv1alpha1.CinderStatus]{
+				Target:             c.Spec.TargetClusterRef,
+				Suspended:          c.Spec.Suspend,
+				Status:             &c.Status,
+				CopyStatus:         c.Status.DeepCopy,
+				ObservedGeneration: &c.Status.ObservedGeneration,
+			}
+		},
+		Sync:     r.reconcileService,
+		Finalize: r.reconcileDelete,
+		Sweep:    r.reconcileDeleteRemoteChildren,
 	}
+	return driver.Reconcile(ctx, req, &cinderv1alpha1.Cinder{})
+}
 
-	// Handle deletion via the finalizer: issue Delete on the MariaDB CRs, then
-	// release the finalizer once no live (not-yet-deleted) resource remains. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on: engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !cinder.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, cinder.Spec.TargetClusterRef, *cinder.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := cinder.Status.DeepCopy()
-			cinderSkeleton.MarkFailed(&cinder, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					cinder.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &cinder, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &cinder); !result.IsZero() || err != nil {
-			return result, err
-		}
-		// The label-selected sweep runs after the named MariaDB cleanup, never
-		// before it: that flow waits one pass on the CRs it deletes by name, and a
-		// sweep running first would delete them out from under it. The ordering
-		// mirrors the local one, where the garbage collection cascade starts only
-		// once every finalizer has been released.
-		return r.reconcileDeleteRemoteChildren(ctx, children, &cinder)
-	}
-
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &cinder,
-		&cinder.Status.Conditions, cinder.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status, its
-	// finalizers and the two satellite kinds live there); children carries
-	// everything the CR projects into the target cluster. The resolution runs
-	// before the finalizer is added so a CR naming an unresolvable cluster stays
-	// clean of finalizers: nothing was created for it, so there is nothing to
-	// clean up, and a finalizer would only block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, cinder.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write.
-		statusBefore := cinder.Status.DeepCopy()
-		cinderSkeleton.MarkFailed(&cinder, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &cinder, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the finalizer is installed before any sub-reconciler runs so a
-	// deletion issued before the next pass still funnels through reconcileDelete.
-	// Requeuing after the Update guarantees the next reconcile observes the
-	// persisted finalizer rather than the in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &cinder, cinderFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which reaps
-	// its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if cinder.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &cinder,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-		}
-	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a pass
-	// leaves status unchanged (no write → no watch event → no resourceVersion
-	// churn). Taken after the finalizer add so an early requeue there does not
-	// race a status write.
-	statusBefore := cinder.Status.DeepCopy()
-
+// reconcileService runs the sub-reconciler pipeline for a Cinder whose
+// finalizers are in place, then prunes the superseded config and projection
+// revisions once the pass converged. The lifecycle driver persists the status
+// it leaves behind, the error included.
+func (r *CinderReconciler) reconcileService(ctx context.Context, children client.Client,
+	cinder *cinderv1alpha1.Cinder,
+) (ctrl.Result, error) {
+	state := &pipelineState{}
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
-		r.pipelineSteps(children, &cinder, &pipelineState{}))
+		r.pipelineSteps(children, cinder, state))
+	// Prune only after the pass converged: the workloads read the revisions this
+	// pass rendered, and pruneArtifactHistory itself waits for every rollout.
+	if err == nil && result.IsZero() {
+		if err = r.pruneArtifactHistory(ctx, children, cinder, state); err != nil {
+			markConfigFailed(cinder, err)
+		}
+	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&cinder))
-	return r.updateStatus(ctx, &cinder, statusBefore, result, err)
+		client.ObjectKeyFromObject(cinder))
+	return result, err
 }
 
 // pipelineState carries the values one sub-reconciler hands to a later one
@@ -466,7 +406,7 @@ type pipelineState struct {
 	authTokenDigest string
 	dsnDigest       string
 	transportDigest string
-	// egressPort is the broker's TCP port the networkpolicy member opens.
+	// egressPort is the broker's TCP port the NetworkPolicy step opens.
 	egressPort int32
 	// backends are the projected volume backends and shareHosts the NFS exports
 	// they mount, one tcp:// URL per backend.
@@ -488,7 +428,7 @@ func (s *pipelineState) digests() workloadDigests {
 	}
 }
 
-// policyShareHosts returns the NFS exports the networkpolicy member opens egress
+// policyShareHosts returns the NFS exports the NetworkPolicy step opens egress
 // to: the volume backends' shares plus the backup target's when it is NFS,
 // because the backup service mounts its own export alongside the volumes it
 // reads and a Cinder that only backs up would otherwise get no export rule at
@@ -527,10 +467,11 @@ func (s *pipelineState) cephNetworks() []string {
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Cinder. Each
 // step runs in dependency order; the first to return a non-zero result or an
-// error short-circuits the chain and funnels through updateStatus. state is the
-// pass-local scratch space the steps hand their outputs along in.
+// error short-circuits the chain, and the lifecycle driver persists the status
+// it left. state is the pass-local scratch space the steps hand their outputs
+// along in.
 //
-// It is a method rather than a literal inside Reconcile so the drift guard can
+// It is a method rather than a literal inside reconcileService so the drift guard can
 // enumerate the step names without running a reconcile.
 func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv1alpha1.Cinder,
 	state *pipelineState,
@@ -550,7 +491,7 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		}},
 		// reconcileTransportURLSecret materialises the rabbit:// URL into the
 		// derived <cinder.Name>-transport-url Secret. It also reports the broker
-		// port the networkpolicy member opens as an egress peer.
+		// port the NetworkPolicy step opens as an egress peer.
 		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, state.transportDigest, state.egressPort, err = r.reconcileTransportURLSecret(ctx, children, cinder)
 			return res, err
@@ -569,6 +510,13 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		{Name: "BackupBackend", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, state.backup, err = r.reconcileBackupBackend(ctx, children, cinder)
 			return res, err
+		}},
+		// reconcileNetworkPolicy applies the policy as soon as the broker port and
+		// the backend projections it derives egress from are resolved, so it is in
+		// place before any Job or pod that reaches them starts.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, cinder, state.egressPort, state.policyShareHosts(),
+				state.cephNetworks())
 		}},
 		// reconcileConfig renders cinder.conf and scheduler.conf into an immutable
 		// ConfigMap. It self-marks SecretsReady=False on failure via
@@ -618,9 +566,9 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 			return r.reconcileDBPurge(ctx, children, cinder, state.art)
 		}},
 		// Once the workload outputs are in place, HTTPRoute, HealthCheck, HPA and
-		// NetworkPolicy have no inter-dependency and run concurrently. Each member
-		// sets exactly one condition type; the group self-instruments its members,
-		// so this step carries no sub_reconciler name.
+		// VPA have no inter-dependency and run concurrently. Each member sets
+		// exactly one condition type; the group self-instruments its members, so
+		// this step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileParallelGroup(ctx, cinder, r.parallelSteps(children, state))
 		}},
@@ -675,14 +623,6 @@ func (r *CinderReconciler) parallelSteps(children client.Client,
 				return r.reconcileVPA(ctx, children, c, state.backends, state.backup)
 			},
 		},
-		{
-			Name:          "NetworkPolicy",
-			ConditionType: conditionTypeNetworkPolicyReady,
-			Fn: func(ctx context.Context, c *cinderv1alpha1.Cinder) (ctrl.Result, error) {
-				return r.reconcileNetworkPolicy(ctx, children, c, state.egressPort, state.policyShareHosts(),
-					state.cephNetworks())
-			},
-		},
 	}
 }
 
@@ -700,68 +640,20 @@ func (r *CinderReconciler) reconcileParallelGroup(
 	return cinderSkeleton.RunParallelGroup(ctx, cinder, instrumenter.Instrument, subs)
 }
 
-// reconcileDelete drives the finalizer cleanup when the Cinder CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues Delete
-// on the MariaDB Database/User/Grant CRs (idempotent, NotFound-tolerant) and,
-// while at least one of them was still live (not yet issued a Delete), holds the
-// finalizer for one more pass so the schema teardown is triggered before the
-// owner-ref chain disappears. Once no live resource remains it drops the per-CR
-// metrics, evicts the health-probe cache, and releases the finalizer.
-//
-// A nil children client means the target cluster this CR named is no longer
-// registered. Its MariaDB CRs cannot be reached, so they stay behind on a cluster
-// that has not resolved for the whole abandon window, and the finalizer is
-// released anyway: holding it would only strand the CR in Terminating.
+// reconcileDelete releases the Cinder finalizer through
+// database.FinalizeService, which tears down the MariaDB CRs this Cinder
+// controls in managed mode, then drops the per-CR metrics and the health-probe
+// cache so a CR recreated under the same name never serves a stale probe.
 func (r *CinderReconciler) reconcileDelete(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder,
 ) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(cinder, cinderFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	key := client.ObjectKey{Name: cinder.Name, Namespace: cinder.Namespace}
-
-	if children == nil {
-		r.Recorder.Event(cinder, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
-			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it")
-	} else {
-		// Observe whether any MariaDB CR is still live BEFORE issuing the Delete: a
-		// Delete flips DeletionTimestamp, so a post-Delete check would always report
-		// none-live and release immediately. Gating on the pre-Delete observation
-		// keeps the CR alive one extra pass so the teardown is actually triggered.
-		hasLive, err := database.HasLiveResources(ctx, children, key)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := database.FinalizeResources(ctx, children, key); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if hasLive {
-			r.Recorder.Event(cinder, corev1.EventTypeNormal, "FinalizingDatabase",
-				"Cleaning up MariaDB Database, User, and Grant before removing Cinder")
-			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
-		}
-
-		r.Recorder.Event(cinder, corev1.EventTypeNormal, "DatabaseFinalized",
-			"MariaDB Database, User, and Grant marked for deletion; releasing finalizer")
-	}
-
-	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, cinder, cinderFinalizer)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-	if outcome == commonreconcile.FinalizerConflict {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	metrics.DeleteForCinder(cinder.Name, cinder.Namespace)
-	// Drop the per-CR health-probe cache so a CR recreated under the same
-	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	r.healthProbeCache.Evict(key)
-	return ctrl.Result{}, nil
+	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, cinder, cinderFinalizer,
+		cinder.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
+		"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it",
+		func() {
+			metrics.DeleteForCinder(cinder.Name, cinder.Namespace)
+			r.healthProbeCache.Evict(client.ObjectKeyFromObject(cinder))
+		})
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Cinder projected onto the
@@ -774,26 +666,6 @@ func (r *CinderReconciler) reconcileDeleteRemoteChildren(ctx context.Context, ch
 ) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		cinder, cinder.Spec.TargetClusterRef, children, CinderRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *CinderReconciler) updateStatus(ctx context.Context, cinder *cinderv1alpha1.Cinder,
-	statusBefore *cinderv1alpha1.CinderStatus, result ctrl.Result, reconcileErr error,
-) (ctrl.Result, error) {
-	return cinderSkeleton.UpdateStatus(ctx, r.Client, cinder, statusBefore, &cinder.Status, func() {
-		cinder.Status.ObservedGeneration = cinder.Generation
-	}, result, reconcileErr)
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with cinder's sub-condition
-// vocabulary.
-func setReadyCondition(cinder *cinderv1alpha1.Cinder) {
-	cinderSkeleton.SetReady(cinder)
 }
 
 // SetupWithManager registers the CinderReconciler with the controller manager.
@@ -933,6 +805,8 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 	if err != nil {
 		return err
 	}
+
+	b = commonmulticluster.WatchPolicyConfigMaps[cinderv1alpha1.CinderList](b, local.GetClient(), targets)
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so the
 	// operator reflects upstream database outages in DatabaseReady without waiting

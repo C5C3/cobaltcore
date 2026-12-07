@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -83,6 +84,7 @@ func markDeploymentRolledOut(deploy *appsv1.Deployment) *appsv1.Deployment {
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
@@ -285,6 +287,64 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 		g.Expect(nova.Status.Endpoint).To(Equal("http://nova.openstack.svc.cluster.local:8774"))
 		g.Expect(nova.Status.Endpoint).To(Equal(internalNovaURL(nova)))
 	})
+}
+
+// TestRoles_NotReadyUntilRolledOut covers the old-template replicas that keep a
+// Deployment Available while its new template never becomes ready: every role
+// reports False until every replica runs the current template, with the
+// Deployment's own ProgressDeadlineExceeded once the rollout stalled, without
+// holding up the steps behind it. The API still stamps the endpoint the old
+// replicas serve.
+func TestRoles_NotReadyUntilRolledOut(t *testing.T) {
+	ctx, art := context.Background(), workloadArtifacts()
+	stalled := appsv1.DeploymentCondition{
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse,
+		Reason: conditionReasonProgressDeadlineExceeded, Message: `ReplicaSet "nova-abc" has timed out progressing.`,
+	}
+	for _, role := range []struct {
+		condition, waiting string
+		ready              func(*novav1alpha1.Nova) *appsv1.Deployment
+		reconcile          func(*NovaReconciler, *novav1alpha1.Nova) (ctrl.Result, error)
+	}{
+		{"DeploymentReady", conditionReasonWaitingForDeployment, readyAPIDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileDeployment(ctx, r.Client, n, art, workloadDigests{})
+		}},
+		{"MetadataReady", conditionReasonWaitingForMetadata, readyMetadataDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileMetadata(ctx, r.Client, n, art, workloadDigests{})
+		}},
+		{"SchedulerReady", conditionReasonWaitingForScheduler, readySchedulerDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileScheduler(ctx, r.Client, n, art, workloadDigests{}, testEgressPort)
+		}},
+		{"ConductorReady", conditionReasonWaitingForConductor, readyConductorDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileConductor(ctx, r.Client, n, art, workloadDigests{}, testEgressPort)
+		}},
+		{"ConsoleProxyReady", conditionReasonWaitingForConsoleProxy, readyConsoleProxyDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileConsoleProxy(ctx, r.Client, n, art, workloadDigests{})
+		}},
+	} {
+		t.Run(role.condition, func(t *testing.T) {
+			for _, stall := range []bool{false, true} {
+				g := NewGomegaWithT(t)
+				nova := validNova()
+				deploy := role.ready(nova)
+				deploy.Status.UpdatedReplicas--
+				reason := HaveField("Reason", role.waiting)
+				if stall {
+					deploy.Status.Conditions = append(deploy.Status.Conditions, stalled)
+					reason = And(HaveField("Reason", conditionReasonProgressDeadlineExceeded),
+						HaveField("Message", ContainSubstring(stalled.Message)))
+				}
+				r := newNovaTestReconciler(nova, deploy)
+
+				g.Expect(role.reconcile(r, nova)).To(BeZero())
+				g.Expect(novaCondition(nova, role.condition)).To(And(HaveField("Status", metav1.ConditionFalse),
+					HaveField("ObservedGeneration", nova.Generation), reason), "stalled=%t", stall)
+				if role.condition == "DeploymentReady" {
+					g.Expect(nova.Status.Endpoint).To(Equal(novaStatusEndpoint(nova)))
+				}
+			}
+		})
+	}
 }
 
 // TestReconcileDeployment_RollingUpdateHoldsUntilEveryRoleDrained covers the
@@ -820,52 +880,6 @@ func TestBuildAPIService_And_PDB(t *testing.T) {
 	deploy := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{})
 	g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(want),
 		"the five Deployments of one CR must not adopt each other's pods")
-}
-
-// TestNovaDeploymentRolledOut covers the strict convergence gate the upgrade
-// flip reads: a surge pod, a lagging status and a replica that is counted but
-// not ready each keep it false.
-func TestNovaDeploymentRolledOut(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(*appsv1.Deployment)
-		want   bool
-	}{
-		{name: "a converged rollout", mutate: func(*appsv1.Deployment) {}, want: true},
-		{
-			name:   "a status predating the template",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.ObservedGeneration = 0 },
-		},
-		{
-			name:   "a surge pod still counted",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.Replicas++ },
-		},
-		{
-			name:   "a replica not ready yet",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.ReadyReplicas-- },
-		},
-		{
-			name:   "a replica still on the old template",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.UpdatedReplicas-- },
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			deploy := readyAPIDeployment(validNova())
-			tc.mutate(deploy)
-
-			g.Expect(novaDeploymentRolledOut(deploy)).To(Equal(tc.want))
-		})
-	}
-
-	t.Run("an HPA-owned count converges at one replica", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		deploy := readyAPIDeployment(validNova())
-		deploy.Spec.Replicas = nil
-
-		g.Expect(desiredReplicas(deploy)).To(Equal(int32(1)))
-	})
 }
 
 // TestNovaDeploymentsRolledOut covers the gate over the four non-API roles: an

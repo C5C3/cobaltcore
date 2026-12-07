@@ -209,7 +209,11 @@ func TestNovaDefault_ServiceUserIdentity(t *testing.T) {
 	minimal.Spec.ServiceUser = ServiceUserSpec{
 		SecretRef: commonv1.SecretRefSpec{Name: "nova-service-password"},
 	}
+	// The reconciler renders a CR that bypassed admission from the same
+	// resolution, so the two cannot drift.
+	rendered := minimal.Spec.EffectiveServiceUser()
 	g.Expect(w.Default(context.Background(), minimal)).To(gomega.Succeed())
+	g.Expect(minimal.Spec.ServiceUser).To(gomega.Equal(rendered))
 	g.Expect(minimal.Spec.ServiceUser.Username).To(gomega.Equal("nova"))
 	g.Expect(minimal.Spec.ServiceUser.ProjectName).To(gomega.Equal("service"))
 	g.Expect(minimal.Spec.ServiceUser.UserDomainName).To(gomega.Equal("Default"))

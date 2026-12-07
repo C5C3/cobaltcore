@@ -342,6 +342,9 @@ func TestCinderBackupBackendReconcile_ObservesTheMountedProjectionByName(t *test
 			g.Expect(projected.Reason).To(Equal(conditionReasonConfigProjected))
 			g.Expect(result.IsZero()).To(BeTrue(), "a converged backup backend polls nothing")
 			g.Expect(backupBackendCondition(updated, "Ready").Status).To(Equal(metav1.ConditionTrue))
+			updated.Generation++
+			cinderBackupBackendSkeleton.SetReady(updated)
+			g.Expect(backupBackendCondition(updated, "Ready").Message).To(ContainSubstring("last observed generation"))
 		})
 	}
 }

@@ -16,7 +16,7 @@ LINE = 26
 
 
 def pipeline_figure(spec):
-    """spec: dict(fid, name, title, subtitle, entries, exit_notes, footer, side)
+    """spec: dict(fid, name, title, subtitle, entries, exit_label, exit_notes, footer, side)
 
     entries: list of ("step", label, [notes]) | ("group", title, subtitle, [(label, [notes]), ...])
     side: optional list of (anchor_entry_index, [lines]) drawn right of a group frame.
@@ -102,9 +102,9 @@ def pipeline_figure(spec):
         for i, line in enumerate(lines):
             fig.text(990, base + i * LINE, line, fs=20, color=MUTED)
 
-    # Exit: updateStatus
+    # Exit: the status write, named after the function that performs it
     ux, uy, uw, uh = 1330, exit_y, 220, 56
-    fig.box(ux, uy, uw, uh, "updateStatus")
+    fig.box(ux, uy, uw, uh, spec.get("exit_label", "updateStatus"))
     for i, note in enumerate(spec.get("exit_notes", [])):
         fig.text(ux, uy + 64 + i * LINE, note, fs=20, color=MUTED)
     mid_y = uy + uh / 2

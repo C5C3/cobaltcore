@@ -136,20 +136,20 @@ valid_interfaces = internal
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
 http_connect_timeout = 10
-project_domain_name = 
-project_name = 
-user_domain_name = 
-username = 
+project_domain_name = Default
+project_name = service
+user_domain_name = Default
+username = nova
 www_authenticate_uri = http://keystone.openstack.svc.cluster.local:5000
 
 [neutron]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 valid_interfaces = internal
 
 [oslo_messaging_notifications]
@@ -163,22 +163,22 @@ use_queue_manager = true
 [placement]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 valid_interfaces = internal
 
 [service_user]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 send_service_user_token = true
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 
 [upgrade_levels]
 compute = auto

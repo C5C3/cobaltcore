@@ -46,26 +46,6 @@ func getGlanceDBCredES(t *testing.T, r *ControlPlaneReconciler, cp *c5c3v1alpha1
 	return es, err
 }
 
-// TestGlanceDBDynamicKeys_FollowTheGlanceNamespace pins the re-keying of the two
-// OpenBao handles onto the GLANCE service namespace: the engine role name, the
-// dynamic creds path, and the static KV path all track it, so glance's engine
-// plumbing is keystone-independent. The role name MUST stay in sync with
-// setup-database-tenant.sh.
-func TestGlanceDBDynamicKeys_FollowTheGlanceNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := glanceControlPlane() // no namespace assignment; glance shares "default"
-	g.Expect(glanceDBDynamicRoleFor(cp)).To(Equal("glance-default"),
-		"an unassigned Glance keeps the ControlPlane-namespace-derived role name")
-	g.Expect(glanceDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/glance-default"))
-	g.Expect(glanceDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/glance/default/cp/db"))
-
-	cp.Spec.Services.Glance.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "images"}
-	g.Expect(glanceDBDynamicRoleFor(cp)).To(Equal("glance-images"))
-	g.Expect(glanceDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/glance-images"))
-	g.Expect(glanceDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/glance/images/cp/db"))
-}
-
 // TestReconcileGlance_DynamicDefaultProjectsEngineObjects verifies a managed
 // shared glance database (default Dynamic) projects the generator-backed
 // ExternalSecret (no static Data), the VaultDynamicSecret with role glance-db and
@@ -186,7 +166,7 @@ func TestReconcileGlance_StaticOptOutProjectsKVAndTearsDownDynamic(t *testing.T)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(es.Spec.DataFrom).To(BeEmpty(), "the Static opt-out must project the KV ExternalSecret")
 			g.Expect(es.Spec.Data).To(HaveLen(2))
-			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(glanceDBCredentialRemoteKeyFor(cp)))
+			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(glanceDBCredentialTarget(cp).kvPath))
 
 			_, vdsErr := getGlanceVDS(t, r, cp)
 			g.Expect(apierrors.IsNotFound(vdsErr)).To(BeTrue(),

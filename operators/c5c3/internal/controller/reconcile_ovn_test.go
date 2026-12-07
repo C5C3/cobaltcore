@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
@@ -84,12 +85,14 @@ func ovnControlPlane() *c5c3v1alpha1.ControlPlane {
 	}
 }
 
-// readyOVNCentral builds the converged central the happy path reads: Ready=True,
-// both databases published on both address forms, and a client Secret.
+// readyOVNCentral builds the converged central the happy path reads: Ready=True
+// at its current generation, both databases published on both address forms,
+// and a client Secret.
 func readyOVNCentral(name, namespace string) *ovnv1alpha1.OVNCentral {
 	central := &ovnv1alpha1.OVNCentral{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Generation: 1},
 		Status: ovnv1alpha1.OVNCentralStatus{
+			ObservedGeneration: 1,
 			Northbound: ovnv1alpha1.OVNDatabaseStatus{
 				InternalDbAddress: "ssl:10.0.0.1:6641",
 				DbAddress:         "ssl:192.168.1.10:30641",
@@ -102,10 +105,11 @@ func readyOVNCentral(name, namespace string) *ovnv1alpha1.OVNCentral {
 		},
 	}
 	conditions.SetCondition(&central.Status.Conditions, metav1.Condition{
-		Type:    conditionTypeReady,
-		Status:  metav1.ConditionTrue,
-		Reason:  "OVNCentralReady",
-		Message: "the control plane serves",
+		Type:               conditionTypeReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: 1,
+		Reason:             "OVNCentralReady",
+		Message:            "the control plane serves",
 	})
 	return central
 }
@@ -335,51 +339,68 @@ func TestReconcileOVN_ResolvesEmptyRefNamespaceToTheControlPlaneNamespace(t *tes
 	g.Expect(cond.Message).To(ContainSubstring("default/ovn-central"))
 }
 
-// TestReconcileOVN_WaitingForOVNCentralWithoutConditions covers a central the
-// ovn-operator has only just admitted: it exists, but its controller has written
-// no status at all yet.
-func TestReconcileOVN_WaitingForOVNCentralWithoutConditions(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := ovnControlPlane()
-	central := &ovnv1alpha1.OVNCentral{
-		ObjectMeta: metav1.ObjectMeta{Name: "ovn-central", Namespace: "ovn-system"},
+// TestReconcileOVN_WaitingForOVNCentral covers a central whose Ready does not
+// vouch for its current spec: one the ovn-operator has only just admitted; one
+// edited after it reported Ready=True, whose Ready keeps the generation it was
+// written for; one suspended after Ready, which never converges until resumed,
+// so the message names it; and one whose Ready=False is relayed verbatim,
+// because "OVNCentral is not ready" says nothing an operator can act on.
+func TestReconcileOVN_WaitingForOVNCentral(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func(*ovnv1alpha1.OVNCentral)
+		message string
+	}{
+		{
+			name:    "no status reported yet",
+			edit:    func(c *ovnv1alpha1.OVNCentral) { c.Status = ovnv1alpha1.OVNCentralStatus{} },
+			message: "OVNCentral ovn-system/ovn-central has not reported Ready yet",
+		},
+		{
+			name:    "spec edit not reconciled yet",
+			edit:    func(c *ovnv1alpha1.OVNCentral) { c.Generation = 2 },
+			message: "OVNCentral ovn-system/ovn-central has not reported Ready for generation 2 yet",
+		},
+		{
+			name: "suspended after Ready",
+			edit: func(c *ovnv1alpha1.OVNCentral) {
+				c.Generation, c.Spec.Suspend = 2, true
+				conditions.SetCondition(&c.Status.Conditions, metav1.Condition{
+					Type: commonreconcile.ConditionTypeSuspended, Status: metav1.ConditionTrue,
+					ObservedGeneration: 2, Reason: commonreconcile.ReasonReconciliationSuspended,
+				})
+			},
+			message: "OVNCentral ovn-system/ovn-central has not reported Ready for generation 2 yet; " +
+				"the central is suspended by spec.suspend",
+		},
+		{
+			name: "Ready=False relayed verbatim",
+			edit: func(c *ovnv1alpha1.OVNCentral) {
+				conditions.SetCondition(&c.Status.Conditions, metav1.Condition{
+					Type: conditionTypeReady, Status: metav1.ConditionFalse, ObservedGeneration: 1,
+					Reason: "RaftClusterUnhealthy", Message: "the northbound cluster has no leader",
+				})
+			},
+			message: "OVNCentral ovn-system/ovn-central: Ready=False/RaftClusterUnhealthy: the northbound cluster has no leader",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := ovnControlPlane()
+			central := readyOVNCentral("ovn-central", "ovn-system")
+			tc.edit(central)
+			r := newOVNTestReconciler(t, cp, central)
+
+			res, err := r.reconcileOVN(context.Background(), cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+			cond := ovnCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("WaitingForOVNCentral"))
+			g.Expect(cond.Message).To(Equal(tc.message))
+		})
 	}
-	r := newOVNTestReconciler(t, cp, central)
-
-	res, err := r.reconcileOVN(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
-	cond := ovnCondition(t, cp)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForOVNCentral"))
-	g.Expect(cond.Message).To(Equal("OVNCentral ovn-system/ovn-central has not reported Ready yet"))
-}
-
-// TestReconcileOVN_WaitingForOVNCentralRelaysReason proves the central's own
-// diagnosis reaches the ControlPlane verbatim. "OVNCentral is not ready" says
-// nothing an operator can act on; the central's reason and message do.
-func TestReconcileOVN_WaitingForOVNCentralRelaysReason(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := ovnControlPlane()
-	central := readyOVNCentral("ovn-central", "ovn-system")
-	conditions.SetCondition(&central.Status.Conditions, metav1.Condition{
-		Type:    conditionTypeReady,
-		Status:  metav1.ConditionFalse,
-		Reason:  "RaftClusterUnhealthy",
-		Message: "the northbound cluster has no leader",
-	})
-	r := newOVNTestReconciler(t, cp, central)
-
-	res, err := r.reconcileOVN(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
-	cond := ovnCondition(t, cp)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForOVNCentral"))
-	g.Expect(cond.Message).To(Equal(
-		"OVNCentral ovn-system/ovn-central: Ready=False/RaftClusterUnhealthy: the northbound cluster has no leader"))
 }
 
 // TestReconcileOVN_EndpointsPendingOnEmptyAddress covers the window a Ready

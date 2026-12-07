@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -17,6 +18,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/plugins"
 	"github.com/c5c3/cobaltcore/internal/common/policy"
 	"github.com/c5c3/cobaltcore/internal/common/release"
@@ -540,15 +542,64 @@ func (r *KeystoneReconciler) configMapExists(ctx context.Context, children clien
 
 // pruneStaleConfigMaps removes historical immutable ConfigMaps that exceed
 // the retain count, keeping only the newest historical ConfigMaps plus the
-// currently active one.
-func (r *KeystoneReconciler) pruneStaleConfigMaps(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName string) error {
+// currently active one. A ConfigMap a Job or CronJob still reads is kept
+// (jobMountLookup).
+func (r *KeystoneReconciler) pruneStaleConfigMaps(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName string, inUse *config.InUseLookup) error {
 	baseName := fmt.Sprintf("%s-config", keystone.Name)
 	return config.PruneImmutableConfigMaps(ctx, children, r.Scheme, keystone, config.PruneOptions{
 		BaseName:    baseName,
 		Namespace:   keystone.Namespace,
 		CurrentName: configMapName,
+		InUse:       inUse.ConfigMaps,
 		Retain:      defaultConfigMapRetainCount,
 	})
+}
+
+// jobMountLookup returns the lookup of the ConfigMaps and Secrets the workloads
+// outside the API Deployment still mount: the pod template of every Job in
+// namespace that has not finished, and the job template of every CronJob. The
+// prune runs once the Deployment has rolled out, which says nothing about them:
+// a db_sync or bootstrap Job started on an earlier revision keeps running, and
+// the TrustFlush CronJob moves to this pass's revision only after the prune.
+// One lookup serves the prunes of a single pass; build a new one per pass.
+func jobMountLookup(children client.Reader, namespace string) *config.InUseLookup {
+	return config.NewInUseLookup(config.JobReferences(jobMountReader{children}, namespace))
+}
+
+// jobMountReader is the view of the Jobs config.JobReferences observes for
+// Keystone. Unlike the plain Job list, it leaves out a finished Job: its pods
+// are done with their volumes, and the bootstrap Job is kept indefinitely, so
+// counting it would pin its revision, and the bind passwords of a detached
+// domain, for good. It adds the job template of every CronJob in the listed
+// namespace as the Job that CronJob starts next. Any other list passes through.
+type jobMountReader struct {
+	client.Reader
+}
+
+// List lists the Jobs and CronJobs opts select when list is a JobList.
+func (r jobMountReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	jobs, ok := list.(*batchv1.JobList)
+	if !ok {
+		return r.Reader.List(ctx, list, opts...)
+	}
+	if err := r.Reader.List(ctx, jobs, opts...); err != nil {
+		return err
+	}
+	unfinished := jobs.Items[:0]
+	for i := range jobs.Items {
+		if job.TerminalCondition(&jobs.Items[i]) == "" {
+			unfinished = append(unfinished, jobs.Items[i])
+		}
+	}
+	var cronJobs batchv1.CronJobList
+	if err := r.Reader.List(ctx, &cronJobs, opts...); err != nil {
+		return fmt.Errorf("listing CronJobs: %w", err)
+	}
+	for i := range cronJobs.Items {
+		unfinished = append(unfinished, batchv1.Job{Spec: cronJobs.Items[i].Spec.JobTemplate.Spec})
+	}
+	jobs.Items = unfinished
+	return nil
 }
 
 // dbPort returns the database port, defaulting to 3306 if not set.

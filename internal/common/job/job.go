@@ -213,9 +213,9 @@ func recreateStaleJob(ctx context.Context, c client.Client, scheme *runtime.Sche
 // the CronJob so that it is garbage-collected when the owning resource is
 // deleted. Because the field manager owns only the fields the builder sets,
 // server-defaulted CronJob fields no longer participate in the diff and a
-// converged CronJob is applied without a write.
+// converged CronJob is not sent at all.
 func EnsureCronJob(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, cronJob *batchv1.CronJob) error {
-	return apply.EnsureObject(ctx, c, scheme, owner, cronJob, apply.FieldManager)
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, cronJob, apply.FieldManager)
 }
 
 // TerminalCondition returns the terminal condition type — JobComplete or

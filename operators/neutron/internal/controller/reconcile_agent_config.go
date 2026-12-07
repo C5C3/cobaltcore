@@ -59,6 +59,8 @@ const ovsdbSocketPath = "unix:/run/openvswitch/db.sock"
 // the ConfigMap name for the DaemonSet step. Config failures flip
 // SecretsReady=False (the Config→SecretsReady mapping this operator uses on both
 // kinds) so the aggregate Ready cannot stay stale-True at the new generation.
+// The history of earlier revisions is pruned by pruneAgentConfigHistory once
+// the DaemonSet has rolled out, not here.
 func (r *NeutronMetadataAgentReconciler) reconcileAgentConfig(ctx context.Context, children client.Client,
 	cr *neutronv1alpha1.NeutronMetadataAgent, chassis resolvedChassis,
 ) (ctrl.Result, string, error) {
@@ -91,18 +93,25 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentConfig(ctx context.Contex
 		agentSkeleton.MarkFailed(cr, "SecretsReady", conditionReasonConfigError, err)
 		return ctrl.Result{}, "", err
 	}
+
+	return ctrl.Result{}, configMapName, nil
+}
+
+// pruneAgentConfigHistory deletes the config revisions beyond the retained
+// history once reconcileAgent has seen the DaemonSet run configMapName on every
+// node.
+func (r *NeutronMetadataAgentReconciler) pruneAgentConfigHistory(ctx context.Context, children client.Client,
+	cr *neutronv1alpha1.NeutronMetadataAgent, configMapName string,
+) error {
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, cr, config.PruneOptions{
 		BaseName:    cr.Name + "-config",
 		Namespace:   cr.Namespace,
 		CurrentName: configMapName,
 		Retain:      defaultConfigMapRetainCount,
 	}); err != nil {
-		err = fmt.Errorf("pruning config ConfigMaps: %w", err)
-		agentSkeleton.MarkFailed(cr, "SecretsReady", conditionReasonConfigError, err)
-		return ctrl.Result{}, "", err
+		return fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}
-
-	return ctrl.Result{}, configMapName, nil
+	return nil
 }
 
 // agentOperatorDefaults builds the operator-owned sections of

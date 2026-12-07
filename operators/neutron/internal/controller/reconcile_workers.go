@@ -114,7 +114,12 @@ func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children clien
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
 ) (ctrl.Result, error) {
+	// Both Deployments are applied before either is judged, so one stalled
+	// worker does not hold back the template of the other. A worker counts once
+	// its rollout has completed: no pod of an earlier template may still run the
+	// config revision the pass is about to prune.
 	allReady := true
+	var stalled *metav1.Condition
 	for _, worker := range neutronWorkers {
 		deploy := buildWorkerDeployment(neutron, worker.component, worker.command,
 			configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
@@ -122,7 +127,21 @@ func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children clien
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("ensuring %s Deployment: %w", deploy.Name, err)
 		}
-		allReady = allReady && ready
+		allReady = allReady && ready && deployment.RolledOut(deploy)
+		if c := deployment.RolloutStalled(deploy); c != nil && stalled == nil {
+			stalled = &metav1.Condition{Reason: c.Reason, Message: fmt.Sprintf("Deployment %s: %s", deploy.Name, c.Message)}
+		}
+	}
+
+	if stalled != nil {
+		conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
+			Type:               conditionTypeWorkersReady,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: neutron.Generation,
+			Reason:             stalled.Reason,
+			Message:            stalled.Message,
+		})
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
 	if !allReady {

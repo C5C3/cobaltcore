@@ -169,6 +169,33 @@ func TestNeutronDefault_NovaNotifierServiceUser(t *testing.T) {
 	g.Expect(absent.Spec.Nova).To(gomega.BeNil())
 }
 
+// The reconciler renders the identity EffectiveServiceUser resolves, so a CR
+// stored without the webhook's defaults renders the same identity an admitted
+// one carries. Resolving it leaves the spec untouched.
+func TestEffectiveServiceUser_MatchesTheWebhookDefaults(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &NeutronWebhook{}
+
+	undefaulted := validNeutron()
+	undefaulted.Spec.ServiceUser = ServiceUserSpec{SecretRef: commonv1.SecretRefSpec{Name: "neutron-service-password"}}
+	undefaulted.Spec.Nova = &NovaSpec{
+		ServiceUser: NovaNotifierUserSpec{
+			ProjectName: "compute",
+			SecretRef:   commonv1.SecretRefSpec{Name: "neutron-nova-notifier"},
+		},
+	}
+	admitted := undefaulted.DeepCopy()
+	g.Expect(w.Default(context.Background(), admitted)).To(gomega.Succeed())
+
+	g.Expect(undefaulted.Spec.EffectiveServiceUser()).To(gomega.Equal(admitted.Spec.ServiceUser))
+	g.Expect(undefaulted.Spec.Nova.EffectiveServiceUser()).To(gomega.Equal(admitted.Spec.Nova.ServiceUser))
+	g.Expect(admitted.Spec.Nova.ServiceUser.ProjectName).To(gomega.Equal("compute"),
+		"an explicit value wins over the default")
+	g.Expect(undefaulted.Spec.ServiceUser.Username).To(gomega.BeEmpty(), "resolving does not default the spec")
+	g.Expect(admitted.Spec.EffectiveServiceUser()).To(gomega.Equal(admitted.Spec.ServiceUser),
+		"resolving an admitted identity is the identity")
+}
+
 // The OVN control plane is resolved by name and namespace. An omitted namespace
 // means "this CR's namespace", and it is materialized rather than resolved at
 // reconcile time so the CR records which namespace was meant.

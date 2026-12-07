@@ -7,12 +7,15 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -563,4 +566,153 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
 	})
+}
+
+// TestReconcileConfig_ServiceUserDefaultsWithoutWebhook pins that a CR which
+// bypassed the defaulting webhook renders the same identity the webhook would
+// have stored: reconciliation resolves spec.serviceUser through
+// EffectiveServiceUser instead of rendering empty keystone_authtoken values.
+func TestReconcileConfig_ServiceUserDefaultsWithoutWebhook(t *testing.T) {
+	g := NewGomegaWithT(t)
+	placement := testPlacement() // identity fields left empty
+	r := newPlacementTestReconciler(placement)
+
+	_, name, err := r.reconcileConfig(context.Background(), r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	conf := renderedConfig(t, r, name)
+	g.Expect(conf).To(ContainSubstring("username = placement"))
+	g.Expect(conf).To(ContainSubstring("project_name = service"))
+	g.Expect(conf).To(ContainSubstring("user_domain_name = Default"))
+	g.Expect(conf).To(ContainSubstring("project_domain_name = Default"))
+	g.Expect(effectiveServiceUserKey(placement)).To(Equal("password"))
+
+	webhookDefaulted := placementForConfig()
+	webhookDefaulted.Spec.Region = placement.Spec.Region
+	webhookDefaulted.Spec.Logging = placement.Spec.Logging
+	g.Expect(renderPlacementConfig(webhookDefaulted, "mc:11211", "")).
+		To(Equal(renderPlacementConfig(placement, "mc:11211", "")),
+			"admission and reconciliation resolve the same service user")
+}
+
+// TestReconcileConfig_PolicyConfigMapRevisions covers the referenced policy
+// input: its rules render under the inline ones, an edit publishes a new
+// revision, and a ConfigMap that goes away fails the step without touching the
+// revision the Deployment still mounts.
+func TestReconcileConfig_PolicyConfigMapRevisions(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	placement := placementForConfig()
+	rules := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "rules", Namespace: placement.Namespace},
+		Data:       map[string]string{"policy.yaml": "placement:usages: role:admin"},
+	}
+	placement.Spec.PolicyOverrides = &commonv1.PolicySpec{
+		ConfigMapRef: &corev1.LocalObjectReference{Name: rules.Name},
+		Rules:        map[string]string{"placement:resource_providers:list": "role:reader"},
+	}
+	r := newPlacementTestReconciler(placement, rules)
+
+	_, first, err := r.reconcileConfig(ctx, r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	policyYAML := renderedConfigMap(t, r, first).Data["policy.yaml"]
+	g.Expect(policyYAML).To(ContainSubstring("role:admin"), "the referenced rules render")
+	g.Expect(policyYAML).To(ContainSubstring("role:reader"), "the inline rules render over them")
+
+	rules.Data["policy.yaml"] = "placement:usages: role:member"
+	g.Expect(r.Update(ctx, rules)).To(Succeed())
+	_, edited, err := r.reconcileConfig(ctx, r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(edited).NotTo(Equal(first), "a policy edit publishes a new revision")
+
+	g.Expect(r.Delete(ctx, rules)).To(Succeed())
+	_, name, err := r.reconcileConfig(ctx, r.Client, placement)
+	g.Expect(err).To(MatchError(ContainSubstring("building policy")))
+	g.Expect(name).To(BeEmpty(), "the Deployment step never runs on a failed render")
+	cond := meta.FindStatusCondition(placement.Status.Conditions, "SecretsReady")
+	g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
+	renderedConfigMap(t, r, edited) // the last revision that rendered survives
+}
+
+// seedConfigHistory creates n config revisions of placement, revision i created
+// at second i+1 so the pruner's newest-first order is deterministic.
+func seedConfigHistory(placement *placementv1alpha1.Placement, n int) []client.Object {
+	base := placement.Name + "-config"
+	objs := make([]client.Object, 0, n)
+	for i := range n {
+		objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: fmt.Sprintf("%s-%d", base, i), Namespace: placement.Namespace,
+			Labels:            map[string]string{config.ConfigBaseLabelKey: base},
+			OwnerReferences:   []metav1.OwnerReference{*metav1.NewControllerRef(placement, placementv1alpha1.GroupVersion.WithKind("Placement"))},
+			CreationTimestamp: metav1.NewTime(time.Unix(int64(i+1), 0)),
+		}})
+	}
+	return objs
+}
+
+// configHistory lists the config revisions left in the namespace.
+func configHistory(t *testing.T, r *PlacementReconciler) []string {
+	t.Helper()
+	var list corev1.ConfigMapList
+	if err := r.List(context.Background(), &list, client.MatchingLabels{config.ConfigBaseLabelKey: "test-placement-config"}); err != nil {
+		t.Fatalf("listing config revisions: %v", err)
+	}
+	names := make([]string, 0, len(list.Items))
+	for _, cm := range list.Items {
+		names = append(names, cm.Name)
+	}
+	return names
+}
+
+// TestPruneConfigHistory_OnlyAfterConvergence pins where the history is pruned:
+// never in the config step, never on a pass that has not converged, and on a
+// converged pass down to the current revision plus the retained newest ones.
+func TestPruneConfigHistory_OnlyAfterConvergence(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	placement := placementForConfig()
+	placement.Finalizers = []string{placementFinalizer}
+	history := seedConfigHistory(placement, 6)
+	base := placement.Name + "-config"
+
+	r := newPlacementTestReconciler(append(history, placement)...)
+	_, current, err := r.reconcileConfig(ctx, r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(configHistory(t, r)).To(HaveLen(7), "the config step publishes without pruning")
+
+	// The Secrets step waits on a store that is not Ready: no convergence.
+	r = newPlacementTestReconciler(append(seedConfigHistory(placement, 6), placement,
+		notReadyClusterSecretStore(openBaoClusterStoreName))...)
+	res, err := r.reconcileService(ctx, r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeFalse())
+	g.Expect(configHistory(t, r)).To(HaveLen(6), "an unconverged pass keeps every revision")
+
+	r = newPlacementTestReconciler(append(seedConfigHistory(placement, 6), placement)...)
+	g.Expect(r.pruneConfigHistory(ctx, r.Client, placement, base+"-0")).To(Succeed())
+	g.Expect(configHistory(t, r)).To(ConsistOf(base+"-0", base+"-3", base+"-4", base+"-5"),
+		"a converged pass keeps the current revision, reverted to here, and the three newest")
+	g.Expect(current).NotTo(BeEmpty())
+}
+
+// TestPruneConfigHistory_KeepsRevisionsJobsRead pins the Job pin: a revision a
+// Job still reads survives the prune however far past the rollback depth it is.
+func TestPruneConfigHistory_KeepsRevisionsJobsRead(t *testing.T) {
+	g := NewGomegaWithT(t)
+	placement := placementForConfig()
+	base := placement.Name + "-config"
+	dbSync := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: placement.Name + "-db-sync", Namespace: placement.Namespace},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+			Name: "config",
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: base + "-1"},
+			}},
+		}}}}},
+	}
+	r := newPlacementTestReconciler(append(seedConfigHistory(placement, 6), placement, dbSync)...)
+
+	g.Expect(r.pruneConfigHistory(context.Background(), r.Client, placement, base+"-0")).To(Succeed())
+	g.Expect(configHistory(t, r)).To(ConsistOf(base+"-0", base+"-1", base+"-3", base+"-4", base+"-5"),
+		"the current revision, the three newest, and the one a Job reads")
 }

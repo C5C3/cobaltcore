@@ -1,9 +1,9 @@
 NeutronReconciler.Reconcile()
   │
   ├── reconcileDelete() (deletionTimestamp set)
-  │     ├─ MariaDB CRs still live      → Normal  FinalizingDatabase
-  │     ├─ MariaDB cleanup done        → Normal  DatabaseFinalized
-  │     └─ target cluster unresolvable → Warning RemoteChildrenAbandoned
+  │     ├─ Delete issued on an owned MariaDB CR  → Normal  FinalizingDatabase
+  │     ├─ owned MariaDB CRs terminating or gone → Normal  DatabaseFinalized
+  │     └─ target cluster unresolvable           → Warning RemoteChildrenAbandoned
   │
   ├── reconcileDBConnectionSecret()
   │     └─ MaxScale named, not routed through → Warning DatabaseMaxScaleBypassed

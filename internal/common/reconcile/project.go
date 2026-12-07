@@ -55,7 +55,8 @@ type ChildProjectionParams[T client.Object] struct {
 	// Generation is the owner generation stamped onto every condition written.
 	Generation int64
 	// ChildConditions extracts the child's status conditions for the readiness
-	// mirror.
+	// mirror. The mirror reads only their Ready condition, and only when it was
+	// observed for the generation the apply response carries.
 	ChildConditions func(T) []metav1.Condition
 	// Unowned applies the child WITHOUT an owner reference. Set it when the child
 	// lives in a different namespace than the owner: Kubernetes rejects a
@@ -73,6 +74,12 @@ type ChildProjectionParams[T client.Object] struct {
 // condition, and requeues while the child is not ready. It is the generic form
 // of the ControlPlane's per-service projection so onboarding a new service adds
 // configuration rather than another copy.
+//
+// The child is ready only when the apply response carries Ready=True observed for
+// the child's own generation. The response to an apply that changed the spec
+// still carries the Ready the child reported for the previous generation, and
+// that verdict says nothing about the spec just applied; a Ready that is False,
+// missing, or stamped with any other generation keeps the owner waiting.
 func ProjectChild[T client.Object](ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, p ChildProjectionParams[T]) (ctrl.Result, error) {
 	ensure := func() error {
 		if p.Unowned {
@@ -97,7 +104,7 @@ func ProjectChild[T client.Object](ctx context.Context, c client.Client, scheme 
 		return ctrl.Result{}, err
 	}
 
-	if !conditions.IsReady(p.ChildConditions(p.Child)) {
+	if !conditions.IsReadyAt(p.ChildConditions(p.Child), p.Child.GetGeneration()) {
 		conditions.SetCondition(p.Conditions, metav1.Condition{
 			Type:               p.ConditionType,
 			Status:             metav1.ConditionFalse,

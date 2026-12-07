@@ -45,15 +45,13 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	var names []string
 	// The parallel-group step carries no name of its own by design: it
 	// self-instruments its members (see commonreconcile.Step), which are
-	// collected from parallelSteps below. Its arguments are the outputs of
-	// earlier steps, and neither of them is read here — only the member names and
-	// condition types are.
-	for _, step := range r.pipelineSteps(r.Client, testBarbican()) {
+	// collected from parallelSteps below.
+	for _, step := range r.pipelineSteps(r.Client, testBarbican(), &pipelineOutputs{}) {
 		if step.Name != "" {
 			names = append(names, step.Name)
 		}
 	}
-	for _, sub := range r.parallelSteps(r.Client, secretStoreProjection{}) {
+	for _, sub := range r.parallelSteps(r.Client) {
 		names = append(names, sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",

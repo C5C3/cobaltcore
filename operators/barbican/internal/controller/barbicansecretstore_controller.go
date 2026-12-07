@@ -1123,7 +1123,7 @@ func (r *BarbicanSecretStoreReconciler) updateStatus(
 	statusBefore *barbicanv1alpha1.BarbicanSecretStoreStatus, result ctrl.Result, reconcileErr error,
 ) (ctrl.Result, error) {
 	return commonreconcile.UpdateStatus(ctx, r.Client, store, statusBefore, &store.Status, func() {
-		commonreconcile.SetAggregateReady(&store.Status.Conditions, store.Generation, subConditionTypesFor(store))
+		commonreconcile.SetCurrentAggregateReady(&store.Status.Conditions, store.Generation, subConditionTypesFor(store), reconcileErr)
 		store.Status.ObservedGeneration = store.Generation
 	}, result, reconcileErr)
 }

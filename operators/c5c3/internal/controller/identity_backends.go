@@ -72,7 +72,7 @@ func (r *ControlPlaneReconciler) listIdentityBackends(ctx context.Context, cp *c
 func readyFederationBackends(backends []keystonev1alpha1.KeystoneIdentityBackend) []keystonev1alpha1.KeystoneIdentityBackend {
 	var out []keystonev1alpha1.KeystoneIdentityBackend
 	for _, b := range backends {
-		if b.Spec.Type == keystonev1alpha1.IdentityBackendTypeOIDC && conditions.IsReady(b.Status.Conditions) {
+		if b.Spec.Type == keystonev1alpha1.IdentityBackendTypeOIDC && conditions.IsReadyAt(b.Status.Conditions, b.Generation) {
 			out = append(out, b)
 		}
 	}
@@ -93,7 +93,8 @@ func readyFederationBackends(backends []keystonev1alpha1.KeystoneIdentityBackend
 // surface from that view would strip the SSO button, re-render
 // local_settings.py, roll the Horizon Deployment, and roll it back on recovery
 // — all while the Keystone-side federation objects the backend provisioned
-// never went away, so the button worked the whole time.
+// never went away, so the button worked the whole time. A Ready from before the
+// backend's current spec is not Ready yet, so an edit is retained the same way.
 func backendsAwaitingReady(backends []keystonev1alpha1.KeystoneIdentityBackend, backendType keystonev1alpha1.IdentityBackendType) bool {
 	attached := false
 	for i := range backends {
@@ -101,12 +102,26 @@ func backendsAwaitingReady(backends []keystonev1alpha1.KeystoneIdentityBackend, 
 		if b.Spec.Type != backendType {
 			continue
 		}
-		if conditions.IsReady(b.Status.Conditions) {
+		if conditions.IsReadyAt(b.Status.Conditions, b.Generation) {
 			return false
 		}
 		attached = true
 	}
 	return attached
+}
+
+// backendsPendingReady reports whether a backend of the given type still carries
+// a Ready True from before its current spec: an edit its operator has not
+// finished a pass on.
+func backendsPendingReady(backends []keystonev1alpha1.KeystoneIdentityBackend, backendType keystonev1alpha1.IdentityBackendType) bool {
+	for i := range backends {
+		b := &backends[i]
+		if b.Spec.Type == backendType && conditions.IsReady(b.Status.Conditions) &&
+			conditions.Observe(b.Status.Conditions, conditionTypeReady, b.Generation) == conditions.ObservationStale {
+			return true
+		}
+	}
+	return false
 }
 
 // hasReadyDomainBackend reports whether any LDAP backend has reached Ready.
@@ -117,7 +132,7 @@ func backendsAwaitingReady(backends []keystonev1alpha1.KeystoneIdentityBackend, 
 func hasReadyDomainBackend(backends []keystonev1alpha1.KeystoneIdentityBackend) bool {
 	for i := range backends {
 		b := &backends[i]
-		if b.Spec.Type == keystonev1alpha1.IdentityBackendTypeLDAP && conditions.IsReady(b.Status.Conditions) {
+		if b.Spec.Type == keystonev1alpha1.IdentityBackendTypeLDAP && conditions.IsReadyAt(b.Status.Conditions, b.Generation) {
 			return true
 		}
 	}

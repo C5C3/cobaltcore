@@ -573,7 +573,7 @@ func novaWorkloadKeys(name, ns string) []client.ObjectKey {
 // running Deployment controller would: every replica updated, ready and counted,
 // with observedGeneration caught up. That is what both readiness gates read, the
 // surge-tolerant deployment.IsDeploymentReady and the stricter
-// novaDeploymentRolledOut the RollingUpdate phase waits on.
+// deployment.RolledOut the RollingUpdate phase waits on.
 func markDeploymentReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
 	g := NewGomegaWithT(t)

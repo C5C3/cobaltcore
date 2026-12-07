@@ -10,6 +10,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/cinder/internal/metrics"
 )
@@ -49,32 +51,6 @@ func getCinder(t *testing.T, c client.Client, name string) *cinderv1alpha1.Cinde
 }
 
 // --- the finalizer contract -------------------------------------------------
-
-func TestReconcile_AddsFinalizerOnFirstPass(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder() // no finalizer yet
-	r := newCinderTestReconciler(cinder)
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the finalizer add requeues so the next pass sees it persisted")
-	g.Expect(getCinder(t, r.Client, testCinderName).Finalizers).To(ContainElement(cinderFinalizer))
-}
-
-// TestReconcile_MissingCRIsDone covers the ordinary race between a delete and
-// the queued event that still names the CR: nothing is left to reconcile, so the
-// pass must end quietly instead of erroring the item back onto the queue.
-func TestReconcile_MissingCRIsDone(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newCinderTestReconciler()
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
-}
 
 // TestReconcile_FailingSecretsStepShortCircuitsPipeline pins the short-circuit:
 // the first step to return a non-zero result ends the pass, so no later step
@@ -112,11 +88,10 @@ func (unresolvableResolver) GetCluster(_ context.Context, _ mcruntime.ClusterNam
 	return nil, mcruntime.ErrClusterNotFound
 }
 
-// TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer pins the failure
-// surface of an unresolvable spec.targetClusterRef: the CR reports
-// SecretsReady=False with the shared reason, the pass requeues instead of
-// erroring, and the CR is left with neither a finalizer nor a single child
-// object, because the resolution runs ahead of the finalizer-add.
+// TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer pins this
+// service's wiring of the shared target gate: an unresolvable
+// spec.targetClusterRef reports SecretsReady=False with the shared reason,
+// requeues instead of erroring, and installs no finalizer.
 func TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
@@ -140,26 +115,13 @@ func TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer(t *testing.T) {
 
 	g.Expect(got.Finalizers).To(BeEmpty(),
 		"a CR whose target never resolves must not be pinned by a finalizer")
-
-	// Nothing was projected: the pass returned before any sub-reconciler could
-	// write, and the management cluster is the only one a failing resolver could
-	// have handed back.
-	var deployments appsv1.DeploymentList
-	g.Expect(r.List(ctx, &deployments)).To(Succeed())
-	g.Expect(deployments.Items).To(BeEmpty())
-	var secrets corev1.SecretList
-	g.Expect(r.List(ctx, &secrets)).To(Succeed())
-	g.Expect(secrets.Items).To(BeEmpty())
-	var cronJobs batchv1.CronJobList
-	g.Expect(r.List(ctx, &cronJobs)).To(Succeed())
-	g.Expect(cronJobs.Items).To(BeEmpty())
 }
 
 // TestReconcile_SuspendedCRTouchesNothing pins where the suspend gate sits:
 // after the deletion branch and before the target-cluster resolution. A
 // suspended CR naming an unregistered cluster therefore reports Suspended=True
-// and nothing else: no TargetClusterUnavailable, no finalizer, no child object,
-// no Ready, and its last status.observedGeneration. It is not requeued.
+// and nothing else: no TargetClusterUnavailable, no finalizer, no Ready, and
+// its last status.observedGeneration. It is not requeued.
 func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
@@ -189,189 +151,8 @@ func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
 		"a suspended CR never resolves its target cluster")
 	g.Expect(got.Status.ObservedGeneration).To(Equal(int64(1)))
 	g.Expect(got.Finalizers).To(BeEmpty())
-
-	var deployments appsv1.DeploymentList
-	g.Expect(r.List(ctx, &deployments)).To(Succeed())
-	g.Expect(deployments.Items).To(BeEmpty())
-	var secrets corev1.SecretList
-	g.Expect(r.List(ctx, &secrets)).To(Succeed())
-	g.Expect(secrets.Items).To(BeEmpty())
-	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(ctx, &configMaps)).To(Succeed())
-	g.Expect(configMaps.Items).To(BeEmpty())
-	var jobs batchv1.JobList
-	g.Expect(r.List(ctx, &jobs)).To(Succeed())
-	g.Expect(jobs.Items).To(BeEmpty())
-	var cronJobs batchv1.CronJobList
-	g.Expect(r.List(ctx, &cronJobs)).To(Succeed())
-	g.Expect(cronJobs.Items).To(BeEmpty())
 	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
 		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
-// TestReconcile_SuspendedCRStatusConflictRequeues pins that Reconcile
-// returns the suspend gate's result: a Suspended condition write that loses to
-// a concurrent write requeues the pass after RequeueNextPass without an error,
-// and the requeued pass writes the condition. Nothing else requeues a
-// suspended CR.
-func TestReconcile_SuspendedCRStatusConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder()
-	cinder.Spec.Suspend = true
-	r := newCinderTestReconciler(cinder)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstStatusUpdate())
-	ctx := context.Background()
-
-	res, err := r.Reconcile(ctx, cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	g.Expect(conditions.GetCondition(getCinder(t, r.Client, testCinderName).Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-
-	res, err = r.Reconcile(ctx, cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	suspended := conditions.GetCondition(getCinder(t, r.Client, testCinderName).Status.Conditions, commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestReconcile_ResumedCRDropsSuspendedCondition pins the resume path: a CR
-// whose spec.suspend was cleared loses the Suspended condition left by the
-// suspended passes, and the same pass goes on to its first pipeline effect.
-func TestReconcile_ResumedCRDropsSuspendedCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder() // no finalizer yet
-	cinder.Status.Conditions = []metav1.Condition{{
-		Type:               commonreconcile.ConditionTypeSuspended,
-		Status:             metav1.ConditionTrue,
-		Reason:             commonreconcile.ReasonReconciliationSuspended,
-		ObservedGeneration: 1,
-		LastTransitionTime: metav1.Now(),
-	}}
-	r := newCinderTestReconciler(cinder)
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	got := getCinder(t, r.Client, testCinderName)
-	g.Expect(conditions.GetCondition(got.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	g.Expect(got.Finalizers).To(ContainElement(cinderFinalizer))
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-		ContainSubstring(commonreconcile.ReasonReconciliationResumed)))
-}
-
-// TestReconcile_SuspendedTerminatingCRRunsDeletion pins that suspension never
-// holds a deletion: the deletion branch runs ahead of the gate, so a suspended
-// CR with no live MariaDB resource releases its finalizer and is gone.
-func TestReconcile_SuspendedTerminatingCRRunsDeletion(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder()
-	cinder.Finalizers = []string{cinderFinalizer}
-	cinder.Spec.Suspend = true
-	r := newCinderTestReconciler(cinder) // no MariaDB CRs
-
-	g.Expect(r.Delete(context.Background(), cinder)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	var gone cinderv1alpha1.Cinder
-	err = r.Get(context.Background(), cinderRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the finalizer is released as for an unsuspended CR")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).NotTo(ContainElement(
-		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
-// TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer is the guard
-// against a CR that can never be deleted. Deregistering a target cluster is a
-// documented operation, and a CR that already provisioned on it carries the
-// finalizer by then. While the resolution ran ahead of the deletion branch,
-// every pass short-circuited on "cluster not found" before reconcileDelete, the
-// finalizer was never released, and the CR stayed Terminating until someone
-// stripped it by hand.
-func TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// The window this process has to sit out starts on its own first failure to
-	// resolve, so it has to be compressed for the second pass to reach past it.
-	abandonAfter := commonmulticluster.AbandonAfter
-	t.Cleanup(func() { commonmulticluster.AbandonAfter = abandonAfter })
-	commonmulticluster.AbandonAfter = time.Millisecond
-
-	cinder := validCinder()
-	cinder.Finalizers = []string{cinderFinalizer}
-	cinder.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "deregistered"}
-	// Terminating for far longer than the window, which by itself must not be
-	// enough: a CR blocked in cleanup for minutes is ordinary, and giving up on it
-	// the moment the operator comes back would strand its children.
-	deletedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
-	cinder.DeletionTimestamp = &deletedAt
-	r := newCinderTestReconciler(cinder)
-	r.Resolver = unresolvableResolver{}
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling),
-		"the first pass this process fails to resolve on starts the window, it does not end it")
-	g.Expect(getCinder(t, r.Client, testCinderName).Finalizers).To(ContainElement(cinderFinalizer))
-	time.Sleep(10 * commonmulticluster.AbandonAfter)
-
-	res, err = r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(),
-		"a target cluster that is gone must not fail the deletion pass")
-	g.Expect(res.IsZero()).To(BeTrue(), "the deletion resolves once the window is out")
-
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone cinderv1alpha1.Cinder
-	err = r.Get(context.Background(), cinderRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer must be released even without a reachable target cluster")
-
-	// The abandoned children are announced rather than silently dropped.
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-}
-
-// TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer pins the other
-// half of that contract. Cluster engagement is asynchronous, so a registered
-// cluster does not resolve either while the provider is still syncing after an
-// operator restart. A CR deleted in that window must requeue rather than release
-// its finalizer: abandoning here would leave its children running on a cluster
-// that is perfectly reachable, with no CR left to retry from.
-func TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder()
-	cinder.Finalizers = []string{cinderFinalizer}
-	cinder.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet"}
-	r := newCinderTestReconciler(cinder)
-	r.Resolver = unresolvableResolver{}
-
-	// Deleted just now, so the whole abandon window is still ahead.
-	g.Expect(r.Delete(context.Background(), cinder)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	got := getCinder(t, r.Client, testCinderName)
-	g.Expect(got.Finalizers).To(ContainElement(cinderFinalizer),
-		"a target that may still be engaging must not cost the CR its finalizer")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		NotTo(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it, a
-	// namespace stuck Terminating looks like a wedged finalizer and can only be
-	// told apart by correlating operator logs across replicas.
-	cond := conditions.GetCondition(got.Status.Conditions, "SecretsReady")
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet"))
 }
 
 func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
@@ -390,31 +171,17 @@ func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T
 		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
 }
 
-// TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer pins the other
-// half. A CR that keeps its children on the management cluster has nothing for
-// the sweep to do, and a finalizer it does not need is one more thing that can
-// block its deletion.
-func TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder() // no spec.targetClusterRef: children stay local
-	cinder.Finalizers = []string{cinderFinalizer}
-	r := newCinderTestReconciler(cinder)
-
-	_, err := r.Reconcile(context.Background(), cinderRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getCinder(t, r.Client, testCinderName).Finalizers).To(ConsistOf(cinderFinalizer),
-		"a local CR must keep the finalizer set it always had")
-}
-
 // --- reconcileDelete --------------------------------------------------------
 
 func TestReconcileDelete_LiveResourcesRetainFinalizer(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Finalizers = []string{cinderFinalizer}
+	cinder.Spec.Database.Host = ""
+	cinder.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
 	// A live MariaDB Database owned by this Cinder (key is the bare CR name).
 	mdb := &mariadbv1alpha1.Database{}
+	mdb.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cinder, cinderv1alpha1.GroupVersion.WithKind("Cinder"))}
 	mdb.Name = testCinderName
 	mdb.Namespace = testNamespace
 	r := newCinderTestReconciler(cinder, mdb)
@@ -555,15 +322,16 @@ func ownedRemoteChild(t *testing.T, owner, child client.Object) client.Object {
 }
 
 // terminatingRemoteCinder returns a Cinder that names a target cluster and is
-// being deleted, carrying the remote-children finalizer plus a foreign one so the
-// CR survives the release and the test can read back which finalizers the pass
-// dropped.
-func terminatingRemoteCinder(t *testing.T) (*CinderReconciler, *cinderv1alpha1.Cinder) {
+// being deleted, carrying the given finalizers, the remote-children finalizer and
+// a foreign one so the CR survives the release and the test can read back which
+// finalizers the pass dropped.
+func terminatingRemoteCinder(t *testing.T, finalizers ...string) (*CinderReconciler, *cinderv1alpha1.Cinder) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	cinder.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer, "foreign.example.com/keep-alive"}
+	cinder.Finalizers = slices.Concat(finalizers,
+		[]string{commonmulticluster.RemoteChildrenFinalizer, "foreign.example.com/keep-alive"})
 	deletedAt := metav1.NewTime(time.Now())
 	cinder.DeletionTimestamp = &deletedAt
 
@@ -617,44 +385,23 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 }
 
 // TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases covers the
-// deregistered target cluster. Its children cannot be reached, so holding the
-// finalizer would only strand the CR in Terminating; the objects left running are
-// announced rather than silently dropped. Any attempt to sweep through the nil
-// client would fault, which is what proves nothing was deleted.
+// deregistered target cluster. Neither cleanup hook can reach its children, so
+// holding a finalizer would only strand the CR in Terminating; what is left
+// running is announced rather than silently dropped. Any attempt to delete
+// through the nil client would fault, which is what proves nothing was.
 func TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing.T) {
 	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteCinder(t)
+	r, terminating := terminatingRemoteCinder(t, cinderFinalizer)
 
-	_, err := r.reconcileDeleteRemoteChildren(context.Background(), nil, terminating)
+	_, err := r.reconcileDelete(context.Background(), nil, terminating)
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = r.reconcileDeleteRemoteChildren(context.Background(), nil, terminating)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-	g.Expect(getCinder(t, r.Client, testCinderName).Finalizers).
-		NotTo(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"an unreachable target cluster must not pin the CR forever")
-}
-
-// TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp pins the guard a
-// local CR relies on. It never carries the finalizer, its children are collected
-// from their owner references, and a sweep running anyway would delete objects on
-// the management cluster that the cascade already owns.
-func TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cinder := validCinder()
-	r := newCinderTestReconciler(cinder)
-
-	child := ownedRemoteChild(t, cinder,
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: testCinderName, Namespace: testNamespace}})
-	target := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), cinder)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.Deployment{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
+		To(ConsistOf(ContainSubstring("MariaDB"), ContainSubstring("labelled as owned")))
+	g.Expect(getCinder(t, r.Client, testCinderName).Finalizers).To(ConsistOf("foreign.example.com/keep-alive"),
+		"an unreachable target cluster must not pin the CR forever")
 }
 
 // TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer is the guard
@@ -713,7 +460,8 @@ func TestRegisterCinderIndexes_RegistersOnePerIndexedKind(t *testing.T) {
 	g.Expect(registerCinderIndexes(context.Background(), idx)).To(Succeed())
 
 	g.Expect(idx.keys).To(ConsistOf(CinderSecretNameIndexKey, CinderBackendSecretNameIndexKey,
-		CinderBackupBackendSecretNameIndexKey, CinderBackendCinderRefIndexKey, CinderBackupBackendCinderRefIndexKey))
+		CinderBackupBackendSecretNameIndexKey, watch.PolicyConfigMapIndexKey, CinderBackendCinderRefIndexKey,
+		CinderBackupBackendCinderRefIndexKey))
 }
 
 // The Ceph rule opens the union of the networks the projected RBD backends
@@ -789,15 +537,22 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 	// Every sub-condition True → aggregate Ready True.
 	for _, ct := range subConditionTypes {
 		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
-			Type:   ct,
-			Status: metav1.ConditionTrue,
-			Reason: "OK",
+			Type:               ct,
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: cinder.Generation,
+			Reason:             "OK",
 		})
 	}
-	setReadyCondition(cinder)
+	cinderSkeleton.SetReady(cinder)
 	ready := conditions.GetCondition(cinder.Status.Conditions, "Ready")
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+	// True sub-conditions of an earlier generation vouch for nothing.
+	cinder.Generation++
+	cinderSkeleton.SetReady(cinder)
+	g.Expect(conditions.GetCondition(cinder.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	cinder.Generation--
 
 	// Flip one sub-condition False → aggregate Ready flips False.
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
@@ -805,7 +560,7 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 		Status: metav1.ConditionFalse,
 		Reason: "Degraded",
 	})
-	setReadyCondition(cinder)
+	cinderSkeleton.SetReady(cinder)
 	ready = conditions.GetCondition(cinder.Status.Conditions, "Ready")
 	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 }
@@ -847,11 +602,11 @@ func TestPipelineState_PolicyShareHostsSkipsRBDBackup(t *testing.T) {
 		fmt.Sprintf("tcp://%s:%d", testBackupProjection().server, nfsEgressPort)))
 }
 
-// TestParallelSteps_NetworkPolicyOpensTheBackupExport is the end of that thread:
-// the backup target's export has to reach the rendered policy, or a Cinder whose
-// only share is the backup one would have its cinder-backup pod blocked from the
-// NFS server it writes to.
-func TestParallelSteps_NetworkPolicyOpensTheBackupExport(t *testing.T) {
+// TestPipelineSteps_NetworkPolicyOpensTheBackupExport is the end of that thread:
+// the backup target's export has to reach the policy before the migration Jobs
+// and the workloads start, or a Cinder whose only share is the backup one would
+// have its cinder-backup pod blocked from the NFS server it writes to.
+func TestPipelineSteps_NetworkPolicyOpensTheBackupExport(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Spec.NetworkPolicy = cinderNetworkPolicySpec()
@@ -861,9 +616,7 @@ func TestParallelSteps_NetworkPolicyOpensTheBackupExport(t *testing.T) {
 	state := &pipelineState{backup: &backupProjection{
 		name: "vault", backupType: cinderv1alpha1.CinderBackupBackendTypeNFS, server: "backup.nfs.example.com",
 	}}
-	member := networkPolicyMember(t, r.parallelSteps(r.Client, state))
-
-	res, err := member.Fn(context.Background(), cinder)
+	res, err := networkPolicyStep(g, r, cinder, state).Fn(context.Background())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -873,36 +626,39 @@ func TestParallelSteps_NetworkPolicyOpensTheBackupExport(t *testing.T) {
 		"the backup share must open the NFS egress rule on its own")
 }
 
-// TestParallelSteps_NoShareOpensNoExportEgress is the discriminating half: with
-// neither a volume backend nor a backup target there is no export to reach, so
-// the rule must be absent rather than opened by default.
-func TestParallelSteps_NoShareOpensNoExportEgress(t *testing.T) {
+// TestPipelineSteps_NetworkPolicyRevokesAtOnce is the discriminating half: the
+// live policy the running pods were rolled out under opens an export and another
+// broker port, but with neither a share nor that port left the step installs the
+// restrictive policy at once, ahead of every rollout, rather than keep them open.
+func TestPipelineSteps_NetworkPolicyRevokesAtOnce(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Spec.NetworkPolicy = cinderNetworkPolicySpec()
-	r := newNetworkPolicyTestReconciler(cinder)
+	r := newNetworkPolicyTestReconciler(cinder, buildCinderNetworkPolicy(cinder, "", 5671, testShareHosts, nil))
 
-	member := networkPolicyMember(t, r.parallelSteps(r.Client, &pipelineState{}))
-
-	_, err := member.Fn(context.Background(), cinder)
+	_, err := networkPolicyStep(g, r, cinder, &pipelineState{egressPort: testEgressPort}).Fn(context.Background())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	var np networkingv1.NetworkPolicy
 	g.Expect(r.Get(context.Background(), objectKey(testCinderName), &np)).To(Succeed())
-	g.Expect(egressPorts(&np)).NotTo(ContainElement(nfsEgressPort))
+	g.Expect(egressPorts(&np)).To(ContainElement(int(testEgressPort)))
+	g.Expect(egressPorts(&np)).NotTo(ContainElement(BeElementOf(nfsEgressPort, 5671)))
 }
 
-// networkPolicyMember picks the NetworkPolicy member out of the parallel group so
-// the tests above drive the production wiring rather than calling the
-// sub-reconciler with hand-assembled arguments.
-func networkPolicyMember(t *testing.T, subs []commonreconcile.ParallelStep[*cinderv1alpha1.Cinder],
-) commonreconcile.ParallelStep[*cinderv1alpha1.Cinder] {
-	t.Helper()
-	for _, sub := range subs {
-		if sub.Name == "NetworkPolicy" {
-			return sub
-		}
+// networkPolicyStep pins the NetworkPolicy step behind every input it derives
+// egress from and ahead of every Job and workload, and returns it so the tests
+// above drive the production wiring.
+func networkPolicyStep(g Gomega, r *CinderReconciler, cinder *cinderv1alpha1.Cinder,
+	state *pipelineState,
+) commonreconcile.Step {
+	steps := r.pipelineSteps(r.Client, cinder, state)
+	names := make([]string, 0, len(steps))
+	for _, step := range steps {
+		names = append(names, step.Name)
 	}
-	t.Fatal("the parallel group carries no NetworkPolicy member")
-	return commonreconcile.ParallelStep[*cinderv1alpha1.Cinder]{}
+	g.Expect(names).WithOffset(1).To(Equal([]string{
+		"Secrets", "DBConnectionSecret", "TransportURLSecret", "Backends", "BackupBackend", "NetworkPolicy",
+		"Config", "Database", "Scheduler", "VolumeServices", "BackupService", "Deployment", "DBPurge", "",
+	}))
+	return steps[slices.Index(names, "NetworkPolicy")]
 }

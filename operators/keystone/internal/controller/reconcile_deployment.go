@@ -156,35 +156,45 @@ func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children c
 		return ctrl.Result{}, fmt.Errorf("ensuring PodDisruptionBudget: %w", err)
 	}
 
-	if !ready {
-		log.FromContext(ctx).Info("Keystone API deployment not ready, requeuing")
+	// A Deployment keeps Available=True while an attempted rollout exceeds its
+	// progress deadline, because the pods of the previous template still
+	// serve. Surface that observation instead of waiting on it silently.
+	if stalled := deployment.RolloutStalled(deploy); stalled != nil {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: keystone.Generation,
-			Reason:             "WaitingForDeployment",
-			Message:            "Keystone API deployment is not yet available",
+			Reason:             stalled.Reason,
+			Message:            stalled.Message,
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
-	// Hold the RollingUpdate → Contracting flip until the Deployment has FULLY
-	// converged onto the target-release image. The `ready` signal above comes from
-	// deployment.IsDeploymentReady, which is surge-tolerant: under the default
-	// MaxSurge=1/MaxUnavailable=0 strategy a new pod is added before an old one is
-	// removed, so it turns true as soon as the first new-image pod is Ready while
-	// old-image pods still serve. The contract phase then drops the now-unused
-	// columns those old pods still read — so gate the flip on every replica being
-	// updated, ready, and counted (keystoneDeploymentRolledOut), and requeue to wait
-	// otherwise. Only the RollingUpdate upgrade phase is stricter here; steady-state
-	// rollouts keep the surge-tolerant readiness above.
-	if keystone.Status.UpgradePhase == keystonev1alpha1.UpgradePhaseRollingUpdate && !keystoneDeploymentRolledOut(deploy) {
+	// Hold DeploymentReady, and the pipeline behind it, until the Deployment
+	// has FULLY converged onto the current pod template. The `ready` signal
+	// above comes from deployment.IsDeploymentReady, which is surge-tolerant:
+	// under the default MaxSurge=1/MaxUnavailable=0 strategy it turns true while
+	// the old pods alone still serve, so a new template that never becomes ready
+	// would otherwise report the current generation as available. The gate also
+	// keeps the RollingUpdate → Contracting flip from dropping the columns old
+	// pods still read, and the config prune behind this step from deleting a
+	// revision a pod still mounts.
+	if !ready || !deployment.RolledOut(deploy) {
+		log.FromContext(ctx).Info("Keystone API deployment not ready, requeuing")
+		message := "Keystone API deployment is not yet available"
+		switch {
+		case !ready:
+		case keystone.Status.UpgradePhase == keystonev1alpha1.UpgradePhaseRollingUpdate:
+			message = "Waiting for the upgraded image to finish rolling out before contracting the database schema"
+		default:
+			message = "Waiting for all Keystone API replicas to finish rolling out and become available"
+		}
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: keystone.Generation,
 			Reason:             "WaitingForDeployment",
-			Message:            "Waiting for the upgraded image to finish rolling out before contracting the database schema",
+			Message:            message,
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
@@ -216,27 +226,6 @@ func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children c
 		Message:            "Keystone API deployment is available",
 	})
 	return ctrl.Result{}, nil
-}
-
-// keystoneDeploymentRolledOut reports whether the Keystone API Deployment has
-// fully converged onto its current pod template: the deployment controller has
-// observed the latest generation and every replica is updated, ready, and
-// counted, with no surge or old-template pod still present. It is stricter than
-// the surge-tolerant readiness deployment.EnsureDeployment reports (which turns
-// true as soon as the first new-image pod is Ready while old-image pods still
-// serve), so the shared upgrade flow's RollingUpdate → Contracting flip waits
-// for the old image to drain before the schema is contracted.
-func keystoneDeploymentRolledOut(deploy *appsv1.Deployment) bool {
-	if deploy.Status.ObservedGeneration < deploy.Generation {
-		return false
-	}
-	desired := int32(1)
-	if deploy.Spec.Replicas != nil {
-		desired = *deploy.Spec.Replicas
-	}
-	return deploy.Status.UpdatedReplicas == desired &&
-		deploy.Status.ReadyReplicas == desired &&
-		deploy.Status.Replicas == desired
 }
 
 // commonLabels returns the standard Kubernetes labels applied to all resources

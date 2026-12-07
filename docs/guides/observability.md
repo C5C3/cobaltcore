@@ -67,6 +67,8 @@ Some services do not expose every field. In those cases, read the related status
 
 `.status.conditions[]` follows the standard Kubernetes pattern (`type`, `status`, `reason`, `message`, `lastTransitionTime`, `observedGeneration`). The aggregate `Ready` condition is the first thing to check. Each service adds its own subconditions for the phases that matter to it, such as secrets, deployment health, database sync, API readiness, network policy, or upgrade progress.
 
+A condition whose `observedGeneration` is below the CR's `metadata.generation` is a verdict on an older spec, and `status.observedGeneration` only says the operator has seen the current spec ([Condition freshness](../reference/operator-contracts.md#condition-freshness)). The [inventory](../reference/operator-contracts.md#inventory) lists which CRs require the current generation for `Ready`.
+
 Read the condition tree for a specific CR:
 
 ```bash

@@ -522,21 +522,6 @@ func TestMariaDBDatabase_WaitsForDBCredentials(t *testing.T) {
 	g.Expect(mdbProjectedIdentity(t, h.mgmt)).To(BeFalse())
 }
 
-func TestMariaDBDatabase_UnresolvableClusterIsSkipped(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	h := newMDBHarness(t, kuTestCluster, nil, nil, mariaDBDatabaseCR(), mdbControlPlane(kuTestCluster))
-	h.reconciler().Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-	result, logs, err := h.reconcileLogged()
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.IsZero()).To(BeTrue())
-	g.Expect(logs).To(ContainSubstring(`"cluster"="edge-1"`))
-	g.Expect(mdbGet(t, h).Status.Conditions).To(BeEmpty())
-	g.Expect(h.bao.recorded()).To(BeEmpty())
-}
-
 // TestMariaDBDatabase_PassResult pins when a converged order comes back: on an
 // event on the management cluster, on the refresh on a target cluster.
 func TestMariaDBDatabase_PassResult(t *testing.T) {

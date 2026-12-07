@@ -293,3 +293,33 @@ func TestAllTrue(t *testing.T) {
 		})
 	}
 }
+
+func TestObserve(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   metav1.ConditionStatus // empty: no Ready condition
+		observed int64
+		want     Observation
+	}{
+		{"missing", "", 3, ObservationMissing},
+		{"current True", metav1.ConditionTrue, 3, ObservationTrue},
+		{"current False", metav1.ConditionFalse, 3, ObservationFalse},
+		{"current Unknown", metav1.ConditionUnknown, 3, ObservationUnknown},
+		{"True from an earlier generation", metav1.ConditionTrue, 2, ObservationStale},
+		{"False from an earlier generation", metav1.ConditionFalse, 2, ObservationStale},
+		{"unstamped True", metav1.ConditionTrue, 0, ObservationStale},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			var conditions []metav1.Condition
+			if tt.status != "" {
+				conditions = []metav1.Condition{{Type: "Ready", Status: tt.status, ObservedGeneration: tt.observed}}
+			}
+			g.Expect(Observe(conditions, "Ready", 3)).To(Equal(tt.want))
+			g.Expect(IsReadyAt(conditions, 3)).To(Equal(tt.want == ObservationTrue))
+			g.Expect(IsReady(conditions)).To(Equal(tt.status == metav1.ConditionTrue), "IsReady reads status only")
+		})
+	}
+}

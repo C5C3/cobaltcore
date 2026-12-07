@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
@@ -84,30 +86,40 @@ func TestReconcileNetworkPolicy_DisabledDeletesAndNotRequired(t *testing.T) {
 	g.Expect(err).To(HaveOccurred(), "stale NetworkPolicy must be deleted when disabled")
 }
 
+// TestReconcileNetworkPolicy_EnabledAppliesPolicy runs a pass that holds on an
+// available but unconverged rollout after the OpenBao server moved to another
+// port. The policy step runs right behind the secret-store projection, so the
+// pass already replaces the live policy with the one the moved store asks for.
 func TestReconcileNetworkPolicy_EnabledAppliesPolicy(t *testing.T) {
 	g := NewGomegaWithT(t)
+	ctx := context.Background()
 	barbican := testBarbican()
 	barbican.Spec.NetworkPolicy = barbicanNetworkPolicySpec()
-	projection := validProjection()
-	projection.hosts = openBaoHosts
-	r := newNetworkPolicyTestReconciler(barbican)
-	r.OperatorNamespace = "barbican-system"
+	surging := readyBarbicanDeployment(barbican)
+	surging.Status.UpdatedReplicas = 0
+	surging.Status.Replicas++
+	r := newNetworkPolicyTestReconciler(barbican, surging, buildBarbicanNetworkPolicy(barbican, "", openBaoHosts),
+		readyClusterSecretStore(openBaoClusterStoreName), barbicanDBSecret(), barbicanServiceUserSecret("pw"),
+		readyStore(brownfieldStoreNamed("brownfield", "https://bao.example.com:8300", true)),
+		managedApproleSecret("brownfield", testRoleID, testSecretID))
+	_, projection, err := r.reconcileSecretStores(ctx, r.Client, barbican)
+	g.Expect(err).NotTo(HaveOccurred())
+	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection)
+	g.Expect(err).NotTo(HaveOccurred())
+	jobs := barbicanJobSetParams(barbican, current)
+	g.Expect(r.Create(ctx, terminatedJob(database.SyncJob(jobs), batchv1.JobComplete, "sync-uid"))).To(Succeed())
+	g.Expect(r.Create(ctx, terminatedJob(dbIndexJob(jobs), batchv1.JobComplete, "index-uid"))).To(Succeed())
 
-	res, err := r.reconcileNetworkPolicy(context.Background(), r.Client, barbican, projection)
+	res, err := r.reconcileService(ctx, r.Client, barbican)
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
-	cond := barbicanCondition(barbican, conditionTypeNetworkPolicyReady)
-	g.Expect(cond).NotTo(BeNil())
-	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(conditionReasonNetworkPolicyReady))
-
+	g.Expect(res.RequeueAfter).NotTo(BeZero())
+	g.Expect(barbicanCondition(barbican, "DeploymentReady").Reason).To(Equal(conditionReasonWaitingForDeployment))
+	g.Expect(barbicanCondition(barbican, conditionTypeNetworkPolicyReady).Reason).To(Equal(conditionReasonNetworkPolicyReady))
 	var np networkingv1.NetworkPolicy
-	g.Expect(r.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testBarbicanName}, &np)).To(Succeed())
-	g.Expect(np.Spec.Ingress[0].From).To(HaveLen(2),
-		"reconcileNetworkPolicy must thread r.OperatorNamespace into the policy")
-	g.Expect(np.Spec.Egress).To(HaveLen(5),
-		"reconcileNetworkPolicy must thread the projection's hosts into the OpenBao egress")
+	g.Expect(r.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testBarbicanName}, &np)).To(Succeed())
+	g.Expect(egressPorts(&np)).To(Equal([]int{53, 53, 3306, 5000, 11211, 8300}),
+		"the moved server's port replaces the one the live policy opened")
 }
 
 func TestReconcileNetworkPolicy_EmptyIngressFailsClosed(t *testing.T) {

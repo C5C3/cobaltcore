@@ -22,10 +22,7 @@ import (
 // password, defaulting to "password" when spec.serviceUser.secretRef.key is
 // empty (a CR that bypassed the defaulting webhook).
 func effectiveServiceUserKey(barbican *barbicanv1alpha1.Barbican) string {
-	if key := barbican.Spec.ServiceUser.SecretRef.Key; key != "" {
-		return key
-	}
-	return "password"
+	return barbican.Spec.EffectiveServiceUser().SecretRef.Key
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before

@@ -15,8 +15,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -416,4 +418,107 @@ func TestEnsureObject_remoteAppliesWhenKindNotInstalled(t *testing.T) {
 	g.Expect(c.Get(context.Background(), client.ObjectKey{Name: "applied-cm", Namespace: "default"}, fetched)).To(Succeed())
 	g.Expect(fetched.Labels).To(Equal(testOwnerLabels()))
 	g.Expect(fetched.OwnerReferences).To(BeEmpty())
+}
+
+// applyCounter counts the applies sent through the client it wraps.
+type applyCounter struct {
+	client.Client
+	applies int
+}
+
+func (c *applyCounter) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.applies++
+	return c.Client.Apply(ctx, obj, opts...)
+}
+
+// TestEnsureObjectIfChanged_appliesOnlyAChange pins when a pass may skip its
+// apply: only while the child is what the apply would leave and the field
+// manager owns exactly the fields the desired object sets, whoever moved what
+// in between. A skipped pass still hands back the child as read. Status
+// freshness against a real API server is TestIntegration_EnsureObject_convergesWithoutRewrite's.
+func TestEnsureObjectIfChanged_appliesOnlyAChange(t *testing.T) {
+	ctx := context.Background()
+	patch := func(body string) client.Patch { return client.RawPatch(types.MergePatchType, []byte(body)) }
+	for name, tc := range map[string]struct {
+		drift   func(Gomega, client.Client)
+		edit    func(*corev1.ConfigMap)
+		applied bool
+	}{
+		"converged, another manager's field moved on": {drift: func(g Gomega, c client.Client) {
+			g.Expect(c.Patch(ctx, testConfigMap(), patch(`{"metadata":{"annotations":{"note":"theirs"}}}`))).To(Succeed())
+		}},
+		"drift in the same-named child": {applied: true, drift: func(g Gomega, c client.Client) {
+			g.Expect(c.Patch(ctx, testConfigMap(), patch(`{"data":{"key":"theirs"}}`))).To(Succeed())
+		}},
+		"a field forced away": {applied: true, drift: func(g Gomega, c client.Client) {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+			u.SetName("applied-cm")
+			u.SetNamespace("default")
+			g.Expect(unstructured.SetNestedField(u.Object, "theirs", "data", "key")).To(Succeed())
+			g.Expect(c.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("other"), client.ForceOwnership)).To(Succeed())
+		}},
+		"child deleted": {applied: true, drift: func(g Gomega, c client.Client) {
+			g.Expect(c.Delete(ctx, testConfigMap())).To(Succeed())
+		}},
+		"desired change":  {applied: true, edit: func(cm *corev1.ConfigMap) { cm.Data["key"] = "changed" }},
+		"desired removal": {applied: true, edit: func(cm *corev1.ConfigMap) { cm.Data = nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := newScheme()
+			owner := testOwner()
+			base := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).WithReturnManagedFields().Build()
+			c := &applyCounter{Client: base}
+			g.Expect(EnsureObjectIfChanged(ctx, c, s, owner, testConfigMap(), FieldManager)).To(Succeed())
+
+			want, desired := testConfigMap(), testConfigMap()
+			if tc.drift != nil {
+				tc.drift(g, base)
+			}
+			if tc.edit != nil {
+				tc.edit(want)
+				tc.edit(desired)
+			}
+			g.Expect(EnsureObjectIfChanged(ctx, c, s, owner, desired, FieldManager)).To(Succeed())
+
+			g.Expect(c.applies).To(Equal(map[bool]int{false: 1, true: 2}[tc.applied]))
+			live := &corev1.ConfigMap{}
+			g.Expect(base.Get(ctx, client.ObjectKeyFromObject(desired), live)).To(Succeed())
+			g.Expect(live.Data).To(Equal(want.Data))
+			g.Expect(desired.ObjectMeta).To(Equal(live.ObjectMeta), "obj must be handed back as the child stands")
+		})
+	}
+}
+
+// TestEnsureObjectIfChanged_remoteDecidesFromLiveState pins that a target-cluster
+// child is decided on the target's uncached state, not on a cache that still
+// shows it converged after the cluster itself drifted, and that a skipped pass
+// hands it back as read, not as the adoption check claims it.
+func TestEnsureObjectIfChanged_remoteDecidesFromLiveState(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	patch := func(body string) client.Patch { return client.RawPatch(types.MergePatchType, []byte(body)) }
+	s := newScheme()
+	owner := testOwner()
+	cached := fake.NewClientBuilder().WithScheme(s).WithReturnManagedFields().Build()
+	live := fake.NewClientBuilder().WithScheme(s).WithReturnManagedFields().Build()
+	for _, cl := range []client.Client{cached, live} {
+		g.Expect(EnsureObject(ctx, multicluster.Remote(cl), s, owner, testConfigMap(), FieldManager)).To(Succeed())
+	}
+	g.Expect(live.Patch(ctx, testConfigMap(), patch(`{"metadata":{"ownerReferences":[`+
+		`{"apiVersion":"v1","kind":"ConfigMap","name":"test-owner","uid":"test-uid","controller":true}]}}`))).To(Succeed())
+
+	counted := &applyCounter{Client: cached}
+	c, err := multicluster.ResolveChildrenClient(ctx, staleCacheResolver{cl: staleCacheCluster{cached: counted, live: live}},
+		counted, &commonv1.TargetClusterRefSpec{Name: "edge-1"})
+	g.Expect(err).NotTo(HaveOccurred())
+	skipped := testConfigMap()
+	g.Expect(EnsureObjectIfChanged(ctx, c, s, owner, skipped, FieldManager)).To(Succeed())
+	g.Expect(counted.applies).To(BeZero(), "a reference another manager holds is no drift of this one's")
+	g.Expect(skipped.OwnerReferences).To(HaveLen(1), "Claim must not strip the child the pass hands back")
+
+	g.Expect(live.Patch(ctx, testConfigMap(), patch(`{"data":{"key":"theirs"}}`))).To(Succeed())
+	g.Expect(EnsureObjectIfChanged(ctx, c, s, owner, testConfigMap(), FieldManager)).To(Succeed())
+	g.Expect(counted.applies).To(Equal(1), "the drift the target holds must be applied over, whatever its cache shows")
 }

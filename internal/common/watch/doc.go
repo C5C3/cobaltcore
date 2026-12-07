@@ -17,7 +17,8 @@
 // satellite event to its parent (SatelliteToParentMapper), a parent event to
 // every satellite attached to it (ParentToSatellitesMapper), and a Secret
 // event to the parents of the satellites consuming that Secret
-// (SecretToParentsViaSatellitesMapper).
+// (SecretToParentsViaSatellitesMapper). A service CR naming a policy ConfigMap
+// is indexed and mapped the same way (PolicyConfigMapRef, PolicyConfigMapMapper).
 //
 // Operator-specific mappers with a single consumer (e.g. keystone's MariaDB
 // clusterRef mapper and its PushSecret name mapper/predicate) deliberately

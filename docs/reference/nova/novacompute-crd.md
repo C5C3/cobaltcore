@@ -412,8 +412,9 @@ stays out of the aggregate. For the pipeline see
 | `TraitsReady` | False | `ComputeAPIError` | The Keystone token request failed |
 | `TraitsReady` | False | `NovaComputeListError` | Listing the other NovaComputes of the Nova failed, on a pass that did not run the Nodes step |
 | `TraitsReady` | False | `TargetClusterUnavailable` | The pool's target cluster does not resolve |
-| `Ready` | True | `AllReady` | All eight sub-conditions are True |
-| `Ready` | False | `NotAllReady` | At least one is not |
+| `Ready` | True | `AllReady` | All eight sub-conditions are True for the current generation, and the pass succeeded |
+| `Ready` | False | `NotAllReady` | At least one is missing, observed at an earlier generation, or not True |
+| `Ready` | False | `ReconcileError` | All eight are current and True, and the pass returned an error |
 | `VPAReady` | True | `VPAReady` | The VerticalPodAutoscaler of every opted-in workload is applied; the message names them. See [VerticalAutoscalingSpec](../keystone/keystone-crd.md#vpaready-condition) |
 | `VPAReady` | True | `VPANotRequired` | No workload opts in (`spec.verticalAutoscaling` unset); a VPA the CR created before is deleted |
 | `VPAReady` | False | `VPANotInstalled` | A workload opts in, but the cluster the children land on does not serve `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`. Nothing is created, and the other conditions still converge |

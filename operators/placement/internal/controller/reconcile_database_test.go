@@ -57,12 +57,12 @@ func managedPlacement() *placementv1alpha1.Placement {
 	return placement
 }
 
-// terminatedSyncJob returns the db-sync Job for placement marked terminal with
-// the given condition type, carrying the desired pod-spec hash (so the runner
+// terminatedSyncJob returns the db-sync Job for placement that mounts
+// configMapName, marked terminal with the given condition type, carrying the desired pod-spec hash (so the runner
 // accepts it as the current Job) and a stable UID for the terminal-metric
 // dedupe.
-func terminatedSyncJob(placement *placementv1alpha1.Placement, condType batchv1.JobConditionType, uid string) *batchv1.Job {
-	desired := database.SyncJob(placementJobSetParams(placement, dbConfigMapName))
+func terminatedSyncJob(placement *placementv1alpha1.Placement, configMapName string, condType batchv1.JobConditionType, uid string) *batchv1.Job {
+	desired := database.SyncJob(placementJobSetParams(placement, configMapName))
 	now := metav1.Now()
 	j := desired.DeepCopy()
 	j.UID = types.UID(uid)
@@ -525,7 +525,7 @@ func TestReconcileDatabase_FreshInstallRunsOneJob(t *testing.T) {
 func TestReconcileDatabase_InstalledReleasePromotedOnSuccess(t *testing.T) {
 	g := NewGomegaWithT(t)
 	placement := testPlacement() // InstalledRelease empty, OpenStackRelease 2026.1
-	r := newPlacementTestReconciler(placement, terminatedSyncJob(placement, batchv1.JobComplete, "sync-complete-uid"))
+	r := newPlacementTestReconciler(placement, terminatedSyncJob(placement, dbConfigMapName, batchv1.JobComplete, "sync-complete-uid"))
 
 	res, err := r.reconcileDatabase(context.Background(), r.Client, placement, dbConfigMapName)
 
@@ -553,7 +553,7 @@ func TestReconcileDatabase_JobFailureRecordsMetricOncePerUID(t *testing.T) {
 	placement.Name = "db-sync-failed-metric"
 	t.Cleanup(func() { placementmetrics.DeleteForPlacement(placement.Name, placement.Namespace) })
 
-	failed := terminatedSyncJob(placement, batchv1.JobFailed, "sync-failed-uid")
+	failed := terminatedSyncJob(placement, dbConfigMapName, batchv1.JobFailed, "sync-failed-uid")
 	r := newPlacementTestReconciler(placement, failed)
 
 	_, err := r.reconcileDatabase(context.Background(), r.Client, placement, dbConfigMapName)

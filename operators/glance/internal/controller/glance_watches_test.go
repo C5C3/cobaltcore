@@ -23,6 +23,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
 
@@ -243,7 +244,7 @@ func TestPolicyConfigMapToGlanceMapper(t *testing.T) {
 	event := func(name string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 	}
-	mapper := policyConfigMapToGlanceMapper(c)
+	mapper := watch.PolicyConfigMapMapper[glancev1alpha1.GlanceList](c)
 
 	g := NewGomegaWithT(t)
 	g.Expect(mapper(context.Background(), event("rules"))).To(ConsistOf(reconcile.Request{

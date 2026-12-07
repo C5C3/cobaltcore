@@ -256,16 +256,8 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	}
 
 	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Barbican projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeBarbicanReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Barbican projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeBarbicanReady, conditionTypeKeystoneReady); wait {
+		return res, nil
 	}
 
 	// Register Barbican against the identity plane: one KeystoneService child
@@ -510,29 +502,8 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	barbican.Spec.DBClean = (*barbicanv1alpha1.DBCleanSpec)(cp.Spec.Services.Barbican.DBClean.DeepCopy())
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
-		commonreconcile.ChildProjectionParams[*barbicanv1alpha1.Barbican]{
-			Child:          barbican,
-			ConditionType:  conditionTypeBarbicanReady,
-			ReadyReason:    "BarbicanReady",
-			ReadyMessage:   "Projected Barbican CR is ready",
-			WaitingReason:  "WaitingForBarbican",
-			WaitingMessage: fmt.Sprintf("Barbican %q is not ready", barbican.Name),
-			// An Invalid (HTTP 422) rejection from the Barbican API server means the
-			// projected spec violates a CRD/webhook rule. Surface a distinct,
-			// actionable reason so the wedge is diagnosable from the condition.
-			RejectedReason: "BarbicanProjectionRejected",
-			RejectedMessage: func(err error) string {
-				return fmt.Sprintf("Barbican API server rejected the projected spec; reconcile the ControlPlane spec "+
-					"to a valid projection to recover: %v", err)
-			},
-			ErrorReason:     "BarbicanError",
-			ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Barbican: %v", err) },
-			WaitRequeue:     infraRequeueAfter,
-			Conditions:      &cp.Status.Conditions,
-			Generation:      cp.Generation,
-			ChildConditions: func(b *barbicanv1alpha1.Barbican) []metav1.Condition { return b.Status.Conditions },
-			Unowned:         crossNamespace,
-		})
+		serviceChildProjection(cp, conditionTypeBarbicanReady, barbican, crossNamespace,
+			func(b *barbicanv1alpha1.Barbican) []metav1.Condition { return b.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
 	}

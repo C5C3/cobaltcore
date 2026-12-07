@@ -413,9 +413,11 @@ One pass, in order:
    across every projection while the c5c3-operator chart comes from the same
    release as the service operator charts. An older c5c3-operator writes the
    Horizon child with a full `Update` and drops a `spec.suspend` its types do
-   not know. The `<Service>Ready` condition keeps mirroring the
-   child's `Ready`, which the suspended child leaves at the value of its last
-   full pass.
+   not know. The `<Service>Ready` condition counts the child's `Ready` only
+   at the child's current generation. Setting `spec.suspend` raises that
+   generation, and the suspended child leaves its `Ready` at the value of its
+   last full pass, so `<Service>Ready` reports `WaitingFor<Service>` until the
+   child resumes.
 4. Runs the duplicate guard: every ControlPlane but the oldest in a namespace is
    parked with `Ready=False/DuplicateControlPlane` and requeued after 30s, and
    none of its sub-reconcilers run (see [Multi-instance](#multi-instance)).
@@ -607,15 +609,16 @@ return or final), a stale status is always distinguishable from a current one.
 
 ### Ready Condition Aggregation
 
-On every status write, including a pass that ends early, `setReadyCondition()`
-evaluates whether every sub-condition type is `True` using `aggregateReady()`,
-which delegates to
-`conditions.AllTrue(conds, subConditionTypes...)`:
+On every status write, including a pass that ends early,
+`controlPlaneSkeleton` aggregates every sub-condition type with
+`RequireCurrentGeneration` set
+([Ready aggregation](../operator-contracts.md#ready-aggregation)):
 
-| All Sub-Conditions True | Ready Condition | Reason | Message |
+| Sub-conditions | Ready Condition | Reason | Message |
 | --- | --- | --- | --- |
-| Yes | `Status: True` | `AllReady` | `All sub-conditions are ready` |
-| No (any missing or False) | `Status: False` | `NotAllReady` | `One or more sub-conditions are not ready` |
+| All `True` and observed at `cp.Generation`, and the pass succeeded | `Status: True` | `AllReady` | `All sub-conditions are ready` |
+| Any missing, stale or not `True` | `Status: False` | `NotAllReady` | Names the first such condition, its reason or the generation it was last observed at |
+| All current and `True`; the pass returned an error | `Status: False` | `ReconcileError` | `The reconciliation pass failed` |
 
 The aggregated sub-condition types (the source-of-truth `subConditionTypes`
 slice in `controlplane_controller.go`) are:
@@ -640,7 +643,7 @@ fields that the schema declared but the reconciler previously never wrote:
 | Field | Value |
 | --- | --- |
 | `status.updatePhase` | Fixed at `Idle` — the release-update state machine is not implemented and the other `UpdatePhase` values are reserved, so "no update in progress" is the current state |
-| `status.services` | one entry per managed service, in a stable order: `keystone` (present when `spec.services.keystone` is set), then `horizon` (present when `spec.services.horizon` is set), then `glance` (present when `spec.services.glance` is set), then `placement` (present when `spec.services.placement` is set), then `barbican` (present when `spec.services.barbican` is set), then `neutron` (present when `spec.services.neutron` is set), then `cinder` (present when `spec.services.cinder` is set), then `nova` (present when `spec.services.nova` is set). Each entry's `ready` mirrors the matching `KeystoneReady` / `HorizonReady` / `GlanceReady` / `PlacementReady` / `BarbicanReady` / `NeutronReady` / `CinderReady` / `NovaReady` sub-condition (via `conditions.AllTrue`). `release` comes from `observedServiceReleases`, which reads each declared child through the informer cache before the status write: the child's `status.installedRelease` for Keystone, Glance, Placement, Barbican, Neutron, Cinder and Nova, and for Horizon the `spec.image.tag` once the child reports `Ready` at its current generation (until then the entry keeps its previous value). A missing child and a Keystone in External mode report an empty release; any other read error keeps the previous value and is logged. An unmanaged service is omitted rather than reported |
+| `status.services` | one entry per managed service, in a stable order: `keystone` (present when `spec.services.keystone` is set), then `horizon` (present when `spec.services.horizon` is set), then `glance` (present when `spec.services.glance` is set), then `placement` (present when `spec.services.placement` is set), then `barbican` (present when `spec.services.barbican` is set), then `neutron` (present when `spec.services.neutron` is set), then `cinder` (present when `spec.services.cinder` is set), then `nova` (present when `spec.services.nova` is set). Each entry's `ready` mirrors the matching `KeystoneReady` / `HorizonReady` / `GlanceReady` / `PlacementReady` / `BarbicanReady` / `NeutronReady` / `CinderReady` / `NovaReady` sub-condition, and counts only while that sub-condition is `True` at `cp.Generation` (via `conditions.IsTrueAt`), the rule the aggregate `Ready` applies. `release` comes from `observedServiceReleases`, which reads each declared child through the informer cache before the status write: the child's `status.installedRelease` for Keystone, Glance, Placement, Barbican, Neutron, Cinder and Nova, and for Horizon the `spec.image.tag` once the child reports `Ready` at its current generation (until then the entry keeps its previous value). A missing child and a Keystone in External mode report an empty release; any other read error keeps the previous value and is logged. An unmanaged service is omitted rather than reported |
 
 ---
 
@@ -1718,8 +1721,9 @@ services:
   instead of pinning a lost update.
 - **WebSSO:** projected from the **Ready** OIDC `KeystoneIdentityBackend` CRs
   attached to the Keystone child (see
-  [Identity-backend watch](#identity-backend-watch)). One choice per Ready
-  backend, keyed `{identityProvider}_{protocol}` (truncated to a digest-suffixed
+  [Identity-backend watch](#identity-backend-watch)). A backend counts as Ready
+  only while its `Ready` is `True` at the backend's own generation. One choice
+  per Ready backend, keyed `{identityProvider}_{protocol}` (truncated to a digest-suffixed
   64 characters when the two names together exceed the Horizon CRD's bound on
   `choices[].id`), with the local-credentials fallback leading the list and
   preselected; `keystoneURL` is `keystonePublicEndpoint(cp)` — the
@@ -1766,6 +1770,15 @@ services:
   LDAP-derived one, kept only while the child carries an enabled block, and
   never a ControlPlane block that was removed: retaining that one would pin its
   dropdown on the child for as long as the LDAP backend stays unhealthy.
+- **Edited backends.** A backend whose `Ready` predates its current spec is
+  attached and not Ready. While an OIDC backend is in that state the websso
+  block stays as the child carries it, whatever its peers report: the stale
+  `Ready` vouches for neither the edited identity provider nor the removal of
+  the choice, and rebuilding the block meanwhile would roll the dashboard
+  twice. The backend's status write that confirms the spec wakes the
+  ControlPlane through the identity-backend watch, and the block is rebuilt.
+  Neither retention outlives the hand-off's endpoints: removing the trusted
+  dashboard origin or `keystonePublicEndpoint(cp)` clears the websso block first.
 
 A failure to list the backends surfaces as `HorizonReady=False` with reason
 `IdentityBackendsUnavailable` and returns the error — joined into the tail
@@ -1778,7 +1791,7 @@ an empty websso block, which would silently remove a working SSO button.
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Horizon CR is projected while Keystone is unready |
 | Horizon create/update fails | False | `HorizonError` | returns the error |
 | Projected spec rejected (HTTP 422 Invalid) | False | `HorizonProjectionRejected` | returns the error; the projection violates a Horizon CRD/webhook rule — reconcile the ControlPlane spec to a valid projection to recover |
-| Horizon child not yet Ready | False | `WaitingForHorizon` | requeue 15s |
+| Horizon child not yet Ready, or its `Ready` was observed for an earlier generation of the child | False | `WaitingForHorizon` | requeue 15s; the child's status write wakes the ControlPlane through the Owns watch. A stale `Ready` is named with the generation it lags, and a child suspended by hand says so: its operator holds the projected change until `spec.suspend` is cleared |
 | Horizon child Ready | True | `HorizonReady` | — |
 | Horizon child Ready, the `services.horizon.multiDomain` dropdown omits the domain of a Ready LDAP backend | True | `HorizonDomainNotListed` | the message names the omitted domains; a `Warning` `HorizonDomainNotListed` event is emitted when the message changes |
 
@@ -1917,6 +1930,7 @@ aggregate condition over every projected registration, see
 | the registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | no service child is written at all; requeue 10s |
 | the registration reports a `False` sub-condition | False | *(the child's own reason)* | relayed with the child's message and which child it came from; requeue 10s |
 | the registration has not reported `Ready` at all yet | False | `WaitingForServiceRegistration` | a child created moments ago, before its controller reconciled it; requeue 10s |
+| the registration's `AccountReady` or `Ready` was observed for an earlier generation of the child, or the cached read predates the generation the apply produced | False | `WaitingForServiceRegistration` | a verdict on the spec before the projected change counts for nothing; the sub-conditions written beside a stale `Ready` are not relayed. The registration controller's status write wakes the ControlPlane; requeue 10s |
 
 ### reconcileGlance
 
@@ -2462,7 +2476,7 @@ waits for the ovn-operator.
 | the `OVNCentral` CRD is not served | False | `OVNCentralReadError` | requeue 15s; the message says to install the ovn-operator. A no-match is a deployment gap, not a fault manager backoff can retry out of |
 | reading the `OVNCentral` fails otherwise | False | `OVNCentralReadError` | returns the error wrapped as `reading OVNCentral <namespace>/<name>` |
 | the network service runs on another cluster and the central does not publish both databases | False | `OVNCentralNotExternallyReachable` | requeue 15s; the message names `spec.northbound.externallyReachable` and `spec.southbound.externallyReachable` |
-| the central has not reported `Ready`, or reports it not True | False | `WaitingForOVNCentral` | requeue 15s; the central's own reason and message are relayed verbatim, because "not ready" alone says nothing an operator can act on |
+| the central has not reported `Ready` for its current generation, or reports it not True | False | `WaitingForOVNCentral` | requeue 15s; a stale `Ready` is named with the generation it lags, and a suspended central says so. Otherwise the central's own reason and message are relayed verbatim, because "not ready" alone says nothing an operator can act on |
 | the central reports `Ready` but has not published both addresses and `status.clientSecretName` | False | `OVNEndpointsPending` | requeue 15s; the message names each status field that is still empty, in the address form the placement selected |
 | the central is ready and complete | True | `OVNCentralReady` | the message carries the Northbound and Southbound addresses that were selected |
 
@@ -3683,7 +3697,7 @@ knowing which service broke.
 | a registration child is absent | False | `WaitingForServiceRegistration` | its service leg is gated on something upstream of its own apply; requeue 10s |
 | reading a registration child fails | False | `ServiceRegistrationError` | returns the error, wrapped with which child was being read |
 | a registration reports a `False` sub-condition | False | *(the child's own reason)* | relayed verbatim with the child's message, prefixed by which child it came from; requeue 10s |
-| a registration has not reported `Ready` yet | False | `WaitingForServiceRegistration` | requeue 10s |
+| a registration has not reported `Ready` yet, or reported it for an earlier generation of the child | False | `WaitingForServiceRegistration` | requeue 10s |
 | every registration reports `Ready` | True | `ServiceAccountsProvisioned` | the message counts them |
 
 **The relayed reason is the child's first failing sub-condition, not the

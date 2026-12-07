@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -149,27 +148,13 @@ func (r *GlanceReconciler) reconcileConfig(ctx context.Context, children client.
 }
 
 // pruneConfigHistory runs only after Deployment and CronJob convergence.
-// Migration Jobs have no app labels, so inspect Job volume references in the
-// namespace. The pruner still selects candidates by owner and config base.
+// Migration Jobs have no app labels, so every Job in the namespace pins the
+// ConfigMaps it reads. The pruner still selects candidates by owner and base.
 func (r *GlanceReconciler) pruneConfigHistory(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts) error {
-	pinnedConfigMaps := func(ctx context.Context) (sets.Set[string], error) {
-		var jobs batchv1.JobList
-		if err := children.List(ctx, &jobs, client.InNamespace(glance.Namespace)); err != nil {
-			return nil, fmt.Errorf("checking Job config mounts: %w", err)
-		}
-		pinned := sets.New[string]()
-		for _, job := range jobs.Items {
-			for _, v := range job.Spec.Template.Spec.Volumes {
-				if v.ConfigMap != nil {
-					pinned.Insert(v.ConfigMap.Name)
-				}
-			}
-		}
-		return pinned, nil
-	}
+	jobs := config.NewInUseLookup(config.JobReferences(children, glance.Namespace))
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, glance, config.PruneOptions{
 		BaseName: glance.Name + "-config", Namespace: glance.Namespace, CurrentName: art.configMapName,
-		Retain: defaultConfigMapRetainCount, InUse: pinnedConfigMaps,
+		Retain: defaultConfigMapRetainCount, InUse: jobs.ConfigMaps,
 	}); err != nil {
 		return fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}

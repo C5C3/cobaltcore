@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -28,19 +27,6 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
-
-// A pass that observes a CR after it left etcd must not fail the workqueue.
-// Unlike the Neutron path it drops no metric series: the operator's per-CR
-// collectors count db-sync runs, which only a Neutron owns.
-func TestReconcileAgent_NotFoundIsIgnored(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newAgentTestReconciler() // no NeutronMetadataAgent seeded
-
-	res, err := r.Reconcile(context.Background(), agentRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(), "a deleted CR is not an error")
-	g.Expect(res.IsZero()).To(BeTrue())
-}
 
 // An unresolvable spec.targetClusterRef reports ChassisReady=False with the
 // shared reason, requeues instead of erroring, and leaves the CR with neither a
@@ -77,131 +63,6 @@ func TestReconcileAgent_TargetClusterUnavailableGatesBeforeFinalizer(t *testing.
 	var configMaps corev1.ConfigMapList
 	g.Expect(r.List(ctx, &configMaps)).To(Succeed())
 	g.Expect(configMaps.Items).To(BeEmpty())
-}
-
-// A CR naming a target cluster is pinned before anything is projected onto it,
-// so a deletion issued between this pass and the next still funnels through the
-// sweep.
-func TestReconcileAgent_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := validAgent()
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	r := newAgentTestReconciler(cr)
-	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{
-		Client: neutronFakeClientBuilder().Build(),
-	})
-
-	res, err := r.Reconcile(context.Background(), agentRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the pass installing the finalizer must requeue before any sub-reconciler runs")
-	g.Expect(getAgent(t, r.Client).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-}
-
-// A CR that keeps its children on the management cluster has nothing for the
-// sweep to do, and a finalizer it does not need is one more thing that can block
-// its deletion.
-func TestReconcileAgent_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newAgentTestReconciler(validAgent()) // no spec.targetClusterRef
-
-	_, err := r.Reconcile(context.Background(), agentRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getAgent(t, r.Client).Finalizers).To(BeEmpty(),
-		"a local CR must stay free of the remote-children finalizer")
-}
-
-// Deregistering a target cluster is a documented operation, and a CR that
-// already projected onto it carries the finalizer by then; every pass
-// short-circuiting on "cluster not found" ahead of the sweep would leave it
-// Terminating until someone stripped the finalizer by hand.
-func TestReconcileAgent_TerminatingCR_UnresolvableTargetReleasesFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// The window this process has to sit out starts on its own first failure to
-	// resolve, so it has to be compressed for the second pass to reach past it.
-	abandonAfter := commonmulticluster.AbandonAfter
-	t.Cleanup(func() { commonmulticluster.AbandonAfter = abandonAfter })
-	commonmulticluster.AbandonAfter = time.Millisecond
-
-	cr := validAgent()
-	// The name is this test's own: the abandon window is tracked per cluster name
-	// in a process-global map, and a sibling test compressing it too would
-	// otherwise have started this one's window already.
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "deregistered-agent"}
-	cr.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
-	// Terminating for far longer than the window, which by itself must not be
-	// enough: a CR blocked in cleanup for minutes is ordinary, and giving up on it
-	// the moment the operator comes back would strand its children.
-	deletedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
-	cr.DeletionTimestamp = &deletedAt
-	r := newAgentTestReconciler(cr)
-	r.Resolver = unresolvableResolver{}
-
-	ctx := context.Background()
-	res, err := r.Reconcile(ctx, agentRequest)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling),
-		"the first pass this process fails to resolve on starts the window, it does not end it")
-	g.Expect(getAgent(t, r.Client).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-	time.Sleep(10 * commonmulticluster.AbandonAfter)
-
-	res, err = r.Reconcile(ctx, agentRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(),
-		"a target cluster that is gone must not fail the deletion pass")
-	g.Expect(res.IsZero()).To(BeTrue(), "the deletion resolves once the window is out")
-
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone neutronv1alpha1.NeutronMetadataAgent
-	err = r.Get(ctx, agentRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer must be released even without a reachable target cluster")
-
-	// The abandoned children are announced rather than silently dropped.
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-}
-
-// Cluster engagement is asynchronous, so a registered cluster does not resolve
-// either while the provider is still syncing after an operator restart. A CR
-// deleted in that window must requeue rather than release its finalizer:
-// abandoning here would leave the DaemonSet running on a cluster that is
-// perfectly reachable, with no CR left to retry from.
-func TestReconcileAgent_TerminatingCR_TargetNotEngagedYetKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := validAgent()
-	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet-agent"}
-	cr.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
-	r := newAgentTestReconciler(cr)
-	r.Resolver = unresolvableResolver{}
-
-	ctx := context.Background()
-	// Deleted just now, so the whole abandon window is still ahead.
-	g.Expect(r.Delete(ctx, cr)).To(Succeed())
-
-	res, err := r.Reconcile(ctx, agentRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	got := getAgent(t, r.Client)
-	g.Expect(got.Finalizers).To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-		"a target that may still be engaging must not cost the CR its finalizer")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		NotTo(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it, a
-	// namespace stuck Terminating looks like a wedged finalizer and can only be
-	// told apart by correlating operator logs across replicas.
-	cond := agentCondition(got, conditionTypeChassisReady)
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet-agent"))
 }
 
 // The metadata shared-secret copy is reaped before the sweep releases the
@@ -344,6 +205,19 @@ func TestReconcileAgent_FullPassReachesReady(t *testing.T) {
 		}
 	}
 	g.Expect(mounted).To(Equal(configMaps.Items[0].Name))
+
+	// A repeated pass on unchanged input writes nothing. The DaemonSet goes
+	// through Server-Side Apply, which the API server answers without a write.
+	write := apierrors.NewForbidden(corev1.Resource("any"), "", nil)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return write },
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return write },
+		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return write },
+		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return write
+		},
+	})
+	g.Expect(r.Reconcile(ctx, agentRequest)).To(BeZero())
 }
 
 // A rotated shared secret rolls the agent pods. The kubelet resolves the env
@@ -446,7 +320,7 @@ func TestAgentPipelineSteps_OrderAndNames(t *testing.T) {
 	r := &NeutronMetadataAgentReconciler{}
 
 	var named []string
-	for _, step := range r.pipelineSteps(nil, validAgent()) {
+	for _, step := range r.pipelineSteps(nil, validAgent(), new(string)) {
 		named = append(named, step.Name)
 	}
 
@@ -545,74 +419,4 @@ func TestReconcileAgentDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.
 	updated := getAgent(t, r.Client)
 	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"),
 		"a completed sweep must release the remote-children finalizer and nothing else")
-}
-
-// A deregistered target cluster cannot be reached, so holding the finalizer
-// would only strand the CR in Terminating; the objects left running are
-// announced rather than silently dropped. Any attempt to sweep through the nil
-// client would fault, which is what proves nothing was deleted.
-func TestReconcileAgentDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteAgent(t)
-
-	_, err := r.reconcileDeleteRemoteChildren(context.Background(), nil, terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-	g.Expect(getAgent(t, r.Client).Finalizers).
-		NotTo(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"an unreachable target cluster must not pin the CR forever")
-}
-
-// A local CR never carries the finalizer, its children are collected from their
-// owner references, and a sweep running anyway would delete objects on the
-// management cluster that the cascade already owns.
-func TestReconcileAgentDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := validAgent()
-	r := newAgentTestReconciler(cr)
-
-	child := ownedRemoteChild(t, cr, &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Name: agentDaemonSetKey.Name, Namespace: testNamespace},
-	})
-	target := neutronFakeClientBuilder(child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), cr)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.DaemonSet{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
-}
-
-// A list the target cluster refuses says nothing about whether children exist,
-// so the pass has to fail and sweep again on the next one rather than let the CR
-// leave etcd while its DaemonSet keeps running.
-func TestReconcileAgentDeleteRemoteChildren_SweepFailureKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteAgent(t)
-
-	child := ownedRemoteChild(t, terminating, &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Name: agentDaemonSetKey.Name, Namespace: testNamespace},
-	})
-	target := neutronFakeClientBuilder(child).
-		WithInterceptorFuncs(interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if list.GetObjectKind().GroupVersionKind().Kind == "DaemonSetList" {
-					return apierrors.NewForbidden(appsv1.Resource("daemonsets"), "", nil)
-				}
-				return c.List(ctx, list, opts...)
-			},
-		}).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).To(MatchError(ContainSubstring("listing remote DaemonSet children for teardown")))
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.DaemonSet{})).To(Succeed())
-	g.Expect(getAgent(t, r.Client).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"a failed sweep must keep the finalizer so the next pass retries")
 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -110,32 +109,15 @@ type KeystoneProjectReconciler struct {
 // Reconcile drives one KeystoneProject: the gates, finalizer installation, the
 // provision and the teardown.
 func (r *KeystoneProjectReconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
-	cluster := string(req.ClusterName)
-	oc, err := orderClient(ctx, r.Resolver, r.Client, cluster)
-	if err != nil {
-		// The cluster was deregistered between the event and this pass. Nothing
-		// can be read or written there, and a requeue would only repeat this.
-		log.FromContext(ctx).Info("the cluster the KeystoneProject lives on does not resolve; skipping it",
-			"cluster", cluster, "order", req.NamespacedName, "reason", err.Error())
-		return ctrl.Result{}, nil
-	}
-
-	var order c5c3v1alpha1.KeystoneProject
-	if err := oc.Get(ctx, req.NamespacedName, &order); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("KeystoneProject not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching KeystoneProject: %w", err)
-	}
-
-	if order.DeletionTimestamp != nil {
-		return r.reconcileDelete(ctx, oc, &order, cluster)
-	}
-
-	statusBefore := order.Status.DeepCopy()
-	result, err := r.reconcileNormal(ctx, oc, &order, cluster)
-	return r.updateStatus(ctx, oc, &order, statusBefore, result, err)
+	return reconcileOrder(ctx, req, r.Resolver, r.Client,
+		orderHooks[*c5c3v1alpha1.KeystoneProject, *c5c3v1alpha1.KeystoneProjectStatus]{
+			reconcileNormal: r.reconcileNormal,
+			reconcileDelete: r.reconcileDelete,
+			copyStatus: func(order *c5c3v1alpha1.KeystoneProject) *c5c3v1alpha1.KeystoneProjectStatus {
+				return order.Status.DeepCopy()
+			},
+			updateStatus: r.updateStatus,
+		})
 }
 
 // reconcileNormal runs the shared gates, installs the finalizer past the

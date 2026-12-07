@@ -1049,13 +1049,16 @@ func warnCleartextTrustedDashboards(k *Keystone) admission.Warnings {
 }
 
 // validateExtraConfigOptions validates the option names in spec.extraConfig
-// against the option catalog embedded for the release named by spec.image.tag.
+// against the option catalog embedded for the release named by spec.image.tag,
+// through the shared config.OptionCatalog.ValidateOverrides diagnostics.
 //
 // It fails open: when the image cannot be resolved to an embedded catalog it
 // returns exactly one warning and no errors, so an image without a tag, an
 // unparseable tag, or a build that ships no catalog for the release never blocks
-// admission. Sections a loaded plugin declares (spec.plugins[].configSection)
-// and the operator-owned keys in OwnedConfigKeys are exempt from the scan, so a
+// admission. Keystone names the release in spec.image rather than in
+// spec.openStackRelease, so it words the warning for a tag that names no release
+// itself. Sections a loaded plugin declares (spec.plugins[].configSection) and
+// the operator-owned keys in OwnedConfigKeys are exempt from the scan, so a
 // plugin's dynamically named options and an operator-owned override are never
 // mistaken for unknown options. Every remaining unknown option or unknown
 // section becomes a field error; every deprecated-but-accepted option becomes a
@@ -1067,21 +1070,12 @@ func validateExtraConfigOptions(specPath *field.Path, k *Keystone) (admission.Wa
 
 	catalog, ok := OptionCatalogForRelease(k.Spec.Image.Tag)
 	if !ok {
-		// Fail open with exactly one warning. Distinguish an image that does not
-		// name a release at all (an image without a tag, "latest") from a
-		// parseable release the operator ships no catalog for.
-		rel, err := release.ParseRelease(k.Spec.Image.Tag)
-		if err != nil {
+		if _, err := release.ParseRelease(k.Spec.Image.Tag); err != nil {
 			return admission.Warnings{
 				"spec.extraConfig was not validated against an option catalog: " +
 					"spec.image does not name an OpenStack release",
 			}, nil
 		}
-		return admission.Warnings{
-			fmt.Sprintf("spec.extraConfig was not validated against an option catalog: "+
-				"no catalog for release %q is embedded in this operator build",
-				fmt.Sprintf("%d.%d", rel.Year, rel.Minor)),
-		}, nil
 	}
 
 	// Exempt the sections a loaded plugin owns (their option set is not
@@ -1095,39 +1089,8 @@ func validateExtraConfigOptions(specPath *field.Path, k *Keystone) (admission.Wa
 		Sections: pluginSections,
 		Keys:     config.KeyExemptionsFromRegistry(OwnedConfigKeys),
 	}
-
-	base := catalog.Release
-	unknown, deprecated := catalog.FindUnknownOptions(k.Spec.ExtraConfig, ex)
-
-	extraConfigPath := specPath.Child("extraConfig")
-	var errs field.ErrorList
-	for _, u := range unknown {
-		fldPath := extraConfigPath.Key(u.Section).Key(u.Key)
-		if u.SectionUnknown {
-			errs = append(errs, field.Invalid(fldPath, u.Key,
-				fmt.Sprintf("no such section in the keystone %s option catalog "+
-					"(sections registered by a loaded plugin must be declared via spec.plugins)", base)))
-			continue
-		}
-		errs = append(errs, field.Invalid(fldPath, u.Key,
-			fmt.Sprintf("no such option in the keystone %s option catalog", base)))
-	}
-
-	var warnings admission.Warnings
-	for _, d := range deprecated {
-		if d.Replacement == "" {
-			warnings = append(warnings, fmt.Sprintf(
-				"spec.extraConfig [%s] %s: deprecated option in keystone %s with no replacement",
-				d.Section, d.Key, base,
-			))
-			continue
-		}
-		warnings = append(warnings, fmt.Sprintf(
-			"spec.extraConfig [%s] %s: deprecated option in keystone %s, replaced by %s",
-			d.Section, d.Key, base, d.Replacement,
-		))
-	}
-	return warnings, errs
+	return catalog.ValidateOverrides(specPath.Child("extraConfig"), k.Spec.ExtraConfig, k.Spec.Image.Tag, ex,
+		" (sections registered by a loaded plugin must be declared via spec.plugins)")
 }
 
 // extraConfigCatalogInputsChanged reports whether anything the extraConfig

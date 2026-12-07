@@ -68,10 +68,13 @@ var chassisSubConditionTypes = []string{
 
 // chassisSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking) with the
-// OVNChassis sub-condition vocabulary and status accessor.
+// OVNChassis sub-condition vocabulary and status accessor. Ready requires every
+// sub-condition to be observed at the current generation, so a condition left
+// over from an earlier spec cannot vouch for the new one.
 var chassisSkeleton = commonreconcile.Skeleton[*ovnv1alpha1.OVNChassis, ovnv1alpha1.OVNChassisStatus]{
-	SubConditionTypes: chassisSubConditionTypes,
-	Conditions:        func(c *ovnv1alpha1.OVNChassis) *[]metav1.Condition { return &c.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        chassisSubConditionTypes,
+	Conditions:               func(c *ovnv1alpha1.OVNChassis) *[]metav1.Condition { return &c.Status.Conditions },
 }
 
 // OVNChassisRemoteChildKinds are the kinds an OVNChassis CR projects into the
@@ -175,6 +178,14 @@ type OVNChassisReconciler struct {
 // finalizer, then runs the sub-reconciler pipeline. Every exit funnels through
 // updateStatus, which re-aggregates the Ready condition and stamps
 // ObservedGeneration.
+//
+// It keeps the stages of lifecycle.Service in the same order but does not run
+// on it. The Fabric step installs fabricFinalizer only while a node of the
+// chassis runs frr-k8s and releases it on a live CR once none does, so it is
+// not a finalizer Service installs before Sync. Service runs its cleanup only
+// while the CR holds one it installs, and a local chassis holding fabricFinalizer
+// alone would stay Terminating with its FRRConfigurations in frr-k8s-system.
+// OVNChassis also has no spec.suspend.
 func (r *OVNChassisReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var cr ovnv1alpha1.OVNChassis
 	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
@@ -380,13 +391,6 @@ func (r *OVNChassisReconciler) updateStatus(ctx context.Context, cr *ovnv1alpha1
 	return chassisSkeleton.UpdateStatus(ctx, r.Client, cr, statusBefore, &cr.Status, func() {
 		cr.Status.ObservedGeneration = cr.Generation
 	}, result, reconcileErr)
-}
-
-// setChassisReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with the OVNChassis
-// sub-condition vocabulary.
-func setChassisReadyCondition(cr *ovnv1alpha1.OVNChassis) {
-	chassisSkeleton.SetReady(cr)
 }
 
 // centralToChassisMapper maps an event on an OVNCentral to a reconcile request

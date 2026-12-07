@@ -24,6 +24,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
 
@@ -367,4 +368,38 @@ func TestMemcachedToCinderMapper(t *testing.T) {
 	g.Expect(reqs).To(ConsistOf(reconcile.Request{
 		NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "match"},
 	}))
+}
+
+// TestPolicyConfigMapToCinderMapper verifies a ConfigMap event enqueues exactly
+// the Cinder CRs in its namespace whose spec.policyOverrides.configMapRef names
+// it. The mapper keys on the event's name alone, so the event that restores a
+// missing ConfigMap wakes the Cinder the same way an edit does.
+func TestPolicyConfigMapToCinderMapper(t *testing.T) {
+	withPolicy := func(name, namespace string, policy *commonv1.PolicySpec) *cinderv1alpha1.Cinder {
+		cr := validCinder()
+		cr.Name, cr.Namespace = name, namespace
+		cr.Spec.PolicyOverrides = policy
+		return cr
+	}
+	fromConfigMap := func(name string) *commonv1.PolicySpec {
+		return &commonv1.PolicySpec{ConfigMapRef: &corev1.LocalObjectReference{Name: name}}
+	}
+	c := cinderFakeClientBuilder(
+		withPolicy("match", testNamespace, fromConfigMap("rules")),
+		withPolicy("inline", testNamespace, &commonv1.PolicySpec{Rules: map[string]string{"volume:create": "role:admin"}}),
+		withPolicy("none", testNamespace, nil),
+		withPolicy("other-ns", "elsewhere", fromConfigMap("rules")),
+		withPolicy("other-name", testNamespace, fromConfigMap("other-rules")),
+	).WithIndex(&cinderv1alpha1.Cinder{}, watch.PolicyConfigMapIndexKey, watch.ParentRefIndexer(cinderPolicyConfigMapRef)).
+		Build()
+	event := func(name string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}}
+	}
+	mapper := watch.PolicyConfigMapMapper[cinderv1alpha1.CinderList](c)
+
+	g := NewGomegaWithT(t)
+	g.Expect(mapper(context.Background(), event("rules"))).To(ConsistOf(reconcile.Request{
+		NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "match"},
+	}))
+	g.Expect(mapper(context.Background(), event("unreferenced"))).To(BeEmpty())
 }

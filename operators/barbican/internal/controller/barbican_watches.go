@@ -133,3 +133,8 @@ func esoStoreToBarbicanMapper(c client.Reader, watchedKind commonv1.SecretStoreR
 			return secrets.EffectiveStoreRef(b.Spec.SecretStoreRef)
 		})
 }
+
+// barbicanPolicyConfigMapRef is the watch.PolicyConfigMapIndexKey extractor for Barbican.
+var barbicanPolicyConfigMapRef = watch.PolicyConfigMapRef(func(b *barbicanv1alpha1.Barbican) *commonv1.PolicySpec {
+	return b.Spec.PolicyOverrides
+})

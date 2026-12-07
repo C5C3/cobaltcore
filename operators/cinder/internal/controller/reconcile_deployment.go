@@ -182,6 +182,20 @@ func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children cli
 		return ctrl.Result{}, fmt.Errorf("ensuring PodDisruptionBudget: %w", err)
 	}
 
+	// A Deployment keeps Available=True while the pods of the previous template
+	// serve, so a rollout that ran out of its progress deadline is reported as
+	// such rather than hidden behind them.
+	if stalled := deployment.RolloutStalled(deploy); stalled != nil {
+		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
+			Type:               "DeploymentReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: cinder.Generation,
+			Reason:             stalled.Reason,
+			Message:            stalled.Message,
+		})
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
+	}
+
 	if !ready {
 		log.FromContext(ctx).Info("Cinder API deployment not ready, requeuing")
 		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
@@ -194,24 +208,25 @@ func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children cli
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
-	// Hold the RollingUpdate → Contracting flip until the Deployment has FULLY
-	// converged onto the target-release image. The `ready` signal above comes from
+	// DeploymentReady waits until the Deployment has FULLY converged onto its
+	// current template. The `ready` signal above comes from
 	// deployment.IsDeploymentReady, which is surge-tolerant: under the default
 	// MaxSurge=1/MaxUnavailable=0 strategy a new pod is added before an old one is
-	// removed, so it turns true as soon as the first new-image pod is Ready while
-	// old-image pods still serve. The contract phase then runs the data migrations
-	// those old pods have no code for. Gate the flip on every replica being
-	// updated, ready, and counted, and requeue to wait otherwise. Only the
-	// RollingUpdate upgrade phase is stricter here; steady-state rollouts keep the
-	// surge-tolerant readiness above.
-	if cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!cinderDeploymentRolledOut(deploy) {
+	// removed, so it turns true as soon as the first new pod is Ready while old
+	// pods still serve, and an update that never finishes would read as ready.
+	// The same gate holds the RollingUpdate → Contracting flip: the contract phase
+	// runs the data migrations the old-image pods have no code for.
+	if !deployment.RolledOut(deploy) {
+		message := "Waiting for all Cinder API replicas to finish rolling out and become available"
+		if cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate {
+			message = "Waiting for the upgraded image to finish rolling out before contracting the database schema"
+		}
 		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cinder.Generation,
 			Reason:             conditionReasonWaitingForDeployment,
-			Message:            "Waiting for the upgraded image to finish rolling out before contracting the database schema",
+			Message:            message,
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
@@ -245,33 +260,6 @@ func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children cli
 		Message:            "Cinder API deployment is available",
 	})
 	return ctrl.Result{}, nil
-}
-
-// cinderDeploymentRolledOut reports whether a Deployment has fully converged
-// onto its current pod template: the deployment controller has observed the
-// latest generation and every replica is updated, ready, and counted, with no
-// surge or old-template pod still present. It is stricter than the
-// surge-tolerant readiness deployment.EnsureDeployment reports, so the shared
-// upgrade flow's RollingUpdate → Contracting flip waits for the old image to
-// drain before the schema is contracted.
-func cinderDeploymentRolledOut(deploy *appsv1.Deployment) bool {
-	if deploy.Status.ObservedGeneration < deploy.Generation {
-		return false
-	}
-	desired := desiredReplicas(deploy)
-	return deploy.Status.UpdatedReplicas == desired &&
-		deploy.Status.ReadyReplicas == desired &&
-		deploy.Status.Replicas == desired
-}
-
-// desiredReplicas is the replica count a Deployment converges to: its own
-// .spec.replicas, or one for an HPA-owned count the operator leaves unset (the
-// value EnsureDeployment writes on create).
-func desiredReplicas(deploy *appsv1.Deployment) int32 {
-	if deploy.Spec.Replicas != nil {
-		return *deploy.Spec.Replicas
-	}
-	return 1
 }
 
 // buildCinderDeployment constructs the desired Cinder API Deployment: the WSGI

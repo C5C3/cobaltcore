@@ -752,9 +752,9 @@ each branch sits at and exits 0, which keeps the phase readable in the Job log.
 
 ### Conditions
 
-Fifteen sub-reconcilers report under eleven condition types: four of them share
+Sixteen sub-reconcilers report under twelve condition types: four of them share
 `SecretsReady` and two share `OVNEndpointsReady`. The aggregate `Ready` is
-`True` only when all eleven are. For the order they run in and what each one does,
+`True` only when all twelve are. For the order they run in and what each one does,
 see the [reconciler reference](./neutron-reconciler.md).
 
 | Type | Status | Reason | Meaning |

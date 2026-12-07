@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,7 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -360,6 +363,8 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
 		g.Expect(art.configMapName).To(Equal("nova-config-old"))
+		g.Expect(art.rendered).To(BeFalse(),
+			"a fallback is no render: the history behind it stays for a fix to return to")
 		// Every key of the live ConfigMap, not the API's projection: the metadata
 		// Deployment still has to find metadata.conf in the recovered artefacts.
 		g.Expect(art.dataKeys).To(Equal([]string{
@@ -545,66 +550,37 @@ func TestLiveAPIDeployment(t *testing.T) {
 	})
 }
 
-// TestReconcileConfig_ConfigMapFailuresMarkSecretsReady covers the two
-// ConfigMap calls the API server can refuse: the create, and the listing the
-// prune reads the history from. Each has to flip SecretsReady=False with reason
+// TestReconcileConfig_ConfigMapFailuresMarkSecretsReady covers a ConfigMap
+// create the API server refuses. It has to flip SecretsReady=False with reason
 // ConfigError, so the aggregate Ready cannot stay True at a generation whose
 // config never landed, hand the later steps no artefacts, and keep the client
 // error unwrappable.
 func TestReconcileConfig_ConfigMapFailuresMarkSecretsReady(t *testing.T) {
+	g := NewGomegaWithT(t)
 	boom := errors.New("admission webhook rejected the request")
-
-	cases := []struct {
-		name    string
-		funcs   interceptor.Funcs
-		wrapped string
-	}{
-		{
-			name: "the ConfigMap create",
-			funcs: interceptor.Funcs{
-				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if _, isConfigMap := obj.(*corev1.ConfigMap); isConfigMap {
-						return boom
-					}
-					return cl.Create(ctx, obj, opts...)
-				},
-			},
-			wrapped: "creating config ConfigMap:",
+	nova := validNova()
+	c := novaFakeClientBuilder(nova).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, isConfigMap := obj.(*corev1.ConfigMap); isConfigMap {
+				return boom
+			}
+			return cl.Create(ctx, obj, opts...)
 		},
-		{
-			name: "the prune listing",
-			funcs: interceptor.Funcs{
-				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-					if _, isConfigMapList := list.(*corev1.ConfigMapList); isConfigMapList {
-						return boom
-					}
-					return cl.List(ctx, list, opts...)
-				},
-			},
-			wrapped: "pruning config ConfigMaps:",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			nova := validNova()
-			c := novaFakeClientBuilder(nova).WithInterceptorFuncs(tc.funcs).Build()
-			r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+	}).Build()
+	r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-			res, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+	res, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
 
-			g.Expect(err).To(MatchError(boom))
-			g.Expect(err).To(MatchError(ContainSubstring(tc.wrapped)))
-			g.Expect(res.IsZero()).To(BeTrue())
-			g.Expect(art).To(Equal(configArtifacts{}))
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err).To(MatchError(ContainSubstring("creating config ConfigMap:")))
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(art).To(Equal(configArtifacts{}))
 
-			cond := novaCondition(nova, "SecretsReady")
-			g.Expect(cond).NotTo(BeNil())
-			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
-			g.Expect(cond.Message).To(ContainSubstring(boom.Error()))
-		})
-	}
+	cond := novaCondition(nova, "SecretsReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
+	g.Expect(cond.Message).To(ContainSubstring(boom.Error()))
 }
 
 // TestReconcileConfig_ExtraConfigOverlay covers the escape hatch: nil and empty
@@ -766,20 +742,18 @@ func TestReconcileConfig_UserConnectionParametersRenderIntoTheFile(t *testing.T)
 	}
 }
 
-// TestReconcileConfig_PrunesToRetainCount pins the rollback depth: three
-// historical ConfigMaps survive beside the current one.
-func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	baseName := nova.Name + "-config"
-
-	stale := make([]client.Object, 0, 5)
-	for i := range 5 {
+// staleConfigMaps returns n config revisions of nova, owned by it and labelled
+// with its config base name, the oldest first.
+func staleConfigMaps(nova *novav1alpha1.Nova, n int) []client.Object {
+	baseName := configBaseName(nova)
+	stale := make([]client.Object, 0, n)
+	for i := range n {
 		stale = append(stale, &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-stale%d", baseName, i),
-				Namespace: testNamespace,
-				Labels:    map[string]string{config.ConfigBaseLabelKey: baseName},
+				Name:              fmt.Sprintf("%s-stale%d", baseName, i),
+				Namespace:         testNamespace,
+				Labels:            map[string]string{config.ConfigBaseLabelKey: baseName},
+				CreationTimestamp: metav1.NewTime(time.Unix(int64(i+1), 0)),
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: novav1alpha1.GroupVersion.String(),
 					Kind:       "Nova",
@@ -790,19 +764,87 @@ func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
 			},
 		})
 	}
-	r, art := renderConfig(t, nova, stale...)
+	return stale
+}
+
+// configHistory lists the names of nova's config revisions.
+func configHistory(t *testing.T, r *NovaReconciler, nova *novav1alpha1.Nova) []string {
+	t.Helper()
 
 	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
-		client.MatchingLabels{config.ConfigBaseLabelKey: baseName})).To(Succeed())
-
+	if err := r.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
+		client.MatchingLabels{config.ConfigBaseLabelKey: configBaseName(nova)}); err != nil {
+		t.Fatalf("listing the config history: %v", err)
+	}
 	names := make([]string, 0, len(configMaps.Items))
 	for i := range configMaps.Items {
 		names = append(names, configMaps.Items[i].Name)
 	}
-	g.Expect(names).To(HaveLen(defaultConfigMapRetainCount+1),
-		"the current ConfigMap plus %d historical ones", defaultConfigMapRetainCount)
-	g.Expect(names).To(ContainElement(art.configMapName))
+	return names
+}
+
+// TestPruneConfigHistory_PrunesToRetainCount pins the rollback depth: the config
+// step only publishes, and the prune behind a settled pass keeps three
+// historical revisions beside the current one plus any revision a Job or a not
+// yet terminated pod still mounts. The migration Jobs carry no app labels, so
+// every Job in the namespace is inspected; the pods of a disabled console proxy
+// outlive its deleted Deployment, which ConsoleProxyReady does not wait for.
+func TestPruneConfigHistory_PrunesToRetainCount(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := validNova()
+	stale := staleConfigMaps(nova, 6)
+	migration := database.SyncJob(novaJobSetParams(nova, stale[0].GetName()))
+	retiringProxy := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consoleProxyName(nova) + "-retiring",
+			Namespace: testNamespace,
+			Labels:    componentSelectorLabels(nova, componentConsoleProxy),
+		},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+			Name: "config",
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: stale[1].GetName()},
+			}},
+		}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	r, art := renderConfig(t, nova, append(stale, migration, retiringProxy)...)
+	g.Expect(art.rendered).To(BeTrue())
+	g.Expect(configHistory(t, r, nova)).To(HaveLen(7), "the config step publishes without pruning")
+
+	g.Expect(r.pruneConfigHistory(context.Background(), r.Client, nova, art)).To(Succeed())
+	g.Expect(configHistory(t, r, nova)).To(ConsistOf(art.configMapName, stale[0].GetName(),
+		stale[1].GetName(), stale[3].GetName(), stale[4].GetName(), stale[5].GetName()))
+}
+
+// TestConfigSettled pins the gate the history is pruned behind: a revision this
+// pass rendered, every workload step applied with it, and every role rolled out
+// onto it.
+func TestConfigSettled(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := validNova()
+	consumers := func(status metav1.ConditionStatus, names ...string) {
+		for _, ct := range names {
+			conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
+				Type: ct, Status: status, ObservedGeneration: nova.Generation, Reason: "Test",
+			})
+		}
+	}
+	consumers(metav1.ConditionTrue, configConsumerConditionTypes...)
+	state := &pipelineState{art: configArtifacts{rendered: true}, workloadsApplied: true}
+	g.Expect(state.configSettled(nova)).To(BeTrue())
+
+	state.art.rendered = false
+	g.Expect(state.configSettled(nova)).To(BeFalse(), "a last-good fallback keeps the history")
+	state.art.rendered, state.workloadsApplied = true, false
+	g.Expect(state.configSettled(nova)).To(BeFalse(), "a pass cut short before the API step keeps the history")
+	state.workloadsApplied = true
+	for _, ct := range configConsumerConditionTypes {
+		consumers(metav1.ConditionFalse, ct)
+		g.Expect(state.configSettled(nova)).To(BeFalse(), "%s still rolling keeps the history", ct)
+		consumers(metav1.ConditionTrue, ct)
+	}
 }
 
 // TestReconcileConfig_WorkersDefaultWhenNil covers the two worker counts on a CR

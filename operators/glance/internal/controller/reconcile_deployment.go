@@ -219,19 +219,15 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 
 	// A Deployment can retain Available=True while an attempted rollout
 	// exceeds its deadline. Surface that observation even if old pods serve.
-	if deploy.Status.ObservedGeneration == deploy.Generation {
-		for _, c := range deploy.Status.Conditions {
-			if c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse && c.Reason == "ProgressDeadlineExceeded" {
-				conditions.SetCondition(&glance.Status.Conditions, metav1.Condition{
-					Type: "DeploymentReady", Status: metav1.ConditionFalse, ObservedGeneration: glance.Generation,
-					Reason: c.Reason, Message: c.Message,
-				})
-				return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
-			}
-		}
+	if c := deployment.RolloutStalled(deploy); c != nil {
+		conditions.SetCondition(&glance.Status.Conditions, metav1.Condition{
+			Type: "DeploymentReady", Status: metav1.ConditionFalse, ObservedGeneration: glance.Generation,
+			Reason: c.Reason, Message: c.Message,
+		})
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
-	if !ready || !glanceDeploymentRolledOut(deploy) {
+	if !ready || !deployment.RolledOut(deploy) {
 		log.FromContext(ctx).Info("Glance API deployment not ready, requeuing")
 		conditions.SetCondition(&glance.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",
@@ -271,22 +267,6 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 		Message:            "Glance API deployment is available",
 	})
 	return ctrl.Result{}, nil
-}
-
-// glanceDeploymentRolledOut requires the Deployment controller to have seen
-// this template and every desired replica to be updated, ready and available.
-func glanceDeploymentRolledOut(deploy *appsv1.Deployment) bool {
-	if deploy.Status.ObservedGeneration < deploy.Generation {
-		return false
-	}
-	desired := int32(1)
-	if deploy.Spec.Replicas != nil {
-		desired = *deploy.Spec.Replicas
-	}
-	return deploy.Status.UpdatedReplicas == desired &&
-		deploy.Status.ReadyReplicas == desired &&
-		deploy.Status.AvailableReplicas == desired &&
-		deploy.Status.Replicas == desired
 }
 
 // effectiveStagingSizeLimit returns the size limit stamped on both scratch

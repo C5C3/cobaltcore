@@ -7,7 +7,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -16,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -24,8 +22,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -38,6 +34,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -82,20 +79,24 @@ func placementSecretNameExtractor(obj client.Object) []string {
 	return names
 }
 
-// registerPlacementIndexes registers the Placement field indexer under
-// PlacementSecretNameIndexKey with the given FieldIndexer.
-// PlacementReconciler.SetupWithManager calls this once against
-// mgr.GetFieldIndexer() so secretToPlacementMapper can resolve a Secret event to
-// the referencing Placement CRs via an O(1) reverse lookup instead of an
-// unfiltered namespace-scoped List.
+// registerPlacementIndexes registers the Placement field indexers under
+// PlacementSecretNameIndexKey and watch.PolicyConfigMapIndexKey with the given
+// FieldIndexer. PlacementReconciler.SetupWithManager calls this once against
+// mgr.GetFieldIndexer() so a Secret or policy ConfigMap event resolves to the
+// referencing Placement CRs via an O(1) reverse lookup instead of an unfiltered
+// namespace-scoped List.
 func registerPlacementIndexes(ctx context.Context, indexer client.FieldIndexer) error {
-	return watch.RegisterSecretNameIndex(ctx, indexer, &placementv1alpha1.Placement{}, PlacementSecretNameIndexKey, placementSecretNameExtractor)
+	obj := &placementv1alpha1.Placement{}
+	if err := watch.RegisterSecretNameIndex(ctx, indexer, obj, PlacementSecretNameIndexKey, placementSecretNameExtractor); err != nil {
+		return err
+	}
+	return watch.RegisterParentRefIndex(ctx, indexer, obj, watch.PolicyConfigMapIndexKey, placementPolicyConfigMapRef)
 }
 
 // subConditionTypes lists the condition types set by the individual Placement
 // sub-reconcilers. The aggregate Ready condition is True only when all of these
-// are True. Every parallel-group member (HTTPRoute, HealthCheck, HPA,
-// NetworkPolicy) always sets its condition — configured-ready, NotRequired, or
+// are True. The NetworkPolicy step and every parallel-group member (HTTPRoute,
+// HealthCheck, HPA) always set their condition — configured-ready, NotRequired, or
 // waiting — so a gateway-less or autoscaling-less cluster still resolves the
 // aggregate (the NotRequired paths report True), exactly as the sibling
 // operators aggregate their optional conditions.
@@ -128,10 +129,13 @@ var httpRouteGVK = schema.GroupVersionKind{
 // placementSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking) with
 // placement's sub-condition vocabulary and status accessor. The wrapper helpers
-// below delegate to it.
+// below delegate to it. Ready requires every sub-condition to be observed at the
+// current generation and the pass to succeed, so a sub-condition left True by an
+// earlier generation never vouches for a newer spec.
 var placementSkeleton = commonreconcile.Skeleton[*placementv1alpha1.Placement, placementv1alpha1.PlacementStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(p *placementv1alpha1.Placement) *[]metav1.Condition { return &p.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(p *placementv1alpha1.Placement) *[]metav1.Condition { return &p.Status.Conditions },
 }
 
 // conditionReasonConfigError is the SecretsReady=False reason set when
@@ -257,13 +261,13 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements/status,verbs=get;update
-// Unexercised by the e2e suites; used by internal/common/apply/apply.go:53 (EnsureObject) to update placements/finalizers.
+// Unexercised by the e2e suites; used by internal/common/apply/apply.go:86 (ensureObject) to update placements/finalizers.
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements/finalizers,verbs=update
-// Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:53 (EnsureDeployment) to delete deployments.
+// Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:54 (EnsureDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_deployment.go:176 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by internal/common/config/config.go:544 (pruneImmutableObjects) to delete configmaps.
+// Unexercised by the e2e suites; used by internal/common/config/config.go:553 (pruneImmutableObjects) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/database/connection.go:342 (ReconcileConnectionSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update
@@ -294,7 +298,7 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/placement/internal/controller/placement_controller.go:735 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/placement/internal/controller/placement_controller.go:607 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Placement API externally.
@@ -307,139 +311,80 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Placement CR. It fetches
-// the CR, drives the finalizer-gated deletion path, ends the pass for a
-// suspended CR, ensures the finalizer, then runs the sub-reconciler pipeline.
-// Every exit funnels through updateStatus, which re-aggregates the Ready
-// condition and stamps ObservedGeneration.
+// Reconcile drives the Placement CR through the stages lifecycle.Service
+// documents. r.Client reads and writes the CR on the management cluster; the
+// hooks receive the target cluster's client, or r.Client for a local CR.
 func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var placement placementv1alpha1.Placement
-	if err := r.Get(ctx, req.NamespacedName, &placement); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("Placement resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Placement: %w", err)
-	}
-
-	// Handle deletion via the finalizer: issue Delete on the MariaDB CRs, then
-	// release the finalizer once no live (not-yet-deleted) resource remains. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on — engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !placement.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, placement.Spec.TargetClusterRef, *placement.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := placement.Status.DeepCopy()
-			placementSkeleton.MarkFailed(&placement, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					placement.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &placement, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &placement); !result.IsZero() || err != nil {
-			return result, err
-		}
+	driver := lifecycle.Service[*placementv1alpha1.Placement, placementv1alpha1.PlacementStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        placementSkeleton,
+		Finalizer:       placementFinalizer,
+		TargetCondition: "SecretsReady",
+		Fields: func(p *placementv1alpha1.Placement) lifecycle.Fields[placementv1alpha1.PlacementStatus] {
+			return lifecycle.Fields[placementv1alpha1.PlacementStatus]{
+				Target:             p.Spec.TargetClusterRef,
+				Suspended:          p.Spec.Suspend,
+				Status:             &p.Status,
+				CopyStatus:         p.Status.DeepCopy,
+				ObservedGeneration: &p.Status.ObservedGeneration,
+			}
+		},
+		Sync: r.reconcileService,
 		// The label-selected sweep runs after the named MariaDB cleanup, never
 		// before it: that flow waits one pass on the CRs it deletes by name, and a
-		// sweep running first would delete them out from under it. The ordering
-		// mirrors the local one, where the garbage collection cascade starts only
-		// once every finalizer has been released.
-		return r.reconcileDeleteRemoteChildren(ctx, children, &placement)
+		// sweep running first would delete them out from under it.
+		Finalize: r.reconcileDelete,
+		Sweep:    r.reconcileDeleteRemoteChildren,
 	}
+	return driver.Reconcile(ctx, req, &placementv1alpha1.Placement{})
+}
 
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &placement,
-		&placement.Status.Conditions, placement.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status,
-	// and its finalizer live there); children carries everything the CR projects
-	// into the target cluster. The resolution runs before the finalizer is added
-	// so a CR naming an unresolvable cluster stays clean of finalizers: nothing
-	// was created for it, so there is nothing to clean up, and a finalizer would
-	// only block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, placement.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write.
-		statusBefore := placement.Status.DeepCopy()
-		placementSkeleton.MarkFailed(&placement, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &placement, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the finalizer is installed before any sub-reconciler runs so a
-	// deletion issued before the next pass still funnels through reconcileDelete.
-	// Requeuing after the Update guarantees the next reconcile observes the
-	// persisted finalizer rather than the in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &placement, placementFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which
-	// reaps its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if placement.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &placement,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
+// reconcileService runs the sub-reconciler pipeline for a live, unsuspended
+// Placement whose finalizers are in place. The config history is pruned only
+// once the whole pipeline converged, so every revision the Deployment and the
+// db-sync Job may still mount survives an unfinished rollout.
+func (r *PlacementReconciler) reconcileService(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, error) {
+	var configMapName string
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, placement, &configMapName))
+	if err == nil && result.IsZero() {
+		if err = r.pruneConfigHistory(ctx, children, placement, configMapName); err != nil {
+			markConfigFailed(placement, err)
 		}
 	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn). Taken after the finalizer add so an early requeue
-	// there does not race a status write.
-	statusBefore := placement.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, &placement))
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&placement))
-	return r.updateStatus(ctx, &placement, statusBefore, result, err)
+		client.ObjectKeyFromObject(placement))
+	return result, err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Placement.
 // Each step runs in dependency order; the first to return a non-zero result or
-// an error short-circuits the chain and funnels through updateStatus.
+// an error short-circuits the chain and funnels through the lifecycle's status
+// write.
+//
+// configMapName receives the name of the rendered config ConfigMap produced by
+// reconcileConfig; the database step mounts it in the migration Job, the
+// deployment step mounts it in the API pods, and reconcileService keeps it when
+// it prunes the config history.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
-func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *placementv1alpha1.Placement) []commonreconcile.Step {
+func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *placementv1alpha1.Placement, configMapName *string) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
-	// reconcile pass, captured by the step closures. configMapName names the
-	// rendered config ConfigMap produced by reconcileConfig; the database step
-	// mounts it in the migration Job and the deployment step mounts it in the API
-	// pods. authtokenDigest and dsnDigest are the content digests of the
-	// service-user password and the assembled DSN; the deployment step stamps
-	// them into pod-template annotations so a rotated credential rolls the pods.
-	var configMapName, authtokenDigest, dsnDigest string
+	// reconcile pass, captured by the step closures. authtokenDigest and
+	// dsnDigest are the content digests of the service-user password and the
+	// assembled DSN; the deployment step stamps them into pod-template
+	// annotations so a rotated credential rolls the pods.
+	var authtokenDigest, dsnDigest string
 
 	return []commonreconcile.Step{
+		// reconcileNetworkPolicy builds the policy from the spec alone, so it runs
+		// first: the db-sync Job and the API pods it selects always start under the
+		// policy the current spec requests, even while a rollout is in flight.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, placement)
+		}},
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, authtokenDigest, err = r.reconcileSecrets(ctx, children, placement)
 			return res, err
@@ -456,23 +401,23 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		// self-marks SecretsReady=False on failure via markConfigFailed, so the
 		// wrapper only threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, configMapName, err = r.reconcileConfig(ctx, children, placement)
+			res, *configMapName, err = r.reconcileConfig(ctx, children, placement)
 			return res, err
 		}},
 		// reconcileDatabase provisions the schema, gates the requested OpenStack
 		// release against the installed one, and runs the db-sync Job against the
 		// rendered config.
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDatabase(ctx, children, placement, configMapName)
+			return r.reconcileDatabase(ctx, children, placement, *configMapName)
 		}},
 		// reconcileDeployment projects the API Deployment, its Service, and the
 		// PodDisruptionBudget. It runs after Database so the pods only start once
 		// the schema they query exists.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, placement, configMapName, dsnDigest, authtokenDigest)
+			return r.reconcileDeployment(ctx, children, placement, *configMapName, dsnDigest, authtokenDigest)
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute,
-		// HealthCheck, HPA, and NetworkPolicy have no inter-dependency and run
+		// HealthCheck, HPA, and VPA have no inter-dependency and run
 		// concurrently. Each member sets exactly one condition type; the group
 		// self-instruments its members, so this step carries no sub_reconciler
 		// name.
@@ -515,76 +460,21 @@ func (r *PlacementReconciler) parallelSteps(children client.Client) []commonreco
 				return r.reconcileVPA(ctx, children, p)
 			},
 		},
-		{
-			Name:          "NetworkPolicy",
-			ConditionType: conditionTypeNetworkPolicyReady,
-			Fn: func(ctx context.Context, p *placementv1alpha1.Placement) (ctrl.Result, error) {
-				return r.reconcileNetworkPolicy(ctx, children, p)
-			},
-		},
 	}
 }
 
-// reconcileDelete drives the finalizer cleanup when the Placement CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues
-// Delete on the MariaDB Database/User/Grant CRs (idempotent, NotFound-tolerant)
-// and, while at least one of them was still live (not yet issued a Delete),
-// holds the finalizer for one more pass so the schema teardown is triggered
-// before the owner-ref chain disappears. Once no live resource remains it drops
-// the per-CR metrics, evicts the health-probe cache, and releases the finalizer.
-//
-// A nil children client means the target cluster this CR named is no longer
-// registered. Its MariaDB CRs cannot be reached, so they stay behind on a
-// cluster that has not resolved for the whole abandon window, and the finalizer
-// is released anyway: holding it would only strand the CR in Terminating.
+// reconcileDelete releases the Placement finalizer through
+// database.FinalizeService, which tears down the MariaDB CRs this Placement
+// controls in managed mode, then drops the per-CR metrics and the health-probe
+// cache so a CR recreated under the same name never serves a stale probe.
 func (r *PlacementReconciler) reconcileDelete(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(placement, placementFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	key := client.ObjectKey{Name: placement.Name, Namespace: placement.Namespace}
-
-	if children == nil {
-		r.Recorder.Event(placement, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
-			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it")
-	} else {
-		// Observe whether any MariaDB CR is still live BEFORE issuing the Delete: a
-		// Delete flips DeletionTimestamp, so a post-Delete check would always report
-		// none-live and release immediately. Gating on the pre-Delete observation
-		// keeps the CR alive one extra pass so the teardown is actually triggered.
-		hasLive, err := database.HasLiveResources(ctx, children, key)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := database.FinalizeResources(ctx, children, key); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if hasLive {
-			r.Recorder.Event(placement, corev1.EventTypeNormal, "FinalizingDatabase",
-				"Cleaning up MariaDB Database, User, and Grant before removing Placement")
-			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
-		}
-
-		r.Recorder.Event(placement, corev1.EventTypeNormal, "DatabaseFinalized",
-			"MariaDB Database, User, and Grant marked for deletion; releasing finalizer")
-	}
-
-	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, placement, placementFinalizer)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-	if outcome == commonreconcile.FinalizerConflict {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	placementmetrics.DeleteForPlacement(placement.Name, placement.Namespace)
-	// Drop the per-CR health-probe cache so a CR recreated under the same
-	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	r.healthProbeCache.Evict(key)
-	return ctrl.Result{}, nil
+	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, placement, placementFinalizer,
+		placement.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
+		"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it",
+		func() {
+			placementmetrics.DeleteForPlacement(placement.Name, placement.Namespace)
+			r.healthProbeCache.Evict(client.ObjectKeyFromObject(placement))
+		})
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Placement projected onto
@@ -595,24 +485,6 @@ func (r *PlacementReconciler) reconcileDelete(ctx context.Context, children clie
 func (r *PlacementReconciler) reconcileDeleteRemoteChildren(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		placement, placement.Spec.TargetClusterRef, children, PlacementRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *PlacementReconciler) updateStatus(ctx context.Context, placement *placementv1alpha1.Placement, statusBefore *placementv1alpha1.PlacementStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return placementSkeleton.UpdateStatus(ctx, r.Client, placement, statusBefore, &placement.Status, func() {
-		placement.Status.ObservedGeneration = placement.Generation
-	}, result, reconcileErr)
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with placement's
-// sub-condition vocabulary.
-func setReadyCondition(placement *placementv1alpha1.Placement) {
-	placementSkeleton.SetReady(placement)
 }
 
 // reconcileParallelGroup runs the given sub-reconcilers concurrently, delegating
@@ -757,6 +629,8 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if err != nil {
 		return err
 	}
+
+	b = commonmulticluster.WatchPolicyConfigMaps[placementv1alpha1.PlacementList](b, local.GetClient(), targets)
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so
 	// the operator reflects upstream database outages in DatabaseReady without

@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
@@ -545,8 +546,32 @@ func TestReconcileHorizon_MirrorsChildReady(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForHorizon"))
 
-	// Mark the child Ready and reconcile again → HorizonReady=True.
+	// A Ready the child reported for its previous generation is not mirrored,
+	// and a child suspended by hand is named.
 	h := getProjectedHorizon(t, r.Client, cp)
+	h.Generation = 2
+	g.Expect(r.Client.Update(ctx, h)).To(Succeed())
+	stale := `Horizon "cp-horizon" has not reported Ready for generation 2 yet`
+	for _, step := range []struct {
+		condType string
+		observed int64
+		want     string
+	}{
+		{conditionTypeReady, 1, stale},
+		{commonreconcile.ConditionTypeSuspended, 2, stale + "; the child is suspended by spec.suspend"},
+	} {
+		h = getProjectedHorizon(t, r.Client, cp)
+		conditions.SetCondition(&h.Status.Conditions, metav1.Condition{
+			Type: step.condType, Status: metav1.ConditionTrue, ObservedGeneration: step.observed, Reason: "Test",
+		})
+		g.Expect(r.Client.Status().Update(ctx, h)).To(Succeed())
+		_, err = r.reconcileHorizon(ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(conditions.GetCondition(cp.Status.Conditions, conditionTypeHorizonReady).Message).To(Equal(step.want))
+	}
+
+	// Mark the child Ready and reconcile again → HorizonReady=True.
+	h = getProjectedHorizon(t, r.Client, cp)
 	conditions.SetCondition(&h.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -601,6 +626,11 @@ func TestSetServicesStatus_TwoServices(t *testing.T) {
 	setServicesStatus(cp, nil)
 	g.Expect(cp.Status.Services[0].Ready).To(BeTrue())
 	g.Expect(cp.Status.Services[1].Ready).To(BeFalse())
+
+	// After a spec edit, KeystoneReady still describes generation 1.
+	cp.Generation = 2
+	setServicesStatus(cp, nil)
+	g.Expect(cp.Status.Services[0].Ready).To(BeFalse())
 }
 
 func TestSetServicesStatus_HorizonOnlyWhenConfigured(t *testing.T) {
@@ -617,7 +647,7 @@ func TestSetServicesStatus_HorizonOnlyWhenConfigured(t *testing.T) {
 // publishSSOEndpoints gives cp the two browser-facing endpoints a WebSSO
 // hand-off needs: an externally reachable dashboard (whose origin Keystone will
 // trust) and an externally reachable Keystone (which the browser is redirected
-// to). Without both, horizonWebSSO projects nothing.
+// to). Without both, projectWebSSO projects nothing.
 func publishSSOEndpoints(cp *c5c3v1alpha1.ControlPlane) {
 	cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{
 		PublicEndpoint: "https://keystone.127-0-0-1.nip.io/v3",
@@ -764,28 +794,39 @@ func TestReconcileHorizon_ClearsWebSSOOnBackendDetach(t *testing.T) {
 	g.Expect(cleared.Spec.MultiDomain).To(BeNil())
 }
 
-// TestReconcileHorizon_ClearsWebSSOWhenEndpointsAreRemoved guards against the
-// retention above swallowing a real spec change: dropping the dashboard's
-// publicEndpoint removes the origin Keystone trusts, so the SSO button would
-// dead-end after the user has authenticated. It must disappear even though the
-// backend is still attached.
-func TestReconcileHorizon_ClearsWebSSOWhenEndpointsAreRemoved(t *testing.T) {
+// TestProjectWebSSO_RetainsTheBlockOnlyWithItsEndpoints covers a backend whose
+// Ready predates its spec: an OIDC one keeps the websso block as it stands
+// whatever its peers report, an LDAP one counts as attached and not Ready, and a
+// stale not-Ready one is merely unhealthy. No retention swallows a real spec
+// change: without either browser-facing endpoint the SSO button would dead-end
+// after the user has authenticated, so removing one clears the block.
+func TestProjectWebSSO_RetainsTheBlockOnlyWithItsEndpoints(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := horizonControlPlane()
-	publishSSOEndpoints(cp)
-	kc := horizonBackend("keycloak", keystonev1alpha1.IdentityBackendTypeOIDC, "federated", true)
-	r := newHorizonTestReconciler(t, cp, kc)
-	ctx := context.Background()
+	oidc, ldap := keystonev1alpha1.IdentityBackendTypeOIDC, keystonev1alpha1.IdentityBackendTypeLDAP
+	current := &horizonv1alpha1.WebSSOSpec{Enabled: true}
 
-	_, err := r.reconcileHorizon(ctx, cp)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.WebSSO).NotTo(BeNil())
-
-	cp.Spec.Services.Horizon.PublicEndpoint = ""
-
-	_, err = r.reconcileHorizon(ctx, cp)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.WebSSO).To(BeNil())
+	for _, backends := range [][]keystonev1alpha1.KeystoneIdentityBackend{
+		{backend("keycloak", oidc, "federated", true), staleBackend("okta", oidc, "partners", true)},
+		{backend("dex", oidc, "lab", false)},
+	} {
+		publishSSOEndpoints(cp)
+		g.Expect(projectWebSSO(context.Background(), cp, backends, current)).To(BeIdenticalTo(current))
+		for _, unpublish := range []func(){
+			func() { cp.Spec.Services.Horizon.PublicEndpoint = "" },
+			func() { cp.Spec.Services.Keystone.PublicEndpoint = "" },
+		} {
+			publishSSOEndpoints(cp)
+			unpublish()
+			g.Expect(projectWebSSO(context.Background(), cp, backends, current)).To(BeNil())
+		}
+	}
+	g.Expect(backendsAwaitingReady([]keystonev1alpha1.KeystoneIdentityBackend{
+		staleBackend("openldap", ldap, "planetexpress", true),
+	}, ldap)).To(BeTrue())
+	g.Expect(backendsPendingReady([]keystonev1alpha1.KeystoneIdentityBackend{
+		staleBackend("dex", oidc, "lab", false),
+	}, oidc)).To(BeFalse())
 }
 
 // TestReconcileHorizon_MultiDomainProjectedFromDomainBackends covers the
@@ -1318,32 +1359,6 @@ func TestReconcileHorizon_WebSSOCapsFederatedChoices(t *testing.T) {
 	g.Expect(h.Spec.WebSSO.Choices[0].ID).To(Equal(horizonv1alpha1.DefaultWebSSOLocalChoiceID))
 	g.Expect(h.Spec.WebSSO.IDPMapping).To(HaveKey("idp-00_openid"))
 	g.Expect(h.Spec.WebSSO.IDPMapping).NotTo(HaveKey("idp-19_openid"))
-}
-
-// TestReconcileHorizon_ClearsWebSSOWhenBackendsDetached proves the projection
-// is assigned unconditionally: detaching the last backend must remove the SSO
-// button rather than leave the previously-projected block pinned on the child.
-func TestReconcileHorizon_ClearsWebSSOWhenBackendsDetached(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := horizonControlPlane()
-	publishSSOEndpoints(cp)
-	kc := horizonBackend("keycloak", keystonev1alpha1.IdentityBackendTypeOIDC, "federated", true)
-	ldap := horizonBackend("openldap", keystonev1alpha1.IdentityBackendTypeLDAP, "planetexpress", true)
-	r := newHorizonTestReconciler(t, cp, kc, ldap)
-
-	_, err := r.reconcileHorizon(context.Background(), cp)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.WebSSO).NotTo(BeNil())
-	g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.MultiDomain).NotTo(BeNil())
-
-	g.Expect(r.Delete(context.Background(), kc)).To(Succeed())
-	g.Expect(r.Delete(context.Background(), ldap)).To(Succeed())
-
-	_, err = r.reconcileHorizon(context.Background(), cp)
-	g.Expect(err).NotTo(HaveOccurred())
-	h := getProjectedHorizon(t, r.Client, cp)
-	g.Expect(h.Spec.WebSSO).To(BeNil(), "detaching the last OIDC backend must clear the websso block")
-	g.Expect(h.Spec.MultiDomain).To(BeNil(), "detaching the last LDAP backend must clear the multiDomain block")
 }
 
 // TestReconcileHorizon_DedicatedCacheProjected verifies the dashboard is pointed

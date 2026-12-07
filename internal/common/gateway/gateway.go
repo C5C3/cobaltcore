@@ -26,6 +26,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/c5c3/cobaltcore/internal/common/apply"
+	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -106,10 +107,15 @@ type RouteParams struct {
 // BuildHTTPRoute constructs the desired HTTPRoute for a service API. It
 // attaches to the Gateway referenced by spec.parentRef, matches the
 // configured hostname with a PathPrefix match on spec.path (or "/" when
-// empty), and forwards to the backend Service/port from params.
+// empty), and forwards to the backend Service/port from params. It spells out
+// the group, kind and weight the CRD defaults: they sit in atomic lists, so
+// without them the stored route never matches the rendered one and
+// EnsureHTTPRoute would apply it on every pass.
 func BuildHTTPRoute(gw *commonv1.GatewaySpec, p RouteParams) *gatewayv1.HTTPRoute {
 	parentRef := gatewayv1.ParentReference{
-		Name: gatewayv1.ObjectName(gw.ParentRef.Name),
+		Group: ptr.To(gatewayv1.Group(gatewayv1.GroupName)),
+		Kind:  ptr.To(gatewayv1.Kind("Gateway")),
+		Name:  gatewayv1.ObjectName(gw.ParentRef.Name),
 	}
 	if gw.ParentRef.Namespace != "" {
 		parentRef.Namespace = ptr.To(gatewayv1.Namespace(gw.ParentRef.Namespace))
@@ -154,10 +160,12 @@ func BuildHTTPRoute(gw *commonv1.GatewaySpec, p RouteParams) *gatewayv1.HTTPRout
 						{
 							BackendRef: gatewayv1.BackendRef{
 								BackendObjectReference: gatewayv1.BackendObjectReference{
-									Kind: ptr.To(gatewayv1.Kind("Service")),
-									Name: gatewayv1.ObjectName(p.BackendService),
-									Port: ptr.To(gatewayv1.PortNumber(p.BackendPort)),
+									Group: ptr.To(gatewayv1.Group("")),
+									Kind:  ptr.To(gatewayv1.Kind("Service")),
+									Name:  gatewayv1.ObjectName(p.BackendService),
+									Port:  ptr.To(gatewayv1.PortNumber(p.BackendPort)),
 								},
+								Weight: ptr.To(int32(1)),
 							},
 						},
 					},
@@ -206,9 +214,9 @@ func IsHTTPRouteAccepted(route *gatewayv1.HTTPRoute) bool {
 // Annotations or labels that disappear from spec.gateway between reconciles
 // are relinquished and removed by the API server — no sentinel bookkeeping is
 // needed — while keys owned by other managers are preserved. A converged
-// HTTPRoute is applied without a write.
+// HTTPRoute is not sent at all, and route is then decoded from the read.
 func EnsureHTTPRoute(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, route *gatewayv1.HTTPRoute) error {
-	return apply.EnsureObject(ctx, c, scheme, owner, route, apply.FieldManager)
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, route, apply.FieldManager)
 }
 
 // DeleteHTTPRoute deletes the HTTPRoute identified by namespace and name.
@@ -217,7 +225,7 @@ func DeleteHTTPRoute(ctx context.Context, c client.Client, namespace, name strin
 	route := &gatewayv1.HTTPRoute{}
 	route.SetName(name)
 	route.SetNamespace(namespace)
-	if err := client.IgnoreNotFound(c.Delete(ctx, route)); err != nil {
+	if err := multicluster.DeleteIfPresent(ctx, c, route); err != nil {
 		return fmt.Errorf("deleting HTTPRoute %s/%s: %w", namespace, name, err)
 	}
 	return nil

@@ -3,11 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Tests for the Barbican DB-credentials concern
-// (reconcile_barbican_dbcredentials.go): the target the service-agnostic builders
-// in reconcile_dbcredentials.go consume, the two OpenBao handles it carries, and
-// the per-service databaseCredentialsMode override plus the Static opt-out that
-// decide the mode. The concern is pure data — no Barbican sub-reconciler consumes
-// it yet — so the fixture is a bare ControlPlane rather than a fake client.
+// (reconcile_barbican_dbcredentials.go): the per-service databaseCredentialsMode
+// override plus the Static opt-out that decide the mode. TestSingleDBCredentialTargets
+// pins the target. The predicate is pure data, so the fixture is a bare
+// ControlPlane rather than a fake client.
 package controller
 
 import (
@@ -49,76 +48,6 @@ func barbicanDBCredentialsControlPlane() *c5c3v1alpha1.ControlPlane {
 			},
 		},
 	}
-}
-
-// TestBarbicanDBDynamicKeys_FollowTheBarbicanNamespace pins the re-keying of the
-// two OpenBao handles onto the BARBICAN service namespace: the engine role name,
-// the dynamic creds path, and the static KV path all track it, so barbican's
-// engine plumbing is keystone-independent. The role name MUST stay in sync with
-// setup-database-tenant.sh.
-func TestBarbicanDBDynamicKeys_FollowTheBarbicanNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := barbicanDBCredentialsControlPlane() // no namespace assignment; barbican shares "default"
-	g.Expect(barbicanDBDynamicRoleFor(cp)).To(Equal("barbican-default"),
-		"an unassigned Barbican keeps the ControlPlane-namespace-derived role name")
-	g.Expect(barbicanDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/barbican-default"))
-	g.Expect(barbicanDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/barbican/default/cp/db"))
-
-	cp.Spec.Services.Barbican.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "secrets"}
-	g.Expect(barbicanDBDynamicRoleFor(cp)).To(Equal("barbican-secrets"))
-	g.Expect(barbicanDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/barbican-secrets"))
-	g.Expect(barbicanDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/barbican/secrets/cp/db"))
-}
-
-// TestBarbicanDBCredentialTarget_CarriesTheBarbicanInputs pins every field the
-// service-agnostic builders read off the target: the fixed ServiceAccount name the
-// barbican-db auth role binds, that role, the two per-ControlPlane object names
-// derived from the projected Barbican child, and the two OpenBao paths.
-func TestBarbicanDBCredentialTarget_CarriesTheBarbicanInputs(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := barbicanDBCredentialsControlPlane()
-
-	// The names the barbican-db role binds in setup-auth.sh.
-	g.Expect(barbicanDBCredentialServiceAccountName).To(Equal("barbican-db-creds"))
-	g.Expect(barbicanDBDynamicVaultRole).To(Equal("barbican-db"))
-	// The two per-ControlPlane object names track the projected Barbican child.
-	g.Expect(barbicanDBCredentialSecretName(cp)).To(Equal("cp-barbican-db-credentials"))
-	g.Expect(barbicanDBCredentialClientCertName(cp)).To(Equal("cp-barbican-db-openbao-client"))
-
-	target := barbicanDBCredentialTarget(cp)
-	g.Expect(target.qualifier).To(Equal("Barbican"))
-	g.Expect(target.prefix()).To(Equal("Barbican "), "the target must name Barbican in the messages it emits")
-	g.Expect(target.namespace).To(Equal("default"))
-	g.Expect(target.secretName).To(Equal(barbicanDBCredentialSecretName(cp)))
-	g.Expect(target.certName).To(Equal(barbicanDBCredentialClientCertName(cp)))
-	g.Expect(target.saName).To(Equal(barbicanDBCredentialServiceAccountName))
-	g.Expect(target.vaultRole).To(Equal(barbicanDBDynamicVaultRole))
-	g.Expect(target.credsPath).To(Equal("database/mariadb/creds/barbican-default"))
-	g.Expect(target.kvPath).To(Equal(barbicanDBCredentialRemoteKeyFor(cp)))
-	g.Expect(target.storeRef).To(Equal(effectiveControlPlaneStoreRef(cp)))
-}
-
-// TestBarbicanDBCredentialTarget_FollowsTheAssignedNamespace verifies that a
-// services.barbican.namespace assignment moves the whole concern with the service:
-// every dynamic object is built in the namespace the generator's policy grants,
-// and both OpenBao handles re-key onto it.
-func TestBarbicanDBCredentialTarget_FollowsTheAssignedNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := barbicanDBCredentialsControlPlane()
-	cp.Spec.Services.Barbican.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
-		Name: "secrets", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
-	}
-
-	target := barbicanDBCredentialTarget(cp)
-	g.Expect(target.namespace).To(Equal("secrets"), "every dynamic object lands beside the Barbican child")
-	g.Expect(target.credsPath).To(Equal("database/mariadb/creds/barbican-secrets"))
-	g.Expect(target.kvPath).To(Equal("openstack/barbican/secrets/cp/db"))
-	// The object names are ControlPlane-derived, so the move leaves them untouched.
-	g.Expect(target.secretName).To(Equal("cp-barbican-db-credentials"))
-	g.Expect(target.certName).To(Equal("cp-barbican-db-openbao-client"))
-	g.Expect(target.saName).To(Equal("barbican-db-creds"),
-		"the generator's SA keeps the fixed name the barbican-db role binds in any namespace")
 }
 
 // TestBarbicanDBCredentialsDynamicEnabled covers the mode predicate on both

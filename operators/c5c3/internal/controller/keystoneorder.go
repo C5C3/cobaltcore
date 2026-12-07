@@ -49,9 +49,9 @@ import (
 // namespace a ControlPlane assigns to a service owner, on the cluster that
 // namespace is assigned on; its children live in the ControlPlane's namespace on
 // the management cluster and carry three ownership labels instead of an owner
-// reference. The scaffold covers what does not depend on the kind: the naming
-// and ownership of the children, the consent gates, the pass result, the
-// teardown and the watch mapping.
+// reference. The scaffold covers what does not depend on the kind: the read
+// every Reconcile starts with, the naming and ownership of the children, the
+// consent gates, the pass result, the teardown and the watch mapping.
 
 // reasonOrderReferencedByRoleAssignments reports a KeystoneUser or
 // KeystoneProject whose deletion holds while a KeystoneRoleAssignment from the
@@ -398,7 +398,8 @@ func orderPushFresh(ps *esov1alpha1.PushSecret, hashAnnotation, syncedBeforeAnno
 
 // --- teardown ---
 
-// orderKind names the kind of owner in the teardown's log lines and errors.
+// orderKind names the kind of owner in the log lines and errors of
+// reconcileOrder and the teardown.
 func orderKind(owner client.Object) string {
 	t := fmt.Sprintf("%T", owner)
 	return t[strings.LastIndex(t, ".")+1:]
@@ -591,6 +592,67 @@ func referencingApplicationCredentials(
 func orderReferencedByApplicationCredentialsMessage(names []string, namespace, noun, why string) string {
 	return fmt.Sprintf("KeystoneApplicationCredential(s) %q in namespace %q still reference this %s; delete them first, "+
 		"because %s", names, namespace, noun, why)
+}
+
+// --- pass ---
+
+// orderHooks are the steps of one order kind's Reconcile that reconcileOrder
+// runs once it has read the order: the kind's own pass for a live order and for
+// a deleting one, and the copy and write of its status.
+type orderHooks[O client.Object, S any] struct {
+	// reconcileNormal runs a live order's pass: the gates, the finalizer and the
+	// legs.
+	reconcileNormal func(ctx context.Context, oc client.Client, order O, cluster string) (ctrl.Result, error)
+	// reconcileDelete runs a deleting order's pass, persisting what status it
+	// writes itself.
+	reconcileDelete func(ctx context.Context, oc client.Client, order O, cluster string) (ctrl.Result, error)
+	// copyStatus copies the order's status before reconcileNormal writes it.
+	copyStatus func(order O) S
+	// updateStatus persists the status reconcileNormal wrote, compared against
+	// the copy.
+	updateStatus func(ctx context.Context, oc client.Client, order O, statusBefore S,
+		result ctrl.Result, reconcileErr error) (ctrl.Result, error)
+}
+
+// reconcileOrder is the Reconcile of every order kind. The order is read on the
+// cluster the request names, through oc, which the hooks are handed; mgmt is the
+// management cluster's client the cluster resolves against. A deleting order
+// goes to reconcileDelete. A live one goes to reconcileNormal, and its status is
+// persisted whatever the outcome, so a refusal or an error shows on the order.
+func reconcileOrder[T any, O interface {
+	*T
+	client.Object
+}, S any](
+	ctx context.Context, req mcreconcile.Request, resolver commonmulticluster.ClusterResolver, mgmt client.Client,
+	hooks orderHooks[O, S],
+) (ctrl.Result, error) {
+	order := O(new(T))
+	kind := orderKind(order)
+	cluster := string(req.ClusterName)
+	oc, err := orderClient(ctx, resolver, mgmt, cluster)
+	if err != nil {
+		// The cluster was deregistered between the event and this pass. Nothing
+		// can be read or written there, and a requeue would only repeat this.
+		log.FromContext(ctx).Info("the cluster the "+kind+" lives on does not resolve; skipping it",
+			"cluster", cluster, "order", req.NamespacedName, "reason", err.Error())
+		return ctrl.Result{}, nil
+	}
+
+	if err := oc.Get(ctx, req.NamespacedName, order); err != nil {
+		if apierrors.IsNotFound(err) {
+			log.FromContext(ctx).V(1).Info(kind + " not found; likely deleted")
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("fetching %s: %w", kind, err)
+	}
+
+	if order.GetDeletionTimestamp() != nil {
+		return hooks.reconcileDelete(ctx, oc, order, cluster)
+	}
+
+	statusBefore := hooks.copyStatus(order)
+	result, err := hooks.reconcileNormal(ctx, oc, order, cluster)
+	return hooks.updateStatus(ctx, oc, order, statusBefore, result, err)
 }
 
 // --- watches ---

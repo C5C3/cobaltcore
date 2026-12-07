@@ -63,6 +63,7 @@ func schedulerName(cinder *cinderv1alpha1.Cinder) string {
 // reconcileScheduler ensures the cinder-scheduler Deployment exists with the
 // correct spec and sets the SchedulerReady condition.
 //
+// SchedulerReady turns True only once every replica runs the current template.
 // Outside an upgrade it returns a zero result whatever the readiness is: the API
 // step runs after it and must not be skipped over a scheduler that is still
 // starting, and the controller's Owns(Deployment) watch re-enqueues the CR when
@@ -78,16 +79,24 @@ func (r *CinderReconciler) reconcileScheduler(ctx context.Context, children clie
 		return ctrl.Result{}, fmt.Errorf("ensuring scheduler Deployment: %w", err)
 	}
 
-	if cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!cinderDeploymentRolledOut(deploy) {
+	// Mid-upgrade every arm short of a rolled-out scheduler holds the pass.
+	var hold ctrl.Result
+	if cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate {
+		hold.RequeueAfter = commonreconcile.RequeueDeploymentPolling
+	}
+
+	// The scheduler rolls replica by replica, so the old pods can keep it
+	// available while an update stalls. SchedulerReady reports the stall and
+	// waits for the whole rollout, as DeploymentReady does for the API.
+	if stalled := deployment.RolloutStalled(deploy); stalled != nil {
 		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
 			Type:               "SchedulerReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cinder.Generation,
-			Reason:             conditionReasonWaitingForScheduler,
-			Message:            "Waiting for the upgraded image to finish rolling out on the scheduler",
+			Reason:             stalled.Reason,
+			Message:            stalled.Message,
 		})
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
+		return hold, nil
 	}
 
 	if !ready {
@@ -98,7 +107,18 @@ func (r *CinderReconciler) reconcileScheduler(ctx context.Context, children clie
 			Reason:             conditionReasonWaitingForScheduler,
 			Message:            "Cinder scheduler deployment is not yet available",
 		})
-		return ctrl.Result{}, nil
+		return hold, nil
+	}
+
+	if !deployment.RolledOut(deploy) {
+		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
+			Type:               "SchedulerReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: cinder.Generation,
+			Reason:             conditionReasonWaitingForScheduler,
+			Message:            "Waiting for all Cinder scheduler replicas to finish rolling out and become available",
+		})
+		return hold, nil
 	}
 
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{

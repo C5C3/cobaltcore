@@ -126,12 +126,13 @@ func BuildVPA(namespace string, labels map[string]string, t VPATarget) *vpav1.Ve
 //     (multicluster.Controls) is deleted, and the condition is True/VPAReady
 //     (or VPANotRequired without an opt-in).
 //
-// A pass on a serving cluster costs one cached list plus one server-side apply
-// per opted-in target, a no-op when nothing changed. On a target cluster that
-// does not serve the kind it costs one discovery round-trip. The recommender
-// rewrites every VPA's status.recommendation about once a minute, so the
-// operators watch their VPAs through predicate.GenerationChangedPredicate and a
-// status write never wakes the owning CR. The flow never requeues on its own.
+// A pass on a serving cluster costs one cached list plus one read per opted-in
+// target, and an apply only for a VPA the read shows differs. On a target
+// cluster that does not serve the kind it costs one discovery round-trip. The
+// recommender rewrites every VPA's status.recommendation about once a minute,
+// so the operators watch their VPAs through predicate.GenerationChangedPredicate
+// and a status write never wakes the owning CR. The flow never requeues on its
+// own.
 func ReconcileVPAs(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, p VPAFlowParams) (ctrl.Result, error) {
 	setCondition := func(status metav1.ConditionStatus, reason, message string) {
 		conditions.SetCondition(p.Conditions, metav1.Condition{
@@ -187,7 +188,7 @@ func ReconcileVPAs(ctx context.Context, c client.Client, scheme *runtime.Scheme,
 		if t.Spec == nil {
 			continue
 		}
-		if err := apply.EnsureObject(ctx, c, scheme, owner, BuildVPA(p.Namespace, p.Labels, t), apply.FieldManager); err != nil {
+		if err := apply.EnsureObjectIfChanged(ctx, c, scheme, owner, BuildVPA(p.Namespace, p.Labels, t), apply.FieldManager); err != nil {
 			setCondition(metav1.ConditionFalse, ReasonVPAError,
 				fmt.Sprintf("Ensuring VerticalPodAutoscaler %s failed: %v", t.Name, err))
 			return ctrl.Result{}, fmt.Errorf("ensuring VerticalPodAutoscaler %s/%s: %w", p.Namespace, t.Name, err)

@@ -72,7 +72,7 @@ func TestPolicyConfigMapWatchAcrossClusters(t *testing.T) {
 	targets := multicluster.TargetClusterOf(local.GetClient(), func(g *glancev1alpha1.Glance) *commonv1.TargetClusterRefSpec { return g.Spec.TargetClusterRef })
 	b := mcbuilder.ControllerManagedBy(mgr).Named("glance-policy-watch-test").
 		WithOptions(crcontroller.TypedOptions[mcreconcile.Request]{SkipNameValidation: new(true)})
-	b = watchGlancePolicyConfigMaps(b, local.GetClient(), targets)
+	b = multicluster.WatchPolicyConfigMaps[glancev1alpha1.GlanceList](b, local.GetClient(), targets)
 	g.Expect(b.Complete(mcreconcile.Func(func(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
 		obs := observation{glance: req.Name}
 		var glance glancev1alpha1.Glance

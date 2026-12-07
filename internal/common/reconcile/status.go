@@ -29,6 +29,13 @@ func SetAggregateReady(conds *[]metav1.Condition, observedGeneration int64, subC
 	setAggregateReady(conds, observedGeneration, subConditionTypes, false, nil)
 }
 
+// SetCurrentAggregateReady is the Skeleton.RequireCurrentGeneration aggregate
+// for a CR whose sub-condition set depends on its spec: a sub-condition observed
+// at an older generation holds Ready False, as does a non-nil passErr.
+func SetCurrentAggregateReady(conds *[]metav1.Condition, generation int64, subConditionTypes []string, passErr error) {
+	setAggregateReady(conds, generation, subConditionTypes, true, passErr)
+}
+
 func setAggregateReady(conds *[]metav1.Condition, generation int64, required []string, requireCurrent bool, passErr error) {
 	ready := metav1.Condition{
 		Type: "Ready", ObservedGeneration: generation, Status: metav1.ConditionTrue,

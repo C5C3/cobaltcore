@@ -111,8 +111,9 @@ type secretStoreProjection struct {
 // AFTER this step projects the store, so gating on Ready would deadlock.
 //
 // CONTRACT: this step never returns a requeue and never returns an error for
-// waiting states (no default, several defaults, several OpenBao stores, a
-// credentials Secret that cannot be read, control-char values) — the
+// waiting states (a store whose spec changed since its credentials were
+// checked, no default, several defaults, several OpenBao stores, a credentials
+// Secret that cannot be read, control-char values) — the
 // BarbicanSecretStore watch wakes the parent when a store's status flips. Only
 // genuine infrastructure failures (List errors, non-NotFound read failures)
 // surface as errors.
@@ -165,6 +166,21 @@ func (r *BarbicanReconciler) reconcileSecretStores(ctx context.Context, children
 		}
 	}
 	ready := c.Gated
+
+	// A store whose spec changed since its controller last reported
+	// CredentialsReady=True holds the whole projection. It is healthy as far as
+	// anyone knows, and its controller is about to check the new spec, so
+	// rendering without it would de-project its section, which strands every
+	// secret written through it until the next pass puts it back, and rendering
+	// with it would put a server URL nobody has checked into the config and the
+	// egress rules. The store's next status write wakes this Barbican through
+	// the store watch; the pods keep the last-good config meanwhile.
+	if stale := staleStores(c.Attached); len(stale) > 0 {
+		r.markSecretStoresWaiting(barbican, conditionReasonWaitingForSecretStores,
+			fmt.Sprintf("Waiting for the BarbicanSecretStore controller to check the current spec of %s",
+				strings.Join(stale, ", ")))
+		return ctrl.Result{}, secretStoreProjection{hosts: retainedEgressHosts(barbican, hosts)}, nil
+	}
 
 	// Exactly-one-default rule. Zero or more than one credential-ready default is
 	// an invalid projection: SecretStoresReady=False / NoDefaultSecretStore,
@@ -269,10 +285,10 @@ func (r *BarbicanReconciler) recordProjectedStores(barbican *barbicanv1alpha1.Ba
 // The two consumers of an invalid projection disagree on what it means, and the
 // pipeline runs both: the config step retains the last-good barbican.conf, so
 // the pods keep their [vault_plugin] section and its server URL, while the
-// deployment step returns a zero result and lets the parallel group reach the
-// networkpolicy step. Egress must therefore track the config the pods run, not
-// the projection this pass could build — a dropped host means no OpenBao egress
-// rule at all, and PolicyTypes includes Egress, so no rule is a deny.
+// networkpolicy step right behind this one rebuilds egress from the projection.
+// Egress must therefore track the config the pods run, not the projection this
+// pass could build — a dropped host means no OpenBao egress rule at all, and
+// PolicyTypes includes Egress, so no rule is a deny.
 //
 // The gap it closes is a CredentialsReady blip on the default store: the store
 // contributes no host to this pass, yet the pods still talk to its server, and
@@ -469,12 +485,27 @@ func (r *BarbicanReconciler) renderVaultPlugin(
 }
 
 // storeCredentialsReady reports whether a store's CredentialsReady condition is
-// present and True — the D-gate the projection uses. It deliberately does NOT
-// consult the aggregate Ready (which also requires ConfigProjected, only True
-// after this step projects the store), so gating here never deadlocks.
+// present, True, and observed at the store's current generation — the D-gate
+// the projection uses. It deliberately does NOT consult the aggregate Ready
+// (which also requires ConfigProjected, only True after this step projects the
+// store), so gating here never deadlocks.
 func storeCredentialsReady(store *barbicanv1alpha1.BarbicanSecretStore) bool {
 	cond := conditions.GetCondition(store.Status.Conditions, conditionTypeCredentialsReady)
-	return cond != nil && cond.Status == metav1.ConditionTrue
+	return cond != nil && cond.Status == metav1.ConditionTrue && cond.ObservedGeneration == store.Generation
+}
+
+// staleStores names the stores whose CredentialsReady is True for an older
+// generation: the spec changed and the store controller has not gated the new
+// one yet. A store that never reported, or reports False, is not stale.
+func staleStores(stores []*barbicanv1alpha1.BarbicanSecretStore) []string {
+	var stale []string
+	for _, store := range stores {
+		cond := conditions.GetCondition(store.Status.Conditions, conditionTypeCredentialsReady)
+		if cond != nil && cond.Status == metav1.ConditionTrue && cond.ObservedGeneration != store.Generation {
+			stale = append(stale, store.Name)
+		}
+	}
+	return stale
 }
 
 // storeServerURL returns the API base URL of the server a store addresses: the

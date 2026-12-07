@@ -412,35 +412,16 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 
-	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Nova projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeNovaReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Nova projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
-	}
-
-	// And on PlacementReady. Placement is not a sibling Nova can run without: the
-	// conductor claims every instance's resources there before it boots, so a
-	// compute service brought up ahead of its placement service accepts requests
-	// it cannot serve and leaves them in ERROR. A ControlPlane that manages no
-	// placement service reports the condition True under its own not-managed
-	// reason, so this gate reads it rather than the block.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypePlacementReady) {
-		logger.Info("Placement not ready, deferring Nova projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeNovaReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForPlacement",
-			Message:            "PlacementReady is not True; Nova projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	// Gate on KeystoneReady, then on PlacementReady. Placement is not a sibling
+	// Nova can run without: the conductor claims every instance's resources there
+	// before it boots, so a compute service brought up ahead of its placement
+	// service accepts requests it cannot serve and leaves them in ERROR. A
+	// ControlPlane that manages no placement service reports the condition True
+	// under its own not-managed reason, so this gate reads it rather than the
+	// block.
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeNovaReady,
+		conditionTypeKeystoneReady, conditionTypePlacementReady); wait {
+		return res, nil
 	}
 
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
@@ -741,29 +722,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// standalone-CR concern.
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
-		commonreconcile.ChildProjectionParams[*novav1alpha1.Nova]{
-			Child:          nv,
-			ConditionType:  conditionTypeNovaReady,
-			ReadyReason:    "NovaReady",
-			ReadyMessage:   "Projected Nova CR is ready",
-			WaitingReason:  "WaitingForNova",
-			WaitingMessage: fmt.Sprintf("Nova %q is not ready", nv.Name),
-			// An Invalid (HTTP 422) rejection from the Nova API server means the
-			// projected spec violates a CRD/webhook rule: surface a distinct,
-			// actionable reason so the wedge is diagnosable from the condition.
-			RejectedReason: "NovaProjectionRejected",
-			RejectedMessage: func(err error) string {
-				return fmt.Sprintf("Nova API server rejected the projected spec; reconcile the ControlPlane spec "+
-					"to a valid projection to recover: %v", err)
-			},
-			ErrorReason:     "NovaError",
-			ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Nova: %v", err) },
-			WaitRequeue:     infraRequeueAfter,
-			Conditions:      &cp.Status.Conditions,
-			Generation:      cp.Generation,
-			ChildConditions: func(n *novav1alpha1.Nova) []metav1.Condition { return n.Status.Conditions },
-			Unowned:         crossNamespace,
-		})
+		serviceChildProjection(cp, conditionTypeNovaReady, nv, crossNamespace,
+			func(n *novav1alpha1.Nova) []metav1.Condition { return n.Status.Conditions }))
 	if err != nil {
 		return res, err
 	}

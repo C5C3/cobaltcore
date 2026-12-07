@@ -25,6 +25,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -73,9 +74,9 @@ const (
 
 // identityBackendSubConditionTypesFor returns the per-backend sub-conditions
 // the aggregate Ready is derived from. The set is per backend type:
-// SetAggregateReady requires every listed type present-and-True, so listing
-// the federation conditions for an LDAP backend would strand it Ready=False
-// forever.
+// SetCurrentAggregateReady requires every listed type True at the current
+// generation, so listing the federation conditions for an LDAP backend would
+// strand it Ready=False forever.
 func identityBackendSubConditionTypesFor(backend *keystonev1alpha1.KeystoneIdentityBackend) []string {
 	if backend.IsFederationType() {
 		return []string{
@@ -441,7 +442,7 @@ func (r *KeystoneIdentityBackendReconciler) inspectConfigProjection(ctx context.
 	if _, ok := secret.Data[dataKey]; !ok {
 		return configNotProjected, nil
 	}
-	if !keystoneDeploymentRolledOut(&deploy) {
+	if !deployment.RolledOut(&deploy) {
 		return configRolloutPending, nil
 	}
 	return configRunning, nil
@@ -614,10 +615,11 @@ func (r *KeystoneIdentityBackendReconciler) setDomainReady(backend *keystonev1al
 // updateStatus persists the backend status via the shared helper: the write
 // is skipped when the pass left status unchanged, the aggregate Ready is
 // re-derived from the backend type's sub-condition set on every persist, and
-// ObservedGeneration is stamped.
+// ObservedGeneration is stamped. The pass error does not gate Ready: a
+// transient failure keeps it, as upsertBackendCondition keeps its inputs.
 func (r *KeystoneIdentityBackendReconciler) updateStatus(ctx context.Context, backend *keystonev1alpha1.KeystoneIdentityBackend, statusBefore *keystonev1alpha1.KeystoneIdentityBackendStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
 	return commonreconcile.UpdateStatus(ctx, r.Client, backend, statusBefore, &backend.Status, func() {
-		commonreconcile.SetAggregateReady(&backend.Status.Conditions, backend.Generation, identityBackendSubConditionTypesFor(backend))
+		commonreconcile.SetCurrentAggregateReady(&backend.Status.Conditions, backend.Generation, identityBackendSubConditionTypesFor(backend), nil)
 		backend.Status.ObservedGeneration = backend.Generation
 	}, result, reconcileErr)
 }

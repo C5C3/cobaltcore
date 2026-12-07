@@ -118,12 +118,13 @@ func (r *NovaComputeReconciler) reconcileNovaComputeNova(ctx context.Context, cr
 	pass.doer = doer
 	pass.keystoneURL = nova.Spec.KeystoneEndpoint
 	pass.computeURL = internalNovaURL(nova)
+	user := nova.Spec.EffectiveServiceUser()
 	pass.creds = computeapi.Credentials{
-		Username:          nova.Spec.ServiceUser.Username,
+		Username:          user.Username,
 		Password:          password,
-		ProjectName:       nova.Spec.ServiceUser.ProjectName,
-		UserDomainName:    nova.Spec.ServiceUser.UserDomainName,
-		ProjectDomainName: nova.Spec.ServiceUser.ProjectDomainName,
+		ProjectName:       user.ProjectName,
+		UserDomainName:    user.UserDomainName,
+		ProjectDomainName: user.ProjectDomainName,
 	}
 
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{

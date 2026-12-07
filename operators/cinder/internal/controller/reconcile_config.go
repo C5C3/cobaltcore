@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/policy"
@@ -144,6 +145,12 @@ type configArtifacts struct {
 // SecretsReady=False (the Config→SecretsReady mapping the sibling operators use)
 // so the aggregate Ready cannot stay stale-True at the new generation.
 //
+// Every cluster input (the managed cache's server list, the policy ConfigMap)
+// is resolved before anything is rendered, so a failed observation never feeds
+// a partial render: it writes no ConfigMap, the running pods keep the revision
+// they mount, and the next pass retries. The superseded revisions are pruned by
+// pruneArtifactHistory once the workloads have rolled onto this one.
+//
 // A rendered section carrying a control character does NOT re-render: it returns
 // the artefacts the live Deployment currently mounts, so the running pods keep
 // their last-good config instead of a document with injected INI lines, and
@@ -157,42 +164,64 @@ func (r *CinderReconciler) reconcileConfig(ctx context.Context, children client.
 	config.RecordExtraConfigHealth(r.Recorder, cinder, &cinder.Status.Conditions, cinder.Generation,
 		config.FindOwnedOverrides(cinder.Spec.ExtraConfig, cinderv1alpha1.OwnedConfigKeys))
 
-	// A failed read of the managed cache's server list writes no ConfigMap: the
-	// running pods keep their configuration and the next pass retries.
 	managed, err := cache.ManagedServers(ctx, children, cinder.Namespace, &cinder.Spec.Cache)
 	if err != nil {
 		err = fmt.Errorf("resolving cache servers: %w", err)
 		markConfigFailed(cinder, err)
 		return ctrl.Result{}, configArtifacts{}, err
 	}
-
-	// extraConfig overrides the operator defaults (the true escape hatch); the
-	// ownership guard above reports what it took over.
-	merged := config.MergeDefaults(cinder.Spec.ExtraConfig,
-		operatorDefaults(cinder, cache.ResolveServers(&cinder.Spec.Cache, managed)))
-
-	// PolicyOverrides: render policy.yaml and wire oslo_policy.policy_file.
-	var policyYAML string
-	if cinder.Spec.PolicyOverrides != nil {
-		yaml, err := policy.BuildPolicyYAML(ctx, children, cinder.Namespace, cinder.Spec.PolicyOverrides)
-		if err != nil {
-			markConfigFailed(cinder, err)
-			return ctrl.Result{}, configArtifacts{}, fmt.Errorf("building policy: %w", err)
-		}
-		policyYAML = yaml
-		if policyYAML != "" {
-			merged = config.InjectOsloPolicyConfig(merged, policyFilePath)
-		}
+	policyYAML, err := policy.BuildPolicyYAML(ctx, children, cinder.Namespace, cinder.Spec.PolicyOverrides)
+	if err != nil {
+		markConfigFailed(cinder, err)
+		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("building policy: %w", err)
 	}
 
-	// Last line of defense behind the validating webhook: a newline in an option
-	// name or value injects further INI lines into the rendered section, and the
-	// webhook never sees a CR written past admission. Sections are checked in
-	// name order so the reported one is the same on every pass.
+	data, err := renderCinderConfig(cinder, cache.ResolveServers(&cinder.Spec.Cache, managed), policyYAML)
+	if err != nil {
+		markConfigFailed(cinder, err)
+		return r.lastGoodArtifacts(ctx, children, cinder)
+	}
+
+	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, cinder,
+		configBaseName(cinder), cinder.Namespace, data)
+	if err != nil {
+		markConfigFailed(cinder, err)
+		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("creating config ConfigMap: %w", err)
+	}
+
+	return ctrl.Result{}, configArtifacts{
+		configMapName: configMapName,
+		dataKeys:      slices.Sorted(maps.Keys(data)),
+	}, nil
+}
+
+// configBaseName is the base name the content-hashed config ConfigMaps of one
+// Cinder share.
+func configBaseName(cinder *cinderv1alpha1.Cinder) string {
+	return cinder.Name + "-config"
+}
+
+// renderCinderConfig renders the payload of the immutable config ConfigMap from
+// the CR and the inputs reconcileConfig resolved, and nothing else. extraConfig
+// overrides the operator defaults (the true escape hatch; the ownership guard
+// reports what it took over), and a non-empty policyYAML wires
+// [oslo_policy] policy_file at the file it ships beside.
+//
+// It is the last line of defense behind the validating webhook: a newline in an
+// option name or value injects further INI lines into the rendered section, and
+// the webhook never sees a CR written past admission. The merged sections are
+// checked in name order so the reported one is the same on every pass, and a
+// finding returns an error instead of a payload.
+func renderCinderConfig(cinder *cinderv1alpha1.Cinder, cacheServers, policyYAML string) (map[string]string, error) {
+	var policyPath string
+	if policyYAML != "" {
+		policyPath = policyFilePath
+	}
+	merged := config.InjectOsloPolicyConfig(
+		config.MergeDefaults(cinder.Spec.ExtraConfig, operatorDefaults(cinder, cacheServers)), policyPath)
 	for _, section := range slices.Sorted(maps.Keys(merged)) {
 		if err := config.CheckNoControlChars(section, merged[section]); err != nil {
-			markConfigFailed(cinder, err)
-			return r.lastGoodArtifacts(ctx, children, cinder)
+			return nil, err
 		}
 	}
 
@@ -210,28 +239,76 @@ func (r *CinderReconciler) reconcileConfig(ctx context.Context, children client.
 	if policyYAML != "" {
 		data[policyYAMLDataKey] = policyYAML
 	}
+	return data, nil
+}
 
-	baseName := cinder.Name + "-config"
-	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, cinder,
-		baseName, cinder.Namespace, data)
-	if err != nil {
-		markConfigFailed(cinder, err)
-		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("creating config ConfigMap: %w", err)
+// pruneArtifactHistory deletes the superseded revisions of the content-hashed
+// artefacts this pass rendered: the config ConfigMaps, and the projection
+// Secrets of every projected volume backend and of the projected backup target.
+// Each base name keeps its current revision plus defaultConfigMapRetainCount
+// historical ones for a rollback.
+//
+// It runs only after a converged pass, and returns without deleting anything
+// while any Deployment of this Cinder has not finished rolling onto its current
+// pod template: the pods of the previous ReplicaSet still mount the revisions
+// it names, and a restart of one of them would find its volume gone. Jobs have
+// no rollout to wait for, so a revision a Job still reads — a migration or a
+// service-remove run, or a purge run started from an older CronJob template — is
+// kept until that Job is gone.
+func (r *CinderReconciler) pruneArtifactHistory(ctx context.Context, children client.Client,
+	cinder *cinderv1alpha1.Cinder, state *pipelineState,
+) error {
+	if state.art.configMapName == "" {
+		return nil
 	}
+	var deployments appsv1.DeploymentList
+	if err := children.List(ctx, &deployments, client.InNamespace(cinder.Namespace),
+		client.MatchingLabels(commonLabels(cinder))); err != nil {
+		return fmt.Errorf("checking the rollouts before pruning: %w", err)
+	}
+	for i := range deployments.Items {
+		if !deployment.RolledOut(&deployments.Items[i]) {
+			return nil
+		}
+	}
+
+	// The migration Jobs carry no label this Cinder could select them by, so every
+	// Job in the namespace pins what it reads; the pruner still only selects
+	// candidates by owner and base name. One observation serves every prune below.
+	jobs := config.NewInUseLookup(config.JobReferences(children, cinder.Namespace))
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, cinder, config.PruneOptions{
-		BaseName:    baseName,
+		BaseName:    configBaseName(cinder),
 		Namespace:   cinder.Namespace,
-		CurrentName: configMapName,
+		CurrentName: state.art.configMapName,
+		InUse:       jobs.ConfigMaps,
 		Retain:      defaultConfigMapRetainCount,
 	}); err != nil {
-		markConfigFailed(cinder, err)
-		return ctrl.Result{}, configArtifacts{}, fmt.Errorf("pruning config ConfigMaps: %w", err)
+		return fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}
 
-	return ctrl.Result{}, configArtifacts{
-		configMapName: configMapName,
-		dataKeys:      slices.Sorted(maps.Keys(data)),
-	}, nil
+	for _, backend := range state.backends {
+		if err := config.PruneImmutableSecrets(ctx, children, r.Scheme, cinder, config.PruneOptions{
+			BaseName:    backendSecretBaseName(cinder, backend.name),
+			Namespace:   cinder.Namespace,
+			CurrentName: backend.secretName,
+			InUse:       jobs.Secrets,
+			Retain:      defaultConfigMapRetainCount,
+		}); err != nil {
+			return fmt.Errorf("pruning backend Secrets for %q: %w", backend.name, err)
+		}
+	}
+	if backup := state.backup; backup != nil {
+		if err := config.PruneImmutableSecrets(ctx, children, r.Scheme, cinder, config.PruneOptions{
+			BaseName:    backupSecretBaseName(cinder, backup.name),
+			Namespace:   cinder.Namespace,
+			CurrentName: backup.secretName,
+			InUse:       jobs.Secrets,
+			Retain:      defaultConfigMapRetainCount,
+		}); err != nil {
+			return fmt.Errorf("pruning backup Secrets for %q: %w", backup.name, err)
+		}
+	}
+	return nil
 }
 
 // operatorDefaults builds the operator-owned cinder.conf sections from the CRD
@@ -389,12 +466,14 @@ func novaSection(params keystoneauth.SectionParams) map[string]string {
 // pairing rule on CinderSpec keeps spec.keystoneEndpoint and spec.serviceUser
 // together, so the two-field check only splits for a CR written past admission;
 // such a CR still renders auth_strategy = keystone and fails at startup for want
-// of credentials, rather than crashing the reconcile.
+// of credentials, rather than crashing the reconcile. The account carries the
+// defaults the webhook applies (CinderSpec.EffectiveServiceUser), so a CR
+// written past admission renders the same identity an admitted one does.
 func keystoneServiceUser(cinder *cinderv1alpha1.Cinder) *cinderv1alpha1.ServiceUserSpec {
 	if cinder.Spec.KeystoneEndpoint == "" {
 		return nil
 	}
-	return cinder.Spec.ServiceUser
+	return cinder.Spec.EffectiveServiceUser()
 }
 
 // lastGoodArtifacts returns the config ConfigMap the running Cinder API

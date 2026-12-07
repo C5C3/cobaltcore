@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -40,6 +38,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -97,9 +96,15 @@ var httpRouteGVK = schema.GroupVersionKind{
 // no-op-skipping status writes, config-failure marking) with nova's
 // sub-condition vocabulary and status accessor. The wrapper helper below
 // delegates to it.
+//
+// Ready requires every sub-condition to describe the current generation and the
+// pass to have succeeded, so an observation left over from an older spec, or a
+// pass that failed before a step could report, never reads as Ready for the
+// generation the status is stamped with.
 var novaSkeleton = commonreconcile.Skeleton[*novav1alpha1.Nova, novav1alpha1.NovaStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(n *novav1alpha1.Nova) *[]metav1.Condition { return &n.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(n *novav1alpha1.Nova) *[]metav1.Condition { return &n.Status.Conditions },
 }
 
 // NovaReconciler reconciles a Nova object: it drives the sub-reconciler chain
@@ -200,13 +205,7 @@ const conditionReasonConfigError = "ConfigError"
 // cannot leave the aggregate Ready condition stale-True at the new
 // ObservedGeneration. It mirrors the sibling operators' markConfigFailed helper.
 func markConfigFailed(nova *novav1alpha1.Nova, err error) {
-	conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-		Type:               "SecretsReady",
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: nova.Generation,
-		Reason:             conditionReasonConfigError,
-		Message:            err.Error(),
-	})
+	novaSkeleton.MarkFailed(nova, "SecretsReady", conditionReasonConfigError, err)
 }
 
 // registerNovaIndexes registers the field indexer this operator relies on: the
@@ -250,24 +249,24 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // holds them with a finalizer.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:187 (reconcileDeployment) to update novas/finalizers.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:195 (reconcileDeployment) to update novas/finalizers.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas/finalizers,verbs=update
 // configmaps carry the rendered nova.conf and its role overlays; secrets covers
 // the derived db-connection, transport-url and compute-contract Secrets.
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:136 (deleteConsoleProxy) to delete services.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:134 (deleteConsoleProxy) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:267 (reconcileConfig) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:314 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:338 (ReconcileTransportURLSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // Required to read the termination message a finished migration Job left on its
-// Pod, which carries the upgrade-check findings and the cell mapping the
-// operator reports as events and status.
+// Pod (the upgrade-check findings and the cell mapping), and to keep the config
+// revisions the Nova's pods still mount when the history is pruned.
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list
 // deployments carry the API, the metadata API, the scheduler, the conductor and
 // the console proxy.
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:129 (deleteConsoleProxy) to delete deployments.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:127 (deleteConsoleProxy) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // jobs covers the db-sync of both schemas and the expand/migrate/contract
 // phases; cronjobs covers the recurring archive of soft-deleted rows.
@@ -298,13 +297,13 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // the shared cluster-scoped ClusterSecretStore (default) or a namespaced
 // SecretStore, so both kinds must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:198 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:207 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_hpa.go:32 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/nova_controller.go:880 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/nova_controller.go:838 (setupWithOptions) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create/update/delete the HTTPRoutes that expose the Nova API, the
@@ -318,121 +317,84 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Nova CR. It fetches the CR,
-// drives the finalizer-gated deletion path, ends the pass for a suspended CR,
-// ensures the finalizers, then runs the sub-reconciler pipeline. Every exit
-// funnels through updateStatus, which re-aggregates the Ready condition and
-// stamps ObservedGeneration.
+// Reconcile runs the shared service lifecycle around the Nova pipeline.
+// lifecycle.Service fetches the CR and drives the finalizer-gated deletion
+// before anything else: reconcileDelete hands the MariaDB CRs of both schemas
+// over for deletion, then reconcileDeleteRemoteChildren sweeps what the CR
+// projected onto its target cluster. A target that has not resolved yet holds a
+// deletion for the abandonment window with TargetClusterUnavailable on
+// SecretsReady. A live CR is suspended, or has its target resolved before the
+// Nova finalizer and, for a placed CR, the remote-children finalizer go on, one
+// per pass, so a CR naming an unresolvable cluster stays free of them. Only then
+// does reconcileService run the pipeline. Every exit that reports funnels
+// through the skeleton's status write, which re-aggregates Ready and stamps
+// ObservedGeneration, and skips the write when nothing changed.
+//
+// r.Client reads and writes the Nova CR, its status and its finalizers on the
+// management cluster. The hooks receive the client of the target cluster the
+// children live on, or r.Client for a local CR.
 func (r *NovaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var nova novav1alpha1.Nova
-	if err := r.Get(ctx, req.NamespacedName, &nova); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("Nova resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Nova: %w", err)
-	}
+	return r.lifecycle().Reconcile(ctx, req, &novav1alpha1.Nova{})
+}
 
-	// Handle deletion via the finalizer: issue Delete on the MariaDB CRs of both
-	// schemas, then release the finalizer once no live (not-yet-deleted) resource
-	// remains. The cleanup itself sets no conditions, so it returns directly
-	// without updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on: engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !nova.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, nova.Spec.TargetClusterRef, *nova.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := nova.Status.DeepCopy()
-			novaSkeleton.MarkFailed(&nova, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					nova.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &nova, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &nova); !result.IsZero() || err != nil {
-			return result, err
-		}
+// lifecycle binds the Nova hooks to the shared reconciliation stages.
+func (r *NovaReconciler) lifecycle() lifecycle.Service[*novav1alpha1.Nova, novav1alpha1.NovaStatus] {
+	return lifecycle.Service[*novav1alpha1.Nova, novav1alpha1.NovaStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        novaSkeleton,
+		Finalizer:       novaFinalizer,
+		TargetCondition: "SecretsReady",
+		Fields: func(nova *novav1alpha1.Nova) lifecycle.Fields[novav1alpha1.NovaStatus] {
+			return lifecycle.Fields[novav1alpha1.NovaStatus]{
+				Target:             nova.Spec.TargetClusterRef,
+				Suspended:          nova.Spec.Suspend,
+				Status:             &nova.Status,
+				CopyStatus:         nova.Status.DeepCopy,
+				ObservedGeneration: &nova.Status.ObservedGeneration,
+			}
+		},
+		Sync: r.reconcileService,
 		// The label-selected sweep runs after the named MariaDB cleanup, never
 		// before it: that flow waits one pass on the CRs it deletes by name, and a
 		// sweep running first would delete them out from under it. The ordering
 		// mirrors the local one, where the garbage collection cascade starts only
 		// once every finalizer has been released.
-		return r.reconcileDeleteRemoteChildren(ctx, children, &nova)
+		Finalize:   r.reconcileDelete,
+		Sweep:      r.reconcileDeleteRemoteChildren,
+		OnNotFound: r.forget,
 	}
+}
 
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &nova,
-		&nova.Status.Conditions, nova.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status and
-	// its finalizers live there); children carries everything the CR projects into
-	// the target cluster. The resolution runs before the finalizer is added so a
-	// CR naming an unresolvable cluster stays clean of finalizers: nothing was
-	// created for it, so there is nothing to clean up, and a finalizer would only
-	// block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, nova.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write.
-		statusBefore := nova.Status.DeepCopy()
-		novaSkeleton.MarkFailed(&nova, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &nova, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the finalizer is installed before any sub-reconciler runs so a
-	// deletion issued before the next pass still funnels through reconcileDelete.
-	// Requeuing after the Update guarantees the next reconcile observes the
-	// persisted finalizer rather than the in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &nova, novaFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which reaps
-	// its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if nova.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &nova,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
+// reconcileService runs the sub-reconciler pipeline of a live, unsuspended Nova
+// whose finalizers are in place. The config history is pruned only after a pass
+// in which every workload step ran and every role reported its Deployment rolled
+// out onto the current pod template; pruneConfigHistory then keeps what a pod
+// on its way out, a migration Job or a discovery Job still mounts.
+func (r *NovaReconciler) reconcileService(ctx context.Context, children client.Client,
+	nova *novav1alpha1.Nova,
+) (ctrl.Result, error) {
+	state := &pipelineState{}
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
+		r.pipelineSteps(children, nova, state))
+	if err == nil && state.configSettled(nova) {
+		if err = r.pruneConfigHistory(ctx, children, nova, state.art); err != nil {
+			markConfigFailed(nova, err)
 		}
 	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a pass
-	// leaves status unchanged (no write, no watch event, no resourceVersion
-	// churn). Taken after the finalizer add so an early requeue there does not
-	// race a status write.
-	statusBefore := nova.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
-		r.pipelineSteps(children, &nova, &pipelineState{}))
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&nova))
-	return r.updateStatus(ctx, &nova, statusBefore, result, err)
+		client.ObjectKeyFromObject(nova))
+	return result, err
+}
+
+// forget drops what the operator keeps in memory for a Nova that is gone: its
+// per-CR metric series and its health-probe cache entry. reconcileDelete does
+// the same when it releases the finalizer; this covers a CR whose finalizer was
+// removed by hand, which never reaches that path.
+func (r *NovaReconciler) forget(req ctrl.Request) {
+	metrics.DeleteForNova(req.Name, req.Namespace)
+	r.healthProbeCache.Evict(req.NamespacedName)
 }
 
 // pipelineState carries the values one sub-reconciler hands to a later one
@@ -464,6 +426,20 @@ type pipelineState struct {
 	values secretValues
 	// art names the rendered config ConfigMap and its data keys.
 	art configArtifacts
+	// workloadsApplied is set when the API Deployment step, the last of the
+	// workload steps, completed without a requeue, so every workload of this
+	// pass was applied with art and set its readiness condition from what it
+	// observed in this pass.
+	workloadsApplied bool
+}
+
+// configSettled reports whether this pass rolled every consumer of a freshly
+// rendered config onto it, the precondition for pruning the revisions before it:
+// the workload steps all ran with it, and every role reports its Deployment
+// rolled out onto the current template.
+func (s *pipelineState) configSettled(nova *novav1alpha1.Nova) bool {
+	return s.workloadsApplied && s.art.rendered &&
+		conditions.AllTrue(nova.Status.Conditions, configConsumerConditionTypes...)
 }
 
 // digests bundles the five content digests the workload steps stamp into their
@@ -480,8 +456,9 @@ func (s *pipelineState) digests() workloadDigests {
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Nova. Each
 // step runs in dependency order; the first to return a non-zero result or an
-// error short-circuits the chain and funnels through updateStatus. state is the
-// pass-local scratch space the steps hand their outputs along in.
+// error short-circuits the chain, and the lifecycle persists the status it
+// left. state is the pass-local scratch space the steps hand their outputs
+// along in.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
@@ -564,7 +541,9 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// reconcileDeployment projects the API Deployment, its Service and the
 		// PodDisruptionBudget, and stamps status.endpoint.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, nova, state.art, state.digests())
+			res, err := r.reconcileDeployment(ctx, children, nova, state.art, state.digests())
+			state.workloadsApplied = err == nil && res.IsZero()
+			return res, err
 		}},
 		// reconcileDBArchive projects the recurring archive CronJob. It runs BEFORE
 		// the parallel group rather than inside it because the group runs behind the
@@ -662,18 +641,20 @@ func (r *NovaReconciler) reconcileParallelGroup(
 }
 
 // reconcileDelete drives the finalizer cleanup when the Nova CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues
-// Delete on the MariaDB Database/User/Grant CRs of both schemas (idempotent,
-// NotFound-tolerant) and, while at least one of them was still live (not yet
-// issued a Delete), holds the finalizer for one more pass so the schema teardown
-// is triggered before the owner-ref chain disappears. Once no live resource
-// remains it drops the per-CR metrics, evicts the health-probe cache, and
-// releases the finalizer.
-//
-// The two schemas are finalized under the names they were provisioned with: the
+// deleted. It is a no-op when the finalizer is absent. For each managed database
+// block (clusterRef set) it requests deletion of the MariaDB Database, User and
+// Grant this Nova controls under the name the block was provisioned with: the
 // nova_api block under the "-api" instance name, the cell block under the bare
-// CR name. cell0 is an additional schema of the cell block, so its Database and
-// Grant are reached through the cell key rather than a key of their own.
+// CR name together with the Database and Grant of its cell0 schema, which shares
+// the cell block's User. While any deletion was requested it holds the
+// finalizer for one more pass, so the schema teardown starts before the
+// owner-ref chain disappears. Already-terminating children finish under the
+// MariaDB controller once the Nova pods release their connections; waiting for
+// them here would deadlock against those pods. A block in brownfield mode
+// (spec.*.host, no clusterRef) never had MariaDB CRs created for it and skips
+// the step, and a MariaDB CR this Nova does not control is never deleted,
+// whatever its name. It then drops the per-CR metrics, evicts the health-probe
+// cache, and releases the finalizer.
 //
 // A nil children client means the target cluster this CR named is no longer
 // registered. Its MariaDB CRs cannot be reached, so they stay behind on a cluster
@@ -686,43 +667,34 @@ func (r *NovaReconciler) reconcileDelete(ctx context.Context, children client.Cl
 		return ctrl.Result{}, nil
 	}
 
-	apiKey := client.ObjectKey{Name: apiInstanceName(nova), Namespace: nova.Namespace}
-	cellKey := client.ObjectKey{Name: nova.Name, Namespace: nova.Namespace}
-
+	apiManaged, cellManaged := nova.Spec.APIDatabase.ClusterRef != nil, nova.Spec.Database.ClusterRef != nil
 	if children == nil {
 		r.Recorder.Event(nova, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
 			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Databases, Users, and Grants on it")
-	} else {
-		// Observe whether any MariaDB CR is still live BEFORE issuing the Delete: a
-		// Delete flips DeletionTimestamp, so a post-Delete check would always report
-		// none-live and release immediately. Gating on the pre-Delete observation
-		// keeps the CR alive one extra pass so the teardown is actually triggered.
-		// Both schemas are probed before either is deleted, so a live cell0 alone
-		// still holds the CR.
-		apiLive, err := database.HasLiveResources(ctx, children, apiKey)
-		if err != nil {
-			return ctrl.Result{}, err
+	} else if apiManaged || cellManaged {
+		requested := false
+		if apiManaged {
+			api, err := database.FinalizeOwnedInstance(ctx, children, r.Scheme, nova, apiInstanceName(nova))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			requested = api
 		}
-		cellLive, err := database.HasLiveResources(ctx, children, cellKey, cell0Schema(nova))
-		if err != nil {
-			return ctrl.Result{}, err
+		if cellManaged {
+			cell, err := database.FinalizeOwnedInstance(ctx, children, r.Scheme, nova, nova.Name, cell0Schema(nova))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			requested = requested || cell
 		}
-
-		if err := database.FinalizeResources(ctx, children, apiKey); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := database.FinalizeResources(ctx, children, cellKey, cell0Schema(nova)); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if apiLive || cellLive {
+		if requested {
 			r.Recorder.Event(nova, corev1.EventTypeNormal, "FinalizingDatabase",
 				"Cleaning up the MariaDB Databases, Users, and Grants of both schemas before removing Nova")
 			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
 		}
 
 		r.Recorder.Event(nova, corev1.EventTypeNormal, "DatabaseFinalized",
-			"MariaDB Databases, Users, and Grants marked for deletion; releasing finalizer")
+			"Owned MariaDB resources are absent or terminating; releasing finalizer")
 	}
 
 	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, nova, novaFinalizer)
@@ -737,8 +709,7 @@ func (r *NovaReconciler) reconcileDelete(ctx context.Context, children client.Cl
 	metrics.DeleteForNova(nova.Name, nova.Namespace)
 	// Drop the per-CR health-probe cache so a CR recreated under the same
 	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	// cellKey is the CR's own name and namespace, which is what the cache keys on.
-	r.healthProbeCache.Evict(cellKey)
+	r.healthProbeCache.Evict(client.ObjectKeyFromObject(nova))
 	return ctrl.Result{}, nil
 }
 
@@ -752,19 +723,6 @@ func (r *NovaReconciler) reconcileDeleteRemoteChildren(ctx context.Context, chil
 ) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		nova, nova.Spec.TargetClusterRef, children, NovaRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *NovaReconciler) updateStatus(ctx context.Context, nova *novav1alpha1.Nova,
-	statusBefore *novav1alpha1.NovaStatus, result ctrl.Result, reconcileErr error,
-) (ctrl.Result, error) {
-	return novaSkeleton.UpdateStatus(ctx, r.Client, nova, statusBefore, &nova.Status, func() {
-		nova.Status.ObservedGeneration = nova.Generation
-	}, result, reconcileErr)
 }
 
 // SetupWithManager registers the NovaReconciler with the controller manager. The

@@ -56,6 +56,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/keystone/internal/metrics"
 )
@@ -262,10 +263,11 @@ func testReadyKeystoneDeployment() runtime.Object {
 			ObservedGeneration: 1,
 			// Fully converged, not merely available: the identity-backend
 			// rollout gate (projectionRolledOut) requires every replica
-			// updated, ready, and counted.
-			Replicas:        3,
-			UpdatedReplicas: 3,
-			ReadyReplicas:   3,
+			// updated, ready, available, and counted.
+			Replicas:          3,
+			UpdatedReplicas:   3,
+			ReadyReplicas:     3,
+			AvailableReplicas: 3,
 			Conditions: []appsv1.DeploymentCondition{
 				{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
 			},
@@ -360,18 +362,6 @@ func freezeProbeClock(r *KeystoneReconciler) {
 	r.healthProbeCache.Now = func() time.Time { return frozen }
 }
 
-func TestReconcile_NotFound_ReturnsEmptyResult(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newTestReconciler()
-
-	result, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "nonexistent", Namespace: "default"},
-	})
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{}))
-}
-
 func TestReconcile_SetsAllSubConditionsTrue(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
@@ -459,25 +449,6 @@ func TestReconcile_AggregatesReadyCondition(t *testing.T) {
 	g.Expect(readyCond.Reason).To(Equal("AllReady"))
 }
 
-func TestReconcile_StatusUpdatePersisted(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	configMapName := testComputeConfigMapName(t)
-	objs := append([]runtime.Object{ks, testCompletedDBSyncJob(configMapName), testCompletedSchemaCheckJob(configMapName), testCompletedBootstrapJob(configMapName), testDBCredentialsSecret(), testAdminCredentialsSecret(), testReadyKeystoneDeployment(), testFernetKeysSecret(), testCredentialKeysSecret()}, testReadyExternalSecrets()...)
-	r := newTestReconciler(objs...)
-	r.HTTPClient = testHealthyHTTPClient()
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace},
-	})
-	g.Expect(err).NotTo(HaveOccurred())
-
-	// Verify that the status was persisted via the client.
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(context.Background(), types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}, &updated)).To(Succeed())
-	g.Expect(updated.Status.Conditions).NotTo(BeEmpty(), "conditions should be persisted to status")
-}
-
 func TestReconcile_Idempotent(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
@@ -529,41 +500,12 @@ func TestAggregateReady_AllTrue(t *testing.T) {
 		{Type: conditionTypeIdentityBackendsReady, Status: metav1.ConditionTrue},
 	}
 	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeTrue())
-}
 
-func TestAggregateReady_OneFalse(t *testing.T) {
-	g := NewGomegaWithT(t)
-	conditions := []metav1.Condition{
-		{Type: "SecretsReady", Status: metav1.ConditionTrue},
-		{Type: "FernetKeysReady", Status: metav1.ConditionTrue},
-		{Type: "CredentialKeysReady", Status: metav1.ConditionTrue},
-		{Type: "DatabaseReady", Status: metav1.ConditionFalse},
-		{Type: conditionTypePolicyValidReady, Status: metav1.ConditionTrue},
-		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
-		{Type: "HPAReady", Status: metav1.ConditionTrue},
-		{Type: "VPAReady", Status: metav1.ConditionTrue},
-		{Type: "NetworkPolicyReady", Status: metav1.ConditionTrue},
-		{Type: "BootstrapReady", Status: metav1.ConditionTrue},
-		{Type: "TrustFlushReady", Status: metav1.ConditionTrue},
-	}
-	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeFalse())
-}
-
-func TestAggregateReady_MissingCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// Missing BootstrapReady.
-	conditions := []metav1.Condition{
-		{Type: "SecretsReady", Status: metav1.ConditionTrue},
-		{Type: "DatabaseReady", Status: metav1.ConditionTrue},
-		{Type: "FernetKeysReady", Status: metav1.ConditionTrue},
-		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
-	}
-	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeFalse())
-}
-
-func TestAggregateReady_Empty(t *testing.T) {
-	g := NewGomegaWithT(t)
-	g.Expect(commonconditions.AllTrue(nil, subConditionTypes...)).To(BeFalse())
+	// Observations from an earlier generation do not vouch for Ready.
+	ks := testKeystone()
+	ks.Status.Conditions = conditions
+	keystoneSkeleton.SetReady(ks)
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionFalse))
 }
 
 // TestSubConditionTypes_IncludesPolicyValidReady verifies that the
@@ -714,8 +656,8 @@ func TestReconcile_ParallelGroupRequeueShortCircuitsChain(t *testing.T) {
 // re-aggregate the stale-True sub-conditions into Ready=True at the new
 // generation.
 //
-// Before the fix the Config step returned a naked error and setReadyCondition
-// re-aggregated the still-True sub-conditions, so Ready stayed True and the
+// Before the fix the Config step returned a naked error and the Ready aggregation
+// re-read the still-True sub-conditions, so Ready stayed True and the
 // failure was visible only in logs and the error counter. markConfigFailed now
 // flips SecretsReady=False on the same path.
 func TestReconcile_ConfigFailureDoesNotLeaveReadyTrue(t *testing.T) {
@@ -1017,6 +959,7 @@ func newMapperFakeClientBuilder(objs ...client.Object) *fake.ClientBuilder {
 		WithScheme(testScheme()).
 		WithObjects(objs...).
 		WithIndex(&keystonev1alpha1.Keystone{}, KeystoneSecretNameIndexKey, keystoneSecretNameExtractor).
+		WithIndex(&keystonev1alpha1.Keystone{}, watch.PolicyConfigMapIndexKey, watch.ParentRefIndexer(keystonePolicyConfigMapRef)).
 		WithIndex(&keystonev1alpha1.KeystoneIdentityBackend{}, IdentityBackendKeystoneRefIndexKey, identityBackendKeystoneRefExtractor).
 		WithIndex(&keystonev1alpha1.KeystoneIdentityBackend{}, IdentityBackendSecretNameIndexKey, identityBackendSecretNameExtractor)
 }
@@ -1237,307 +1180,29 @@ func TestSecretToKeystoneMapper_OrphanStagingSecretNotEnqueued(t *testing.T) {
 	g.Expect(reqs).To(BeEmpty())
 }
 
-// --- updateStatus unit tests ---
-
-// newUpdateStatusReconciler builds a KeystoneReconciler with the given Keystone CR
-// pre-loaded and an optional SubResourceUpdate interceptor to simulate status
-// update failures. It also fetches the Keystone object back from the fake client
-// so that its ResourceVersion matches, allowing status updates to succeed when
-// no interceptor error is injected.
-func newUpdateStatusReconciler(t *testing.T, ks *keystonev1alpha1.Keystone, statusUpdateErr error) (*KeystoneReconciler, *keystonev1alpha1.Keystone) {
-	t.Helper()
-	s := testScheme()
-	cb := fake.NewClientBuilder().
-		WithScheme(s).
-		WithObjects(ks.DeepCopy()).
-		WithStatusSubresource(&keystonev1alpha1.Keystone{})
-	if statusUpdateErr != nil {
-		cb = cb.WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ ...client.SubResourceUpdateOption) error {
-				return statusUpdateErr
-			},
-		})
-	}
-	c := cb.Build()
-
-	// Re-fetch so the object carries the ResourceVersion assigned by the fake client.
-	fetched := &keystonev1alpha1.Keystone{}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ks), fetched); err != nil {
-		t.Fatalf("fetching Keystone from fake client: %v", err)
-	}
-	return &KeystoneReconciler{
-		Client:   c,
-		Scheme:   s,
-		Recorder: record.NewFakeRecorder(10),
-	}, fetched
-}
-
-// TestUpdateStatus_BothErrors_Joined verifies that when reconcileErr is non-nil
-// and Status().Update() fails, the returned error contains both error messages
-// and both are unwrappable.
-func TestUpdateStatus_BothErrors_Joined(t *testing.T) {
+// TestReconcile_NotFoundForgetsTheCR pins the lifecycle's not-found hook: a
+// pass that finds the Keystone gone drops its hot-path caches, which also
+// covers a CR whose finalizers were removed by hand.
+func TestReconcile_NotFoundForgetsTheCR(t *testing.T) {
 	g := NewGomegaWithT(t)
+	ks := testKeystone()
+	r := newTestReconciler()
+	key := client.ObjectKeyFromObject(ks)
+	r.storeConfigRender(ks, "", "", "test-keystone-config-abc", false, nil)
+	r.healthProbeCache.Store(key, ks.UID, "http://test-keystone.default.svc:5000/v3", time.Minute)
 
-	reconcileErr := fmt.Errorf("database connection refused")
-	statusErr := fmt.Errorf("simulated status update error")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
+	result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, reconcileErr)
-
-	g.Expect(err).To(HaveOccurred(), "should return an error when both fail")
-	g.Expect(err.Error()).To(ContainSubstring("database connection refused"),
-		"joined error must contain the reconcile error message")
-	g.Expect(err.Error()).To(ContainSubstring("updating status:"),
-		"joined error must contain the status update error prefix")
-	g.Expect(err.Error()).To(ContainSubstring("simulated status update error"),
-		"joined error must contain the status update error message")
-}
-
-// TestUpdateStatus_JoinedError_IsUnwrappable verifies that the joined error
-// supports errors.Unwrap returning both constituent errors.
-func TestUpdateStatus_JoinedError_IsUnwrappable(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	reconcileErr := fmt.Errorf("reconcile failed")
-	statusErr := fmt.Errorf("status update failed")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, reconcileErr)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(errors.Is(err, reconcileErr)).To(BeTrue(),
-		"errors.Is must match the original reconcile error")
-	g.Expect(errors.Is(err, statusErr)).To(BeTrue(),
-		"errors.Is must unwrap through the joined error to find the original status update error")
-}
-
-// TestUpdateStatus_ReconcileErrorOnly_Preserved verifies that when reconcileErr
-// is non-nil but Status().Update() succeeds, the returned error equals
-// reconcileErr exactly.
-func TestUpdateStatus_ReconcileErrorOnly_Preserved(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	reconcileErr := fmt.Errorf("sub-reconciler failed")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), nil) // status update succeeds
-
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, reconcileErr)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err).To(Equal(reconcileErr),
-		"returned error must be the original reconcile error, not wrapped")
-}
-
-// TestUpdateStatus_NoErrors_ReturnsNil verifies that when reconcileErr is nil
-// and Status().Update() succeeds, the returned error is nil.
-func TestUpdateStatus_NoErrors_ReturnsNil(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), nil) // status update succeeds
-
-	result, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, nil)
-
-	g.Expect(err).NotTo(HaveOccurred(), "should return nil when both succeed")
+	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
-}
-
-// TestUpdateStatus_SkipsWriteWhenUnchanged verifies the C3 gate: when the
-// snapshot equals the status updateStatus computes, no Status().Update is
-// issued. The reconciler's Status().Update is wired to always fail, so a
-// skipped write is observable as a nil error return.
-func TestUpdateStatus_SkipsWriteWhenUnchanged(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	statusErr := fmt.Errorf("status update must not be called on an unchanged status")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	// Bring ks.Status into the exact state updateStatus would compute (Ready
-	// aggregated + ObservedGeneration stamped), then snapshot it — a converged
-	// steady-state pass.
-	setReadyCondition(ks)
-	ks.Status.ObservedGeneration = ks.Generation
-	snapshot := ks.Status.DeepCopy()
-
-	_, err := r.updateStatus(context.Background(), ks, snapshot, ctrl.Result{}, nil)
-	g.Expect(err).NotTo(HaveOccurred(),
-		"an unchanged status must skip the write; the failing Status().Update proves it was not called")
-}
-
-// TestUpdateStatus_WritesWhenChanged verifies the C3 gate still writes when the
-// status differs from the snapshot: a differing snapshot forces the (failing)
-// write, which surfaces the error.
-func TestUpdateStatus_WritesWhenChanged(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	statusErr := fmt.Errorf("status write failed")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	// An empty snapshot differs from the final status (which gains a Ready
-	// condition), so the write must be attempted.
-	snapshot := &keystonev1alpha1.KeystoneStatus{}
-	_, err := r.updateStatus(context.Background(), ks, snapshot, ctrl.Result{}, nil)
-	g.Expect(err).To(HaveOccurred(), "a changed status must attempt the write")
-	g.Expect(err.Error()).To(ContainSubstring("updating status:"))
-}
-
-// TestUpdateStatus_StatusErrorOnly_Returned verifies that when reconcileErr is
-// nil and Status().Update() fails, the returned error wraps only the status
-// error with 'updating status:' prefix.
-func TestUpdateStatus_StatusErrorOnly_Returned(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	statusErr := fmt.Errorf("conflict on status update")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, nil)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("updating status:"))
-	g.Expect(err.Error()).To(ContainSubstring("conflict on status update"))
-}
-
-// TestUpdateStatus_StatusErrorOnly_NoNilSegments verifies that when reconcileErr
-// is nil and Status().Update() fails, the error string does not contain '<nil>'
-// or empty segments from errors.Join.
-func TestUpdateStatus_StatusErrorOnly_NoNilSegments(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	statusErr := fmt.Errorf("status write failed")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{}, nil)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).NotTo(ContainSubstring("<nil>"),
-		"error string must not contain <nil> from nil error arguments")
-	g.Expect(err.Error()).NotTo(HavePrefix("\n"),
-		"error string must not start with a newline from joined nil")
-}
-
-// TestUpdateStatus_ResultPassthrough_DualFailure verifies that when both errors
-// are non-nil, the returned ctrl.Result is ctrl.Result{} (empty).
-func TestUpdateStatus_ResultPassthrough_DualFailure(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	reconcileErr := fmt.Errorf("reconcile error")
-	statusErr := fmt.Errorf("status error")
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), statusErr)
-
-	result, _ := r.updateStatus(context.Background(), ks, nil, ctrl.Result{RequeueAfter: 5 * time.Second}, reconcileErr)
-
-	g.Expect(result).To(Equal(ctrl.Result{}),
-		"dual-failure should return empty Result so controller-runtime applies error-based backoff")
-}
-
-// TestUpdateStatus_ResultPassthrough_WithRequeueAfter verifies that when status
-// update succeeds and the input result has RequeueAfter set, the returned
-// ctrl.Result preserves RequeueAfter.
-func TestUpdateStatus_ResultPassthrough_WithRequeueAfter(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), nil) // status update succeeds
-	inputResult := ctrl.Result{RequeueAfter: 30 * time.Second}
-
-	result, err := r.updateStatus(context.Background(), ks, nil, inputResult, nil)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(inputResult),
-		"result must be passed through unchanged when status update succeeds")
-}
-
-// TestUpdateStatus_ReaggregatesReadyWhenSubConditionDegrades verifies that
-// updateStatus recomputes the aggregate Ready condition on every persist, so a
-// CR that was fully Ready flips to Ready=False the moment a sub-condition
-// degrades and short-circuits the reconcile chain — rather than leaving Ready
-// stale at True. This is the keystone-side network-partition scenario: the
-// database-aware readiness probe depools the Pods, reconcileDeployment requeues
-// with DeploymentReady=False, and the aggregate Ready must follow it down. A
-// missing re-aggregation here was why the mariadb-network-partition chaos test
-// timed out waiting for Ready=False (SC-CHAOS-006).
-func TestUpdateStatus_ReaggregatesReadyWhenSubConditionDegrades(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, ks := newUpdateStatusReconciler(t, testKeystone(), nil)
-
-	// Seed a status as if a prior fully-healthy pass had completed — every
-	// sub-condition True and the aggregate Ready True — except DeploymentReady,
-	// which has just degraded to False under the partition.
-	for _, ct := range subConditionTypes {
-		status := metav1.ConditionTrue
-		if ct == "DeploymentReady" {
-			status = metav1.ConditionFalse
-		}
-		meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-			Type:   ct,
-			Status: status,
-			Reason: "Seed",
-		})
-	}
-	meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-		Type:   "Ready",
-		Status: metav1.ConditionTrue,
-		Reason: "AllReady",
-	})
-
-	_, err := r.updateStatus(context.Background(), ks, nil, ctrl.Result{RequeueAfter: time.Second}, nil)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	updated := &keystonev1alpha1.Keystone{}
-	g.Expect(r.Get(context.Background(), client.ObjectKeyFromObject(ks), updated)).To(Succeed())
-	readyCond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-	g.Expect(readyCond).NotTo(BeNil(), "Ready condition must be present")
-	g.Expect(readyCond.Status).To(Equal(metav1.ConditionFalse),
-		"Ready must flip to False once DeploymentReady degrades, not stay stale at True")
-	g.Expect(readyCond.Reason).To(Equal("NotAllReady"))
+	_, cached := r.configRenderCacheHit(ks, "", "", false, nil)
+	g.Expect(cached).To(BeFalse(), "the config-render entry of a gone CR must be evicted")
+	g.Expect(r.healthProbeCache.Has(key)).To(BeFalse(), "the health probe of a gone CR must be evicted")
 }
 
 func TestSubConditionTypesIncludesKeystoneAPIReady(t *testing.T) {
 	g := NewGomegaWithT(t)
 	g.Expect(subConditionTypes).To(ContainElement("KeystoneAPIReady"))
-}
-
-func TestAggregateReadyIncludesKeystoneAPIReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// All expected sub-conditions are True EXCEPT KeystoneAPIReady is missing.
-	// aggregateReady must return false when KeystoneAPIReady is absent.
-	conditions := []metav1.Condition{
-		{Type: "SecretsReady", Status: metav1.ConditionTrue},
-		{Type: "FernetKeysReady", Status: metav1.ConditionTrue},
-		{Type: "CredentialKeysReady", Status: metav1.ConditionTrue},
-		{Type: "DatabaseReady", Status: metav1.ConditionTrue},
-		{Type: conditionTypePolicyValidReady, Status: metav1.ConditionTrue},
-		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
-		{Type: "HPAReady", Status: metav1.ConditionTrue},
-		{Type: "VPAReady", Status: metav1.ConditionTrue},
-		{Type: "NetworkPolicyReady", Status: metav1.ConditionTrue},
-		{Type: "BootstrapReady", Status: metav1.ConditionTrue},
-		{Type: "TrustFlushReady", Status: metav1.ConditionTrue},
-	}
-	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeFalse(),
-		"aggregateReady should return false when KeystoneAPIReady condition is missing")
-}
-
-func TestAggregateReadyAllTrueWithKeystoneAPIReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// All sub-conditions including KeystoneAPIReady are True.
-	conditions := []metav1.Condition{
-		{Type: "SecretsReady", Status: metav1.ConditionTrue},
-		{Type: "FernetKeysReady", Status: metav1.ConditionTrue},
-		{Type: "CredentialKeysReady", Status: metav1.ConditionTrue},
-		{Type: "DatabaseReady", Status: metav1.ConditionTrue},
-		{Type: conditionTypeDatabaseTLSReady, Status: metav1.ConditionTrue},
-		{Type: conditionTypePolicyValidReady, Status: metav1.ConditionTrue},
-		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
-		{Type: "KeystoneAPIReady", Status: metav1.ConditionTrue},
-		{Type: "HPAReady", Status: metav1.ConditionTrue},
-		{Type: "VPAReady", Status: metav1.ConditionTrue},
-		{Type: "NetworkPolicyReady", Status: metav1.ConditionTrue},
-		{Type: conditionTypeHTTPRouteReady, Status: metav1.ConditionTrue},
-		{Type: "BootstrapReady", Status: metav1.ConditionTrue},
-		{Type: "TrustFlushReady", Status: metav1.ConditionTrue},
-		{Type: conditionTypePasswordRotationReady, Status: metav1.ConditionTrue},
-		{Type: conditionTypeIdentityBackendsReady, Status: metav1.ConditionTrue},
-	}
-	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeTrue(),
-		"aggregateReady should return true when all conditions including KeystoneAPIReady are True")
 }
 
 // TestSubConditionTypes_IncludesHTTPRouteReady verifies the HTTPRouteReady
@@ -1546,30 +1211,6 @@ func TestAggregateReadyAllTrueWithKeystoneAPIReady(t *testing.T) {
 func TestSubConditionTypes_IncludesHTTPRouteReady(t *testing.T) {
 	g := NewGomegaWithT(t)
 	g.Expect(subConditionTypes).To(ContainElement(conditionTypeHTTPRouteReady))
-}
-
-// TestAggregateReady_MissingHTTPRouteReady_ReturnsFalse verifies that
-// aggregateReady returns false when the HTTPRouteReady condition is absent,
-// ensuring the Ready aggregate gates on HTTPRoute acceptance.
-func TestAggregateReady_MissingHTTPRouteReady_ReturnsFalse(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// All expected sub-conditions True EXCEPT HTTPRouteReady is missing.
-	conditions := []metav1.Condition{
-		{Type: "SecretsReady", Status: metav1.ConditionTrue},
-		{Type: "FernetKeysReady", Status: metav1.ConditionTrue},
-		{Type: "CredentialKeysReady", Status: metav1.ConditionTrue},
-		{Type: "DatabaseReady", Status: metav1.ConditionTrue},
-		{Type: conditionTypePolicyValidReady, Status: metav1.ConditionTrue},
-		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
-		{Type: "KeystoneAPIReady", Status: metav1.ConditionTrue},
-		{Type: "HPAReady", Status: metav1.ConditionTrue},
-		{Type: "VPAReady", Status: metav1.ConditionTrue},
-		{Type: "NetworkPolicyReady", Status: metav1.ConditionTrue},
-		{Type: "BootstrapReady", Status: metav1.ConditionTrue},
-		{Type: "TrustFlushReady", Status: metav1.ConditionTrue},
-	}
-	g.Expect(commonconditions.AllTrue(conditions, subConditionTypes...)).To(BeFalse(),
-		"aggregateReady should return false when HTTPRouteReady condition is missing")
 }
 
 // TestSubConditionTypes_IncludesPasswordRotationReady verifies the
@@ -1590,283 +1231,8 @@ func TestSubReconcilerConditionTypes_MapsPasswordRotation(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// shortestRequeue tests
-// ---------------------------------------------------------------------------
-
-// TestShortestRequeue_AllZero verifies that shortestRequeue with all zero
-// Results returns ctrl.Result{} (zero value).
-func TestShortestRequeue_AllZero(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	result := commonreconcile.ShortestRequeue(ctrl.Result{}, ctrl.Result{}, ctrl.Result{})
-
-	g.Expect(result).To(Equal(ctrl.Result{}),
-		"all-zero inputs must produce a zero Result")
-}
-
-// TestShortestRequeue_SingleNonZero verifies that shortestRequeue with one
-// non-zero RequeueAfter returns that Result.
-func TestShortestRequeue_SingleNonZero(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	result := commonreconcile.ShortestRequeue(
-		ctrl.Result{},
-		ctrl.Result{RequeueAfter: 15 * time.Second},
-		ctrl.Result{},
-	)
-
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: 15 * time.Second}),
-		"single non-zero RequeueAfter must be returned")
-}
-
-// TestShortestRequeue_PicksMinimum verifies that shortestRequeue with
-// RequeueAfter 15s and 30s returns ctrl.Result{RequeueAfter: 15s}.
-func TestShortestRequeue_PicksMinimum(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	result := commonreconcile.ShortestRequeue(
-		ctrl.Result{RequeueAfter: 30 * time.Second},
-		ctrl.Result{RequeueAfter: 15 * time.Second},
-	)
-
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: 15 * time.Second}),
-		"must pick the shortest non-zero RequeueAfter")
-}
-
-// TestShortestRequeue_NoArgs verifies that shortestRequeue with zero
-// variadic arguments returns ctrl.Result{}.
-func TestShortestRequeue_NoArgs(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	result := commonreconcile.ShortestRequeue()
-
-	g.Expect(result).To(Equal(ctrl.Result{}),
-		"zero arguments must produce a zero Result")
-}
-
-// ---------------------------------------------------------------------------
-// mergeParallelConditions tests
-// ---------------------------------------------------------------------------
-
-// TestMergeParallelConditions_MergesCorrectly verifies that
-// mergeParallelConditions extracts FernetKeysReady from source copy and sets
-// it on destination.
-func TestMergeParallelConditions_MergesCorrectly(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	dst := testKeystone()
-	src := dst.DeepCopy()
-	// Simulate a parallel sub-reconciler setting FernetKeysReady on the copy.
-	meta.SetStatusCondition(&src.Status.Conditions, metav1.Condition{
-		Type:               "FernetKeysReady",
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: src.Generation,
-		Reason:             "FernetKeysReady",
-		Message:            "Fernet keys are ready",
-	})
-
-	commonreconcile.MergeCondition(&dst.Status.Conditions, src.Status.Conditions, "FernetKeysReady")
-
-	cond := meta.FindStatusCondition(dst.Status.Conditions, "FernetKeysReady")
-	g.Expect(cond).NotTo(BeNil(), "FernetKeysReady must be present on dst after merge")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal("FernetKeysReady"))
-}
-
-// TestMergeParallelConditions_SkipsMissingCondition verifies that
-// mergeParallelConditions does not modify destination when source copy lacks
-// the expected condition type.
-func TestMergeParallelConditions_SkipsMissingCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	dst := testKeystone()
-	src := dst.DeepCopy()
-	// src has no FernetKeysReady condition.
-
-	commonreconcile.MergeCondition(&dst.Status.Conditions, src.Status.Conditions, "FernetKeysReady")
-
-	cond := meta.FindStatusCondition(dst.Status.Conditions, "FernetKeysReady")
-	g.Expect(cond).To(BeNil(),
-		"FernetKeysReady must not appear on dst when absent from src")
-}
-
-// TestMergeParallelConditions_PreservesExistingConditions verifies that
-// mergeParallelConditions does not overwrite pre-existing conditions (e.g.
-// SecretsReady) on the destination.
-func TestMergeParallelConditions_PreservesExistingConditions(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	dst := testKeystone()
-	// Simulate SecretsReady already set on dst by a prior sequential reconciler.
-	meta.SetStatusCondition(&dst.Status.Conditions, metav1.Condition{
-		Type:               "SecretsReady",
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: dst.Generation,
-		Reason:             "SecretsReady",
-		Message:            "Secrets are ready",
-	})
-
-	src := dst.DeepCopy()
-	// Simulate parallel sub-reconciler setting FernetKeysReady on the copy.
-	meta.SetStatusCondition(&src.Status.Conditions, metav1.Condition{
-		Type:               "FernetKeysReady",
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: src.Generation,
-		Reason:             "FernetKeysReady",
-		Message:            "Fernet keys are ready",
-	})
-
-	commonreconcile.MergeCondition(&dst.Status.Conditions, src.Status.Conditions, "FernetKeysReady")
-
-	// SecretsReady must still be present and unchanged.
-	secretsCond := meta.FindStatusCondition(dst.Status.Conditions, "SecretsReady")
-	g.Expect(secretsCond).NotTo(BeNil(), "SecretsReady must be preserved on dst")
-	g.Expect(secretsCond.Status).To(Equal(metav1.ConditionTrue))
-
-	// FernetKeysReady must also be present.
-	fernetCond := meta.FindStatusCondition(dst.Status.Conditions, "FernetKeysReady")
-	g.Expect(fernetCond).NotTo(BeNil(), "FernetKeysReady must be merged onto dst")
-	g.Expect(fernetCond.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// ---------------------------------------------------------------------------
 // reconcileParallelGroup tests
 // ---------------------------------------------------------------------------
-
-// TestReconcileParallelGroup_SuccessPath verifies that all sub-reconcilers run
-// concurrently, their conditions are merged onto the primary keystone, and the
-// shortest non-zero RequeueAfter is returned.
-func TestReconcileParallelGroup_SuccessPath(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newTestReconciler()
-	ks := testKeystone()
-
-	subs := []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
-		{
-			ConditionType: "FernetKeysReady",
-			Fn: func(_ context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-					Type:   "FernetKeysReady",
-					Status: metav1.ConditionTrue,
-					Reason: "Ready",
-				})
-				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-			},
-		},
-		{
-			ConditionType: "CredentialKeysReady",
-			Fn: func(_ context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-					Type:   "CredentialKeysReady",
-					Status: metav1.ConditionTrue,
-					Reason: "Ready",
-				})
-				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-			},
-		},
-		{
-			ConditionType: "NetworkPolicyReady",
-			Fn: func(_ context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-					Type:   "NetworkPolicyReady",
-					Status: metav1.ConditionTrue,
-					Reason: "Ready",
-				})
-				return ctrl.Result{}, nil
-			},
-		},
-	}
-
-	result, err := r.reconcileParallelGroup(context.Background(), ks, subs)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: 15 * time.Second}),
-		"must return shortest non-zero requeue")
-
-	// All conditions must be merged onto the primary keystone.
-	for _, condType := range []string{"FernetKeysReady", "CredentialKeysReady", "NetworkPolicyReady"} {
-		cond := meta.FindStatusCondition(ks.Status.Conditions, condType)
-		g.Expect(cond).NotTo(BeNil(), "condition %s must be merged", condType)
-		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	}
-}
-
-// TestReconcileParallelGroup_ErrorCancellation verifies that when one
-// sub-reconciler fails, errgroup cancels the derived context and the error is
-// propagated to the caller.
-func TestReconcileParallelGroup_ErrorCancellation(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newTestReconciler()
-	ks := testKeystone()
-
-	subs := []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
-		{
-			ConditionType: "FernetKeysReady",
-			Fn: func(_ context.Context, _ *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				return ctrl.Result{}, fmt.Errorf("fernet rotation failed")
-			},
-		},
-		{
-			ConditionType: "CredentialKeysReady",
-			Fn: func(ctx context.Context, _ *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				// Block until the context is cancelled by errgroup. If
-				// cancellation does not propagate, this goroutine hangs and
-				// the test times out — proving the contract.
-				<-ctx.Done()
-				return ctrl.Result{}, nil
-			},
-		},
-	}
-
-	_, err := r.reconcileParallelGroup(context.Background(), ks, subs)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("fernet rotation failed"))
-}
-
-// TestReconcileParallelGroup_PartialConditionMerge verifies that conditions
-// from successful sub-reconcilers are merged even when a peer fails, so that
-// partial progress is visible in status after updateStatus.
-func TestReconcileParallelGroup_PartialConditionMerge(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newTestReconciler()
-	ks := testKeystone()
-
-	subs := []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
-		{
-			ConditionType: "FernetKeysReady",
-			Fn: func(_ context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-					Type:   "FernetKeysReady",
-					Status: metav1.ConditionTrue,
-					Reason: "Ready",
-				})
-				return ctrl.Result{}, nil
-			},
-		},
-		{
-			ConditionType: "DatabaseReady",
-			Fn: func(_ context.Context, _ *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-				// Fail without setting a condition.
-				return ctrl.Result{}, fmt.Errorf("db migration failed")
-			},
-		},
-	}
-
-	_, err := r.reconcileParallelGroup(context.Background(), ks, subs)
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("db migration failed"))
-
-	// FernetKeysReady must still be merged despite the peer failure.
-	cond := meta.FindStatusCondition(ks.Status.Conditions, "FernetKeysReady")
-	g.Expect(cond).NotTo(BeNil(), "FernetKeysReady must be merged from successful goroutine")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-
-	// DatabaseReady should not be present (failed goroutine did not set it).
-	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")).To(BeNil(),
-		"DatabaseReady should not be set by the failing goroutine")
-}
 
 // TestReconcile_ParallelGroupSetsAllConditions exercises the full Reconcile()
 // entry point and verifies that FernetKeysReady, CredentialKeysReady, and
@@ -1975,88 +1341,6 @@ func TestReconcile_AddsFinalizerOnFirstReconcile(t *testing.T) {
 	// must be absent because we short-circuited after the finalizer Update.
 	g.Expect(meta.FindStatusCondition(updated.Status.Conditions, "SecretsReady")).To(BeNil(),
 		"sub-reconcilers must not run on the finalizer-install pass")
-}
-
-// TestReconcile_FinalizerAlreadyPresent_NoExtraUpdate verifies that when the
-// Keystone CR already carries the finalizer, Reconcile does NOT call Update on
-// the Keystone object (status updates go through SubResourceUpdate, not
-// Update) — proving the AddFinalizer path is skipped.
-func TestReconcile_FinalizerAlreadyPresent_NoExtraUpdate(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone() // testKeystone pre-populates the finalizer.
-
-	s := testScheme()
-	var keystoneUpdates int
-	cb := fake.NewClientBuilder().
-		WithScheme(s).
-		WithObjects(ks).
-		WithStatusSubresource(&keystonev1alpha1.Keystone{}, &esov1.ExternalSecret{}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-				if _, ok := obj.(*keystonev1alpha1.Keystone); ok {
-					keystoneUpdates++
-				}
-				return cl.Update(ctx, obj, opts...)
-			},
-		})
-	r := &KeystoneReconciler{
-		Client:   cb.Build(),
-		Scheme:   s,
-		Recorder: record.NewFakeRecorder(10),
-	}
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).NotTo(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"must not requeue when the finalizer is already present")
-	g.Expect(keystoneUpdates).To(Equal(0),
-		"no r.Update on Keystone must occur when the finalizer is already installed")
-}
-
-// TestReconcile_FinalizerUpdateConflict_ReturnsError verifies that a Conflict
-// on the finalizer-installing Update is propagated as a reconciler error so
-// controller-runtime retries with backoff.
-func TestReconcile_FinalizerUpdateConflict_ReturnsError(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Finalizers = nil
-
-	s := testScheme()
-	conflictErr := apierrors.NewConflict(keystoneGroupResource, ks.Name,
-		fmt.Errorf("the object has been modified; please apply your changes to the latest version and try again"))
-
-	cb := fake.NewClientBuilder().
-		WithScheme(s).
-		WithObjects(ks).
-		WithStatusSubresource(&keystonev1alpha1.Keystone{}, &esov1.ExternalSecret{}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
-				if _, ok := obj.(*keystonev1alpha1.Keystone); ok {
-					return conflictErr
-				}
-				return nil
-			},
-		})
-	r := &KeystoneReconciler{
-		Client:   cb.Build(),
-		Scheme:   s,
-		Recorder: record.NewFakeRecorder(10),
-	}
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	_, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).To(HaveOccurred(), "Conflict on AddFinalizer Update must surface as a reconciler error")
-	g.Expect(err.Error()).To(ContainSubstring("adding finalizer"),
-		"error must preserve the 'adding finalizer' wrapper from Reconcile")
-	g.Expect(apierrors.IsConflict(err)).To(BeTrue(),
-		"wrapped Conflict must remain recognizable via apierrors.IsConflict")
 }
 
 // unresolvableResolver is a ClusterResolver that never knows any cluster. It
@@ -2171,93 +1455,6 @@ func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
 		ConsistOf(commonreconcile.ReasonReconciliationSuspended))
 }
 
-// TestReconcile_SuspendedCRStatusConflictRequeues pins that Reconcile
-// returns the suspend gate's result: a Suspended condition write that loses to
-// a concurrent write requeues the pass after RequeueNextPass without an error,
-// and the requeued pass writes the condition. Nothing else requeues a
-// suspended CR.
-func TestReconcile_SuspendedCRStatusConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Spec.Suspend = true
-	r := newTestReconciler(ks)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstStatusUpdate())
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(meta.FindStatusCondition(updated.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-
-	result, err = r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{}))
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	suspended := meta.FindStatusCondition(updated.Status.Conditions, commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestReconcile_ResumedCRDropsSuspendedCondition pins the resume path: a CR
-// whose spec.suspend was cleared loses the Suspended condition left by the
-// suspended passes, and the same pass goes on to install the finalizer.
-func TestReconcile_ResumedCRDropsSuspendedCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Finalizers = nil
-	ks.Status.Conditions = []metav1.Condition{{
-		Type:               commonreconcile.ConditionTypeSuspended,
-		Status:             metav1.ConditionTrue,
-		Reason:             commonreconcile.ReasonReconciliationSuspended,
-		ObservedGeneration: 1,
-		LastTransitionTime: metav1.Now(),
-	}}
-	r := newTestReconciler(ks)
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(meta.FindStatusCondition(updated.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, keystoneFinalizer)).To(BeTrue())
-	g.Expect(drainEventReasons(r.Recorder.(*record.FakeRecorder))).To(
-		ConsistOf(commonreconcile.ReasonReconciliationResumed))
-}
-
-// TestReconcile_SuspendedTerminatingCRRunsDeletion pins that suspension never
-// holds a deletion: the deletion branch runs ahead of the gate, so a suspended
-// CR with no MariaDB CR and no backup PushSecret releases both finalizers in
-// one pass and is gone.
-func TestReconcile_SuspendedTerminatingCRRunsDeletion(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Spec.Suspend = true
-
-	r := newTestReconciler(ks)
-	ctx := context.Background()
-	_ = markKeystoneTerminating(t, r.Client, ks)
-
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{}))
-	getErr := r.Get(ctx, req.NamespacedName, &keystonev1alpha1.Keystone{})
-	g.Expect(apierrors.IsNotFound(getErr)).To(BeTrue(), "the finalizers are released as for an unsuspended CR")
-	g.Expect(drainEventReasons(r.Recorder.(*record.FakeRecorder))).NotTo(
-		ContainElement(commonreconcile.ReasonReconciliationSuspended))
-}
-
 // TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizers is the guard
 // against a CR that can never be deleted. Deregistering a target cluster is a
 // documented operation, and a CR that already provisioned on it carries both
@@ -2314,78 +1511,6 @@ func TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizers(t *testing
 	expectEvent(g, r, "Warning RemoteChildrenAbandoned")
 }
 
-// TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizers pins the other
-// half of that contract. Cluster engagement is asynchronous, so a registered
-// cluster does not resolve either while the provider is still syncing after an
-// operator restart. A CR deleted in that window must requeue rather than release
-// its finalizers: abandoning here would leave its children running on a cluster
-// that is perfectly reachable, with no CR left to retry from.
-func TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizers(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet"}
-
-	r := newTestReconciler(ks)
-	r.Resolver = unresolvableResolver{}
-	ctx := context.Background()
-	// Deleted just now, so the whole abandon window is still ahead.
-	_ = markKeystoneTerminating(t, r.Client, ks)
-
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, keystoneFinalizer)).To(BeTrue(),
-		"a target that may still be engaging must not cost the CR its finalizers")
-	g.Expect(controllerutil.ContainsFinalizer(&updated, keystoneOpenBaoFinalizer)).To(BeTrue())
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it,
-	// a namespace stuck Terminating looks like a wedged finalizer and can only
-	// be told apart by correlating operator logs across replicas.
-	cond := meta.FindStatusCondition(updated.Status.Conditions, "SecretsReady")
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet"))
-}
-
-// TestReconcile_TerminatingCR_SkipsSubReconcilers verifies that when the CR is
-// terminating with the Keystone finalizer present, Reconcile delegates to
-// reconcileDelete and never invokes any sub-reconciler — proven by the absence
-// of any sub-reconciler condition (e.g. SecretsReady) on the CR after the
-// reconcile.
-func TestReconcile_TerminatingCR_SkipsSubReconcilers(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	// Attach a foreign finalizer so the CR stays in etcd after reconcileDelete
-	// releases the Keystone finalizer, letting the test inspect conditions on
-	// the terminating CR.
-	ks.Finalizers = append(ks.Finalizers, "foreign.example.com/keep-alive")
-	db, user, grant := mariaDBResources(ks)
-
-	r := newTestReconciler(ks, db, user, grant)
-	ctx := context.Background()
-	_ = markKeystoneTerminating(t, r.Client, ks)
-
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	_, err := r.Reconcile(ctx, req)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed(),
-		"Keystone must remain while the foreign finalizer is attached")
-
-	// No sub-reconciler ran: each first-phase sub-condition must be absent.
-	for _, condType := range []string{"SecretsReady", "FernetKeysReady", "CredentialKeysReady", "DatabaseReady", "NetworkPolicyReady"} {
-		g.Expect(meta.FindStatusCondition(updated.Status.Conditions, condType)).To(BeNil(),
-			"condition %s must not be set on a terminating CR", condType)
-	}
-}
-
 // TestReconcile_TerminatingCR_IssuesDeleteAndReleasesFinalizer verifies that
 // Reconcile on a terminating CR issues Delete on every MariaDB CR and releases
 // the Keystone finalizer in a single pass, even while the MariaDB CRs are held
@@ -2394,6 +1519,8 @@ func TestReconcile_TerminatingCR_SkipsSubReconcilers(t *testing.T) {
 func TestReconcile_TerminatingCR_IssuesDeleteAndReleasesFinalizer(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
+	// Managed mode: the finalizer deletes only the MariaDB CRs it controls.
+	ks.Spec.Database = managedKeystone().Spec.Database
 	db, user, grant := mariaDBResources(ks)
 	// Pending-delete finalizers hold the MariaDB CRs in Terminating state so
 	// the test can verify they were marked for deletion before the Keystone
@@ -2439,31 +1566,6 @@ func TestReconcile_TerminatingCR_IssuesDeleteAndReleasesFinalizer(t *testing.T) 
 	}
 }
 
-// TestReconcile_TerminatingCR_WithoutFinalizer_NoOp verifies that a terminating
-// CR without the Keystone finalizer is a no-op: no events, no Updates, empty
-// result. This mirrors a CR created before this operator version, or one whose
-// finalizer was already released in a prior pass.
-func TestReconcile_TerminatingCR_WithoutFinalizer_NoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	// Replace the Keystone finalizer with an unrelated one so the CR is held in
-	// Terminating state by someone else and reconcileDelete hits the
-	// no-finalizer fast path.
-	ks.Finalizers = []string{"foreign.example.com/finalizer"}
-
-	r := newTestReconciler(ks)
-	ctx := context.Background()
-	_ = markKeystoneTerminating(t, r.Client, ks)
-
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{}),
-		"no-finalizer terminating CR must produce an empty Result")
-	expectNoEvent(g, r)
-}
-
 // ---------------------------------------------------------------------------
 // Reconcile finalizer event-emission tests
 // ---------------------------------------------------------------------------
@@ -2475,6 +1577,8 @@ func TestReconcile_TerminatingCR_WithoutFinalizer_NoOp(t *testing.T) {
 func TestReconcile_TerminatingCR_EmitsFinalizingDatabaseEvent(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
+	// Managed mode: the finalizer deletes only the MariaDB CRs it controls.
+	ks.Spec.Database = managedKeystone().Spec.Database
 	db, user, grant := mariaDBResources(ks)
 
 	r := newTestReconciler(ks, db, user, grant)
@@ -2513,6 +1617,8 @@ drain:
 func TestReconcile_TerminatingCR_EmitsFinalizingDatabaseEventOnlyOnce(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
+	// Managed mode: the finalizer deletes only the MariaDB CRs it controls.
+	ks.Spec.Database = managedKeystone().Spec.Database
 	// Foreign finalizer keeps the Keystone CR in etcd after the first pass
 	// releases the Keystone finalizer, so the second pass actually re-enters
 	// reconcileDelete and must apply its own suppression logic.
@@ -2560,7 +1666,7 @@ drain:
 
 // TestReconcile_TerminatingCR_SentinelSuppressesEventAfterUpdateConflict is a
 // sibling to TestReconcile_TerminatingCR_EmitsFinalizingDatabaseEventOnlyOnce
-// that specifically exercises the hasLiveMariaDBResources sentinel path with
+// that specifically exercises the finalizeDatabaseResources sentinel path with
 // the keystoneFinalizer retained across passes. In the foreign-finalizer
 // variant, the Keystone finalizer is removed on the first pass and the second
 // pass exits early via the ContainsFinalizer guard — so suppression is proven
@@ -2572,6 +1678,8 @@ drain:
 func TestReconcile_TerminatingCR_SentinelSuppressesEventAfterUpdateConflict(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
+	// Managed mode: the finalizer deletes only the MariaDB CRs it controls.
+	ks.Spec.Database = managedKeystone().Spec.Database
 	db, user, grant := mariaDBResources(ks)
 	// Pending-delete finalizers hold the MariaDB CRs in Terminating state
 	// after the first pass's Delete so the sentinel observes
@@ -2621,7 +1729,7 @@ func TestReconcile_TerminatingCR_SentinelSuppressesEventAfterUpdateConflict(t *t
 
 	// Verify both preconditions for the sentinel path on pass 2:
 	// (a) the keystone finalizer is still on the persisted CR, so pass 2
-	//     proceeds past the ContainsFinalizer guard into hasLiveMariaDBResources
+	//     proceeds past the ContainsFinalizer guard into finalizeDatabaseResources
 	// (b) the MariaDB CRs are Terminating, so the sentinel returns false and
 	//     suppresses FinalizingDatabase.
 	persisted := &keystonev1alpha1.Keystone{}
@@ -2701,7 +1809,7 @@ drain:
 		}
 	}
 	g.Expect(events).To(ContainElement(ContainSubstring("DatabaseFinalized")),
-		"DatabaseFinalized event must be emitted after finalizeDatabaseResources reports done")
+		"DatabaseFinalized event must be emitted before the finalizer is released")
 	g.Expect(events).NotTo(ContainElement(ContainSubstring("FinalizingDatabase")),
 		"FinalizingDatabase must not be emitted for a brownfield CR with no MariaDB CRs")
 
@@ -2746,90 +1854,6 @@ func TestReconcile_AddsOpenBaoFinalizerOnFirstReconcile(t *testing.T) {
 	// Update.
 	g.Expect(meta.FindStatusCondition(updated.Status.Conditions, "SecretsReady")).To(BeNil(),
 		"sub-reconcilers must not run on the openbao-finalizer install pass")
-}
-
-// TestReconcile_OpenBaoFinalizerAlreadyPresent_NoExtraUpdate verifies that
-// when the Keystone CR already carries both finalizers, Reconcile does NOT
-// call Update on the Keystone object — proving the openbao AddFinalizer path
-// is skipped in steady state.
-func TestReconcile_OpenBaoFinalizerAlreadyPresent_NoExtraUpdate(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone() // testKeystone pre-populates BOTH finalizers.
-
-	s := testScheme()
-	var keystoneUpdates int
-	cb := fake.NewClientBuilder().
-		WithScheme(s).
-		WithObjects(ks).
-		WithStatusSubresource(&keystonev1alpha1.Keystone{}, &esov1.ExternalSecret{}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-				if _, ok := obj.(*keystonev1alpha1.Keystone); ok {
-					keystoneUpdates++
-				}
-				return cl.Update(ctx, obj, opts...)
-			},
-		})
-	r := &KeystoneReconciler{
-		Client:   cb.Build(),
-		Scheme:   s,
-		Recorder: record.NewFakeRecorder(10),
-	}
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).NotTo(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"must not requeue when both finalizers are already present")
-	g.Expect(keystoneUpdates).To(Equal(0),
-		"no r.Update on Keystone must occur when both finalizers are already installed")
-}
-
-// TestReconcile_OpenBaoFinalizerUpdateConflict_ReturnsError verifies that a
-// Conflict on the openbao-finalizer-installing Update is propagated as a
-// reconciler error so controller-runtime retries with backoff.
-func TestReconcile_OpenBaoFinalizerUpdateConflict_ReturnsError(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	// MariaDB finalizer already installed so the conflict fires on the
-	// openbao AddFinalizer Update, not the MariaDB one.
-	ks.Finalizers = []string{keystoneFinalizer}
-
-	s := testScheme()
-	conflictErr := apierrors.NewConflict(keystoneGroupResource, ks.Name,
-		fmt.Errorf("the object has been modified; please apply your changes to the latest version and try again"))
-
-	cb := fake.NewClientBuilder().
-		WithScheme(s).
-		WithObjects(ks).
-		WithStatusSubresource(&keystonev1alpha1.Keystone{}, &esov1.ExternalSecret{}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
-				if _, ok := obj.(*keystonev1alpha1.Keystone); ok {
-					return conflictErr
-				}
-				return nil
-			},
-		})
-	r := &KeystoneReconciler{
-		Client:   cb.Build(),
-		Scheme:   s,
-		Recorder: record.NewFakeRecorder(10),
-	}
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-
-	_, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).To(HaveOccurred(), "Conflict on openbao AddFinalizer Update must surface as a reconciler error")
-	g.Expect(err.Error()).To(ContainSubstring(`adding finalizer "keystone.openstack.c5c3.io/openbao-finalizer"`),
-		"error must carry the finalizer-attributed wrapper from EnsureFinalizer")
-	g.Expect(apierrors.IsConflict(err)).To(BeTrue(),
-		"wrapped Conflict must remain recognizable via apierrors.IsConflict")
 }
 
 // TestReconcile_TerminatingCR_RequeuesWhilePushSecretsExist verifies that a
@@ -2994,25 +2018,6 @@ drain:
 		"Keystone must be removed after the openbao finalizer is released")
 }
 
-// TestReconcile_FinalizerReleaseOnAGoneCREndsThePass pins a pass that read the
-// CR from a cache still holding it after an earlier pass released it: every
-// release finds the CR gone, and the pass ends without the Reconciler error
-// controller-runtime would log and count.
-func TestReconcile_FinalizerReleaseOnAGoneCREndsThePass(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	r := newTestReconciler(ks)
-	terminating := markKeystoneTerminating(t, r.Client, ks)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.NotFoundOnUpdate())
-
-	result, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: client.ObjectKeyFromObject(terminating),
-	})
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{}))
-}
-
 // TestReconcile_FinalizerReleaseOnAGoneCRStillDropsMetrics pins the clean-up of
 // a pass whose release finds the CR already gone: the per-CR series, the health
 // probe entry and the config-render entry are dropped all the same, because no
@@ -3035,9 +2040,8 @@ func TestReconcile_FinalizerReleaseOnAGoneCRStillDropsMetrics(t *testing.T) {
 	_ = markKeystoneTerminating(t, r.Client, ks)
 	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.NotFoundOnUpdate())
 
-	_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
-
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})).To(BeZero(),
+		"a release that finds the CR gone ends the pass")
 	g.Expect(findMetricByLabels(t, ctrlmetrics.Registry, "keystone_operator_db_sync_total", labels)).To(BeNil(),
 		"the per-CR series must not outlive the CR they are labelled with")
 	g.Expect(r.healthProbeCache.Has(key)).To(BeFalse(),
@@ -4695,11 +3699,10 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other-credentials", Namespace: "default"}})
 	target := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(deployment, service, pushSecret, grant, unlabelled, foreign).Build()
+	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Client: target})
 
 	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(terminating)})).To(BeZero())
 
 	for _, child := range []client.Object{deployment, service, pushSecret, grant} {
 		err := target.Get(ctx, client.ObjectKeyFromObject(child), child.DeepCopyObject().(client.Object))
@@ -4716,155 +3719,4 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 	g.Expect(controllerutil.ContainsFinalizer(&updated, commonmulticluster.RemoteChildrenFinalizer)).To(BeFalse(),
 		"a completed sweep must release the finalizer")
 	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"))
-}
-
-// TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases covers the
-// deregistered target cluster. Its children cannot be reached, so holding the
-// finalizer would only strand the CR in Terminating; the objects left running
-// are announced rather than silently dropped. Any attempt to sweep through the
-// nil client would fault, which is what proves nothing was deleted.
-func TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteKeystone(t)
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, nil, terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	expectEvent(g, r, "Warning RemoteChildrenAbandoned")
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(terminating), &updated)).To(Succeed())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, commonmulticluster.RemoteChildrenFinalizer)).To(BeFalse(),
-		"an unreachable target cluster must not pin the CR forever")
-}
-
-// TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp pins the guard a
-// local CR relies on. It never carries the finalizer, its children are
-// collected from their owner references, and a sweep running anyway would
-// delete objects on the management cluster that the cascade already owns.
-func TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	r := newTestReconciler(ks)
-
-	s := remoteChildrenScheme(t)
-	child := ownedRemoteChild(t, s, ks,
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "test-keystone", Namespace: "default"}})
-	target := fake.NewClientBuilder().WithScheme(s).WithObjects(child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), ks)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.Deployment{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	expectNoEvent(g, r)
-}
-
-// TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer is the guard
-// against a CR that leaves etcd while its children keep running. A list the
-// target cluster refuses says nothing about whether children exist, so the
-// pass has to fail and sweep again on the next one.
-func TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteKeystone(t)
-
-	s := remoteChildrenScheme(t)
-	child := ownedRemoteChild(t, s, terminating,
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "test-keystone", Namespace: "default"}})
-	target := fake.NewClientBuilder().WithScheme(s).WithObjects(child).
-		WithInterceptorFuncs(interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if list.GetObjectKind().GroupVersionKind().Kind == "DeploymentList" {
-					return apierrors.NewForbidden(appsv1.Resource("deployments"), "", nil)
-				}
-				return c.List(ctx, list, opts...)
-			},
-		}).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).To(MatchError(ContainSubstring("listing remote Deployment children for teardown")))
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.Deployment{})).To(Succeed())
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(terminating), &updated)).To(Succeed())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, commonmulticluster.RemoteChildrenFinalizer)).To(BeTrue(),
-		"a failed sweep must keep the finalizer so the next pass retries")
-}
-
-// TestReconcile_RemoteChildrenReleaseConflictRequeues pins the answer to a
-// remote-children release that loses to a newer copy of the CR: the pass
-// requeues after RequeueNextPass without an error and keeps the finalizer,
-// and the next pass releases it from a fresh read.
-func TestReconcile_RemoteChildrenReleaseConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteKeystone(t)
-	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{
-		Client: fake.NewClientBuilder().WithScheme(remoteChildrenScheme(t)).Build(),
-	})
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstUpdate())
-	ctx := context.Background()
-	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(terminating)}
-
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(updated.Finalizers).To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-
-	result, err = r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.IsZero()).To(BeTrue())
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"))
-}
-
-// TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster verifies that
-// a CR naming a target cluster is pinned before anything is projected onto it,
-// so a deletion issued between this pass and the next still funnels through
-// the sweep.
-func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone()
-	ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	r := newTestReconciler(ks)
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	result, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the pass installing the finalizer must requeue before any sub-reconciler runs")
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, commonmulticluster.RemoteChildrenFinalizer)).To(BeTrue())
-}
-
-// TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer pins the other
-// half. A CR that keeps its children on the management cluster has nothing for
-// the sweep to do, and a finalizer it does not need is one more thing that can
-// block its deletion.
-func TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ks := testKeystone() // No spec.targetClusterRef: children stay local.
-	r := newTestReconciler(ks)
-
-	ctx := context.Background()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ks.Name, Namespace: ks.Namespace}}
-	_, err := r.Reconcile(ctx, req)
-
-	g.Expect(err).NotTo(HaveOccurred())
-
-	var updated keystonev1alpha1.Keystone
-	g.Expect(r.Get(ctx, req.NamespacedName, &updated)).To(Succeed())
-	g.Expect(controllerutil.ContainsFinalizer(&updated, commonmulticluster.RemoteChildrenFinalizer)).To(BeFalse(),
-		"a local CR must keep the finalizer set it always had")
 }

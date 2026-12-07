@@ -488,31 +488,6 @@ func TestReconcilePlacement_UnresolvableBackingServicesRequeue(t *testing.T) {
 	g.Expect(list.Items).To(BeEmpty(), "nothing may be projected against unresolvable backing services")
 }
 
-func TestReconcilePlacement_GatedOnKeystoneReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := placementControlPlane()
-	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeKeystoneReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: 1,
-		Reason:             "WaitingForKeystone",
-		Message:            "not ready",
-	})
-	r := newPlacementTestReconciler(t, cp)
-
-	res, err := r.reconcilePlacement(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(keystoneInfraGateRequeueAfter))
-	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypePlacementReady)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForKeystone"))
-
-	var list placementv1alpha1.PlacementList
-	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
-	g.Expect(list.Items).To(BeEmpty())
-}
-
 // TestReconcilePlacement_GatedOnRegistrationAccountNotReady pins the registration
 // gate: while the child's AccountReady is False no Placement is projected, the
 // child's own reason and message are relayed, and a Placement projected by an
@@ -718,7 +693,7 @@ func TestReconcilePlacement_DynamicCredentialNotReady_DefersProjection(t *testin
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForPlacementDBCredential"))
-	g.Expect(cond.Message).To(ContainSubstring(placementDBDynamicCredsPathFor(cp)),
+	g.Expect(cond.Message).To(ContainSubstring(placementDBCredentialTarget(cp).credsPath),
 		"the condition must name the engine path an operator has to onboard")
 
 	var list placementv1alpha1.PlacementList

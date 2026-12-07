@@ -410,3 +410,36 @@ func TestReconcileSecrets_NamespaceScopedRefusesClusterStore(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal("ClusterSecretStoreUnsupported"))
 	g.Expect(cond.ObservedGeneration).To(Equal(neutron.Generation))
 }
+
+// TestRotatedNotifierPasswordChangesOnlyItsAnnotation pins what a credential
+// rotation reaches: the password arrives through the environment, so the pods
+// roll through the one pod-template annotation that digests it. The rendered
+// config carries no password and keeps its revision, so the rotation neither
+// re-runs the db-sync Job that mounts it nor moves any other digest.
+func TestRotatedNotifierPasswordChangesOnlyItsAnnotation(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron := validNeutron()
+	neutron.Spec.Nova = novaNotifierSpec()
+	r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
+		neutronDBSecret(), neutronServiceUserSecret("pw"), neutronNovaNotifierSecret("first"))
+	pass := func() (map[string]string, string) {
+		res, authtoken, notifier, err := r.reconcileSecrets(ctx, r.Client, neutron)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		_, configMapName, err := r.reconcileConfig(ctx, r.Client, neutron, resolvedForConfig())
+		g.Expect(err).NotTo(HaveOccurred())
+		return neutronPodAnnotations("dsn", authtoken, "transport", "ovn", notifier), configMapName
+	}
+	before, configBefore := pass()
+
+	rotated := neutronNovaNotifierSecret("second")
+	g.Expect(r.Update(ctx, rotated)).To(Succeed())
+	after, configAfter := pass()
+
+	g.Expect(configAfter).To(Equal(configBefore), "a rotated password leaves the rendered config alone")
+	g.Expect(after[novaNotifierHashAnnotation]).To(Equal(secrets.AdminPasswordDigest("second")))
+	delete(before, novaNotifierHashAnnotation)
+	delete(after, novaNotifierHashAnnotation)
+	g.Expect(after).To(Equal(before), "no other digest moves")
+}

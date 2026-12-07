@@ -4,7 +4,7 @@
 
 // Tests for the pure builders in builtin_registrations.go: the per-service values
 // each desired*Registration hands to builtinRegistration, the account roles among
-// them.
+// them, and the readiness the ControlPlane reads back from the registration.
 package controller
 
 import (
@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -176,4 +177,46 @@ func TestBuiltinAccountRegistration_NeutronNovaNotifier(t *testing.T) {
 
 	g.Expect(desiredNeutronRegistration(cp).Spec.Account.Roles).To(Equal([]string{"service"}),
 		"the notifier's admin role must not leak onto the network service's own account")
+}
+
+// TestBuiltinRegistrationReadiness_RequiresCurrentGeneration pins the account
+// gate and the Ready fold to the registration's generation: a verdict written
+// for an earlier generation, or a cached read older than the apply, holds the
+// service under WaitingForServiceRegistration without relaying the stale
+// sub-conditions.
+func TestBuiltinRegistrationReadiness_RequiresCurrentGeneration(t *testing.T) {
+	childAt := func(generation, observed int64, status metav1.ConditionStatus) *c5c3v1alpha1.KeystoneService {
+		child := desiredGlanceRegistration(registrationControlPlane())
+		child.Generation = generation
+		for _, condType := range []string{conditionTypeKeystoneServiceAccountReady, conditionTypeReady} {
+			conditions.SetCondition(&child.Status.Conditions, metav1.Condition{
+				Type: condType, Status: status, ObservedGeneration: observed, Reason: "Stale",
+			})
+		}
+		return child
+	}
+	for name, child := range map[string]*c5c3v1alpha1.KeystoneService{
+		"current":                         childAt(3, 3, metav1.ConditionTrue),
+		"True for an earlier generation":  childAt(3, 2, metav1.ConditionTrue),
+		"False for an earlier generation": childAt(3, 2, metav1.ConditionFalse),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := registrationControlPlane()
+			current := name == "current"
+
+			ready, message := builtinRegistrationAccountReady(child, child)
+			g.Expect(ready).To(Equal(current))
+			_, halt := foldBuiltinRegistrationReady(cp, child, conditionTypeGlanceReady)
+			g.Expect(halt).To(Equal(!current))
+			if !current {
+				g.Expect(message).To(HaveSuffix("has not reported AccountReady for generation 3 yet"))
+				cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeGlanceReady)
+				g.Expect(cond.Reason).To(Equal(reasonWaitingForServiceRegistration))
+				g.Expect(cond.Message).To(HaveSuffix("has not reported Ready for generation 3 yet"))
+			}
+		})
+	}
+	_, message := builtinRegistrationAccountReady(childAt(3, 3, metav1.ConditionTrue), childAt(2, 2, metav1.ConditionTrue))
+	NewGomegaWithT(t).Expect(message).To(HaveSuffix("is not readable at generation 3 yet"))
 }

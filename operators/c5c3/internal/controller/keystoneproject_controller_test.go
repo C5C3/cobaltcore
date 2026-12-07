@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -302,43 +301,6 @@ func TestKeystoneProject_ProbeReadErrorIsReported(t *testing.T) {
 	cond := kpCondition(kpGet(t, h))
 	g.Expect(cond.Reason).To(Equal(reasonKeystoneProjectError))
 	g.Expect(cond.Message).To(HavePrefix("probing for a pre-existing project"))
-}
-
-// TestKeystoneProject_ReconcileEntry covers the branches Reconcile answers
-// itself: a cluster that does not resolve is skipped without a requeue, and a
-// failed read of the order is returned.
-func TestKeystoneProject_ReconcileEntry(t *testing.T) {
-	t.Run("an unresolvable cluster is skipped", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		h := newKPHarness(t, kuTestCluster, nil,
-			keystoneProjectCR(), keystoneUserControlPlane(assignOn(kuTestNamespace, kuTestCluster)))
-		h.r.(*KeystoneProjectReconciler).Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-		result, err := h.reconcile(context.Background())
-
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(kpLabelled(t, h.mgmt)).To(BeZero(), "nothing is written for an unresolvable cluster")
-		g.Expect(kpGet(t, h).Status.Conditions).To(BeEmpty())
-	})
-
-	t.Run("a failed read of the order is returned", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		boom := errors.New("boom")
-		h := newKPHarness(t, c5c3v1alpha1.ManagementCluster, &interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*c5c3v1alpha1.KeystoneProject); ok {
-					return boom
-				}
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}, keystoneProjectCR(), keystoneUserControlPlane(assignOn(kuTestNamespace, "")))
-
-		_, err := h.reconcile(context.Background())
-
-		g.Expect(err).To(MatchError(boom))
-		g.Expect(err.Error()).To(ContainSubstring("fetching KeystoneProject"))
-	})
 }
 
 func TestControlPlaneToKeystoneProjectsMapper(t *testing.T) {

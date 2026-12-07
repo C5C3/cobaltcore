@@ -23,7 +23,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -628,50 +627,6 @@ func TestKeystoneCatalogEntry_DeleteFailsOpenWithoutTheControlPlane(t *testing.T
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(kceGet(t, h)).To(BeNil(), "without a plane the finalizer is released at once")
 	g.Expect(kceLabelled(t, h.mgmt)).To(Equal(1), "only the Service K-ORC still holds is left")
-}
-
-// TestKeystoneCatalogEntry_ReconcileEntry covers the branches Reconcile answers
-// itself: a cluster that does not resolve is skipped without a requeue, and a
-// failed read of the order is returned.
-func TestKeystoneCatalogEntry_ReconcileEntry(t *testing.T) {
-	t.Run("an unresolvable cluster is skipped", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		order := keystoneCatalogEntryCR()
-		entry := assignOn(kuTestNamespace, kuTestCluster)
-		entry.AllowCatalogEntries = true
-		h := newOrderHarness(t, kuTestCluster, types.NamespacedName{Namespace: kuTestNamespace, Name: kceTestName},
-			nil, nil, []client.Object{order, keystoneUserControlPlane(entry)},
-			func(mgmt client.Client, _ commonmulticluster.ClusterResolver) orderReconciler {
-				return &KeystoneCatalogEntryReconciler{
-					Client: mgmt, Scheme: mgmt.Scheme(), Resolver: &childrenResolver{err: mcruntime.ErrClusterNotFound},
-				}
-			})
-
-		result, err := h.reconcile(context.Background())
-
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(kceLabelled(t, h.mgmt)).To(BeZero(), "nothing is written for an unresolvable cluster")
-		g.Expect(kceGet(t, h).Status.Conditions).To(BeEmpty())
-	})
-
-	t.Run("a failed read of the order is returned", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		boom := errors.New("boom")
-		h := newKCEHarness(t, &interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*c5c3v1alpha1.KeystoneCatalogEntry); ok {
-					return boom
-				}
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}, keystoneCatalogEntryCR(), kceControlPlane(true))
-
-		_, err := h.reconcile(context.Background())
-
-		g.Expect(err).To(MatchError(boom))
-		g.Expect(err.Error()).To(ContainSubstring("fetching KeystoneCatalogEntry"))
-	})
 }
 
 func TestControlPlaneToKeystoneCatalogEntriesMapper(t *testing.T) {

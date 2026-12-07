@@ -79,8 +79,9 @@ the last OIDC backend is detached. An explicitly enabled
 `services.horizon.multiDomain` keeps its domain field after an LDAP backend is
 detached.
 
-The SSO choices require both services to be published (Step 1). Until then the
-operator projects no `spec.websso`, even for a `Ready` backend, and logs why.
+The SSO choices require both services to be published (Step 1). Until then, or
+once either publication is removed, the operator projects no `spec.websso`, not
+even a retained block, and logs why.
 The local login form stays available alongside federated choices for the
 bootstrap admin and LDAP-domain users.
 

@@ -95,6 +95,10 @@ target cluster.
   builder omits are never claimed and a converged object is applied without a write.
 - Decodes the server response back into `obj`, so callers may read fresh status (e.g.
   readiness) without an extra `Get`.
+- `apply.EnsureObjectIfChanged`, used by the helpers of kinds the operator may get, first
+  reads the child from the API server, never from an informer cache, and sends no apply
+  when the merge would leave it unchanged and the field manager already owns exactly the
+  fields the builder sets. `obj` then holds the child as read, as fresh as an apply response.
 
 **Field manager:** the package exports `apply.FieldManager` (`"cobaltcore-operator"`), the
 stable field-manager name shared by all `Ensure*` helpers.
@@ -277,12 +281,13 @@ Creates or updates a MariaDB Database CR.
 
 **Behavior:**
 
-- Applies the desired Database via `apply.EnsureObject` (Server-Side Apply); the field
-  manager owns only the fields the builder sets, so server defaults on omitted fields
-  (for example `maxUserConnections` on a User whose provision params leave it unsized)
-  are preserved and a converged Database is not rewritten.
+- Applies the desired Database via `apply.EnsureObjectIfChanged` (Server-Side Apply), as
+  `EnsureDatabaseUser` applies the User and Grant; the field manager owns only the fields
+  the builder sets, so server defaults on omitted fields (for example `maxUserConnections`
+  on a User whose provision params leave it unsized) are preserved and a converged CR is
+  not sent at all.
 - Readiness is determined by the package-internal `isDatabaseReady` helper on the
-  server-fresh apply response.
+  server-fresh apply response, or on the uncached read a skipped apply hands back.
 
 ### EnsureDatabaseUser
 
@@ -334,11 +339,12 @@ Deployment exists but is not yet ready; `(false, error)` on failure.
 
 **Behavior:**
 
-- Applies the desired Deployment via `apply.EnsureObject` (Server-Side Apply); a converged
-  Deployment is not rewritten on every reconcile.
+- Applies the desired Deployment via `apply.EnsureObjectIfChanged` (Server-Side Apply); a
+  converged Deployment is not sent on any reconcile.
 - Retains a pre-apply `Get` only to delete-and-recreate on an immutable-selector change and
   to preserve the HPA-owned replica count when `spec.deployment.replicas` is left nil.
-- Readiness is determined by `IsDeploymentReady` on the server-fresh apply response.
+- Readiness is determined by `IsDeploymentReady` on the apply response, or on the
+  Deployment as the API server returned it when it needed no apply.
 
 ### EnsureService
 
@@ -356,7 +362,7 @@ Creates or updates a Service. Does not report readiness (Services are ready imme
 
 **Behavior:**
 
-- Applies the desired Service via `apply.EnsureObject` (Server-Side Apply). The builder
+- Applies the desired Service via `apply.EnsureObjectIfChanged` (Server-Side Apply). The builder
   leaves server-assigned fields (`ClusterIP`, `ClusterIPs`, `IPFamilies`, `NodePort`)
   unset, so the field manager never owns them and the API server keeps the values it
   assigned — no hand-rolled preservation is needed.
@@ -447,8 +453,8 @@ on a target cluster with ownership labels.
 
 **Behavior:**
 
-- Applies the desired CronJob via `apply.EnsureObject` (Server-Side Apply); a converged
-  CronJob is not rewritten, and spec changes take effect on the next scheduled run.
+- Applies the desired CronJob via `apply.EnsureObjectIfChanged` (Server-Side Apply); a
+  converged CronJob is not sent, and spec changes take effect on the next scheduled run.
 
 The Job completion and permanent-failure checks (`isJobComplete` / `isJobFailed`)
 are package-internal helpers consumed by `RunJob`.
@@ -876,7 +882,7 @@ A reconciler calls these packages from the steps of its pipeline. The figure
 shows the pipeline of the Keystone operator, and the table names the functions
 of this page each of its steps calls.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
 
 | Step | Functions of this page it calls |
 | --- | --- |

@@ -554,33 +554,33 @@ func TestReconcileBGPCleanup_JobCreateFailurePropagates(t *testing.T) {
 // compares the ConfigMap each worker Deployment mounts with the one Config
 // rendered on the same pass, and Workers is the step that writes those
 // Deployments. It runs ahead of the unnamed parallel group, which it hands its
-// poll to.
+// poll to. The NetworkPolicy step runs once its inputs resolved and before the
+// db-sync Jobs and the pods it opens egress for.
 func TestNeutronReconcile_BGPCleanupRunsAfterWorkers(t *testing.T) {
 	g := NewGomegaWithT(t)
 	r := &NeutronReconciler{}
 
 	var names []string
-	for _, step := range r.pipelineSteps(nil, validNeutron()) {
+	for _, step := range r.pipelineSteps(nil, validNeutron(), new(string)) {
 		names = append(names, step.Name)
 	}
 
-	cleanup := slices.Index(names, "BGPCleanup")
-	g.Expect(cleanup).To(BeNumerically(">", 0), "the pipeline runs BGPCleanup behind another step: %v", names)
-	g.Expect(names[cleanup-1]).To(Equal("Workers"), "BGPCleanup directly follows Workers: %v", names)
-	g.Expect(slices.Index(names, "")).To(BeNumerically(">", cleanup),
-		"the parallel group runs behind BGPCleanup: %v", names)
+	g.Expect(names).To(Equal([]string{
+		"Secrets", "DBConnectionSecret", "TransportURLSecret", "OVNEndpoints",
+		"NetworkPolicy", "OVNClientSecret", "Config", "OVNDBSync", "Database", "Deployment", "Workers",
+		"BGPCleanup", "",
+	}))
 }
 
 // TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup covers a detach that
 // waits for the plugin-free rollout: the pass still runs every member of the
-// parallel group, so an edit to the network policy, the gateway or the
-// autoscaler lands and the API health is probed, and it ends with the cleanup's
-// poll.
+// parallel group, so an edit to the gateway or the autoscaler lands and the API
+// health is probed, and it ends with the cleanup's poll.
 func TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := detachedNeutron()
 	r := newNeutronTestReconciler(neutron)
-	steps := r.pipelineSteps(r.Client, neutron)
+	steps := r.pipelineSteps(r.Client, neutron, new(string))
 	cleanup := slices.IndexFunc(steps, func(s commonreconcile.Step) bool { return s.Name == "BGPCleanup" })
 	g.Expect(cleanup).To(BeNumerically(">=", 0))
 
@@ -590,7 +590,7 @@ func TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup(t *testing.T) {
 	g.Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 	g.Expect(res.RequeueAfter).To(BeNumerically("<=", commonreconcile.RequeueDeploymentPolling))
 	g.Expect(neutronCondition(neutron, conditionTypeBGPReady).Reason).To(Equal(conditionReasonBGPCleanupPending))
-	for _, sub := range r.parallelSteps(r.Client, testOVNEndpoints, 0) {
+	for _, sub := range r.parallelSteps(r.Client) {
 		g.Expect(neutronCondition(neutron, sub.ConditionType)).NotTo(BeNil(),
 			"the parallel member %s ran while the cleanup waits", sub.Name)
 	}

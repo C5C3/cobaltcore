@@ -105,13 +105,10 @@ func (r *NovaComputeReconciler) reconcileNovaComputeServices(ctx context.Context
 		mapped, mappedErr = api.ListMappedHosts(ctx)
 	}
 
-	podReader, err := commonmulticluster.ResolveChildrenAPIReader(ctx, r.Resolver, r.APIReader, cr.Spec.TargetClusterRef)
+	podReader, err := r.poolPodReader(ctx, children, cr)
 	if err != nil {
 		novaComputeSkeleton.MarkFailed(cr, conditionTypeServicesReady, commonmulticluster.TargetClusterUnavailable, err)
 		return ctrl.Result{RequeueAfter: RequeueComputeDrainPolling}, nil
-	}
-	if podReader == nil {
-		podReader = children
 	}
 
 	// podNodes are the nodes a pod of this pool still runs on, listed at the
@@ -295,6 +292,23 @@ func (r *NovaComputeReconciler) releaseNode(ctx context.Context, api *computeapi
 	r.Recorder.Eventf(cr, corev1.EventTypeNormal, eventReasonComputeServiceDeleted,
 		"Deleted the compute service of node %s; Nova dropped its host mapping with it", entry.Name)
 	return false, nil
+}
+
+// poolPodReader returns the uncached reader the pool's pods are listed through:
+// the operator's RBAC grants list on pods but not watch, so a cached list would
+// start an informer that never syncs. It falls back to children where no
+// uncached reader is configured, as in unit tests.
+func (r *NovaComputeReconciler) poolPodReader(ctx context.Context, children client.Client,
+	cr *novav1alpha1.NovaCompute,
+) (client.Reader, error) {
+	reader, err := commonmulticluster.ResolveChildrenAPIReader(ctx, r.Resolver, r.APIReader, cr.Spec.TargetClusterRef)
+	if err != nil {
+		return nil, err
+	}
+	if reader == nil {
+		return children, nil
+	}
+	return reader, nil
 }
 
 // podListError marks a failed pod list, which is a cluster read rather than a

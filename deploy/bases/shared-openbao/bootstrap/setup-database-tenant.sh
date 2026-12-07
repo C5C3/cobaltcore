@@ -255,34 +255,17 @@ provision_service_tenant() {
 #                  so a schema appended to a live row reaches only the leases
 #                  issued after the re-run.
 #
-# MUST STAY IN SYNC (glance, placement): the <service>-<namespace> role name
-# below is the derivation glanceDBDynamicRoleFor / placementDBDynamicRoleFor
-# assert in
-# operators/c5c3/internal/controller/reconcile_<service>_dbcredentials.go, and
-# the row's schema list mirrors defaultGlanceDatabaseName /
-# defaultPlacementDatabaseName in
-# operators/c5c3/internal/controller/reconcile_<service>.go.
-#
-# MUST STAY IN SYNC (barbican): the barbican-<namespace> role name below is the
-# derivation barbicanDBDynamicRoleFor asserts in
-# operators/c5c3/internal/controller/reconcile_barbican_dbcredentials.go, and the
-# row's schema list is 'barbican'. This leg is the engine half of the barbican
-# onboarding, next to the presence-independent barbican-db auth role in
-# setup-auth.sh.
-#
-# MUST STAY IN SYNC (neutron): the neutron-<namespace> role name below is the
-# derivation neutronDBDynamicRoleFor asserts in
-# operators/c5c3/internal/controller/reconcile_neutron_dbcredentials.go, and the
-# row's schema list is 'neutron'. This leg is the engine half of the neutron
-# onboarding; the auth half is in setup-auth.sh, where the neutron-db role binds
-# the neutron-db-dynamic policy that grants exactly this creds path.
-#
-# MUST STAY IN SYNC (cinder): the cinder-<namespace> role name below is the
-# derivation cinderDBDynamicRoleFor asserts in
-# operators/c5c3/internal/controller/reconcile_cinder_dbcredentials.go, and the
-# row's schema list is 'cinder'. This leg is the engine half of the cinder
-# onboarding; the auth half is in setup-auth.sh, where the cinder-db role binds
-# the cinder-db-dynamic policy that grants exactly this creds path.
+# MUST STAY IN SYNC (glance, placement, barbican, neutron, cinder): the
+# <service>-<namespace> role name below is the one singleDBCredentialTarget in
+# operators/c5c3/internal/controller/reconcile_dbcredentials.go derives for
+# <service>DBCredentialTarget in
+# operators/c5c3/internal/controller/reconcile_<service>_dbcredentials.go. The
+# row's schema list is the service name, which for glance and placement mirrors
+# defaultGlanceDatabaseName / defaultPlacementDatabaseName in
+# operators/c5c3/internal/controller/reconcile_<service>.go. Each leg is the
+# engine half of its service's onboarding; the auth half is in setup-auth.sh,
+# where the <service>-db role binds the <service>-db-dynamic policy that grants
+# exactly this creds path.
 #
 # MUST STAY IN SYNC (nova): the nova-api-<namespace> and nova-cell-<namespace>
 # role names below are the derivations novaAPIDBDynamicRoleFor and

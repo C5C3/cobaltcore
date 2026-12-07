@@ -43,6 +43,7 @@ func readyPlacementDeployment(placement *placementv1alpha1.Placement) *appsv1.De
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
@@ -582,6 +583,8 @@ func TestReconcileDeployment_SelectorNarrowsOnlyAfterRollout(t *testing.T) {
 
 			_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
 			g.Expect(err).NotTo(HaveOccurred())
+			// The old pods keep the surge ready, but must not vouch for the new template.
+			g.Expect(meta.IsStatusConditionTrue(placement.Status.Conditions, "DeploymentReady")).To(Equal(tc.narrowed))
 
 			var svc corev1.Service
 			g.Expect(r.Get(context.Background(), placementRequest.NamespacedName, &svc)).To(Succeed())

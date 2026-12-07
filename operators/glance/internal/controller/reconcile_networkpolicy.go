@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/networkpolicy"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -92,7 +93,7 @@ func (r *GlanceReconciler) servingS3Egress(ctx context.Context, children client.
 	if err != nil && !apierrors.IsNotFound(err) {
 		return networkingv1.NetworkPolicyEgressRule{}, fmt.Errorf("reading Glance Deployment for S3 egress: %w", err)
 	}
-	rolling := err == nil && !glanceDeploymentRolledOut(&deploy)
+	rolling := err == nil && !deployment.RolledOut(&deploy)
 	if err == nil {
 		revisions.Insert(satellite.SecretNameForVolume(&deploy.Spec.Template.Spec, backendsVolumeName))
 	}
@@ -115,8 +116,10 @@ func (r *GlanceReconciler) servingS3Egress(ctx context.Context, children client.
 	if err := reader.Get(ctx, key, &previous); err != nil {
 		return rule, client.IgnoreNotFound(err)
 	}
+	// A policy from before the annotation, or with a malformed or stale one,
+	// records no S3 rule to carry; that is a fallback, not a failure.
 	index, err := strconv.Atoi(previous.Annotations[s3EgressRuleIndexAnnotation])
-	if err != nil || index < 0 || index >= len(previous.Spec.Egress) {
+	if recorded := err == nil && index >= 0 && index < len(previous.Spec.Egress); !recorded {
 		return rule, nil
 	}
 	owned, err := multicluster.Controls(r.Scheme, glance, &previous)

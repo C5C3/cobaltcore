@@ -6,6 +6,7 @@ package multicluster
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -329,4 +331,46 @@ func TestLiveReaderPrefersTheClustersUncachedReader(t *testing.T) {
 		"a mark carrying no reader falls back to the client it wraps")
 	missed = LiveReader(cached).Get(context.Background(), key, &corev1.Secret{})
 	g.Expect(apierrors.IsNotFound(missed)).To(gomega.BeTrue(), "an unmarked client is its own reader")
+}
+
+// DeleteIfPresent sends a DELETE only for an object the read finds, and of the
+// errors it meets swallows NotFound alone.
+func TestDeleteIfPresent(t *testing.T) {
+	scheme := ownershipScheme(t)
+	boom := apierrors.NewInternalError(errors.New("boom"))
+	for name, tc := range map[string]struct {
+		getErr      error
+		remote      bool
+		wantDeletes int
+	}{
+		"an absent object costs no delete":           {},
+		"a failed read is returned without a delete": {getErr: boom},
+		// Only the target's live reader sees the object, so the DELETE through
+		// the client meets the 404 of an object gone after the read.
+		"a remote object is read live and a 404 on delete is success": {remote: true, wantDeletes: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			deletes := 0
+			var c client.Client = fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if tc.getErr != nil {
+						return tc.getErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					deletes++
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+			if tc.remote {
+				c = remoteClient{Client: c, reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(testChild()).Build()}
+			}
+
+			err := DeleteIfPresent(context.Background(), c, testChild())
+			g.Expect(errors.Is(err, tc.getErr)).To(gomega.BeTrue(), "got %v", err)
+			g.Expect(deletes).To(gomega.Equal(tc.wantDeletes))
+		})
+	}
 }

@@ -8,10 +8,13 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"slices"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -29,31 +32,46 @@ type Fields[S any] struct {
 
 // Service runs the shared reconciliation stages around a controller’s workload
 // and cleanup hooks.
+//
+// Finalizer and then AdditionalFinalizers are installed in order, one per pass,
+// before the remote-children finalizer of a CR that names a target cluster. An
+// empty Finalizer leaves a local CR to garbage collection. Finalize must release
+// Finalizer and AdditionalFinalizers, and Sweep the remote-children finalizer;
+// either may be nil when it has none to release. OnNotFound, when set, runs on
+// the pass that finds the CR gone.
 type Service[T interface {
 	client.Object
 	DeepCopy() T
 }, S any] struct {
-	Client          client.Client
-	Resolver        multicluster.ClusterResolver
-	Recorder        record.EventRecorder
-	Skeleton        reconcile.Skeleton[T, S]
-	Finalizer       string
-	TargetCondition string
-	Fields          func(T) Fields[S]
-	Sync            func(context.Context, client.Client, T) (ctrl.Result, error)
-	Finalize        func(context.Context, client.Client, T) (ctrl.Result, error)
-	Sweep           func(context.Context, client.Client, T) (ctrl.Result, error)
+	Client               client.Client
+	Resolver             multicluster.ClusterResolver
+	Recorder             record.EventRecorder
+	Skeleton             reconcile.Skeleton[T, S]
+	Finalizer            string
+	AdditionalFinalizers []string
+	TargetCondition      string
+	Fields               func(T) Fields[S]
+	Sync                 func(context.Context, client.Client, T) (ctrl.Result, error)
+	Finalize             func(context.Context, client.Client, T) (ctrl.Result, error)
+	Sweep                func(context.Context, client.Client, T) (ctrl.Result, error)
+	OnNotFound           func(ctrl.Request)
 }
 
 // Reconcile resolves the target and observes each required finalizer on a fresh
 // read before Sync can create children. After Sync it aggregates Ready and
 // writes changed status, even when Sync returns an error.
 //
-// Deletion takes precedence over suspension. A requeue or error from Finalize
-// defers Sweep so service cleanup can finish first. Both cleanup hooks receive
-// a nil child client if the target stays unresolved through the abandonment window.
+// Deletion takes precedence over suspension and runs only while the CR holds a
+// finalizer of this Service. Finalize runs first, and a requeue or error from it
+// defers Sweep, which runs only while the remote-children finalizer is held. A
+// deletion pass that leaves the CR in place writes changed status like Sync
+// does. Both cleanup hooks receive a nil child client if the target stays
+// unresolved through the abandonment window.
 func (s Service[T, S]) Reconcile(ctx context.Context, req ctrl.Request, obj T) (ctrl.Result, error) {
 	if err := s.Client.Get(ctx, req.NamespacedName, obj); err != nil {
+		if apierrors.IsNotFound(err) && s.OnNotFound != nil {
+			s.OnNotFound(req)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	fields := s.Fields(obj)
@@ -77,25 +95,33 @@ func (s Service[T, S]) Reconcile(ctx context.Context, req ctrl.Request, obj T) (
 	}
 
 	if !deletion.IsZero() {
+		if !slices.ContainsFunc(s.finalizers(true), func(name string) bool {
+			return controllerutil.ContainsFinalizer(obj, name)
+		}) {
+			return ctrl.Result{}, nil
+		}
 		children, wait := multicluster.ResolveChildrenClientForDeletion(ctx, s.Resolver, s.Client, fields.Target, *deletion)
 		if wait {
 			return unavailable(fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children", fields.Target.Name, multicluster.AbandonAfter))
 		}
-		if result, err := s.Finalize(ctx, children, obj); !result.IsZero() || err != nil {
-			return result, err
+		if s.Finalize != nil {
+			if result, err := s.Finalize(ctx, children, obj); !result.IsZero() || err != nil {
+				return persist(result, err)
+			}
 		}
-		return s.Sweep(ctx, children, obj)
+		if controllerutil.ContainsFinalizer(obj, multicluster.RemoteChildrenFinalizer) {
+			if result, err := s.Sweep(ctx, children, obj); !result.IsZero() || err != nil {
+				return persist(result, err)
+			}
+		}
+		return ctrl.Result{}, nil
 	}
 
 	children, err := multicluster.ResolveChildrenClient(ctx, s.Resolver, s.Client, fields.Target)
 	if err != nil {
 		return unavailable(err)
 	}
-	finalizers := []string{s.Finalizer}
-	if fields.Target != nil {
-		finalizers = append(finalizers, multicluster.RemoteChildrenFinalizer)
-	}
-	for _, name := range finalizers {
+	for _, name := range s.finalizers(fields.Target != nil) {
 		added, err := reconcile.EnsureFinalizer(ctx, s.Client, obj, name)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -105,4 +131,17 @@ func (s Service[T, S]) Reconcile(ctx context.Context, req ctrl.Request, obj T) (
 		}
 	}
 	return persist(s.Sync(ctx, children, obj))
+}
+
+// finalizers lists the finalizers this Service installs, in installation order.
+func (s Service[T, S]) finalizers(remote bool) []string {
+	names := make([]string, 0, len(s.AdditionalFinalizers)+2)
+	if s.Finalizer != "" {
+		names = append(names, s.Finalizer)
+	}
+	names = append(names, s.AdditionalFinalizers...)
+	if remote {
+		names = append(names, multicluster.RemoteChildrenFinalizer)
+	}
+	return names
 }

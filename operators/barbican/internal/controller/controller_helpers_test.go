@@ -40,14 +40,26 @@ var barbicanRequest = reconcile.Request{
 // scheme, the field indexes reconcileSecretStores and the watch mappers resolve
 // against, and the status subresources both controllers write.
 func barbicanFakeClientBuilder(objs ...client.Object) *fake.ClientBuilder {
-	return fake.NewClientBuilder().
+	b := fake.NewClientBuilder().
 		WithScheme(testScheme()).
 		WithObjects(objs...).
 		WithStatusSubresource(&barbicanv1alpha1.Barbican{}, &barbicanv1alpha1.BarbicanSecretStore{}).
-		WithIndex(&barbicanv1alpha1.Barbican{}, BarbicanSecretNameIndexKey, barbicanSecretNameExtractor).
 		WithIndex(&barbicanv1alpha1.BarbicanSecretStore{}, BarbicanSecretStoreBarbicanRefIndexKey, barbicanSecretStoreBarbicanRefExtractor).
 		WithIndex(&barbicanv1alpha1.BarbicanSecretStore{}, BarbicanSecretStoreInstanceRefIndexKey, barbicanSecretStoreInstanceRefExtractor).
 		WithIndex(&barbicanv1alpha1.BarbicanSecretStore{}, BarbicanSecretStoreSecretNameIndexKey, barbicanSecretStoreSecretNameExtractor)
+	if err := registerBarbicanIndexes(context.Background(), builderIndexer{b}); err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// builderIndexer registers each field index on a fake client builder, so the
+// mappers resolve through exactly the indexes SetupWithManager registers.
+type builderIndexer struct{ *fake.ClientBuilder }
+
+func (b builderIndexer) IndexField(_ context.Context, obj client.Object, field string, fn client.IndexerFunc) error {
+	b.WithIndex(obj, field, fn)
+	return nil
 }
 
 // newBarbicanTestReconciler builds a BarbicanReconciler over a fake client

@@ -97,27 +97,23 @@ func (r *CinderReconciler) reconcileBackupService(ctx context.Context, children 
 		return ctrl.Result{}, fmt.Errorf("ensuring backup Deployment: %w", err)
 	}
 
-	if cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!cinderDeploymentRolledOut(deploy) {
+	// Under the Recreate strategy the old pod still counts as ready until the
+	// deployment controller stops it, so BackupServiceReady waits for the whole
+	// rollout. Only the RollingUpdate phase holds the pass on it.
+	if rolledOut := deployment.RolledOut(deploy); !ready || !rolledOut {
+		message, result := "Cinder backup deployment is not yet available", ctrl.Result{}
+		if !rolledOut && cinder.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate {
+			message = "Waiting for the upgraded image to finish rolling out on the backup service"
+			result.RequeueAfter = commonreconcile.RequeueDeploymentPolling
+		}
 		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
 			Type:               "BackupServiceReady",
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cinder.Generation,
 			Reason:             conditionReasonWaitingForBackupService,
-			Message:            "Waiting for the upgraded image to finish rolling out on the backup service",
+			Message:            message,
 		})
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
-	}
-
-	if !ready {
-		conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
-			Type:               "BackupServiceReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cinder.Generation,
-			Reason:             conditionReasonWaitingForBackupService,
-			Message:            "Cinder backup deployment is not yet available",
-		})
-		return ctrl.Result{}, nil
+		return result, nil
 	}
 
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{

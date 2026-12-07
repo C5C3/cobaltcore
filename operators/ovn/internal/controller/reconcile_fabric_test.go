@@ -925,7 +925,7 @@ func TestProbeRoutes_Report(t *testing.T) {
 					Type: ct, Status: metav1.ConditionTrue, Reason: "OK",
 				})
 			}
-			setChassisReadyCondition(cr)
+			chassisSkeleton.SetReady(cr)
 			g.Expect(ovnChassisCondition(cr, "Ready").Status).To(Equal(metav1.ConditionTrue))
 		})
 	}

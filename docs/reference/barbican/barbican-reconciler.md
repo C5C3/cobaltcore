@@ -14,6 +14,13 @@ which also skips the write when a pass left status unchanged. A second
 reconciler in the same manager owns the attached
 [`BarbicanSecretStore`](./barbican-secret-store-crd.md) CRs.
 
+The pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers. It
+handles deletion before suspension, resolves the target cluster, installs the
+finalizers one per pass, and then calls the pipeline;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller.
+
 Two Prometheus vectors cover the pipeline
 (`barbican_operator_reconcile_duration_seconds`,
 `barbican_operator_reconcile_errors_total`, the latter labelled by
@@ -32,7 +39,7 @@ controller drops it on the pass that observes that store's deletion.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, SecretStores, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which Config reads, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection and the two digests and sets status.endpoint. SecretStores never ends the pass. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
+![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, SecretStores, NetworkPolicy, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which NetworkPolicy and Config read, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection and the two digests and sets status.endpoint. SecretStores never ends the pass. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -44,15 +51,15 @@ describes that pattern in full. The table lists what each step does.
 | Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
-| Config | Renders `barbican.conf` and `barbican-api-paste.ini` (plus `policy.yaml` when applicable) into an immutable content-hashed Secret, prunes the history down to three, and records the `ExtraConfigHealthy` guard. On an invalid projection it re-renders nothing and returns the Secret name the live Deployment mounts. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
+| NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS, database, Keystone, cache, and OpenBao egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
+| Config | Renders `barbican.conf` and `barbican-api-paste.ini` (plus `policy.yaml` when applicable) into an immutable content-hashed Secret and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. On an invalid projection it re-renders nothing and returns the Secret name the live Deployment mounts. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | DBClean | Projects the `{name}-db-clean` CronJob against the rendered config and reports the newest terminal run it spawned; once that run completed, deletes the failed runs created before it, with background propagation | `DBCleanReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, promotes `installedRelease`, then runs the `{name}-db-index` Job that builds the list-query indexes | `DatabaseReady` |
-| Deployment | Ensures the API Deployment, Service (port 9311), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint`. It creates nothing while the projection is invalid | `DeploymentReady` |
+| Deployment | Ensures the API Deployment, Service (port 9311), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment`. It creates nothing while the projection is invalid | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since barbican answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
 | HealthCheck | HTTP GET of the cluster-local `/healthcheck` app through the shared TTL probe cache. The paste composite routes that path outside the authtoken pipeline, so a 2xx means the WSGI app serves requests without a token or a database round trip | `BarbicanAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
-| NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS, database, Keystone, cache, and OpenBao egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 
 `DBConnectionSecret` and `Config` reuse `SecretsReady` instead of a dedicated
 `ConfigReady` condition, the same mapping the sibling operators use: both
@@ -74,14 +81,21 @@ Two orderings in that chain are decisions rather than data dependencies:
   concurrent writes; on a Galera cluster they wait behind the build like every
   other write. The window is as long as the build: seconds on a fresh install,
   24.5 seconds for 5,370,391 `secrets` rows on one node.
-- **SecretStores never short-circuits.** Every waiting state of that step (no
-  default, several defaults, several OpenBao stores, an unreadable credentials
-  Secret) returns a zero result and no error, so a first install proceeds to the
-  steps that report what is missing. A store's status flip re-enqueues the
+- **SecretStores never short-circuits.** Every waiting state of that step (a
+  store whose spec changed since its credentials were checked, no default,
+  several defaults, several OpenBao stores, an unreadable credentials Secret)
+  returns a zero result and no error, so a first install proceeds to the steps
+  that report what is missing. A store's status flip re-enqueues the
   parent through the `BarbicanSecretStore` watch, which is a faster signal than
   any requeue interval.
 
-The five members of the parallel group have no inter-dependency once the
+NetworkPolicy runs right behind SecretStores, which resolves its OpenBao hosts,
+so the clean-up CronJob, the migration Jobs and the API pods start under the
+policy the current spec and stores request. A store that leaves a valid
+projection takes its host out of the policy on that pass, before the API pods
+roll onto the config without it.
+
+The four members of the parallel group have no inter-dependency once the
 Deployment and Service exist. Each works on its own copy of the CR, sets one
 condition type, and always sets it, so a cluster without Gateway API or without
 autoscaling still resolves the aggregate through the `NotRequired` reasons.
@@ -89,7 +103,10 @@ autoscaling still resolves the aggregate through the `NotRequired` reasons.
 ## Conditions
 
 The aggregate `Ready` condition is `True` (reason `AllReady`) when all ten
-sub-conditions are `True`, and `False` (`NotAllReady`) otherwise.
+sub-conditions are `True` for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+all ten conditions current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
@@ -112,7 +129,9 @@ attached `BarbicanSecretStore` reports the same reason on `CredentialsReady`.
 See [Target Clusters](../target-clusters.md).
 
 `WaitingForSecretStores` appears on four condition types. On
-`SecretStoresReady` it reports a credentials Secret this pass could not read. On
+`SecretStoresReady` it reports a credentials Secret this pass could not read, or
+an attached store whose spec changed since its controller last checked the
+credentials. On
 `DBCleanReady`, `DatabaseReady`, and `DeploymentReady` it reports the cascade a
 missing default store causes: the CronJob and the migration Job have no config
 Secret to mount, and the API pods have no store to resolve secrets through.
@@ -167,9 +186,20 @@ The two events the gate emits are listed under
 The SecretStores step lists the attached stores through the
 `spec.barbicanRef.name` field index, sorts them by name so the rendered sections
 and the config Secret's content hash are stable across passes, and keeps the
-ones whose `CredentialsReady` condition is True. It never consults the store's
-aggregate `Ready`, which also requires `ConfigProjected` and would deadlock,
-since `ConfigProjected` only turns True after this step projects the store.
+ones whose `CredentialsReady` condition is True for the store's current
+generation. It never consults the store's aggregate `Ready`, which also requires
+`ConfigProjected` and would deadlock, since `ConfigProjected` only turns True
+after this step projects the store.
+
+A store whose `CredentialsReady` is still True for an older generation holds
+the whole projection. Its spec changed, and its controller has not checked the
+new one yet: projecting without it would de-project its section and strand
+every secret written through it, and projecting with it would put a server URL
+nobody has checked into the config and the egress rules. The step sets
+`SecretStoresReady=False` with reason `WaitingForSecretStores` and a message
+naming the store, keeps the egress hosts the last valid projection recorded,
+and the pods keep their last-good config. The store's next status write wakes
+the Barbican through the store watch.
 
 What it renders into the one content-hashed config Secret:
 
@@ -194,8 +224,14 @@ The role ID does travel in the file, which is why the config artefact is a
 Secret and not a ConfigMap.
 
 Three historical config Secrets are retained beside the current one, so a
-rollback has something to roll back to. An invalid projection re-renders nothing
-at all: the Config step returns the Secret name the live Deployment mounts, and
+rollback has something to roll back to. The history is pruned only after a pass
+in which every step converged on a valid projection: the Deployment and the
+db-clean CronJob template then name the current revision, and the db-sync and
+db-index Jobs that read it have finished. A db-clean run the CronJob started
+from an earlier template still reads the revision it started with, so a
+revision any Job in the namespace reads is kept however old it is, and a failed
+read of the Jobs deletes nothing. An invalid projection re-renders nothing at
+all and prunes nothing: the Config step returns the Secret name the live Deployment mounts, and
 the running pods keep the configuration they started with. Egress follows that
 same last-good record, not the projection this pass could build. The
 NetworkPolicy step widens its OpenBao host set from
@@ -342,7 +378,7 @@ the rollout that follows.
 | 5s | The `{name}-db-index` Job wait |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
 | 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
-| 30s | MariaDB and db-sync database wait, the finalizer hold while the MariaDB CRs tear down, and every other waiting or failure state of the store controller |
+| 30s | MariaDB and db-sync database wait, the finalizer hold on the pass that issued a MariaDB Delete, and every other waiting or failure state of the store controller |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 | 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID carries no TTL and has no re-mint timer to ride on |
 
@@ -368,12 +404,14 @@ while the credential in the pods is still valid.
   bounds every database socket read and write. It is a plain value with no
   digest annotation, and the operator omits it while
   `spec.extraConfig.database.connection_parameters` is set.
-- **Deletion** runs the `barbican.openstack.c5c3.io/finalizer`. It issues Delete
-  on the MariaDB `Database`/`User`/`Grant` CRs before the owner-ref chain
-  disappears, emitting `FinalizingDatabase` while cleanup remains and
-  `DatabaseFinalized` when the finalizer is released. Whether cleanup remains is
-  observed before the Delete, since a Delete flips `DeletionTimestamp` and a
-  post-Delete check would always report nothing live and release immediately.
+- **Deletion** runs the `barbican.openstack.c5c3.io/finalizer`. In managed
+  mode it deletes the MariaDB `Database`/`User`/`Grant` CRs this Barbican
+  controls through `database.FinalizeOwnedResources`, each with a UID and
+  resourceVersion precondition, before the owner-ref chain disappears. A pass
+  that issued a Delete emits `FinalizingDatabase` and holds the finalizer for
+  one more pass; the next pass finds them terminating or gone, emits
+  `DatabaseFinalized` and releases the finalizer. A brownfield CR deletes
+  nothing.
   Every other owned resource is namespace-scoped with a controller owner
   reference, so Kubernetes garbage collection reclaims it. Releasing the
   finalizer also drops the CR's metric series and evicts its health-probe cache
@@ -428,6 +466,15 @@ Beyond the owned set it watches:
 - **BarbicanSecretStores**, mapped to their parent, without a generation
   predicate: the status transitions are the signal. `CredentialsReady` turning
   True triggers projection and a `DeletionTimestamp` triggers de-projection.
+- **ConfigMaps** named by `spec.policyOverrides.configMapRef`, mapped to the
+  Barbican CRs that name them through the
+  `spec.policyOverrides.configMapRef.name` field index. The user owns that
+  ConfigMap, so `Owns` never sees it. An edit renders a new `policy.yaml`
+  revision, and a missing ConfigMap that appears again ends the `ConfigError`
+  wait at watch latency instead of after the error backoff. The ConfigMap is
+  read on the cluster the workloads run on, so the watch is engaged on the
+  management cluster and on every target cluster, and an event counts only
+  when it comes from the cluster the Barbican projects onto.
 - **MariaDB** clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for the periodic
   requeue.

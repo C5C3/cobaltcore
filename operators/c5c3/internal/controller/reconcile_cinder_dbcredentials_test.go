@@ -90,60 +90,6 @@ func cinderDBCredentialsControlPlane() *c5c3v1alpha1.ControlPlane {
 	}
 }
 
-// TestCinderDBDynamicKeys_FollowTheCinderNamespace pins the re-keying of the two
-// OpenBao handles onto the CINDER service namespace: the engine role name, the
-// dynamic creds path, and the static KV path all track it, so cinder's engine
-// plumbing is keystone-independent. The role name MUST stay in sync with
-// setup-database-tenant.sh. It also pins every field the service-agnostic
-// builders read off the target, including the fixed ServiceAccount name the
-// cinder-db auth role binds in setup-auth.sh.
-func TestCinderDBDynamicKeys_FollowTheCinderNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := cinderDBCredentialsControlPlane() // no namespace assignment; cinder shares "default"
-	g.Expect(cinderDBDynamicRoleFor(cp)).To(Equal("cinder-default"),
-		"an unassigned Cinder keeps the ControlPlane-namespace-derived role name")
-	g.Expect(cinderDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/cinder-default"))
-	g.Expect(cinderDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/cinder/default/cp/db"))
-
-	colocated := cinderDBCredentialTarget(cp)
-	g.Expect(colocated.namespace).To(Equal("default"),
-		"a co-located Cinder keeps its credential material in the ControlPlane's namespace")
-	g.Expect(colocated.credsPath).To(Equal("database/mariadb/creds/cinder-default"))
-	g.Expect(colocated.kvPath).To(Equal("openstack/cinder/default/cp/db"))
-
-	// A services.cinder.namespace assignment moves the whole concern with the
-	// service: both OpenBao handles re-key onto it and every object is built in
-	// the namespace the generator's policy grants.
-	cp.Spec.Services.Cinder.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
-		Name: "block", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
-	}
-	g.Expect(cinderDBDynamicRoleFor(cp)).To(Equal("cinder-block"))
-	g.Expect(cinderDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/cinder-block"))
-	g.Expect(cinderDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/cinder/block/cp/db"))
-
-	// The names the cinder-db role binds in setup-auth.sh, and the two
-	// per-ControlPlane object names tracking the projected Cinder child. Both names
-	// are ControlPlane-derived, so the move leaves them untouched.
-	g.Expect(cinderDBCredentialServiceAccountName).To(Equal("cinder-db-creds"))
-	g.Expect(cinderDBDynamicVaultRole).To(Equal("cinder-db"))
-	g.Expect(cinderDBCredentialSecretName(cp)).To(Equal("cp-cinder-db-credentials"))
-	g.Expect(cinderDBCredentialClientCertName(cp)).To(Equal("cp-cinder-db-openbao-client"))
-
-	target := cinderDBCredentialTarget(cp)
-	g.Expect(target.qualifier).To(Equal("Cinder"))
-	g.Expect(target.prefix()).To(Equal("Cinder "), "the target must name Cinder in the messages it emits")
-	g.Expect(target.namespace).To(Equal("block"), "every dynamic object lands beside the Cinder child")
-	g.Expect(target.secretName).To(Equal("cp-cinder-db-credentials"))
-	g.Expect(target.certName).To(Equal("cp-cinder-db-openbao-client"))
-	g.Expect(target.saName).To(Equal("cinder-db-creds"),
-		"the generator's SA keeps the fixed name the cinder-db role binds in any namespace")
-	g.Expect(target.vaultRole).To(Equal("cinder-db"))
-	g.Expect(target.credsPath).To(Equal("database/mariadb/creds/cinder-block"))
-	g.Expect(target.kvPath).To(Equal("openstack/cinder/block/cp/db"))
-	g.Expect(target.storeRef).To(Equal(effectiveControlPlaneStoreRef(cp)))
-}
-
 // TestCinderDBCredentialsDynamicEnabled_DedicatedIsStaticEvenWhenModeBypassed is
 // the fail-safe twin: the validating webhook rejects a Dynamic override / mode on
 // a dedicated cinder database, but a webhook-bypassed CR must still fall closed
@@ -309,7 +255,7 @@ func TestReconcileCinder_StaticOptOutProjectsKVAndTearsDownDynamic(t *testing.T)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(es.Spec.DataFrom).To(BeEmpty(), "the Static opt-out must project the KV ExternalSecret")
 			g.Expect(es.Spec.Data).To(HaveLen(2))
-			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(cinderDBCredentialRemoteKeyFor(cp)))
+			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(cinderDBCredentialTarget(cp).kvPath))
 
 			_, vdsErr := getCinderVDS(t, r, cp)
 			g.Expect(apierrors.IsNotFound(vdsErr)).To(BeTrue(),

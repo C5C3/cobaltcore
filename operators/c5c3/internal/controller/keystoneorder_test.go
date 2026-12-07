@@ -18,6 +18,7 @@ import (
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
+	"github.com/go-logr/logr/funcr"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -793,4 +795,67 @@ func TestApplicationCredentialToReferencedOrderRequests(t *testing.T) {
 	}}))
 	g.Expect(enqueued(applicationCredentialUserName, keystoneUserCR(kuTestNamespace))).
 		To(BeNil(), "an object of another kind maps to nothing")
+}
+
+// TestReconcileOrder_Entry pins what reconcileOrder answers for every order kind
+// before the kind's own pass: an order that is gone and a cluster that no longer
+// resolves end the pass quietly, nothing read there, and a failed read of the
+// order is returned wrapped with the kind.
+func TestReconcileOrder_Entry(t *testing.T) {
+	builds := map[string]func(client.Client, commonmulticluster.ClusterResolver) orderReconciler{
+		"KeystoneUser": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &KeystoneUserReconciler{Client: c, Resolver: r}
+		},
+		"KeystoneProject": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &KeystoneProjectReconciler{Client: c, Resolver: r}
+		},
+		"KeystoneRoleAssignment": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &KeystoneRoleAssignmentReconciler{Client: c, Resolver: r}
+		},
+		"KeystoneCatalogEntry": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &KeystoneCatalogEntryReconciler{Client: c, Resolver: r}
+		},
+		"KeystoneApplicationCredential": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &KeystoneApplicationCredentialReconciler{Client: c, Resolver: r}
+		},
+		"MariaDBDatabase": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &MariaDBDatabaseReconciler{Client: c, Resolver: r}
+		},
+		"RabbitMQVhost": func(c client.Client, r commonmulticluster.ClusterResolver) orderReconciler {
+			return &RabbitMQVhostReconciler{Client: c, Resolver: r}
+		},
+	}
+	boom := errors.New("boom")
+	failRead := &interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return boom
+		},
+	}
+	for kind, build := range builds {
+		t.Run(kind, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			var logs []string
+			ctx := log.IntoContext(context.Background(),
+				funcr.New(func(prefix, args string) { logs = append(logs, args) }, funcr.Options{}))
+			pass := func(cluster string, mgmt *interceptor.Funcs, resolver commonmulticluster.ClusterResolver) (ctrl.Result, error) {
+				return build(orderFakeClient(t, mgmt), resolver).Reconcile(ctx, mcreconcile.Request{
+					Request:     reconcile.Request{NamespacedName: types.NamespacedName{Namespace: kuTestNamespace, Name: kuTestName}},
+					ClusterName: mcruntime.ClusterName(cluster),
+				})
+			}
+
+			result, err := pass(c5c3v1alpha1.ManagementCluster, nil, nil)
+			g.Expect(err).NotTo(HaveOccurred(), "an order that is gone is not an error")
+			g.Expect(result.IsZero()).To(BeTrue())
+
+			result, err = pass(kuTestCluster, failRead, &childrenResolver{err: mcruntime.ErrClusterNotFound})
+			g.Expect(err).NotTo(HaveOccurred(), "nothing is read for a cluster that no longer resolves")
+			g.Expect(result.IsZero()).To(BeTrue(), "a requeue would only repeat the miss")
+			g.Expect(strings.Join(logs, "\n")).To(ContainSubstring(`"cluster"="edge-1"`))
+
+			_, err = pass(c5c3v1alpha1.ManagementCluster, failRead, nil)
+			g.Expect(err).To(MatchError(boom))
+			g.Expect(err.Error()).To(HavePrefix("fetching " + kind + ": "))
+		})
+	}
 }

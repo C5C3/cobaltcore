@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -352,19 +354,17 @@ func TestReconcileAgentConfig_NoOwnedOverrideIsHealthy(t *testing.T) {
 	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
 }
 
-// TestReconcileAgentConfig_PrunesToRetainCount pins the rollback depth: three
-// historical ConfigMaps survive beside the current one.
-func TestReconcileAgentConfig_PrunesToRetainCount(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := validAgent()
-
-	stale := make([]client.Object, 0, 5)
-	for i := range 5 {
+// staleAgentConfigMaps returns count config revisions the shared agent fixture
+// rendered earlier, oldest first.
+func staleAgentConfigMaps(cr *neutronv1alpha1.NeutronMetadataAgent, count int) []client.Object {
+	stale := make([]client.Object, 0, count)
+	for i := range count {
 		stale = append(stale, &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-config-stale%d", cr.Name, i),
-				Namespace: testNamespace,
-				Labels:    map[string]string{config.ConfigBaseLabelKey: cr.Name + "-config"},
+				Name:              fmt.Sprintf("%s-config-stale%d", cr.Name, i),
+				Namespace:         testNamespace,
+				CreationTimestamp: metav1.NewTime(time.Now().Add(time.Duration(i-count) * time.Hour)),
+				Labels:            map[string]string{config.ConfigBaseLabelKey: cr.Name + "-config"},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: neutronv1alpha1.GroupVersion.String(),
 					Kind:       "NeutronMetadataAgent",
@@ -375,19 +375,77 @@ func TestReconcileAgentConfig_PrunesToRetainCount(t *testing.T) {
 			},
 		})
 	}
-	r, current := renderAgentConfig(t, cr, stale...)
+	return stale
+}
 
+// agentConfigHistory lists the names of the config revisions of the shared
+// agent fixture.
+func agentConfigHistory(t *testing.T, c client.Client, cr *neutronv1alpha1.NeutronMetadataAgent) []string {
+	t.Helper()
 	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
-		client.MatchingLabels{config.ConfigBaseLabelKey: cr.Name + "-config"})).To(Succeed())
-
+	if err := c.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
+		client.MatchingLabels{config.ConfigBaseLabelKey: cr.Name + "-config"}); err != nil {
+		t.Fatalf("listing agent config ConfigMaps: %v", err)
+	}
 	names := make([]string, 0, len(configMaps.Items))
 	for i := range configMaps.Items {
 		names = append(names, configMaps.Items[i].Name)
 	}
-	g.Expect(names).To(HaveLen(defaultConfigMapRetainCount+1),
-		"the current ConfigMap plus %d historical ones", defaultConfigMapRetainCount)
-	g.Expect(names).To(ContainElement(current))
+	return names
+}
+
+// The config step only adds a revision. The DaemonSet rolls node by node, and a
+// node it has not reached yet still runs a pod of an earlier revision.
+func TestReconcileAgentConfig_RenderingKeepsTheHistory(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validAgent()
+
+	r, current := renderAgentConfig(t, cr, staleAgentConfigMaps(cr, 5)...)
+
+	g.Expect(agentConfigHistory(t, r.Client, cr)).To(HaveLen(6))
+	g.Expect(agentConfigHistory(t, r.Client, cr)).To(ContainElement(current))
+}
+
+// The history is pruned to the rollback depth, three historical revisions beside
+// the current one, only on a pass whose DaemonSet runs the current revision on
+// every node. A pass that waits on the rollout keeps all of them.
+func TestReconcileAgent_PrunesTheConfigHistoryOnceTheDaemonSetRolledOut(t *testing.T) {
+	t.Run("a rollout in flight keeps the history", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := validAgent()
+		objs := append([]client.Object{
+			cr, rollingOutAgentDaemonSet(t, cr),
+			readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral(),
+		}, staleAgentConfigMaps(cr, 5)...)
+		r := newAgentTestReconciler(objs...)
+
+		res, err := r.Reconcile(context.Background(), agentRequest)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+		g.Expect(agentConfigHistory(t, r.Client, cr)).To(HaveLen(6),
+			"the five earlier revisions and the one the rollout moves to")
+		g.Expect(agentCondition(getAgent(t, r.Client), "Ready").Status).To(Equal(metav1.ConditionFalse))
+	})
+
+	t.Run("a converged pass prunes to the rollback depth", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := validAgent()
+		stale := staleAgentConfigMaps(cr, 5)
+		objs := append([]client.Object{
+			cr,
+			readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral(),
+		}, stale...)
+		r := newAgentTestReconciler(objs...)
+
+		res, err := r.Reconcile(context.Background(), agentRequest)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		history := agentConfigHistory(t, r.Client, cr)
+		g.Expect(history).To(HaveLen(defaultConfigMapRetainCount + 1))
+		g.Expect(history).To(ContainElements(stale[2].GetName(), stale[3].GetName(), stale[4].GetName()))
+	})
 }
 
 // A ConfigMap the API server refuses must surface as SecretsReady=False with
