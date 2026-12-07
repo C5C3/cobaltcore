@@ -6,8 +6,6 @@ package gateway
 
 import (
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -18,9 +16,4 @@ func newGatewayScheme() (*runtime.Scheme, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-// newFakeClient builds a fake client over the given scheme.
-func newFakeClient(scheme *runtime.Scheme) client.Client {
-	return fake.NewClientBuilder().WithScheme(scheme).Build()
 }

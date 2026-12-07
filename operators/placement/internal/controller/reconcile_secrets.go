@@ -22,10 +22,7 @@ import (
 // password, defaulting to "password" when spec.serviceUser.secretRef.key is
 // empty (a CR that bypassed the defaulting webhook).
 func effectiveServiceUserKey(placement *placementv1alpha1.Placement) string {
-	if key := placement.Spec.ServiceUser.SecretRef.Key; key != "" {
-		return key
-	}
-	return "password"
+	return placement.Spec.EffectiveServiceUser().SecretRef.Key
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before

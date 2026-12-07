@@ -338,6 +338,7 @@ func TestBuildHTTPRoute(t *testing.T) {
 	g.Expect(route.Spec.ParentRefs[0].Name).To(gomega.Equal(gatewayv1.ObjectName("openstack-gw")))
 	g.Expect(route.Spec.ParentRefs[0].Namespace).To(gomega.HaveValue(gomega.Equal(gatewayv1.Namespace("gateways"))))
 	g.Expect(route.Spec.ParentRefs[0].SectionName).To(gomega.HaveValue(gomega.Equal(gatewayv1.SectionName("https"))))
+	g.Expect(route.Spec.ParentRefs[0].Kind).To(gomega.HaveValue(gomega.Equal(gatewayv1.Kind("Gateway"))), "the CRD defaults are rendered")
 	g.Expect(route.Spec.Hostnames).To(gomega.ConsistOf(gatewayv1.Hostname("keystone.example.com")))
 
 	rule := route.Spec.Rules[0]
@@ -346,6 +347,7 @@ func TestBuildHTTPRoute(t *testing.T) {
 	backend := rule.BackendRefs[0].BackendObjectReference
 	g.Expect(backend.Name).To(gomega.Equal(gatewayv1.ObjectName("ks")))
 	g.Expect(backend.Port).To(gomega.HaveValue(gomega.Equal(gatewayv1.PortNumber(5000))))
+	g.Expect(rule.BackendRefs[0].Weight).To(gomega.HaveValue(gomega.Equal(int32(1))), "the CRD defaults are rendered")
 }
 
 // A path without a leading slash would produce an HTTPRoute the Gateway
@@ -424,24 +426,14 @@ func TestIsHTTPRouteAccepted(t *testing.T) {
 	g.Expect(IsHTTPRouteAccepted(rejected)).To(gomega.BeFalse())
 }
 
-func TestDeleteHTTPRoute_ToleratesNotFound(t *testing.T) {
-	g := gomega.NewWithT(t)
-
-	scheme, err := newGatewayScheme()
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	c := newFakeClient(scheme)
-
-	g.Expect(DeleteHTTPRoute(context.Background(), c, "ns", "absent")).To(gomega.Succeed(),
-		"deleting a non-existent HTTPRoute must be a no-op")
-}
-
 func TestDeleteHTTPRoute_WrapsADeleteError(t *testing.T) {
 	g := gomega.NewWithT(t)
 
 	scheme, err := newGatewayScheme()
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	boom := apierrors.NewInternalError(errors.New("boom"))
-	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "route", Namespace: "ns"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(route).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 			return boom
 		},

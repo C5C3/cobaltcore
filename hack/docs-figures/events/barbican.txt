@@ -1,8 +1,8 @@
 BarbicanReconciler.Reconcile()
   │
   ├── reconcileDelete() (deletionTimestamp set)
-  │     ├─ MariaDB CRs still live  → Normal  FinalizingDatabase
-  │     └─ MariaDB cleanup done    → Normal  DatabaseFinalized
+  │     ├─ Delete issued on an owned MariaDB CR  → Normal  FinalizingDatabase
+  │     └─ owned MariaDB CRs terminating or gone → Normal  DatabaseFinalized
   │
   ├── reconcileSecretStores()
   │     ├─ credentials unreadable  → Warning BarbicanSecretStoreSkipped

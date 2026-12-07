@@ -10,6 +10,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,30 +58,21 @@ func getNova(t *testing.T, c client.Client, name string) *novav1alpha1.Nova {
 
 // --- the finalizer contract -------------------------------------------------
 
-func TestReconcile_AddsFinalizerOnFirstPass(t *testing.T) {
+// TestReconcile_InstallsFinalizersBeforeThePipeline pins the Nova wiring of the
+// shared lifecycle: the Nova finalizer and, for a placed CR, the remote-children
+// finalizer go on one per pass. Ordering, suspension, target holds, abandonment
+// and the skipped status write of a repeated pass are covered in
+// internal/common/lifecycle.
+func TestReconcile_InstallsFinalizersBeforeThePipeline(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova() // no finalizer yet
+	nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
 	r := newNovaTestReconciler(nova)
 
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the finalizer add requeues so the next pass sees it persisted")
-	g.Expect(getNova(t, r.Client, testNovaName).Finalizers).To(ContainElement(novaFinalizer))
-}
-
-// TestReconcile_MissingCRIsDone covers the ordinary race between a delete and
-// the queued event that still names the CR: nothing is left to reconcile, so the
-// pass must end quietly instead of erroring the item back onto the queue.
-func TestReconcile_MissingCRIsDone(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newNovaTestReconciler()
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
+	for _, want := range [][]string{{novaFinalizer}, {novaFinalizer, commonmulticluster.RemoteChildrenFinalizer}} {
+		g.Expect(r.Reconcile(context.Background(), novaRequest)).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
+		g.Expect(getNova(t, r.Client, testNovaName).Finalizers).To(Equal(want))
+	}
 }
 
 // TestReconcile_FailingSecretsStepShortCircuitsPipeline pins the short-circuit:
@@ -154,8 +146,7 @@ func (unresolvableResolver) GetCluster(_ context.Context, _ mcruntime.ClusterNam
 // TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer pins the failure
 // surface of an unresolvable spec.targetClusterRef: the CR reports
 // SecretsReady=False with the shared reason, the pass requeues instead of
-// erroring, and the CR is left with neither a finalizer nor a single child
-// object, because the resolution runs ahead of the finalizer-add.
+// erroring, and the CR is left without a finalizer.
 func TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
@@ -179,271 +170,6 @@ func TestReconcile_TargetClusterUnavailableGatesBeforeFinalizer(t *testing.T) {
 
 	g.Expect(got.Finalizers).To(BeEmpty(),
 		"a CR whose target never resolves must not be pinned by a finalizer")
-
-	// Nothing was projected: the pass returned before any sub-reconciler could
-	// write, and the management cluster is the only one a failing resolver could
-	// have handed back.
-	var deployments appsv1.DeploymentList
-	g.Expect(r.List(ctx, &deployments)).To(Succeed())
-	g.Expect(deployments.Items).To(BeEmpty())
-	var secrets corev1.SecretList
-	g.Expect(r.List(ctx, &secrets)).To(Succeed())
-	g.Expect(secrets.Items).To(BeEmpty())
-	var cronJobs batchv1.CronJobList
-	g.Expect(r.List(ctx, &cronJobs)).To(Succeed())
-	g.Expect(cronJobs.Items).To(BeEmpty())
-}
-
-// TestReconcile_SuspendedCRTouchesNothing pins where the suspend gate sits:
-// after the deletion branch and before the target-cluster resolution. A
-// suspended CR naming an unregistered cluster therefore reports Suspended=True
-// and nothing else: no TargetClusterUnavailable, no finalizer, no child object,
-// no Ready, and its last status.observedGeneration. It is not requeued.
-func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Finalizers = nil
-	nova.Generation = 2
-	nova.Status.ObservedGeneration = 1
-	nova.Spec.Suspend = true
-	nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "nowhere"}
-	r := newNovaTestReconciler(nova)
-	r.Resolver = unresolvableResolver{}
-
-	ctx := context.Background()
-	res, err := r.Reconcile(ctx, novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}), "a suspended CR is not requeued")
-
-	got := getNova(t, r.Client, testNovaName)
-	suspended := conditions.GetCondition(got.Status.Conditions, commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(suspended.Reason).To(Equal(commonreconcile.ReasonReconciliationSuspended))
-	g.Expect(suspended.ObservedGeneration).To(Equal(int64(2)))
-	g.Expect(conditions.GetCondition(got.Status.Conditions, "Ready")).To(BeNil())
-	g.Expect(got.Status.Conditions).NotTo(ContainElement(
-		HaveField("Reason", commonmulticluster.TargetClusterUnavailable)),
-		"a suspended CR never resolves its target cluster")
-	g.Expect(got.Status.ObservedGeneration).To(Equal(int64(1)))
-	g.Expect(got.Finalizers).To(BeEmpty())
-
-	var deployments appsv1.DeploymentList
-	g.Expect(r.List(ctx, &deployments)).To(Succeed())
-	g.Expect(deployments.Items).To(BeEmpty())
-	var secrets corev1.SecretList
-	g.Expect(r.List(ctx, &secrets)).To(Succeed())
-	g.Expect(secrets.Items).To(BeEmpty())
-	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(ctx, &configMaps)).To(Succeed())
-	g.Expect(configMaps.Items).To(BeEmpty())
-	var jobs batchv1.JobList
-	g.Expect(r.List(ctx, &jobs)).To(Succeed())
-	g.Expect(jobs.Items).To(BeEmpty())
-	var cronJobs batchv1.CronJobList
-	g.Expect(r.List(ctx, &cronJobs)).To(Succeed())
-	g.Expect(cronJobs.Items).To(BeEmpty())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
-// TestReconcile_SuspendedCRStatusConflictRequeues pins that Reconcile
-// returns the suspend gate's result: a Suspended condition write that loses to
-// a concurrent write requeues the pass after RequeueNextPass without an error,
-// and the requeued pass writes the condition. Nothing else requeues a
-// suspended CR.
-func TestReconcile_SuspendedCRStatusConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Spec.Suspend = true
-	r := newNovaTestReconciler(nova)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstStatusUpdate())
-	ctx := context.Background()
-
-	res, err := r.Reconcile(ctx, novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	g.Expect(conditions.GetCondition(getNova(t, r.Client, testNovaName).Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-
-	res, err = r.Reconcile(ctx, novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	suspended := conditions.GetCondition(getNova(t, r.Client, testNovaName).Status.Conditions, commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestReconcile_ResumedCRDropsSuspendedCondition pins the resume path: a CR
-// whose spec.suspend was cleared loses the Suspended condition left by the
-// suspended passes, and the same pass goes on to its first pipeline effect.
-func TestReconcile_ResumedCRDropsSuspendedCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova() // no finalizer yet
-	nova.Status.Conditions = []metav1.Condition{{
-		Type:               commonreconcile.ConditionTypeSuspended,
-		Status:             metav1.ConditionTrue,
-		Reason:             commonreconcile.ReasonReconciliationSuspended,
-		ObservedGeneration: 1,
-		LastTransitionTime: metav1.Now(),
-	}}
-	r := newNovaTestReconciler(nova)
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	got := getNova(t, r.Client, testNovaName)
-	g.Expect(conditions.GetCondition(got.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	g.Expect(got.Finalizers).To(ContainElement(novaFinalizer))
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-		ContainSubstring(commonreconcile.ReasonReconciliationResumed)))
-}
-
-// TestReconcile_SuspendedTerminatingCRRunsDeletion pins that suspension never
-// holds a deletion: the deletion branch runs ahead of the gate, so a suspended
-// CR with no live MariaDB resource releases its finalizer and is gone.
-func TestReconcile_SuspendedTerminatingCRRunsDeletion(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Finalizers = []string{novaFinalizer}
-	nova.Spec.Suspend = true
-	r := newNovaTestReconciler(nova) // no MariaDB CRs
-
-	g.Expect(r.Delete(context.Background(), nova)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	var gone novav1alpha1.Nova
-	err = r.Get(context.Background(), novaRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the finalizer is released as for an unsuspended CR")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).NotTo(ContainElement(
-		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
-// TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer is the guard
-// against a CR that can never be deleted. Deregistering a target cluster is a
-// documented operation, and a CR that already provisioned on it carries the
-// finalizer by then. While the resolution ran ahead of the deletion branch,
-// every pass short-circuited on "cluster not found" before reconcileDelete, the
-// finalizer was never released, and the CR stayed Terminating until someone
-// stripped it by hand.
-func TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	// The window this process has to sit out starts on its own first failure to
-	// resolve, so it has to be compressed for the second pass to reach past it.
-	abandonAfter := commonmulticluster.AbandonAfter
-	t.Cleanup(func() { commonmulticluster.AbandonAfter = abandonAfter })
-	commonmulticluster.AbandonAfter = time.Millisecond
-
-	nova := validNova()
-	nova.Finalizers = []string{novaFinalizer}
-	nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "deregistered"}
-	// Terminating for far longer than the window, which by itself must not be
-	// enough: a CR blocked in cleanup for minutes is ordinary, and giving up on it
-	// the moment the operator comes back would strand its children.
-	deletedAt := metav1.NewTime(time.Now().Add(-10 * time.Minute))
-	nova.DeletionTimestamp = &deletedAt
-	r := newNovaTestReconciler(nova)
-	r.Resolver = unresolvableResolver{}
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling),
-		"the first pass this process fails to resolve on starts the window, it does not end it")
-	g.Expect(getNova(t, r.Client, testNovaName).Finalizers).To(ContainElement(novaFinalizer))
-	time.Sleep(10 * commonmulticluster.AbandonAfter)
-
-	res, err = r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(),
-		"a target cluster that is gone must not fail the deletion pass")
-	g.Expect(res.IsZero()).To(BeTrue(), "the deletion resolves once the window is out")
-
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone novav1alpha1.Nova
-	err = r.Get(context.Background(), novaRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer must be released even without a reachable target cluster")
-
-	// The abandoned children are announced rather than silently dropped.
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-}
-
-// TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer pins the other
-// half of that contract. Cluster engagement is asynchronous, so a registered
-// cluster does not resolve either while the provider is still syncing after an
-// operator restart. A CR deleted in that window must requeue rather than release
-// its finalizer: abandoning here would leave its children running on a cluster
-// that is perfectly reachable, with no CR left to retry from.
-func TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Finalizers = []string{novaFinalizer}
-	nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet"}
-	r := newNovaTestReconciler(nova)
-	r.Resolver = unresolvableResolver{}
-
-	// Deleted just now, so the whole abandon window is still ahead.
-	g.Expect(r.Delete(context.Background(), nova)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	got := getNova(t, r.Client, testNovaName)
-	g.Expect(got.Finalizers).To(ContainElement(novaFinalizer),
-		"a target that may still be engaging must not cost the CR its finalizer")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		NotTo(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it, a
-	// namespace stuck Terminating looks like a wedged finalizer and can only be
-	// told apart by correlating operator logs across replicas.
-	cond := novaCondition(got, "SecretsReady")
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet"))
-}
-
-func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	nova.Finalizers = []string{novaFinalizer} // skip the database finalizer-add requeue
-	r := newNovaTestReconciler(nova)
-
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the pass installing the finalizer must requeue before any sub-reconciler runs")
-	g.Expect(getNova(t, r.Client, testNovaName).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-}
-
-// TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer pins the other
-// half. A CR that keeps its children on the management cluster has nothing for
-// the sweep to do, and a finalizer it does not need is one more thing that can
-// block its deletion.
-func TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova() // no spec.targetClusterRef: children stay local
-	nova.Finalizers = []string{novaFinalizer}
-	r := newNovaTestReconciler(nova)
-
-	_, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getNova(t, r.Client, testNovaName).Finalizers).To(ConsistOf(novaFinalizer),
-		"a local CR must keep the finalizer set it always had")
 }
 
 // --- reconcileDelete --------------------------------------------------------
@@ -458,16 +184,19 @@ func cell0ResourceName(nova *novav1alpha1.Nova) string {
 // novaDatabaseCRs returns the eight MariaDB CRs one Nova owns, each as a
 // constructor so a test can seed exactly one of them: the Database, User and
 // Grant of the nova_api block, the same three of the cell block, and the
-// Database and Grant of cell0, which shares the cell block's User.
+// Database and Grant of cell0, which shares the cell block's User. Each carries
+// the controller reference provisioning sets, which the teardown requires.
 func novaDatabaseCRs(nova *novav1alpha1.Nova) map[string]func() client.Object {
 	apiName := apiInstanceName(nova)
 	cellName := nova.Name
 	cell0Name := cell0ResourceName(nova)
+	owner := *metav1.NewControllerRef(nova, novav1alpha1.GroupVersion.WithKind("Nova"))
 
 	named := func(obj client.Object, name string) func() client.Object {
 		return func() client.Object {
 			obj.SetName(name)
 			obj.SetNamespace(nova.Namespace)
+			obj.SetOwnerReferences([]metav1.OwnerReference{owner})
 			return obj
 		}
 	}
@@ -516,63 +245,111 @@ func TestReconcileDelete_LiveResourcesRetainFinalizer(t *testing.T) {
 	}
 }
 
-// TestReconcileDelete_DeletesBothSchemasAndCell0 is the other side of the
-// teardown: every CR of both blocks, cell0 included, has to be issued a Delete
-// in the one pass that observes them live.
-func TestReconcileDelete_DeletesBothSchemasAndCell0(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	nova.Finalizers = []string{novaFinalizer}
+// TestReconcileDelete_DeletesTheManagedSchemas is the other side of the
+// teardown: every CR of a managed block, cell0 included, is issued a Delete in
+// the one pass that observes them live. A brownfield block (spec.*.host, no
+// clusterRef) never had MariaDB CRs created for it and its mode is immutable, so
+// the CRs carrying its names belong to someone else: they survive, and with no
+// managed block left nothing holds the finalizer.
+func TestReconcileDelete_DeletesTheManagedSchemas(t *testing.T) {
+	brownfield := func(db *commonv1.DatabaseSpec) { db.ClusterRef, db.Host = nil, "mariadb.example.com" }
+	for name, tc := range map[string]struct {
+		mutate  func(*novav1alpha1.Nova)
+		managed []string // label prefixes of the novaDatabaseCRs the teardown deletes
+	}{
+		"both blocks managed":       {mutate: func(*novav1alpha1.Nova) {}, managed: []string{"api", "cell"}},
+		"the cell block brownfield": {mutate: func(n *novav1alpha1.Nova) { brownfield(&n.Spec.Database) }, managed: []string{"api"}},
+		"both blocks brownfield": {mutate: func(n *novav1alpha1.Nova) {
+			brownfield(&n.Spec.APIDatabase)
+			brownfield(&n.Spec.Database)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			nova := validNova()
+			tc.mutate(nova)
+			nova.Finalizers = []string{novaFinalizer}
+			objs := []client.Object{nova}
+			for _, ctor := range novaDatabaseCRs(nova) {
+				objs = append(objs, ctor())
+			}
+			r := newNovaTestReconciler(objs...)
+			g.Expect(r.Delete(ctx, nova)).To(Succeed())
 
-	ctors := novaDatabaseCRs(nova)
-	seeded := make([]client.Object, 0, len(ctors))
-	for _, ctor := range ctors {
-		seeded = append(seeded, ctor())
-	}
-	r := newNovaTestReconciler(append(seeded, nova)...)
-	g.Expect(r.Delete(context.Background(), nova)).To(Succeed())
+			res, err := r.Reconcile(ctx, novaRequest)
 
-	res, err := r.Reconcile(context.Background(), novaRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(RequeueDatabaseWait))
-	for label, ctor := range novaDatabaseCRs(nova) {
-		obj := ctor()
-		err := r.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)
-		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the %s must be deleted", label)
+			g.Expect(err).NotTo(HaveOccurred())
+			for label, ctor := range novaDatabaseCRs(nova) {
+				obj := ctor()
+				deleted := slices.ContainsFunc(tc.managed, func(block string) bool { return strings.HasPrefix(label, block) })
+				g.Expect(apierrors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(Equal(deleted), label)
+			}
+			if len(tc.managed) == 0 {
+				g.Expect(res.IsZero()).To(BeTrue())
+				g.Expect(apierrors.IsNotFound(r.Get(ctx, novaRequest.NamespacedName, nova))).To(BeTrue())
+			} else {
+				g.Expect(res.RequeueAfter).To(Equal(RequeueDatabaseWait))
+			}
+		})
 	}
 }
 
-// TestReconcileDelete_NoLiveResourcesReleasesFinalizerAndDropsMetrics covers the
-// terminal pass: the CR leaves etcd and its per-CR series go with it, so a Nova
-// recreated under the same name does not inherit the counters of the one before
-// it.
-func TestReconcileDelete_NoLiveResourcesReleasesFinalizerAndDropsMetrics(t *testing.T) {
-	g := NewGomegaWithT(t)
-	g.Expect(metrics.Register()).To(Succeed())
+// TestReconcile_ForgetsAGoneNova pins that every way a Nova leaves etcd drops
+// its per-CR metric series and its health-probe entry, so a Nova recreated under
+// the same name inherits neither: the finalizer release, a release that finds the
+// CR already gone, a release behind an abandoned target, whose MariaDB CRs are
+// announced rather than deleted, and a finalizer removed by hand, which only the
+// pass finding the CR gone sees.
+func TestReconcile_ForgetsAGoneNova(t *testing.T) {
+	NewGomegaWithT(t).Expect(metrics.Register()).To(Succeed())
+	type pass func(context.Context, *NovaReconciler, *novav1alpha1.Nova) (ctrl.Result, error)
+	reconcile := func(ctx context.Context, r *NovaReconciler, nova *novav1alpha1.Nova) (ctrl.Result, error) {
+		return r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nova)})
+	}
+	for name, tc := range map[string]struct {
+		run   pass
+		event string
+	}{
+		"the finalizer is released": {run: reconcile, event: "DatabaseFinalized"},
+		"the release finds the CR gone": {run: func(ctx context.Context, r *NovaReconciler, nova *novav1alpha1.Nova) (ctrl.Result, error) {
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.NotFoundOnUpdate())
+			return reconcile(ctx, r, nova)
+		}},
+		"the target is abandoned": {run: func(ctx context.Context, r *NovaReconciler, nova *novav1alpha1.Nova) (ctrl.Result, error) {
+			return r.reconcileDelete(ctx, nil, nova)
+		}, event: "RemoteChildrenAbandoned"},
+		"the finalizer was removed by hand": {run: func(ctx context.Context, r *NovaReconciler, nova *novav1alpha1.Nova) (ctrl.Result, error) {
+			nova.Finalizers = nil
+			if err := r.Update(ctx, nova); err != nil {
+				return ctrl.Result{}, err
+			}
+			return reconcile(ctx, r, nova)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			nova := validNova()
+			nova.Name = "forgotten"
+			nova.Finalizers = []string{novaFinalizer}
+			t.Cleanup(func() { metrics.DeleteForNova(nova.Name, nova.Namespace) })
+			metrics.RecordDBArchive(nova.Name, nova.Namespace, "failed", time.Second)
+			g.Expect(dbArchiveCount(t, nova, "failed")).To(Equal(1.0), "the fixture series must exist to be dropped")
+			r := newNovaTestReconciler(nova) // no MariaDB CRs
+			key := client.ObjectKeyFromObject(nova)
+			r.healthProbeCache.Store(key, nova.UID, "http://nova-api", time.Minute)
+			g.Expect(r.Delete(ctx, nova)).To(Succeed())
+			g.Expect(r.Get(ctx, key, nova)).To(Succeed())
 
-	nova := validNova()
-	nova.Name = "delete-drops-metrics"
-	nova.Finalizers = []string{novaFinalizer}
-	t.Cleanup(func() { metrics.DeleteForNova(nova.Name, nova.Namespace) })
-	metrics.RecordDBArchive(nova.Name, nova.Namespace, "failed", time.Second)
-	g.Expect(dbArchiveCount(t, nova, "failed")).To(Equal(1.0), "the fixture series must exist to be dropped")
-
-	r := newNovaTestReconciler(nova) // no MariaDB CRs
-	g.Expect(r.Delete(context.Background(), nova)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(),
-		ctrl.Request{NamespacedName: objectKey(nova.Name)})
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone novav1alpha1.Nova
-	err = r.Get(context.Background(), objectKey(nova.Name), &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer is released when no live MariaDB resource remains")
-	g.Expect(dbArchiveCount(t, nova, "failed")).To(BeZero(),
-		"the per-CR series must not outlive the CR they are labelled with")
+			g.Expect(tc.run(ctx, r, nova)).To(BeZero())
+			g.Expect(dbArchiveCount(t, nova, "failed")).To(BeZero())
+			g.Expect(r.healthProbeCache.Has(key)).To(BeFalse())
+			if tc.event != "" {
+				g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ContainElement(ContainSubstring(tc.event)))
+			}
+		})
+	}
 }
 
 // TestReconcile_FinalizerReleaseConflictRequeues pins a release on a copy
@@ -601,37 +378,6 @@ func TestReconcile_FinalizerReleaseConflictRequeues(t *testing.T) {
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(apierrors.IsNotFound(r.Get(ctx, req.NamespacedName, &persisted))).To(BeTrue())
-}
-
-// TestReconcile_FinalizerReleaseOnAGoneCRStillDropsMetrics pins the clean-up of
-// a pass whose release finds the CR already gone: the per-CR series and the
-// health probe entry are dropped all the same, because no later pass sees the
-// CR to drop them.
-func TestReconcile_FinalizerReleaseOnAGoneCRStillDropsMetrics(t *testing.T) {
-	g := NewGomegaWithT(t)
-	g.Expect(metrics.Register()).To(Succeed())
-	ctx := context.Background()
-	nova := validNova()
-	nova.Name = "gone-drops-metrics"
-	nova.Finalizers = []string{novaFinalizer}
-	t.Cleanup(func() { metrics.DeleteForNova(nova.Name, nova.Namespace) })
-	metrics.RecordDBArchive(nova.Name, nova.Namespace, "failed", time.Second)
-	g.Expect(dbArchiveCount(t, nova, "failed")).To(Equal(1.0), "the fixture series must exist to be dropped")
-
-	r := newNovaTestReconciler(nova) // no MariaDB CRs
-	key := objectKey(nova.Name)
-	r.healthProbeCache.Store(key, nova.UID, "http://nova-api", time.Minute)
-	g.Expect(r.Delete(ctx, nova)).To(Succeed())
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.NotFoundOnUpdate())
-
-	res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(dbArchiveCount(t, nova, "failed")).To(BeZero(),
-		"the per-CR series must not outlive the CR they are labelled with")
-	g.Expect(r.healthProbeCache.Has(key)).To(BeFalse(),
-		"a CR recreated under the same name must not inherit the probe entry")
 }
 
 // TestReconcileDelete_WithoutTheFinalizerIsANoOp guards the entry condition: a CR
@@ -779,28 +525,6 @@ func TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing
 			"an unreachable target cluster must not pin the CR forever")
 }
 
-// TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp pins the guard a
-// local CR relies on. It never carries the finalizer, its children are collected
-// from their owner references, and a sweep running anyway would delete objects on
-// the management cluster that the cascade already owns.
-func TestReconcileDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	nova := validNova()
-	r := newNovaTestReconciler(nova)
-
-	child := ownedRemoteChild(t, nova,
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: testNovaName, Namespace: testNamespace}})
-	target := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), nova)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.Deployment{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
-}
-
 // TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer is the guard
 // against a CR that leaves etcd while its children keep running. A list the
 // target cluster refuses says nothing about whether children exist, so the pass
@@ -895,15 +619,25 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 	// Every sub-condition True -> aggregate Ready True.
 	for _, ct := range subConditionTypes {
 		conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-			Type:   ct,
-			Status: metav1.ConditionTrue,
-			Reason: "OK",
+			Type:               ct,
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: nova.Generation,
+			Reason:             "OK",
 		})
 	}
 	setReadyCondition(nova)
 	ready := conditions.GetCondition(nova.Status.Conditions, "Ready")
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+	// A spec edit the sub-reconcilers have not observed yet -> Ready False: a
+	// True left over from the previous generation is no evidence for this one.
+	nova.Generation++
+	setReadyCondition(nova)
+	ready = conditions.GetCondition(nova.Status.Conditions, "Ready")
+	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(ready.Message).To(ContainSubstring("last observed generation"))
+	nova.Generation--
 
 	// Flip one sub-condition False -> aggregate Ready flips False.
 	conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{

@@ -101,7 +101,7 @@ cr_names() {
 # gen_crs writes a manifest of $1 Keystone CRs to $2. Each CR gets a unique name
 # and a unique database name so parallel CRs never share a schema. Both carry
 # the count, so no count reuses the names of the one before it: the MariaDB
-# Database, User and Grant of a deleted CR outlive it (database.FinalizeResources
+# Database, User and Grant of a deleted CR outlive it (database.FinalizeOwnedResources
 # releases the finalizer before the mariadb-operator tears them down), and a CR
 # re-created under the same name runs into that teardown and may never turn
 # Ready.

@@ -222,14 +222,8 @@ func (r *CinderReconciler) projectBackupBackend(ctx context.Context, children cl
 	if err != nil {
 		return nil, fmt.Errorf("creating backup secret for %q: %w", backupBackend.Name, err)
 	}
-	if err := config.PruneImmutableSecrets(ctx, children, r.Scheme, cinder, config.PruneOptions{
-		BaseName:    baseName,
-		Namespace:   cinder.Namespace,
-		CurrentName: secretName,
-		Retain:      defaultConfigMapRetainCount,
-	}); err != nil {
-		return nil, fmt.Errorf("pruning backup Secrets for %q: %w", backupBackend.Name, err)
-	}
+	// The superseded revisions of this base name stay until the backup service
+	// has rolled onto this one (pruneArtifactHistory).
 
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
 		Type:               conditionTypeBackupBackendReady,

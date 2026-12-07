@@ -20,12 +20,10 @@ import (
 
 // effectiveServiceUserKey returns the Secret data key holding the service-user
 // password, defaulting to "password" when spec.serviceUser.secretRef.key is
-// empty (a CR that bypassed the defaulting webhook).
+// empty (a CR that bypassed the defaulting webhook). The default is the one the
+// webhook materializes (NeutronSpec.EffectiveServiceUser).
 func effectiveServiceUserKey(neutron *neutronv1alpha1.Neutron) string {
-	if key := neutron.Spec.ServiceUser.SecretRef.Key; key != "" {
-		return key
-	}
-	return "password"
+	return neutron.Spec.EffectiveServiceUser().SecretRef.Key
 }
 
 // effectiveNovaNotifierKey returns the Secret data key holding the Nova
@@ -33,10 +31,7 @@ func effectiveServiceUserKey(neutron *neutronv1alpha1.Neutron) string {
 // .secretRef.key is empty (a CR that bypassed the defaulting webhook). It reads
 // the block, so every caller guards on spec.nova being set.
 func effectiveNovaNotifierKey(neutron *neutronv1alpha1.Neutron) string {
-	if key := neutron.Spec.Nova.ServiceUser.SecretRef.Key; key != "" {
-		return key
-	}
-	return "password"
+	return neutron.Spec.Nova.EffectiveServiceUser().SecretRef.Key
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before

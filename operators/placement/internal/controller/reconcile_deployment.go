@@ -117,7 +117,7 @@ func componentLabels(placement *placementv1alpha1.Placement, component string) m
 
 // reconcileDeployment ensures the Placement API Deployment, Service, and PDB
 // exist with the correct spec. It sets the DeploymentReady condition and stamps
-// the status endpoint when the Deployment becomes available.
+// the status endpoint once the Deployment has rolled out.
 //
 // configMapName names the rendered config ConfigMap the pods mount. The config
 // step short-circuits the pipeline on every path that produces no artefact, so
@@ -183,7 +183,10 @@ func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children 
 		return ctrl.Result{}, fmt.Errorf("ensuring PodDisruptionBudget: %w", err)
 	}
 
-	if !ready {
+	// IsDeploymentReady behind `ready` is surge-tolerant: old-template pods keep
+	// it true while a new template never becomes ready. RolledOut holds the
+	// condition, and the config prune behind this step, until the rollout lands.
+	if !ready || !deployment.RolledOut(deploy) {
 		log.FromContext(ctx).Info("Placement API deployment not ready, requeuing")
 		conditions.SetCondition(&placement.Status.Conditions, metav1.Condition{
 			Type:               "DeploymentReady",

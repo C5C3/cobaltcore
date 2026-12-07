@@ -8,9 +8,10 @@
 // here as a diff instead of as a silent ConfigMap rotation that rolls every Nova
 // workload in the fleet on an operator upgrade.
 //
-// Several lines of the minimal golden end in a space: novaMinimal bypasses the
-// defaulting webhook, so its service-user fields are empty, and that is how oslo
-// spells an empty value. Do not trim them.
+// novaMinimal bypasses the defaulting webhook, so its service-user fields are
+// empty. The minimal golden still names the identity nova, service and Default:
+// the renderer resolves it through NovaSpec.EffectiveServiceUser, the same
+// defaults the webhook applies.
 package controller
 
 import (
@@ -184,20 +185,20 @@ auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
 http_connect_timeout = 10
 memcached_servers = memcached:11211
-project_domain_name = 
-project_name = 
-user_domain_name = 
-username = 
+project_domain_name = Default
+project_name = service
+user_domain_name = Default
+username = nova
 www_authenticate_uri = http://keystone.openstack.svc.cluster.local:5000
 
 [neutron]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 valid_interfaces = internal
 
 [oslo_concurrency]
@@ -214,11 +215,11 @@ use_queue_manager = true
 [placement]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 valid_interfaces = internal
 
 [scheduler]
@@ -227,12 +228,12 @@ discover_hosts_in_cells_interval = 300
 [service_user]
 auth_type = password
 auth_url = http://keystone.openstack.svc.cluster.local:5000
-project_domain_name = 
-project_name = 
+project_domain_name = Default
+project_name = service
 send_service_user_token = true
 timeout = 60
-user_domain_name = 
-username = 
+user_domain_name = Default
+username = nova
 
 [upgrade_levels]
 compute = auto

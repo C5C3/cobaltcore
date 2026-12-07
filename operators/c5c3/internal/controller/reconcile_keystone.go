@@ -171,16 +171,8 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	}
 
 	// Gate on InfrastructureReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeInfrastructureReady) {
-		logger.Info("Infrastructure not ready, deferring Keystone projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeKeystoneReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForInfrastructure",
-			Message:            "InfrastructureReady is not True; Keystone projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeKeystoneReady, conditionTypeInfrastructureReady); wait {
+		return res, nil
 	}
 
 	// Resolve the Keystone image. spec.services.keystone.image overrides the
@@ -358,33 +350,19 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 		keystone.Spec.CredentialKeys.RotationSchedule = rotationSchedule
 	}
 
-	return commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, commonreconcile.ChildProjectionParams[*keystonev1alpha1.Keystone]{
-		Child:         keystone,
-		ConditionType: conditionTypeKeystoneReady,
-		ReadyReason:   "KeystoneReady",
-		ReadyMessage:  "Projected Keystone CR is ready",
-		WaitingReason: "WaitingForKeystone",
-		// keystone.Name is set from keystoneName(cp) above.
-		WaitingMessage: fmt.Sprintf("Keystone %q is not ready", keystone.Name),
-		// An Invalid (HTTP 422) rejection is almost always a now-immutable
-		// db/bootstrap field whose CEL transition rule refuses the projected change
-		// — e.g. a spec.region edit that landed on the ControlPlane before its own
-		// immutability webhook existed, leaving it diverged from the frozen child
-		// (#466). Surface a distinct, actionable reason so the wedge is diagnosable.
-		RejectedReason: "KeystoneProjectionRejected",
-		RejectedMessage: func(err error) string {
-			return fmt.Sprintf("Keystone API server rejected the projected spec (likely an immutable db/bootstrap field "+
-				"diverged from the frozen Keystone child); reconcile the ControlPlane spec back to the child's values or "+
-				"recreate the Keystone child to recover: %v", err)
-		},
-		ErrorReason:     "KeystoneError",
-		ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Keystone: %v", err) },
-		WaitRequeue:     infraRequeueAfter,
-		Conditions:      &cp.Status.Conditions,
-		Generation:      cp.Generation,
-		ChildConditions: func(k *keystonev1alpha1.Keystone) []metav1.Condition { return k.Status.Conditions },
-		Unowned:         crossNamespace,
-	})
+	projection := serviceChildProjection(cp, conditionTypeKeystoneReady, keystone, crossNamespace,
+		func(k *keystonev1alpha1.Keystone) []metav1.Condition { return k.Status.Conditions })
+	// An Invalid (HTTP 422) rejection is almost always a now-immutable
+	// db/bootstrap field whose CEL transition rule refuses the projected change
+	// — e.g. a spec.region edit that landed on the ControlPlane before its own
+	// immutability webhook existed, leaving it diverged from the frozen child
+	// (#466). The message names that cause and both ways out.
+	projection.RejectedMessage = func(err error) string {
+		return fmt.Sprintf("Keystone API server rejected the projected spec (likely an immutable db/bootstrap field "+
+			"diverged from the frozen Keystone child); reconcile the ControlPlane spec back to the child's values or "+
+			"recreate the Keystone child to recover: %v", err)
+	}
+	return commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, projection)
 }
 
 // federationProxyImage resolves the mod_auth_openidc sidecar image projected

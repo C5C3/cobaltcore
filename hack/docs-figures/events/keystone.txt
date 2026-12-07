@@ -1,12 +1,12 @@
 KeystoneReconciler.Reconcile()
   │
   ├── finalizers (deletionTimestamp set)
-  │     ├─ MariaDB CRs still live         → Normal  FinalizingDatabase
-  │     ├─ MariaDB cleanup done           → Normal  DatabaseFinalized
-  │     ├─ Backup PushSecrets still live  → Normal  FinalizingOpenBaoSecrets
-  │     ├─ ESO adoption wait exceeded     → Warning ESOAdoptionTimedOut
-  │     ├─ ESO purge gone-wait exceeded   → Warning OpenBaoCleanupStalled
-  │     └─ PushSecrets deleted            → Normal  OpenBaoSecretsFinalized
+  │     ├─ Delete issued on an owned MariaDB CR → Normal  FinalizingDatabase
+  │     ├─ MariaDB cleanup done                 → Normal  DatabaseFinalized
+  │     ├─ Backup PushSecrets still live        → Normal  FinalizingOpenBaoSecrets
+  │     ├─ ESO adoption wait exceeded           → Warning ESOAdoptionTimedOut
+  │     ├─ ESO purge gone-wait exceeded         → Warning OpenBaoCleanupStalled
+  │     └─ PushSecrets deleted                  → Normal  OpenBaoSecretsFinalized
   │
   ├── reconcileBootstrap()
   │     ├─ Admin Secret missing/invalid → Warning AdminSecretInvalid

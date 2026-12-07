@@ -501,9 +501,7 @@ func TestIntegrationBarbican_BrownfieldStoreDrivesParentToReady(t *testing.T) {
 		"installedRelease should be promoted after the db-sync")
 	g.Expect(ready.Status.Endpoint).NotTo(BeEmpty(), "the endpoint should be advertised once the workload is available")
 
-	// The post-deployment parallel group runs only once the workload reports
-	// available (the deployment step requeues until then), so the clean-up
-	// CronJob is asserted here rather than alongside the Deployment.
+	// The DBClean step ahead of Database has projected the clean-up CronJob.
 	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: dbCleanCronJobName(integrationBarbicanName)}, &batchv1.CronJob{})).
 		To(Succeed(), "db-clean CronJob should exist")
 

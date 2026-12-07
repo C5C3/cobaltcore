@@ -275,7 +275,7 @@ TokenRequest.
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/keystone/internal/controller/keystone_controller.go:447` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/keystone/internal/controller/keystone_controller.go:1177` (`setupWithOptions`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/keystone/internal/controller/keystone_controller.go:1148` (`setupWithOptions`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/keystone/internal/controller/keystone_controller.go:451` |
 | `batch/cronjobs` | `update` | removed | `operators/keystone/internal/controller/keystone_controller.go:421` |
 | `batch/jobs` | `update`, `patch` | removed | `operators/keystone/internal/controller/keystone_controller.go:420` |
@@ -307,9 +307,9 @@ TokenRequest.
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `barbican.openstack.c5c3.io/barbicans` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:739` (`deleteOrphanedBarbican`) |
+| `barbican.openstack.c5c3.io/barbicans` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:711` (`deleteOrphanedBarbican`) |
 | `barbican.openstack.c5c3.io/barbicans` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:343` |
-| `barbican.openstack.c5c3.io/barbicansecretstores` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:652` (`reconcileBarbicanSecretStore`) |
+| `barbican.openstack.c5c3.io/barbicansecretstores` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:623` (`reconcileBarbicanSecretStore`) |
 | `barbican.openstack.c5c3.io/barbicansecretstores` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:345` |
 | `c5c3.io/controlplanes` | `create`, `patch`, `delete` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:275` |
 | `c5c3.io/credentialrotations` | `create`, `update`, `patch`, `delete` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:279` |
@@ -341,31 +341,31 @@ TokenRequest.
 | `c5c3.io/mariadbdatabases` | `patch` | removed | `operators/c5c3/internal/controller/mariadbdatabase_controller.go:239` |
 | `c5c3.io/rabbitmqvhosts` | `patch` | removed | `operators/c5c3/internal/controller/rabbitmqvhost_controller.go:178` |
 | `c5c3.io/secretaggregates` | `list`, `watch` | removed | marker removed |
-| `cinder.openstack.c5c3.io/cinderbackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:283` (`reconcileCinderBackends`) |
+| `cinder.openstack.c5c3.io/cinderbackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:282` (`reconcileCinderBackends`) |
 | `cinder.openstack.c5c3.io/cinderbackends` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:358` |
-| `cinder.openstack.c5c3.io/cinderbackupbackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:323` (`reconcileCinderBackupBackend`) |
+| `cinder.openstack.c5c3.io/cinderbackupbackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:322` (`reconcileCinderBackupBackend`) |
 | `cinder.openstack.c5c3.io/cinderbackupbackends` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:358` |
-| `cinder.openstack.c5c3.io/cinders` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:790` (`deleteOrphanedCinder`) |
+| `cinder.openstack.c5c3.io/cinders` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_cinder.go:758` (`deleteOrphanedCinder`) |
 | `cinder.openstack.c5c3.io/cinders` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:358` |
-| `glance.openstack.c5c3.io/glancebackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_glance.go:566` (`reconcileGlanceBackends`) |
+| `glance.openstack.c5c3.io/glancebackends` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_glance.go:535` (`reconcileGlanceBackends`) |
 | `glance.openstack.c5c3.io/glancebackends` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:333` |
-| `glance.openstack.c5c3.io/glances` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_glance.go:456` (`deleteOrphanedGlance`) |
+| `glance.openstack.c5c3.io/glances` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_glance.go:425` (`deleteOrphanedGlance`) |
 | `glance.openstack.c5c3.io/glances` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:331` |
-| `horizon.openstack.c5c3.io/horizons` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_horizon.go:541` (`deleteOrphanedHorizon`) |
+| `horizon.openstack.c5c3.io/horizons` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_horizon.go:685` (`deleteOrphanedHorizon`) |
 | `horizon.openstack.c5c3.io/horizons` | `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:325` |
-| `horizon.openstack.c5c3.io/horizons` | `update` | kept | `operators/c5c3/internal/controller/reconcile_horizon.go:209` (`reconcileHorizon`) |
+| `horizon.openstack.c5c3.io/horizons` | `update` | kept | `operators/c5c3/internal/controller/reconcile_horizon.go:207` (`reconcileHorizon`) |
 | `keystone.openstack.c5c3.io/keystones` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:316` |
 | `memcached.c5c3.io/memcacheds` | `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:309` |
-| `neutron.openstack.c5c3.io/neutrons` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_neutron.go:601` (`deleteOrphanedNeutron`) |
+| `neutron.openstack.c5c3.io/neutrons` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_neutron.go:566` (`deleteOrphanedNeutron`) |
 | `neutron.openstack.c5c3.io/neutrons` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:349` |
-| `nova.openstack.c5c3.io/novas` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_nova.go:936` (`deleteOrphanedNova`) |
+| `nova.openstack.c5c3.io/novas` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_nova.go:914` (`deleteOrphanedNova`) |
 | `nova.openstack.c5c3.io/novas` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:360` |
-| `placement.openstack.c5c3.io/placements` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_placement.go:404` (`deleteOrphanedPlacement`) |
+| `placement.openstack.c5c3.io/placements` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_placement.go:373` (`deleteOrphanedPlacement`) |
 | `placement.openstack.c5c3.io/placements` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:337` |
 | `serviceaccounts` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:458` |
 | `serviceaccounts/token` | `create` | kept | `operators/c5c3/internal/controller/reconcile_barbican_openbao.go:198` (`ensureBarbicanOpenBao`) |
 | `cert-manager.io/certificates` | `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:453` |
-| `cert-manager.io/certificates` | `update` | kept | `operators/c5c3/internal/controller/reconcile_dbcredentials.go:747` (`ensureDynamicDBCredentialObjects`) |
+| `cert-manager.io/certificates` | `update` | kept | `operators/c5c3/internal/controller/reconcile_dbcredentials.go:800` (`ensureDynamicDBCredentialObjects`) |
 | `external-secrets.io/secretstores` | `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:441` |
 | `generators.external-secrets.io/passwords` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_nova_metadata_secret.go:275` (`deleteGeneratedNovaMetadataSecret`) |
 | `generators.external-secrets.io/passwords` | `list`, `watch`, `update` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:449` |
@@ -374,10 +374,10 @@ TokenRequest.
 | `k8s.mariadb.com/mariadbs` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_delete.go:1541` (`sweepExternalNamespaceResidue`) |
 | `k8s.mariadb.com/mariadbs` | `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:306` |
 | `k8s.mariadb.com/mariadbs` | `update` | kept | `operators/c5c3/internal/controller/reconcile_infrastructure.go:771` (`ensureMariaDB`) |
-| `openbao.org/openbaoclusters` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:766` (`deleteOrphanedBarbican`) |
+| `openbao.org/openbaoclusters` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:738` (`deleteOrphanedBarbican`) |
 | `openbao.org/openbaoclusters` | `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:376` |
 | `openbao.org/openbaotenants` | `create` | kept | `operators/c5c3/internal/controller/reconcile_barbican_openbao.go:264` (`ensureBarbicanOpenBaoTenant`) |
-| `openbao.org/openbaotenants` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:828` (`deleteOwnedEnsembleObject`) |
+| `openbao.org/openbaotenants` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:801` (`deleteOwnedEnsembleObject`) |
 | `openbao.org/openbaotenants` | `update`, `patch` | removed | `operators/c5c3/internal/controller/controlplane_controller.go:379` |
 | `openstack.k-orc.cloud/applicationcredentials` | `update` | kept | `operators/c5c3/internal/controller/reconcile_credentialrotation.go:520` (`clearPasswordHashAnnotation`) |
 | `openstack.k-orc.cloud/domains` | `update` | kept | `operators/c5c3/internal/controller/reconcile_delete.go:2228` (`forceRemoveKORCFinalizers`) |
@@ -401,10 +401,10 @@ TokenRequest.
 | `rabbitmq.com/users` | `update` | removed | `operators/c5c3/internal/controller/rabbitmqvhost_controller.go:182` |
 | `rabbitmq.com/vhosts` | `update` | removed | `operators/c5c3/internal/controller/rabbitmqvhost_controller.go:182` |
 | `rbac.authorization.k8s.io/clusterrolebindings` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_delete.go:1208` (`deleteBarbicanAuthDelegatorBinding`) |
-| `rbac.authorization.k8s.io/rolebindings` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:828` (`deleteOwnedEnsembleObject`) |
-| `rbac.authorization.k8s.io/rolebindings` | `get` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:818` (`deleteOwnedEnsembleObject`) |
-| `rbac.authorization.k8s.io/roles` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:828` (`deleteOwnedEnsembleObject`) |
-| `rbac.authorization.k8s.io/roles` | `get` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:818` (`deleteOwnedEnsembleObject`) |
+| `rbac.authorization.k8s.io/rolebindings` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:801` (`deleteOwnedEnsembleObject`) |
+| `rbac.authorization.k8s.io/rolebindings` | `get` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:792` (`deleteOwnedEnsembleObject`) |
+| `rbac.authorization.k8s.io/roles` | `delete` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:801` (`deleteOwnedEnsembleObject`) |
+| `rbac.authorization.k8s.io/roles` | `get` | kept | `operators/c5c3/internal/controller/reconcile_barbican.go:792` (`deleteOwnedEnsembleObject`) |
 | `rbac.authorization.k8s.io/clusterroles` | `bind` | kept | `operators/c5c3/internal/controller/reconcile_barbican_openbao.go:195` (`ensureBarbicanOpenBao`) |
 | `coordination.k8s.io/leases` | `list`, `watch`, `patch`, `delete` | removed | `hack/gen-helm-rbac-rules.py` (`LEADER_ELECTION_RULE`) |
 
@@ -416,27 +416,27 @@ With `list` removed, `get` no longer follows it: `generators.external-secrets.io
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `internal/common/config/config.go:544` (`pruneImmutableObjects`) |
+| `configmaps` | `delete` | kept | `internal/common/config/config.go:553` (`pruneImmutableObjects`) |
 | `configmaps` | `update`, `patch` | removed | `operators/horizon/internal/controller/horizon_controller.go:216` |
-| `services` | `delete` | kept | `operators/horizon/internal/controller/reconcile_deployment.go:125` (`reconcileDeployment`) |
+| `services` | `delete` | kept | `operators/horizon/internal/controller/reconcile_deployment.go:126` (`reconcileDeployment`) |
 | `services` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:215` |
 | `events` | `patch` | kept | `internal/common/config/ownership.go:154` (`RecordExtraConfigHealth`) |
-| `apps/deployments` | `delete` | kept | `internal/common/deployment/deployment.go:53` (`EnsureDeployment`) |
+| `apps/deployments` | `delete` | kept | `internal/common/deployment/deployment.go:54` (`EnsureDeployment`) |
 | `apps/deployments` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:213` |
 | `autoscaling/horizontalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/deployment.go:174` (`EnsureHPA`) |
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:224` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/horizon/internal/controller/horizon_controller.go:590` (`SetupWithManager`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/horizon/internal/controller/horizon_controller.go:551` (`SetupWithManager`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:228` |
 | `external-secrets.io/externalsecrets` | `list`, `watch` | kept | `internal/common/secrets/secrets.go:68` (`WaitForExternalSecret`) |
 | `gateway.networking.k8s.io/httproutes` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:231` |
 | `horizon.openstack.c5c3.io/horizons` | `create`, `patch`, `delete` | removed | `operators/horizon/internal/controller/horizon_controller.go:208` |
 | `horizon.openstack.c5c3.io/horizons` | `update` | kept | `internal/common/reconcile/finalizer.go:25` (`EnsureFinalizer`) |
-| `horizon.openstack.c5c3.io/horizons/finalizers` | `update` | kept | `internal/common/apply/apply.go:53` (`EnsureObject`) |
+| `horizon.openstack.c5c3.io/horizons/finalizers` | `update` | kept | `internal/common/apply/apply.go:86` (`ensureObject`) |
 | `horizon.openstack.c5c3.io/horizons/status` | `patch` | removed | `operators/horizon/internal/controller/horizon_controller.go:209` |
 | `networking.k8s.io/networkpolicies` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:229` |
-| `policy/poddisruptionbudgets` | `delete` | kept | `operators/horizon/internal/controller/reconcile_deployment.go:130` (`reconcileDeployment`) |
+| `policy/poddisruptionbudgets` | `delete` | kept | `operators/horizon/internal/controller/reconcile_deployment.go:132` (`reconcileDeployment`) |
 | `policy/poddisruptionbudgets` | `update` | removed | `operators/horizon/internal/controller/horizon_controller.go:223` |
 | `scheduling.k8s.io/priorityclasses` | `list`, `watch` | removed | `operators/horizon/internal/controller/horizon_controller.go:248` |
 | `coordination.k8s.io/leases` | `list`, `watch`, `patch`, `delete` | removed | `hack/gen-helm-rbac-rules.py` (`LEADER_ELECTION_RULE`) |
@@ -449,9 +449,9 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `operators/glance/internal/controller/reconcile_config.go:170` (`pruneConfigHistory`) |
+| `configmaps` | `delete` | kept | `operators/glance/internal/controller/reconcile_config.go:155` (`pruneConfigHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/glance/internal/controller/glance_controller.go:340` |
-| `secrets` | `delete` | kept | `operators/glance/internal/controller/reconcile_config.go:176` (`pruneConfigHistory`) |
+| `secrets` | `delete` | kept | `operators/glance/internal/controller/reconcile_config.go:161` (`pruneConfigHistory`) |
 | `secrets` | `patch` | removed | `operators/glance/internal/controller/glance_controller.go:343` |
 | `secrets` | `update` | kept | `operators/glance/internal/controller/reconcile_dbconnection_secret.go:49` (`reconcileDBConnectionSecret`) |
 | `services` | `delete` | kept | `operators/glance/internal/controller/reconcile_deployment.go:210` (`reconcileDeployment`) |
@@ -462,7 +462,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/glance/internal/controller/glance_controller.go:366` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/glance/internal/controller/glance_controller.go:719` (`SetupWithManager`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/glance/internal/controller/glance_controller.go:679` (`SetupWithManager`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/glance/internal/controller/glance_controller.go:370` |
 | `batch/cronjobs` | `delete` | kept | `operators/glance/internal/controller/reconcile_dbpurge.go:154` (`reconcileDBPurge`) |
 | `batch/cronjobs` | `update` | removed | `operators/glance/internal/controller/glance_controller.go:347` |
@@ -490,19 +490,19 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `internal/common/config/config.go:544` (`pruneImmutableObjects`) |
+| `configmaps` | `delete` | kept | `internal/common/config/config.go:553` (`pruneImmutableObjects`) |
 | `configmaps` | `update`, `patch` | removed | `operators/placement/internal/controller/placement_controller.go:258` |
 | `secrets` | `patch`, `delete` | removed | `operators/placement/internal/controller/placement_controller.go:260` |
 | `secrets` | `update` | kept | `internal/common/database/connection.go:342` (`ReconcileConnectionSecret`) |
 | `services` | `delete` | kept | `operators/placement/internal/controller/reconcile_deployment.go:176` (`reconcileDeployment`) |
 | `services` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:256` |
-| `apps/deployments` | `delete` | kept | `internal/common/deployment/deployment.go:53` (`EnsureDeployment`) |
+| `apps/deployments` | `delete` | kept | `internal/common/deployment/deployment.go:54` (`EnsureDeployment`) |
 | `apps/deployments` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:254` |
 | `autoscaling/horizontalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/deployment.go:174` (`EnsureHPA`) |
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:281` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/placement/internal/controller/placement_controller.go:697` (`SetupWithManager`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/placement/internal/controller/placement_controller.go:607` (`SetupWithManager`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:285` |
 | `batch/jobs` | `update`, `patch` | removed | `operators/placement/internal/controller/placement_controller.go:262` |
 | `external-secrets.io/externalsecrets` | `list`, `watch` | kept | `internal/common/secrets/secrets.go:68` (`WaitForExternalSecret`) |
@@ -512,7 +512,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `k8s.mariadb.com/users` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:263` |
 | `networking.k8s.io/networkpolicies` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:286` |
 | `placement.openstack.c5c3.io/placements` | `create`, `delete` | removed | `operators/placement/internal/controller/placement_controller.go:249` |
-| `placement.openstack.c5c3.io/placements/finalizers` | `update` | kept | `internal/common/apply/apply.go:53` (`EnsureObject`) |
+| `placement.openstack.c5c3.io/placements/finalizers` | `update` | kept | `internal/common/apply/apply.go:86` (`ensureObject`) |
 | `placement.openstack.c5c3.io/placements/status` | `patch` | removed | `operators/placement/internal/controller/placement_controller.go:250` |
 | `policy/poddisruptionbudgets` | `delete` | kept | `operators/placement/internal/controller/reconcile_deployment.go:181` (`reconcileDeployment`) |
 | `policy/poddisruptionbudgets` | `update` | removed | `operators/placement/internal/controller/placement_controller.go:279` |
@@ -529,7 +529,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | --- | --- | --- | --- |
 | `configmaps` | `create`, `update`, `patch`, `delete` | removed | `operators/barbican/internal/controller/barbican_controller.go:322` |
 | `configmaps` | `list`, `watch` | kept | `internal/common/policy/policy.go:30` (`LoadPolicyFromConfigMap`) |
-| `secrets` | `delete` | kept | `operators/barbican/internal/controller/reconcile_config.go:147` (`reconcileConfig`) |
+| `secrets` | `delete` | kept | `operators/barbican/internal/controller/reconcile_config.go:169` (`pruneConfigHistory`) |
 | `secrets` | `patch` | removed | `operators/barbican/internal/controller/barbican_controller.go:325` |
 | `secrets` | `update` | kept | `operators/barbican/internal/controller/barbicansecretstore_controller.go:845` (`mintCredentials`) |
 | `services` | `delete` | kept | `operators/barbican/internal/controller/reconcile_deployment.go:211` (`reconcileDeployment`) |
@@ -540,7 +540,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/barbican/internal/controller/barbican_controller.go:358` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/barbican/internal/controller/barbican_controller.go:814` (`SetupWithManager`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/barbican/internal/controller/barbican_controller.go:735` (`SetupWithManager`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/barbican/internal/controller/barbican_controller.go:362` |
 | `barbican.openstack.c5c3.io/barbicans` | `create`, `delete` | removed | `operators/barbican/internal/controller/barbican_controller.go:305` |
 | `barbican.openstack.c5c3.io/barbicans/finalizers` | `update` | kept | `operators/barbican/internal/controller/reconcile_deployment.go:167` (`reconcileDeployment`) |
@@ -575,28 +575,28 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `secrets` | `create` | kept | `operators/ovn/internal/controller/reconcile_client_secret.go:151` (`writeChassisClientSecret`) |
 | `secrets` | `patch`, `delete` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:224` |
 | `secrets` | `update` | kept | `operators/ovn/internal/controller/reconcile_client_secret.go:172` (`writeChassisClientSecret`) |
-| `services` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:237` (`deleteRelay`) |
+| `services` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:239` (`deleteRelay`) |
 | `services` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:221` |
 | `events` | `patch` | kept | `operators/ovn/internal/controller/reconcile_maintenance.go:449` (`runMaintenanceJob`) |
 | `apps/daemonsets` | `delete` | kept | `operators/ovn/internal/controller/reconcile_ovs.go:107` (`reconcileOVS`) |
 | `apps/daemonsets` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:232` |
-| `apps/deployments` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:234` (`deleteRelay`) |
+| `apps/deployments` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:236` (`deleteRelay`) |
 | `apps/deployments` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:232` |
 | `apps/statefulsets` | `delete` | kept | `operators/ovn/internal/controller/reconcile_database.go:221` (`reconcileRaftDatabase`) |
 | `apps/statefulsets` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:232` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/ovn/internal/controller/ovncentral_controller.go:594` (`setupWithOptions`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/ovn/internal/controller/ovncentral_controller.go:516` (`setupWithOptions`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:252` |
 | `batch/cronjobs` | `delete` | kept | `operators/ovn/internal/controller/reconcile_backup.go:238` (`reconcileBackup`) |
 | `batch/cronjobs` | `update` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:238` |
 | `batch/jobs` | `delete` | kept | `internal/common/job/job.go:205` (`recreateStaleJob`) |
 | `batch/jobs` | `update`, `patch` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:236` |
-| `cert-manager.io/certificates` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:240` (`deleteRelay`) |
+| `cert-manager.io/certificates` | `delete` | kept | `operators/ovn/internal/controller/reconcile_relay.go:242` (`deleteRelay`) |
 | `cert-manager.io/certificates` | `patch` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:246` |
 | `cert-manager.io/certificates` | `update` | kept | `internal/common/tls/tls.go:65` (`EnsureCertificate`) |
-| `ovn.openstack.c5c3.io/ovncentrals` | `update` | kept | `operators/ovn/internal/controller/ovncentral_controller.go:345` (`Reconcile`) |
-| `ovn.openstack.c5c3.io/ovnchassis` | `update` | kept | `operators/ovn/internal/controller/ovnchassis_controller.go:249` (`Reconcile`) |
+| `ovn.openstack.c5c3.io/ovncentrals` | `update` | kept | `internal/common/reconcile/finalizer.go:27` (`EnsureFinalizer`) |
+| `ovn.openstack.c5c3.io/ovnchassis` | `update` | kept | `operators/ovn/internal/controller/ovnchassis_controller.go:276` (`Reconcile`) |
 | `ovn.openstack.c5c3.io/ovncentrals/finalizers` | `update` | kept | `operators/ovn/internal/controller/reconcile_database.go:201` (`reconcileRaftDatabase`) |
 | `ovn.openstack.c5c3.io/ovnchassis/finalizers` | `update` | kept | `operators/ovn/internal/controller/reconcile_ovs.go:107` (`reconcileOVS`) |
 | `ovn.openstack.c5c3.io/ovncentrals/status` | `patch` | removed | `operators/ovn/internal/controller/ovncentral_controller.go:205` |
@@ -612,7 +612,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `operators/neutron/internal/controller/reconcile_config.go:177` (`reconcileConfig`) |
+| `configmaps` | `delete` | kept | `operators/neutron/internal/controller/reconcile_config.go:212` (`pruneConfigHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/neutron/internal/controller/neutron_controller.go:302` |
 | `secrets` | `delete` | kept | `internal/common/messaging/messaging.go:338` (`ReconcileTransportURLSecret`) |
 | `secrets` | `patch` | removed | `operators/neutron/internal/controller/neutron_controller.go:305` |
@@ -626,7 +626,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `autoscaling/horizontalpodautoscalers` | `create`, `patch` | kept | `operators/neutron/internal/controller/reconcile_hpa.go:30` (`reconcileHPA`) |
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/neutron/internal/controller/neutron_controller.go:338` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch`, `delete` | kept | `operators/neutron/internal/controller/reconcile_vpa.go:21` (`reconcileVPA`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/neutron/internal/controller/neutron_controller.go:814` (`setupWithOptions`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/neutron/internal/controller/neutron_controller.go:751` (`setupWithOptions`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/neutron/internal/controller/neutron_controller.go:341` |
 | `batch/cronjobs` | `update` | removed | `operators/neutron/internal/controller/neutron_controller.go:315` |
 | `batch/jobs` | `update`, `patch` | removed | `operators/neutron/internal/controller/neutron_controller.go:314` |
@@ -636,7 +636,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `k8s.mariadb.com/users` | `update` | removed | `operators/neutron/internal/controller/neutron_controller.go:316` |
 | `networking.k8s.io/networkpolicies` | `update` | removed | `operators/neutron/internal/controller/neutron_controller.go:342` |
 | `neutron.openstack.c5c3.io/neutronmetadataagents` | `create`, `patch`, `delete` | removed | `operators/neutron/internal/controller/neutron_controller.go:290` |
-| `neutron.openstack.c5c3.io/neutronmetadataagents` | `update` | kept | `operators/neutron/internal/controller/neutronmetadataagent_controller.go:363` (`Reconcile`) |
+| `neutron.openstack.c5c3.io/neutronmetadataagents` | `update` | kept | `internal/common/lifecycle/lifecycle.go:125` (`Reconcile`) |
 | `neutron.openstack.c5c3.io/neutrons` | `create`, `delete` | removed | `operators/neutron/internal/controller/neutron_controller.go:285` |
 | `neutron.openstack.c5c3.io/neutronmetadataagents/finalizers` | `update` | kept | `operators/neutron/internal/controller/reconcile_daemonset.go:155` (`reconcileDaemonSet`) |
 | `neutron.openstack.c5c3.io/neutrons/finalizers` | `update` | kept | `operators/neutron/internal/controller/reconcile_deployment.go:157` (`reconcileDeployment`) |
@@ -656,7 +656,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `operators/cinder/internal/controller/reconcile_config.go:209` (`reconcileConfig`) |
+| `configmaps` | `delete` | kept | `operators/cinder/internal/controller/reconcile_config.go:279` (`pruneArtifactHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/cinder/internal/controller/cinder_controller.go:268` |
 | `secrets` | `patch` | removed | `operators/cinder/internal/controller/cinder_controller.go:270` |
 | `secrets` | `update` | kept | `operators/cinder/internal/controller/reconcile_messaging.go:41` (`reconcileTransportURLSecret`) |
@@ -666,7 +666,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `autoscaling/horizontalpodautoscalers` | `create`, `patch` | kept | `operators/cinder/internal/controller/reconcile_hpa.go:32` (`reconcileHPA`) |
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/cinder/internal/controller/cinder_controller.go:308` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch`, `delete` | kept | `operators/cinder/internal/controller/reconcile_vpa.go:24` (`reconcileVPA`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/cinder/internal/controller/cinder_controller.go:870` (`setupWithOptions`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/cinder/internal/controller/cinder_controller.go:782` (`setupWithOptions`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/cinder/internal/controller/cinder_controller.go:311` |
 | `batch/cronjobs` | `delete` | kept | `operators/cinder/internal/controller/reconcile_dbpurge.go:134` (`reconcileDBPurge`) |
 | `batch/cronjobs` | `update` | removed | `operators/cinder/internal/controller/cinder_controller.go:285` |
@@ -695,20 +695,20 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 
 | Kind | Verbs | Outcome | Marker or call site |
 | --- | --- | --- | --- |
-| `configmaps` | `delete` | kept | `operators/nova/internal/controller/reconcile_config.go:267` (`reconcileConfig`) |
+| `configmaps` | `delete` | kept | `operators/nova/internal/controller/reconcile_config.go:314` (`pruneConfigHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/nova/internal/controller/nova_controller.go:251` |
 | `secrets` | `update` | kept | `internal/common/messaging/messaging.go:338` (`ReconcileTransportURLSecret`) |
-| `services` | `delete` | kept | `operators/nova/internal/controller/reconcile_consoleproxy.go:136` (`deleteConsoleProxy`) |
+| `services` | `delete` | kept | `operators/nova/internal/controller/reconcile_consoleproxy.go:134` (`deleteConsoleProxy`) |
 | `services` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:249` |
 | `nodes` | `watch` | removed | `operators/nova/internal/controller/novacompute_controller.go:268` |
 | `apps/daemonsets` | `update` | removed | `operators/nova/internal/controller/novacompute_controller.go:264` |
-| `apps/deployments` | `delete` | kept | `operators/nova/internal/controller/reconcile_consoleproxy.go:129` (`deleteConsoleProxy`) |
+| `apps/deployments` | `delete` | kept | `operators/nova/internal/controller/reconcile_consoleproxy.go:127` (`deleteConsoleProxy`) |
 | `apps/deployments` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:262` |
 | `autoscaling/horizontalpodautoscalers` | `create`, `patch` | kept | `operators/nova/internal/controller/reconcile_hpa.go:32` (`reconcileHPA`) |
 | `autoscaling/horizontalpodautoscalers` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:291` |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `create`, `patch` | kept | `internal/common/deployment/vpa_flow.go:190` (`ReconcileVPAs`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `delete` | kept | `internal/common/deployment/vpa_flow.go:213` (`ReconcileVPAs`) |
-| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/nova/internal/controller/nova_controller.go:842` (`setupWithOptions`) |
+| `autoscaling.k8s.io/verticalpodautoscalers` | `list`, `watch` | kept | `operators/nova/internal/controller/nova_controller.go:838` (`setupWithOptions`) |
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:295` |
 | `batch/cronjobs` | `delete` | kept | `operators/nova/internal/controller/reconcile_dbarchive.go:203` (`reconcileDBArchive`) |
 | `batch/cronjobs` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:267` |
@@ -721,10 +721,10 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `networking.k8s.io/networkpolicies` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:296` |
 | `nova.openstack.c5c3.io/novacomputes` | `patch` | removed | `operators/nova/internal/controller/novacompute_controller.go:259` |
 | `nova.openstack.c5c3.io/novacomputes/finalizers` | `update` | kept | `operators/nova/internal/controller/reconcile_novacompute_daemonset.go:141` (`reconcileNovaComputeDaemonSet`) |
-| `nova.openstack.c5c3.io/novas/finalizers` | `update` | kept | `operators/nova/internal/controller/reconcile_deployment.go:187` (`reconcileDeployment`) |
+| `nova.openstack.c5c3.io/novas/finalizers` | `update` | kept | `operators/nova/internal/controller/reconcile_deployment.go:195` (`reconcileDeployment`) |
 | `nova.openstack.c5c3.io/novacomputes/status` | `patch` | removed | `operators/nova/internal/controller/novacompute_controller.go:260` |
 | `nova.openstack.c5c3.io/novas/status` | `patch` | removed | `operators/nova/internal/controller/nova_controller.go:243` |
-| `policy/poddisruptionbudgets` | `delete` | kept | `operators/nova/internal/controller/reconcile_deployment.go:198` (`reconcileDeployment`) |
+| `policy/poddisruptionbudgets` | `delete` | kept | `operators/nova/internal/controller/reconcile_deployment.go:207` (`reconcileDeployment`) |
 | `policy/poddisruptionbudgets` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:289` |
 | `rabbitmq.com/rabbitmqclusters` | `list`, `watch` | removed | `operators/nova/internal/controller/nova_controller.go:277` |
 | `scheduling.k8s.io/priorityclasses` | `list`, `watch` | removed | `operators/nova/internal/controller/nova_controller.go:306` |

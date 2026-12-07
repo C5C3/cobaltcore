@@ -52,8 +52,8 @@ const (
 
 // keystoneServiceSubConditionTypes are the sub-conditions the aggregate Ready is
 // derived from. BOTH are always present — an undeclared block reports True with a
-// NotDeclared reason rather than being omitted — so SetAggregateReady, which
-// requires every listed type present-and-True, can range over a fixed set.
+// NotDeclared reason rather than being omitted — so the aggregate, requiring
+// every listed type True at the current generation, can range over a fixed set.
 var keystoneServiceSubConditionTypes = []string{
 	conditionTypeKeystoneServiceCatalogReady,
 	conditionTypeKeystoneServiceAccountReady,
@@ -460,7 +460,7 @@ func (r *KeystoneServiceReconciler) updateStatus(
 	statusBefore *c5c3v1alpha1.KeystoneServiceStatus, result ctrl.Result, reconcileErr error,
 ) (ctrl.Result, error) {
 	return commonreconcile.UpdateStatus(ctx, r.Client, ks, statusBefore, &ks.Status, func() {
-		commonreconcile.SetAggregateReady(&ks.Status.Conditions, ks.Generation, keystoneServiceSubConditionTypes)
+		commonreconcile.SetCurrentAggregateReady(&ks.Status.Conditions, ks.Generation, keystoneServiceSubConditionTypes, reconcileErr)
 		ks.Status.ObservedGeneration = ks.Generation
 	}, result, reconcileErr)
 }

@@ -88,62 +88,6 @@ func neutronDBCredentialsControlPlane() *c5c3v1alpha1.ControlPlane {
 	}
 }
 
-// TestNeutronDBDynamicKeys_FollowTheNeutronNamespace pins the re-keying of the
-// two OpenBao handles onto the NEUTRON service namespace: the engine role name,
-// the dynamic creds path, and the static KV path all track it, so neutron's
-// engine plumbing is keystone-independent. The role name MUST stay in sync with
-// setup-database-tenant.sh. It also pins every field the service-agnostic
-// builders read off the target, including the fixed ServiceAccount name the
-// neutron-db auth role binds in setup-auth.sh.
-func TestNeutronDBDynamicKeys_FollowTheNeutronNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := neutronDBCredentialsControlPlane() // no namespace assignment; neutron shares "default"
-	g.Expect(neutronDBDynamicRoleFor(cp)).To(Equal("neutron-default"),
-		"an unassigned Neutron keeps the ControlPlane-namespace-derived role name")
-	g.Expect(neutronDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/neutron-default"))
-	g.Expect(neutronDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/neutron/default/cp/db"))
-
-	// The names the neutron-db role binds in setup-auth.sh, and the two
-	// per-ControlPlane object names tracking the projected Neutron child.
-	g.Expect(neutronDBCredentialServiceAccountName).To(Equal("neutron-db-creds"))
-	g.Expect(neutronDBDynamicVaultRole).To(Equal("neutron-db"))
-	g.Expect(neutronDBCredentialSecretName(cp)).To(Equal("cp-neutron-db-credentials"))
-	g.Expect(neutronDBCredentialClientCertName(cp)).To(Equal("cp-neutron-db-openbao-client"))
-
-	target := neutronDBCredentialTarget(cp)
-	g.Expect(target.qualifier).To(Equal("Neutron"))
-	g.Expect(target.prefix()).To(Equal("Neutron "), "the target must name Neutron in the messages it emits")
-	g.Expect(target.namespace).To(Equal("default"))
-	g.Expect(target.secretName).To(Equal(neutronDBCredentialSecretName(cp)))
-	g.Expect(target.certName).To(Equal(neutronDBCredentialClientCertName(cp)))
-	g.Expect(target.saName).To(Equal(neutronDBCredentialServiceAccountName))
-	g.Expect(target.vaultRole).To(Equal(neutronDBDynamicVaultRole))
-	g.Expect(target.credsPath).To(Equal("database/mariadb/creds/neutron-default"))
-	g.Expect(target.kvPath).To(Equal(neutronDBCredentialRemoteKeyFor(cp)))
-	g.Expect(target.storeRef).To(Equal(effectiveControlPlaneStoreRef(cp)))
-
-	// A services.neutron.namespace assignment moves the whole concern with the
-	// service: both OpenBao handles re-key onto it and every object is built in
-	// the namespace the generator's policy grants.
-	cp.Spec.Services.Neutron.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
-		Name: "network", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
-	}
-	g.Expect(neutronDBDynamicRoleFor(cp)).To(Equal("neutron-network"))
-	g.Expect(neutronDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/neutron-network"))
-	g.Expect(neutronDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/neutron/network/cp/db"))
-
-	moved := neutronDBCredentialTarget(cp)
-	g.Expect(moved.namespace).To(Equal("network"), "every dynamic object lands beside the Neutron child")
-	g.Expect(moved.credsPath).To(Equal("database/mariadb/creds/neutron-network"))
-	g.Expect(moved.kvPath).To(Equal("openstack/neutron/network/cp/db"))
-	// The object names are ControlPlane-derived, so the move leaves them untouched.
-	g.Expect(moved.secretName).To(Equal("cp-neutron-db-credentials"))
-	g.Expect(moved.certName).To(Equal("cp-neutron-db-openbao-client"))
-	g.Expect(moved.saName).To(Equal("neutron-db-creds"),
-		"the generator's SA keeps the fixed name the neutron-db role binds in any namespace")
-}
-
 // TestNeutronDBCredentialsDynamicEnabled_DedicatedIsStaticEvenWhenModeBypassed
 // is the fail-safe twin: the validating webhook rejects a Dynamic override / mode
 // on a dedicated neutron database, but a webhook-bypassed CR must still fall
@@ -299,7 +243,7 @@ func TestReconcileNeutron_StaticOptOutProjectsKVAndTearsDownDynamic(t *testing.T
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(es.Spec.DataFrom).To(BeEmpty(), "the Static opt-out must project the KV ExternalSecret")
 			g.Expect(es.Spec.Data).To(HaveLen(2))
-			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(neutronDBCredentialRemoteKeyFor(cp)))
+			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(neutronDBCredentialTarget(cp).kvPath))
 
 			_, vdsErr := getNeutronVDS(t, r, cp)
 			g.Expect(apierrors.IsNotFound(vdsErr)).To(BeTrue(),

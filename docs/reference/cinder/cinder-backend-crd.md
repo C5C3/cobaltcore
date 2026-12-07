@@ -441,8 +441,9 @@ lists the five steps and what differs per kind.
 | `CredentialsReady` | CinderBackend | False | `TargetClusterUnavailable` | The parent Cinder's `spec.targetClusterRef` names a target cluster that is not registered or no longer resolves. The message carries the resolver's error, the backend requeues after 15 seconds, and nothing is created on any cluster. See [Target Clusters](../target-clusters.md). |
 | `ConfigProjected` | CinderBackend | True | `ConfigProjected` | This backend's `cinder-volume` Deployment mounts a `backend.conf` carrying its `[<name>]` section. |
 | `ConfigProjected` | CinderBackend | False | `WaitingForProjection` | The projection has not landed in the Deployment yet, or the parent Cinder no longer exists and the standing claim is stale. |
-| `Ready` | CinderBackend | True | `AllReady` | Both sub-conditions are True. |
-| `Ready` | CinderBackend | False | `NotAllReady` | At least one sub-condition is not True. |
+| `Ready` | CinderBackend | True | `AllReady` | Both sub-conditions are True for the backend's current generation and the pass succeeded. |
+| `Ready` | CinderBackend | False | `NotAllReady` | A sub-condition is missing, not True, or was last observed at an older generation. |
+| `Ready` | CinderBackend | False | `ReconcileError` | Both sub-conditions are current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass. |
 | `Ready` | CinderBackend | False | `Detaching` | The CR is being deleted and waits for the parent to run the service-remove Job. |
 | `BackendsReady` | Cinder | True | `AllBackendsProjected` | Every attached backend is credential-ready and projected. |
 | `BackendsReady` | Cinder | True | `NoBackends` | No CinderBackend is attached. It is True rather than False: a Cinder without volume backends serves its API and its scheduler, and attaching storage is a separate act. |

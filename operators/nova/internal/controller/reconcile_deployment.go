@@ -94,6 +94,12 @@ const (
 	conditionReasonWaitingForDeployment = "WaitingForDeployment"
 )
 
+// conditionReasonProgressDeadlineExceeded is the reason a role's readiness
+// condition carries while its Deployment reports Progressing=False with this
+// same reason: the rollout of the current template stalled, whatever the old
+// replicas still serve.
+const conditionReasonProgressDeadlineExceeded = deployment.ReasonProgressDeadlineExceeded
+
 // workloadDigests are the content digests the credential steps return, stamped
 // into the pod templates so a rotated database credential, service-user
 // password, broker credential or metadata secret rolls the pods. Each is empty
@@ -174,8 +180,10 @@ func effectiveInstalledRelease(nova *novav1alpha1.Nova) string {
 }
 
 // reconcileDeployment projects the Nova API Deployment, its Service and its
-// PodDisruptionBudget. It sets the DeploymentReady condition and stamps the
-// status endpoint once the Deployment is available.
+// PodDisruptionBudget. It stamps the status endpoint once the Deployment is
+// available, and sets DeploymentReady True only once every replica runs the
+// current pod template. An unavailable Deployment requeues; an available one
+// that is still rolling out returns a zero result with DeploymentReady False.
 //
 // art names the rendered config ConfigMap and its keys; the API projects the
 // shared document and the logging file out of it and leaves the four role
@@ -228,7 +236,10 @@ func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children clien
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !novaDeploymentRolledOut(deploy) || !drained {
+		if markRolloutPending(nova, deploy, "DeploymentReady", conditionReasonWaitingForDeployment, "Nova API") {
+			return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
+		}
+		if !drained {
 			conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
 				Type:               "DeploymentReady",
 				Status:             metav1.ConditionFalse,
@@ -259,6 +270,16 @@ func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children clien
 	}
 
 	nova.Status.Endpoint = novaStatusEndpoint(nova)
+
+	// An available API whose rollout has not finished still serves from old
+	// replicas, so it is not Ready for this generation. The pass still runs the
+	// steps behind it: the routes, the network policy and the autoscaler a new
+	// template may depend on must not wait on that template's own rollout, and
+	// the Deployment's status events bring the next pass.
+	if markRolloutPending(nova, deploy, "DeploymentReady", conditionReasonWaitingForDeployment, "Nova API") {
+		return ctrl.Result{}, nil
+	}
+
 	conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -269,21 +290,41 @@ func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children clien
 	return ctrl.Result{}, nil
 }
 
-// novaDeploymentRolledOut reports whether a Deployment has fully converged onto
-// its current pod template: the deployment controller has observed the latest
-// generation and every replica is updated, ready, and counted, with no surge or
-// old-template pod still present. It is stricter than the surge-tolerant
-// readiness deployment.EnsureDeployment reports, so the RollingUpdate to
-// Contracting flip waits for the old image to drain before the schema is
-// contracted.
-func novaDeploymentRolledOut(deploy *appsv1.Deployment) bool {
-	if deploy.Status.ObservedGeneration < deploy.Generation {
+// markRolloutPending sets conditionType False and reports true while a
+// Deployment is not yet Ready for the current generation: with the
+// Deployment's own ProgressDeadlineExceeded once the rollout of its current
+// template stalled, and with waitingReason while that rollout is still
+// progressing. It leaves the condition alone and reports false once every
+// replica runs the current template (deployment.RolledOut). role names the
+// workload in the message.
+//
+// deployment.IsDeploymentReady, which every role step reads first, is
+// surge-tolerant: old-template replicas count towards it, so a template whose
+// pods never become ready would otherwise leave the role reporting Ready on the
+// old pods' account. The caller keeps its own result contract.
+func markRolloutPending(nova *novav1alpha1.Nova, deploy *appsv1.Deployment,
+	conditionType, waitingReason, role string,
+) bool {
+	reason, message := "", ""
+	if stalled := deployment.RolloutStalled(deploy); stalled != nil {
+		reason = conditionReasonProgressDeadlineExceeded
+		message = fmt.Sprintf("The %s rollout exceeded its progress deadline: %s", role, stalled.Message)
+	}
+	if reason == "" && !deployment.RolledOut(deploy) {
+		reason = waitingReason
+		message = fmt.Sprintf("Waiting for every %s replica to run the current pod template", role)
+	}
+	if reason == "" {
 		return false
 	}
-	desired := desiredReplicas(deploy)
-	return deploy.Status.UpdatedReplicas == desired &&
-		deploy.Status.ReadyReplicas == desired &&
-		deploy.Status.Replicas == desired
+	conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: nova.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+	return true
 }
 
 // novaDeploymentsRolledOut reports whether every non-API role has converged onto
@@ -315,7 +356,7 @@ func novaDeploymentsRolledOut(ctx context.Context, children client.Client,
 			}
 			return false, fmt.Errorf("fetching Deployment %s for the rollout gate: %w", key, err)
 		}
-		if !novaDeploymentRolledOut(&deploy) {
+		if !deployment.RolledOut(&deploy) {
 			return false, nil
 		}
 		containers := deploy.Spec.Template.Spec.Containers
@@ -324,16 +365,6 @@ func novaDeploymentsRolledOut(ctx context.Context, children client.Client,
 		}
 	}
 	return true, nil
-}
-
-// desiredReplicas is the replica count a Deployment converges to: its own
-// .spec.replicas, or one for an HPA-owned count the operator leaves unset (the
-// value EnsureDeployment writes on create).
-func desiredReplicas(deploy *appsv1.Deployment) int32 {
-	if deploy.Spec.Replicas != nil {
-		return *deploy.Spec.Replicas
-	}
-	return 1
 }
 
 // novaAPIContainerName is the name of the API Deployment's container.

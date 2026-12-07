@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -389,19 +391,17 @@ func TestReconcileConfig_SpecChangeRotatesConfigMap(t *testing.T) {
 		To(ContainSubstring("ovn_nb_connection = ssl:10.96.0.99:6641"))
 }
 
-// TestReconcileConfig_PrunesToRetainCount pins the rollback depth: three
-// historical ConfigMaps survive beside the current one.
-func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := neutronForConfig()
-
-	stale := make([]client.Object, 0, 5)
-	for i := range 5 {
+// staleNeutronConfigMaps returns count config revisions the shared fixture
+// rendered earlier, oldest first, each an hour older than the next.
+func staleNeutronConfigMaps(neutron *neutronv1alpha1.Neutron, count int) []client.Object {
+	stale := make([]client.Object, 0, count)
+	for i := range count {
 		stale = append(stale, &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-config-stale%d", neutron.Name, i),
-				Namespace: testNamespace,
-				Labels:    map[string]string{config.ConfigBaseLabelKey: neutron.Name + "-config"},
+				Name:              fmt.Sprintf("%s-config-stale%d", neutron.Name, i),
+				Namespace:         testNamespace,
+				CreationTimestamp: metav1.NewTime(time.Now().Add(time.Duration(i-count) * time.Hour)),
+				Labels:            map[string]string{config.ConfigBaseLabelKey: neutron.Name + "-config"},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: neutronv1alpha1.GroupVersion.String(),
 					Kind:       "Neutron",
@@ -412,19 +412,97 @@ func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
 			},
 		})
 	}
-	r, current := renderConfig(t, neutron, stale...)
+	return stale
+}
 
+// neutronConfigHistory lists the names of the config revisions of the shared
+// fixture.
+func neutronConfigHistory(t *testing.T, c client.Client, neutron *neutronv1alpha1.Neutron) []string {
+	t.Helper()
 	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
-		client.MatchingLabels{config.ConfigBaseLabelKey: neutron.Name + "-config"})).To(Succeed())
-
+	if err := c.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
+		client.MatchingLabels{config.ConfigBaseLabelKey: neutron.Name + "-config"}); err != nil {
+		t.Fatalf("listing config ConfigMaps: %v", err)
+	}
 	names := make([]string, 0, len(configMaps.Items))
 	for i := range configMaps.Items {
 		names = append(names, configMaps.Items[i].Name)
 	}
-	g.Expect(names).To(HaveLen(defaultConfigMapRetainCount+1),
-		"the current ConfigMap plus %d historical ones", defaultConfigMapRetainCount)
-	g.Expect(names).To(ContainElement(current))
+	return names
+}
+
+// jobMounting returns a Job whose pod template mounts configMapName, the way a
+// db-sync Job or a run of the ovn-db-sync CronJob mounts the revision it
+// started on.
+func jobMounting(name, configMapName string) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Volumes: []corev1.Volume{{Name: configVolumeName, VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: configMapName},
+				},
+			}}},
+		}}},
+	}
+}
+
+// TestReconcileConfig_RenderingKeepsTheHistory pins that the config step only
+// adds a revision: the pods of a rollout the new revision starts still mount the
+// old ones, so the history is left to pruneConfigHistory.
+func TestReconcileConfig_RenderingKeepsTheHistory(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+
+	r, current := renderConfig(t, neutron, staleNeutronConfigMaps(neutron, 5)...)
+
+	g.Expect(neutronConfigHistory(t, r.Client, neutron)).To(HaveLen(6))
+	g.Expect(neutronConfigHistory(t, r.Client, neutron)).To(ContainElement(current))
+}
+
+// TestPruneConfigHistory_RetainsTheRollbackDepthAndJobMounts pins the rollback
+// depth, three historical revisions beside the current one, and the pin of a
+// revision a Job still mounts, however old it is.
+func TestPruneConfigHistory_RetainsTheRollbackDepthAndJobMounts(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron := neutronForConfig()
+	stale := staleNeutronConfigMaps(neutron, 5)
+	oldest := stale[0].GetName()
+	r, current := renderConfig(t, neutron, append(stale, jobMounting(neutron.Name+"-db-sync", oldest))...)
+
+	g.Expect(r.pruneConfigHistory(ctx, r.Client, neutron, current)).To(Succeed())
+
+	g.Expect(neutronConfigHistory(t, r.Client, neutron)).To(ConsistOf(current, oldest,
+		stale[2].GetName(), stale[3].GetName(), stale[4].GetName()),
+		"the current revision, the %d newest historical ones, and the one a Job mounts", defaultConfigMapRetainCount)
+}
+
+// TestPruneConfigHistory_UnreadableJobsKeepTheHistory pins the failure mode of
+// the Job pin: a revision is deleted only once the Jobs were read, so a failed
+// List deletes nothing and is reported.
+func TestPruneConfigHistory_UnreadableJobsKeepTheHistory(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+	boom := errors.New("jobs are forbidden")
+	c := neutronFakeClientBuilder(append([]client.Object{neutron}, staleNeutronConfigMaps(neutron, 5)...)...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, isJobs := list.(*batchv1.JobList); isJobs {
+					return boom
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+	_, current, err := r.reconcileConfig(context.Background(), r.Client, neutron, resolvedForConfig())
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = r.pruneConfigHistory(context.Background(), r.Client, neutron, current)
+
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(neutronConfigHistory(t, r.Client, neutron)).To(HaveLen(6))
 }
 
 // TestReconcileConfig_ApplyFailureMarksSecretsReady covers the write path: a
@@ -526,6 +604,34 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		t.Errorf("registry key [%s] %s is not rendered by operatorDefaults: remove it "+
 			"from neutronv1alpha1.OwnedConfigKeys or extend the drift-guard extras list", o.Section, o.Key)
 	}
+}
+
+// TestOperatorDefaults_UndefaultedIdentitiesRenderTheWebhookDefaults pins that a
+// CR stored without the webhook's defaults renders the identities an admitted
+// one carries, instead of empty user fields in [keystone_authtoken] and [nova],
+// and reads its passwords from the default Secret key.
+func TestOperatorDefaults_UndefaultedIdentitiesRenderTheWebhookDefaults(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := neutronForConfig()
+	neutron.Spec.ServiceUser = neutronv1alpha1.ServiceUserSpec{
+		SecretRef: commonv1.SecretRefSpec{Name: "neutron-service-user"},
+	}
+	neutron.Spec.Nova = &neutronv1alpha1.NovaSpec{ServiceUser: neutronv1alpha1.NovaNotifierUserSpec{
+		SecretRef: commonv1.SecretRefSpec{Name: testNovaNotifierSecretName},
+	}}
+
+	defaults := operatorDefaults(neutron, resolvedForConfig(), "mc:11211")
+
+	for section, username := range map[string]string{"keystone_authtoken": "neutron", "nova": "neutron-nova"} {
+		g.Expect(defaults[section]).To(And(
+			HaveKeyWithValue("username", username),
+			HaveKeyWithValue("project_name", "service"),
+			HaveKeyWithValue("user_domain_name", "Default"),
+			HaveKeyWithValue("project_domain_name", "Default"),
+		), "[%s]", section)
+	}
+	g.Expect(effectiveServiceUserKey(neutron)).To(Equal("password"))
+	g.Expect(effectiveNovaNotifierKey(neutron)).To(Equal("password"))
 }
 
 // TestOperatorDefaults_NovaBlockNilRendersFlagsFalse covers the CR that names no

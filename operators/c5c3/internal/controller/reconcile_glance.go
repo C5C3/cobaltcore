@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -122,8 +121,6 @@ func glanceBackendChildren(cp *c5c3v1alpha1.ControlPlane, namespace string, keep
 // (glanceKeystoneEndpoint) — and folds both children's readiness into
 // GlanceReady.
 func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	// spec.services.glance is optional. When unset, this ControlPlane manages no
 	// image service and reports GlanceReady as not-managed so the aggregate Ready
 	// condition is not blocked (staged adoption). A previously-projected child is
@@ -180,16 +177,8 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 	}
 
 	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Glance projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeGlanceReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Glance projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeGlanceReady, conditionTypeKeystoneReady); wait {
+		return res, nil
 	}
 
 	// Register Glance against the identity plane: one KeystoneService child
@@ -396,29 +385,9 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 		return ctrl.Result{}, err
 	}
 
-	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, commonreconcile.ChildProjectionParams[*glancev1alpha1.Glance]{
-		Child:          glance,
-		ConditionType:  conditionTypeGlanceReady,
-		ReadyReason:    "GlanceReady",
-		ReadyMessage:   "Projected Glance CR is ready",
-		WaitingReason:  "WaitingForGlance",
-		WaitingMessage: fmt.Sprintf("Glance %q is not ready", glance.Name),
-		// An Invalid (HTTP 422) rejection from the Glance API server means the
-		// projected spec violates a CRD/webhook rule — surface a distinct,
-		// actionable reason so the wedge is diagnosable from the condition.
-		RejectedReason: "GlanceProjectionRejected",
-		RejectedMessage: func(err error) string {
-			return fmt.Sprintf("Glance API server rejected the projected spec; reconcile the ControlPlane spec to a "+
-				"valid projection to recover: %v", err)
-		},
-		ErrorReason:     "GlanceError",
-		ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Glance: %v", err) },
-		WaitRequeue:     infraRequeueAfter,
-		Conditions:      &cp.Status.Conditions,
-		Generation:      cp.Generation,
-		ChildConditions: func(g *glancev1alpha1.Glance) []metav1.Condition { return g.Status.Conditions },
-		Unowned:         crossNamespace,
-	})
+	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
+		serviceChildProjection(cp, conditionTypeGlanceReady, glance, crossNamespace,
+			func(g *glancev1alpha1.Glance) []metav1.Condition { return g.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
 	}

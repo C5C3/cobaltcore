@@ -2123,26 +2123,33 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 // to be asserted: the compute service is gated on PlacementReady, which the
 // placement service only reaches past its own registration. Every other subtest
 // here deliberately parks on the un-provisioned account instead.
+//
+// Both conditions carry the generation the registration controller would have
+// reconciled, read off the live child on every attempt: the ControlPlane
+// re-applies the child on every pass, and an apply that lands between the read
+// and the status write fails that write on the resourceVersion, so the retry
+// stamps the generation the apply produced (see reportServiceChildReady).
 func mcMarkRegistrationConverged(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
-	ks := &c5c3v1alpha1.KeystoneService{}
 	g.Eventually(func() error {
-		return c.Get(ctx, key, ks)
+		ks := &c5c3v1alpha1.KeystoneService{}
+		if err := c.Get(ctx, key, ks); err != nil {
+			return err
+		}
+		for _, condType := range []string{conditionTypeKeystoneServiceAccountReady, conditionTypeReady} {
+			meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
+				Type:               condType,
+				Status:             metav1.ConditionTrue,
+				ObservedGeneration: ks.Generation,
+				Reason:             "AllReady",
+				Message:            "simulated converged",
+			})
+		}
+		return c.Status().Update(ctx, ks)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
-		"the KeystoneService child %s should be projected", key)
-
-	for _, condType := range []string{conditionTypeKeystoneServiceAccountReady, conditionTypeReady} {
-		meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
-			Type:               condType,
-			Status:             metav1.ConditionTrue,
-			ObservedGeneration: ks.Generation,
-			Reason:             "AllReady",
-			Message:            "simulated converged",
-		})
-	}
-	g.Expect(c.Status().Update(ctx, ks)).To(Succeed(), "report the registration as converged")
+		"the KeystoneService child %s should be projected and reported converged for its live generation", key)
 }
 
 // mcCertificate returns an empty cert-manager Certificate carrier. The operator

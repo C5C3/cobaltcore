@@ -41,10 +41,10 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
-	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -460,7 +460,7 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/keystone/internal/controller/keystone_controller.go:1226 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/keystone/internal/controller/keystone_controller.go:1148 (setupWithOptions) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose Keystone API externally.
@@ -475,135 +475,57 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // an existing PriorityClass at admission time.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Keystone CR.
+// Reconcile runs the shared service lifecycle around the Keystone pipeline.
+// r.Client reads the Keystone CR, its status, its finalizers, and the sibling
+// configuration CRs on the management cluster. The hooks receive the client
+// of the target cluster the CR names in spec.targetClusterRef, or r.Client for
+// a local CR.
+//
+// The lifecycle resolves that client before it installs the finalizers, so a
+// CR naming an unresolvable cluster stays clean of them and reports
+// SecretsReady=False/TargetClusterUnavailable. It installs keystoneFinalizer,
+// keystoneOpenBaoFinalizer, and, for a CR that names a target cluster, the
+// remote-children finalizer, one per pass, so a deletion issued before the
+// pipeline creates a child still funnels through the cleanup hooks. Deletion
+// takes precedence over spec.suspend.
 func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	// Fetch the Keystone CR.
-	var keystone keystonev1alpha1.Keystone
-	if err := r.Get(ctx, req.NamespacedName, &keystone); err != nil {
-		if apierrors.IsNotFound(err) {
+	driver := lifecycle.Service[*keystonev1alpha1.Keystone, keystonev1alpha1.KeystoneStatus]{
+		Client:               r.Client,
+		Resolver:             r.Resolver,
+		Recorder:             r.Recorder,
+		Skeleton:             keystoneSkeleton,
+		Finalizer:            keystoneFinalizer,
+		AdditionalFinalizers: []string{keystoneOpenBaoFinalizer},
+		TargetCondition:      "SecretsReady",
+		Fields: func(ks *keystonev1alpha1.Keystone) lifecycle.Fields[keystonev1alpha1.KeystoneStatus] {
+			return lifecycle.Fields[keystonev1alpha1.KeystoneStatus]{
+				Target:             ks.Spec.TargetClusterRef,
+				Suspended:          ks.Spec.Suspend,
+				Status:             &ks.Status,
+				CopyStatus:         ks.Status.DeepCopy,
+				ObservedGeneration: &ks.Status.ObservedGeneration,
+			}
+		},
+		Sync:     r.reconcileService,
+		Finalize: r.finalize,
+		Sweep:    r.reconcileDeleteRemoteChildren,
+		OnNotFound: func(req ctrl.Request) {
 			log.FromContext(ctx).V(1).Info("Keystone resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Keystone: %w", err)
+			r.forget(req.NamespacedName)
+		},
 	}
+	return driver.Reconcile(ctx, req, &keystonev1alpha1.Keystone{})
+}
 
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn). Taken before any sub-reconciler or finalizer
-	// mutates conditions.
-	statusBefore := keystone.Status.DeepCopy()
-
-	// Handle CR deletion via finalizers: block removal from etcd until the
-	// MariaDB Database/User/Grant CRs and the OpenBao backup
-	// PushSecrets owned by this Keystone are cleaned up. Both
-	// finalizers run in the same pass; reconcileDeleteOpenBao may requeue while
-	// a PushSecret is still Terminating, in which case updateStatus persists
-	// the OpenBaoFinalizerBlocked condition.
-	//
-	// The deletion branch comes before the target-cluster resolution below, and
-	// resolves through the deletion variant, which never fails the pass: a CR
-	// whose cluster was deregistered after the finalizers went on would
-	// otherwise short-circuit on the unresolvable ref on every pass and stay
-	// Terminating forever. A target that has not resolved yet requeues instead
-	// of being given up on — engagement is asynchronous, so an operator restart
-	// looks exactly like a deregistration until the provider has synced.
-	if !keystone.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, keystone.Spec.TargetClusterRef, *keystone.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas.
-			keystoneSkeleton.MarkFailed(&keystone, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					keystone.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &keystone, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &keystone); !result.IsZero() || err != nil {
-			return result, err
-		}
-		if result, err := r.reconcileDeleteOpenBao(ctx, children, &keystone); !result.IsZero() || err != nil {
-			return r.updateStatus(ctx, &keystone, statusBefore, result, err)
-		}
-		// The label-selected sweep runs after the two named cleanup flows, never
-		// before them: it would delete the backup PushSecrets out from under the
-		// ESO purge the OpenBao flow waits for. The ordering mirrors the local
-		// one, where the garbage collection cascade starts only once every
-		// finalizer has been released.
-		result, err := r.reconcileDeleteRemoteChildren(ctx, children, &keystone)
-		if err != nil {
-			return r.updateStatus(ctx, &keystone, statusBefore, ctrl.Result{}, err)
-		}
-		return result, nil
-	}
-
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &keystone,
-		&keystone.Status.Conditions, keystone.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written
-	// with. The embedded client stays on the management cluster (the CR, its
-	// status, its finalizers, and the sibling configuration CRs live there);
-	// children carries everything the CR projects into the target cluster. The
-	// resolution runs before the finalizer is added so a CR naming an
-	// unresolvable cluster stays clean of finalizers: nothing was created for
-	// it, so there is nothing to clean up, and a finalizer would only block its
-	// deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, keystone.Spec.TargetClusterRef)
-	if err != nil {
-		keystoneSkeleton.MarkFailed(&keystone, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &keystone, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the MariaDB finalizer is installed before any sub-reconciler runs
-	// so that a deletion issued between now and the next pass still funnels
-	// through reconcileDelete. Requeuing after the Update guarantees the next
-	// reconcile observes the persisted finalizer rather than relying on the
-	// in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &keystone, keystoneFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// Ensure the OpenBao finalizer is installed so that deleting the Keystone
-	// CR blocks on cleanup of the fernet-keys-backup and credential-keys-backup
-	// PushSecrets, which ESO then uses to purge the kv-v2 paths in OpenBao
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &keystone, keystoneOpenBaoFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which
-	// reaps its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if keystone.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &keystone,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-		}
-	}
-
-	// Run the sub-reconciler pipeline. Steps are attempted in dependency order;
-	// the first to return a non-zero result or an error short-circuits the chain
-	// and funnels through updateStatus, so conditions and the requeue/error are
-	// persisted by construction on every exit path. Named steps are wrapped in
-	// instrumenter.Instrument (emitting duration/error series under their
-	// sub_reconciler label); the two empty-name steps are not wrapped because
-	// they either self-instrument their members (the parallel group) or are
-	// intentionally uninstrumented (config pruning) (issue #467).
+// reconcileService runs the sub-reconciler pipeline. Steps are attempted in
+// dependency order; the first to return a non-zero result or an error
+// short-circuits the chain, and the lifecycle persists the conditions and the
+// requeue/error on every exit path. Named steps are wrapped in
+// instrumenter.Instrument (emitting duration/error series under their
+// sub_reconciler label); the empty-name steps are not wrapped because they
+// either self-instrument their members (the parallel groups) or are
+// intentionally uninstrumented (config pruning) (issue #467).
+func (r *KeystoneReconciler) reconcileService(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (ctrl.Result, error) {
 	var configMapName string
 	// dbConnectionHash is the SHA-256 of the DSN materialised by
 	// reconcileDBConnectionSecret; it is threaded to reconcileDeployment (like
@@ -626,7 +548,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var federation *federationProjection
 	pipeline := []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileSecrets(ctx, children, &keystone)
+			return r.reconcileSecrets(ctx, children, keystone)
 		}},
 		// reconcileDatabaseTLS provisions the client certificate Keystone
 		// presents to MariaDB/MaxScale for mutual TLS. It runs after Secrets (the
@@ -634,7 +556,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// first) and before DBConnectionSecret (which appends the ssl_* DSN
 		// parameters pointing at the issued client keypair).
 		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDatabaseTLS(ctx, children, &keystone)
+			return r.reconcileDatabaseTLS(ctx, children, keystone)
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
 		// <keystone.Name>-db-connection Secret. It runs after Secrets (upstream
@@ -646,7 +568,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				res ctrl.Result
 				err error
 			)
-			res, dbConnectionHash, err = r.reconcileDBConnectionSecret(ctx, children, &keystone)
+			res, dbConnectionHash, err = r.reconcileDBConnectionSecret(ctx, children, keystone)
 			return res, err
 		}},
 		// reconcileIdentityBackends aggregates the attached, DomainReady
@@ -658,7 +580,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// result so first-install can bring the API up, and backend status
 		// flips re-enqueue this Keystone via the backend watch.
 		{Name: "IdentityBackends", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			projection, err := r.reconcileIdentityBackends(ctx, children, &keystone)
+			projection, err := r.reconcileIdentityBackends(ctx, children, keystone)
 			domainsSecretName = projection.DomainsSecretName
 			federation = projection.Federation
 			return ctrl.Result{}, err
@@ -671,9 +593,9 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// stay stale-True at the new generation (issue #467).
 		{Name: "Config", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			var err error
-			configMapName, err = r.reconcileConfig(ctx, children, &keystone, domainsSecretName != "", federation)
+			configMapName, err = r.reconcileConfig(ctx, children, keystone, domainsSecretName != "", federation)
 			if err != nil {
-				markConfigFailed(&keystone, err)
+				markConfigFailed(keystone, err)
 			}
 			return ctrl.Result{}, err
 		}},
@@ -685,7 +607,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// IdentityBackends populated earlier in the pipeline. The group's
 		// members self-instrument, so the step carries no sub_reconciler name
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, &keystone, []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
+			return r.reconcileParallelGroup(ctx, keystone, []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
 				{
 					Name:          "FernetKeys",
 					ConditionType: "FernetKeysReady",
@@ -710,37 +632,41 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			})
 		}},
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDatabase(ctx, children, &keystone, configMapName, domainsSecretName)
+			return r.reconcileDatabase(ctx, children, keystone, configMapName, domainsSecretName)
 		}},
 		// Policy validation gates the Deployment: invalid oslo.policy overrides
 		// must be caught before reaching running pods.
 		{Name: "PolicyValidation", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcilePolicyValidation(ctx, children, &keystone, configMapName, domainsSecretName)
+			return r.reconcilePolicyValidation(ctx, children, keystone, configMapName, domainsSecretName)
 		}},
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, &keystone, configMapName, dbConnectionHash, domainsSecretName, federation)
+			return r.reconcileDeployment(ctx, children, keystone, configMapName, dbConnectionHash, domainsSecretName, federation)
 		}},
-		// Prune stale immutable ConfigMaps and domains Secrets after
-		// Deployment is ready so all pods run the new config before old
-		// artefacts are deleted. Uninstrumented (no sub_reconciler name); a
-		// prune failure is a config-concern failure, so it flips
-		// SecretsReady=False via markConfigFailed rather than leaving the
-		// aggregate Ready stale-True (issue #467).
+		// Prune stale immutable ConfigMaps and domains Secrets once every
+		// Deployment replica runs the current revisions: reconcileDeployment
+		// holds the pipeline until the rollout completes. Revisions an
+		// unfinished Job or a CronJob template still reads are kept; both
+		// prunes share one observation of them (jobMountLookup).
+		// Uninstrumented (no sub_reconciler name); a prune failure is a
+		// config-concern failure, so it flips SecretsReady=False via
+		// markConfigFailed rather than leaving the aggregate Ready stale-True
+		// (issue #467).
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			if err := r.pruneStaleConfigMaps(ctx, children, &keystone, configMapName); err != nil {
-				markConfigFailed(&keystone, err)
+			inUse := jobMountLookup(children, keystone.Namespace)
+			if err := r.pruneStaleConfigMaps(ctx, children, keystone, configMapName, inUse); err != nil {
+				markConfigFailed(keystone, err)
 				return ctrl.Result{}, err
 			}
-			if err := r.pruneStaleDomainsSecrets(ctx, children, &keystone, domainsSecretName); err != nil {
-				markConfigFailed(&keystone, err)
+			if err := r.pruneStaleDomainsSecrets(ctx, children, keystone, domainsSecretName, inUse); err != nil {
+				markConfigFailed(keystone, err)
 				return ctrl.Result{}, err
 			}
 			var federationSecretName string
 			if federation != nil {
 				federationSecretName = federation.SecretName
 			}
-			if err := r.pruneStaleFederationSecrets(ctx, children, &keystone, federationSecretName); err != nil {
-				markConfigFailed(&keystone, err)
+			if err := r.pruneStaleFederationSecrets(ctx, children, keystone, federationSecretName); err != nil {
+				markConfigFailed(keystone, err)
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{}, nil
@@ -763,7 +689,7 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// stays sequential after the group because it depends on Bootstrap having
 		// seeded the initial admin credential.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, &keystone, []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
+			return r.reconcileParallelGroup(ctx, keystone, []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
 				{
 					Name:          "HTTPRoute",
 					ConditionType: conditionTypeHTTPRouteReady,
@@ -813,35 +739,51 @@ func (r *KeystoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// PushSecret never race the bootstrap seed; configMapName is accepted for
 		// call-site symmetry only — the rotate script needs no keystone config
 		{Name: "PasswordRotation", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcilePasswordRotation(ctx, children, &keystone, configMapName)
+			return r.reconcilePasswordRotation(ctx, children, keystone, configMapName)
 		}},
 	}
 
 	// commonreconcile.RunPipeline short-circuits on the first non-zero result
-	// or error; both the short-circuit and the fully-successful chain funnel
-	// through updateStatus, which recomputes the aggregate Ready condition. A
+	// or error; the lifecycle persists both the short-circuit and the
+	// fully-successful chain and recomputes the aggregate Ready condition. A
 	// fully-successful chain is requeued for the probe-cache expiry, so the
 	// next pass probes the API again.
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&keystone))
-	return r.updateStatus(ctx, &keystone, statusBefore, result, err)
+		client.ObjectKeyFromObject(keystone))
+	return result, err
+}
+
+// finalize runs the two named cleanup flows of a deleting Keystone in order:
+// the MariaDB finalizer, then the OpenBao finalizer. A requeue or error from the
+// first defers the second, and the lifecycle persists the status either one
+// changed. The label-selected sweep runs after both, never before them: it
+// would delete the backup PushSecrets out from under the ESO purge the OpenBao
+// flow waits for. The ordering mirrors the local one, where the garbage
+// collection cascade starts only once every finalizer has been released.
+func (r *KeystoneReconciler) finalize(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (ctrl.Result, error) {
+	if result, err := r.reconcileDelete(ctx, children, keystone); !result.IsZero() || err != nil {
+		return result, err
+	}
+	return r.reconcileDeleteOpenBao(ctx, children, keystone)
 }
 
 // reconcileDelete drives the finalizer cleanup when the Keystone CR is being
 // deleted. It is a no-op if the Keystone finalizer is absent (e.g. a CR created
 // before this operator version, or whose finalizer was already released).
-// Otherwise it emits FinalizingDatabase when there is real cleanup work to
-// announce, issues Delete on the MariaDB Database/User/Grant CRs, emits
-// DatabaseFinalized, and releases the finalizer in a single pass.
+// Otherwise, in managed mode (spec.database.clusterRef is set), it requests
+// deletion of the MariaDB Database, User, and Grant this Keystone controls,
+// emits FinalizingDatabase when it requested one, then emits DatabaseFinalized
+// and releases the finalizer in a single pass. A brownfield CR deletes no
+// MariaDB CR: it never created one, and a same-named one belongs to someone
+// else.
 //
 // The handler deliberately does not wait for the MariaDB CRs to disappear from
 // etcd: waiting created a deadlock where the Keystone finalizer kept the CR
 // alive, Kubernetes GC could not cascade-delete the keystone Deployment,
 // the Pod kept its connections open, and the MariaDB operator could not DROP
-// DATABASE. Owner references set by reconcileDatabase ensure the MariaDB CRs
-// are still reclaimed after the Keystone CR is gone — either via their own
-// finalizers or via GC.
+// DATABASE. The MariaDB operator completes the teardown it was handed after
+// the Keystone CR is gone.
 //
 // A nil children client means the target cluster this CR named is no longer
 // registered. Its MariaDB CRs cannot be reached, so they are left behind and
@@ -856,20 +798,16 @@ func (r *KeystoneReconciler) reconcileDelete(ctx context.Context, children clien
 		r.Recorder.Event(keystone, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
 			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it")
 	} else {
-		// Only emit FinalizingDatabase when at least one MariaDB CR is still live
-		// so brownfield CRs (no MariaDB CRs ever created) do not produce a
-		// misleading "cleaning up" event.
-		hasLiveCleanupWork, err := r.hasLiveMariaDBResources(ctx, children, keystone)
+		// FinalizingDatabase announces a deletion this pass requested, so a
+		// brownfield CR, a CR whose MariaDB CRs are gone, and a pass that finds
+		// them Terminating already do not repeat it.
+		requested, err := r.finalizeDatabaseResources(ctx, children, keystone)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if hasLiveCleanupWork {
+		if requested {
 			r.Recorder.Event(keystone, corev1.EventTypeNormal, "FinalizingDatabase",
 				"Cleaning up MariaDB Database, User, and Grant before removing Keystone")
-		}
-
-		if err := r.finalizeDatabaseResources(ctx, children, keystone); err != nil {
-			return ctrl.Result{}, err
 		}
 
 		r.Recorder.Event(keystone, corev1.EventTypeNormal, "DatabaseFinalized",
@@ -884,24 +822,21 @@ func (r *KeystoneReconciler) reconcileDelete(ctx context.Context, children clien
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
 	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	metrics.DeleteForKeystone(keystone.Name, keystone.Namespace)
-	// Drop the per-CR hot-path caches so a CR recreated under the same
-	// name/namespace never serves a stale health probe or config-render entry
-	// keyed on the deleted CR's UID.
-	r.evictHealthProbe(client.ObjectKeyFromObject(keystone))
-	r.evictConfigRender(client.ObjectKeyFromObject(keystone))
+	// name and namespace alone.
+	r.forget(client.ObjectKeyFromObject(keystone))
 	return ctrl.Result{}, nil
 }
 
-// hasLiveMariaDBResources reports whether any of the three MariaDB CRs
-// (Database, User, Grant) owned by this Keystone still exists with
-// DeletionTimestamp unset — i.e., real cleanup work remains. Brownfield CRs
-// (no MariaDB CRs ever created) report false so the FinalizingDatabase event
-// is suppressed when there is nothing to announce. It delegates to the shared
-// database.HasLiveResources.
-func (r *KeystoneReconciler) hasLiveMariaDBResources(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (bool, error) {
-	return database.HasLiveResources(ctx, children, mariaDBResourceKey(keystone))
+// forget drops the per-CR metric series and hot-path caches of the Keystone
+// named key, so a CR recreated under the same name/namespace never serves a
+// stale health probe or config-render entry keyed on the deleted CR's UID. It
+// is keyed on the name alone and idempotent: reconcileDelete calls it once the
+// finalizer is released, and the lifecycle once more when a pass finds the CR
+// gone, which also covers a CR whose finalizers were removed by hand.
+func (r *KeystoneReconciler) forget(key types.NamespacedName) {
+	metrics.DeleteForKeystone(key.Name, key.Namespace)
+	r.evictHealthProbe(key)
+	r.evictConfigRender(key)
 }
 
 // reconcileDeleteOpenBao drives the openbao-finalizer cleanup when the Keystone
@@ -1018,35 +953,18 @@ func (r *KeystoneReconciler) reconcileDeleteRemoteChildren(ctx context.Context, 
 		keystone, keystone.Spec.TargetClusterRef, children, KeystoneRemoteChildKinds)
 }
 
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to commonreconcile.UpdateStatus: the write is
-// skipped when the pass left status semantically unchanged from the
-// statusBefore snapshot (issue #361), and a failed write is joined with
-// reconcileErr so the original reconcile failure stays visible. The mutate
-// hook re-aggregates the Ready condition on every persist — including the
-// early-return paths a sub-reconciler takes when it degrades after the CR was
-// already Ready (SC-CHAOS-006) — and stamps status.observedGeneration so a
-// stale status is distinguishable from one reflecting the current spec.
-func (r *KeystoneReconciler) updateStatus(ctx context.Context, keystone *keystonev1alpha1.Keystone, statusBefore *keystonev1alpha1.KeystoneStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return keystoneSkeleton.UpdateStatus(ctx, r.Client, keystone, statusBefore, &keystone.Status, func() {
-		keystone.Status.ObservedGeneration = keystone.Generation
-	}, result, reconcileErr)
-}
-
 // keystoneSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking, and
 // parallel-group execution) with keystone's sub-condition vocabulary and status
-// accessor. The wrapper methods below delegate to it.
+// accessor. The lifecycle persists status through it, and the wrapper methods
+// below delegate to it. Ready requires every sub-condition to be True at the
+// CR's current generation and the pass to succeed, so a condition a
+// short-circuited pass left behind from an earlier spec never counts as
+// evidence for the new one.
 var keystoneSkeleton = commonreconcile.Skeleton[*keystonev1alpha1.Keystone, keystonev1alpha1.KeystoneStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(ks *keystonev1alpha1.Keystone) *[]metav1.Condition { return &ks.Status.Conditions },
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with keystone's
-// sub-condition vocabulary.
-func setReadyCondition(keystone *keystonev1alpha1.Keystone) {
-	keystoneSkeleton.SetReady(keystone)
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(ks *keystonev1alpha1.Keystone) *[]metav1.Condition { return &ks.Status.Conditions },
 }
 
 // conditionReasonConfigError is the SecretsReady=False reason set when
@@ -1060,7 +978,7 @@ const conditionReasonConfigError = "ConfigError"
 // markConfigFailed flips SecretsReady to False so a reconcileConfig or config
 // prune failure cannot leave the aggregate Ready condition stale-True at the
 // new ObservedGeneration. Before this, both error paths returned a naked error
-// and setReadyCondition re-aggregated the still-True sub-conditions, persisting
+// and the Ready aggregation re-read the still-True sub-conditions, persisting
 // Ready=True at the new generation; the failure was visible only in logs and
 // the reconcile_errors counter (issue #467).
 func markConfigFailed(keystone *keystonev1alpha1.Keystone, err error) {
@@ -1175,6 +1093,10 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 	if err := registerSecretNameIndex(context.Background(), local.GetFieldIndexer()); err != nil {
 		return err
 	}
+	if err := watch.RegisterParentRefIndex(context.Background(), local.GetFieldIndexer(), &keystonev1alpha1.Keystone{},
+		watch.PolicyConfigMapIndexKey, keystonePolicyConfigMapRef); err != nil {
+		return err
+	}
 
 	// Register the KeystoneIdentityBackend indexes here — the single
 	// registration site for both controllers (this reconciler is set up
@@ -1264,6 +1186,17 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 	b = b.Watches(&keystonev1alpha1.KeystoneIdentityBackend{}, commonmulticluster.LocalRequests(
 		identityBackendToKeystoneMapper(),
 	), engageLocal, engageNoProviders)
+
+	// Watch the ConfigMap spec.policyOverrides.configMapRef names. The user owns
+	// it, so Owns does not match it, and its ResourceVersion is a config-render
+	// input outside the Keystone generation: without this leg an idle Keystone
+	// picks up a policy edit, or a restored ConfigMap, only on its next
+	// periodic pass.
+	b, err = commonmulticluster.AddInputWatch(b, local.GetScheme(), targets, &corev1.ConfigMap{},
+		watch.PolicyConfigMapMapper[keystonev1alpha1.KeystoneList](local.GetClient()))
+	if err != nil {
+		return err
+	}
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so
 	// that the operator reflects upstream database outages in DatabaseReady

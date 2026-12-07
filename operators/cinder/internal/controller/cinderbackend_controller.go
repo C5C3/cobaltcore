@@ -91,7 +91,7 @@ func cephxKeyFault(secret, key string) string {
 const eventReasonServiceRemoveSkipped = "ServiceRemoveSkipped"
 
 // cinderBackendSubConditionTypes are the sub-conditions the aggregate Ready is
-// derived from: SetAggregateReady requires every listed type present-and-True.
+// derived from; each must be True at the current generation.
 var cinderBackendSubConditionTypes = []string{
 	conditionTypeCredentialsReady,
 	conditionTypeConfigProjected,
@@ -101,8 +101,9 @@ var cinderBackendSubConditionTypes = []string{
 // status-conditions accessor, so the shared controller-skeleton glue (Ready
 // aggregation, the write-only-on-change status persist) runs from one place.
 var cinderBackendSkeleton = commonreconcile.Skeleton[*cinderv1alpha1.CinderBackend, cinderv1alpha1.CinderBackendStatus]{
-	SubConditionTypes: cinderBackendSubConditionTypes,
-	Conditions:        func(b *cinderv1alpha1.CinderBackend) *[]metav1.Condition { return &b.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        cinderBackendSubConditionTypes,
+	Conditions:               func(b *cinderv1alpha1.CinderBackend) *[]metav1.Condition { return &b.Status.Conditions },
 }
 
 // CinderBackendReconciler owns the CinderBackend CR lifecycle: the per-backend

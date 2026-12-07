@@ -21,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
 
@@ -210,6 +211,32 @@ func TestMemcachedToPlacementMapper(t *testing.T) {
 	mc.SetName("mc")
 
 	reqs := memcachedToPlacementMapper(c)(context.Background(), mc)
+
+	g := NewGomegaWithT(t)
+	g.Expect(reqs).To(ConsistOf(reconcile.Request{
+		NamespacedName: types.NamespacedName{Namespace: "default", Name: "match"},
+	}))
+}
+
+// TestPolicyConfigMapToPlacementMapper pins that a policy ConfigMap event wakes
+// exactly the Placement in its namespace that names it, so an idle Placement
+// picks up a policy edit or a restored ConfigMap.
+func TestPolicyConfigMapToPlacementMapper(t *testing.T) {
+	withPolicy := func(name, namespace, configMap string) *placementv1alpha1.Placement {
+		cr := testPlacement()
+		cr.Name, cr.Namespace = name, namespace
+		cr.Spec.PolicyOverrides = &commonv1.PolicySpec{ConfigMapRef: &corev1.LocalObjectReference{Name: configMap}}
+		return cr
+	}
+	c := newMapperFakeClient(
+		withPolicy("match", "default", "rules"),
+		withPolicy("other-ns", "elsewhere", "rules"),
+		withPolicy("other-name", "default", "other-rules"),
+		testPlacement(),
+	)
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "rules", Namespace: "default"}}
+
+	reqs := watch.PolicyConfigMapMapper[placementv1alpha1.PlacementList](c)(context.Background(), cm)
 
 	g := NewGomegaWithT(t)
 	g.Expect(reqs).To(ConsistOf(reconcile.Request{

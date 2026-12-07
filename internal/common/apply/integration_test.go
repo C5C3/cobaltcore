@@ -7,6 +7,7 @@
 package apply
 
 import (
+	"path/filepath"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -16,8 +17,12 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 func integrationDeployment(ns string) *appsv1.Deployment {
@@ -46,8 +51,9 @@ func TestIntegration_EnsureObject_convergesWithoutRewrite(t *testing.T) {
 	envtestutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
 
-	c, ctx, _ := envtestutil.SetupEnvTest(t)
-	scheme := envtestutil.SharedScheme()
+	ctx := t.Context()
+	scheme := envtestutil.BuildScheme(gatewayv1.Install)
+	c, cfg := envtestutil.StartEnvTestWithConfig(t, scheme, []string{filepath.Join("..", "testutil", "fake_crds", "gateway-api")})
 
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-apply-converge"}}
 	g.Expect(c.Create(ctx, ns)).To(Succeed())
@@ -68,6 +74,52 @@ func TestIntegration_EnsureObject_convergesWithoutRewrite(t *testing.T) {
 	g.Expect(second.ResourceVersion).To(Equal(first.ResourceVersion),
 		"re-applying an unchanged object must not rewrite it")
 	g.Expect(second.Generation).To(Equal(first.Generation))
+
+	// EnsureObjectIfChanged does not even send it, despite every field the server
+	// defaulted, and hands back the Deployment as the API server has it: still
+	// counting an old-template pod, while the manager's cache shows it rolled out.
+	second.Status = appsv1.DeploymentStatus{ObservedGeneration: second.Generation, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	g.Expect(c.Status().Update(ctx, second)).To(Succeed())
+	rolledOut := second.DeepCopy()
+	rolledOut.Status.Replicas = 1
+	stale := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rolledOut).WithReturnManagedFields().Build()
+	cached, err := client.New(cfg, client.Options{Scheme: scheme, Cache: &client.CacheOptions{Reader: stale}})
+	g.Expect(err).NotTo(HaveOccurred())
+	counted := &applyCounter{Client: cached}
+	watched := integrationDeployment(ns.Name)
+	g.Expect(EnsureObjectIfChanged(ctx, counted, scheme, owner, watched, FieldManager)).To(Succeed())
+	g.Expect(counted.applies).To(BeZero(), "a converged child must not be applied")
+	g.Expect(watched.ObjectMeta).To(Equal(second.ObjectMeta))
+	g.Expect(watched.Spec).To(Equal(second.Spec))
+	g.Expect(watched.Status).To(Equal(second.Status))
+
+	// A change, by contrast, is applied over the same defaults.
+	watched = integrationDeployment(ns.Name)
+	watched.Spec.Template.Spec.Containers[0].Image = "busybox:1.36"
+	g.Expect(EnsureObjectIfChanged(ctx, counted, scheme, owner, watched, FieldManager)).To(Succeed())
+	g.Expect(counted.applies).To(Equal(1))
+	g.Expect(watched.Generation).To(Equal(second.Generation + 1))
+
+	// So is a field a newer build wrote under the same manager before a rollback,
+	// though this build's Go type cannot decode it: an option inside a route's
+	// atomic rule list, which the apply replaces as a whole.
+	route := func() *gatewayv1.HTTPRoute {
+		return &gatewayv1.HTTPRoute{
+			TypeMeta:   metav1.TypeMeta{APIVersion: gatewayv1.GroupVersion.String(), Kind: "HTTPRoute"},
+			ObjectMeta: metav1.ObjectMeta{Name: "skew", Namespace: ns.Name},
+			Spec:       gatewayv1.HTTPRouteSpec{Rules: []gatewayv1.HTTPRouteRule{{Name: ptr.To[gatewayv1.SectionName]("api")}}},
+		}
+	}
+	newer, err := runtime.DefaultUnstructuredConverter.ToUnstructured(route())
+	g.Expect(err).NotTo(HaveOccurred())
+	newer["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)["futureOption"] = "on"
+	planted := &unstructured.Unstructured{Object: newer}
+	g.Expect(EnsureObject(ctx, c, scheme, owner, planted, FieldManager)).To(Succeed())
+	g.Expect(EnsureObjectIfChanged(ctx, counted, scheme, owner, route(), FieldManager)).To(Succeed())
+	g.Expect(EnsureObjectIfChanged(ctx, counted, scheme, owner, route(), FieldManager)).To(Succeed())
+	g.Expect(counted.applies).To(Equal(2), "the unknown option must be applied away, once")
+	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(planted), planted)).To(Succeed())
+	g.Expect(planted.Object["spec"]).To(HaveKeyWithValue("rules", ConsistOf(Not(HaveKey("futureOption")))))
 }
 
 // TestIntegration_EnsureObject_takesOverFromUpdate verifies that EnsureObject can
@@ -130,9 +182,10 @@ func TestIntegration_EnsureObject_remoteShedsOwnerReference(t *testing.T) {
 	g.Expect(pre.OwnerReferences).To(HaveLen(1))
 
 	// The same desired object, now written through a target-cluster client. The
-	// pre-check recognizes the reference as this owner's own and re-applies.
+	// pre-check recognizes the reference as this owner's own and re-applies, even
+	// on the watched path, whose pre-read must not take the child as converged.
 	remote := multicluster.Remote(c)
-	g.Expect(EnsureObject(ctx, remote, scheme, owner, integrationDeployment(ns.Name), FieldManager)).To(Succeed())
+	g.Expect(EnsureObjectIfChanged(ctx, remote, scheme, owner, integrationDeployment(ns.Name), FieldManager)).To(Succeed())
 
 	fetched := &appsv1.Deployment{}
 	g.Expect(c.Get(ctx, client.ObjectKey{Name: "ssa-demo", Namespace: ns.Name}, fetched)).To(Succeed())

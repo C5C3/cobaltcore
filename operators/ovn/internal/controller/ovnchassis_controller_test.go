@@ -348,10 +348,16 @@ func TestSetChassisReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T)
 			Reason: "OK",
 		})
 	}
-	setChassisReadyCondition(cr)
+	chassisSkeleton.SetReady(cr)
 	ready := ovnChassisCondition(cr, "Ready")
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+	// Observations from an earlier generation do not vouch for Ready.
+	cr.Generation++
+	chassisSkeleton.SetReady(cr)
+	g.Expect(ovnChassisCondition(cr, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	cr.Generation--
 
 	// Flip one sub-condition False → aggregate Ready flips False.
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
@@ -359,7 +365,7 @@ func TestSetChassisReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T)
 		Status: metav1.ConditionFalse,
 		Reason: "Degraded",
 	})
-	setChassisReadyCondition(cr)
+	chassisSkeleton.SetReady(cr)
 	g.Expect(ovnChassisCondition(cr, "Ready").Status).To(Equal(metav1.ConditionFalse))
 }
 
@@ -530,77 +536,6 @@ func TestReconcileChassisDeleteRemoteChildren_SweepsEveryLabelledChild(t *testin
 	updated := getOVNChassis(t, r.Client, testOVNChassisName)
 	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"),
 		"a completed sweep must release the remote-children finalizer and nothing else")
-}
-
-// TestReconcileChassisDeleteRemoteChildren_NilChildrenAbandonsAndReleases covers
-// the deregistered target cluster. Its children cannot be reached, so holding
-// the finalizer would only strand the CR in Terminating; the objects left
-// running are announced rather than silently dropped. Any attempt to sweep
-// through the nil client would fault, which is what proves nothing was deleted.
-func TestReconcileChassisDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteChassis(t)
-
-	_, err := r.reconcileDeleteRemoteChildren(context.Background(), nil, terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-	g.Expect(getOVNChassis(t, r.Client, testOVNChassisName).Finalizers).
-		NotTo(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"an unreachable target cluster must not pin the CR forever")
-}
-
-// TestReconcileChassisDeleteRemoteChildren_WithoutFinalizerIsANoOp pins the
-// guard a local CR relies on. It never carries the finalizer, its children are
-// collected from their owner references, and a sweep running anyway would delete
-// objects on the management cluster that the cascade already owns.
-func TestReconcileChassisDeleteRemoteChildren_WithoutFinalizerIsANoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cr := testOVNChassis()
-	r := newTestOVNChassisReconciler(t, cr)
-
-	child := ownedRemoteChild(t, cr,
-		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: testOVNChassisName + "-ovs", Namespace: testNamespace}})
-	target := ovnChassisFakeClientBuilder(t, child).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), cr)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.DaemonSet{})).To(Succeed(),
-		"a CR without the finalizer must not sweep anything")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
-}
-
-// TestReconcileChassisDeleteRemoteChildren_SweepFailureKeepsFinalizer is the
-// guard against a CR that leaves etcd while its DaemonSets keep running. A list
-// the target cluster refuses says nothing about whether children exist, so the
-// pass has to fail and sweep again on the next one.
-func TestReconcileChassisDeleteRemoteChildren_SweepFailureKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteChassis(t)
-
-	child := ownedRemoteChild(t, terminating,
-		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: testOVNChassisName + "-ovs", Namespace: testNamespace}})
-	target := ovnChassisFakeClientBuilder(t, child).
-		WithInterceptorFuncs(interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if list.GetObjectKind().GroupVersionKind().Kind == "DaemonSetList" {
-					return apierrors.NewForbidden(appsv1.Resource("daemonsets"), "", nil)
-				}
-				return c.List(ctx, list, opts...)
-			},
-		}).Build()
-
-	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).To(MatchError(ContainSubstring("listing remote DaemonSet children for teardown")))
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.DaemonSet{})).To(Succeed())
-	g.Expect(getOVNChassis(t, r.Client, testOVNChassisName).Finalizers).
-		To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-			"a failed sweep must keep the finalizer so the next pass retries")
 }
 
 // --- fabric -----------------------------------------------------------------

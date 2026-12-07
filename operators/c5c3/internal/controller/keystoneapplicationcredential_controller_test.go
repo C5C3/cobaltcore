@@ -736,48 +736,6 @@ func TestKeystoneApplicationCredentialControlPlaneRefExtractor(t *testing.T) {
 	g.Expect(keystoneApplicationCredentialControlPlaneRefExtractor(ksControlPlane())).To(BeNil())
 }
 
-// TestKeystoneApplicationCredential_ReconcileEntry covers the branches
-// Reconcile answers itself.
-func TestKeystoneApplicationCredential_ReconcileEntry(t *testing.T) {
-	t.Run("a missing order is not an error", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		h := newKACHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil)
-		result, err := h.reconcile(context.Background())
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-	})
-
-	t.Run("an unresolvable cluster is skipped", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		h := newKACHarness(t, kuTestCluster, nil, nil, keystoneApplicationCredentialCR(), kacControlPlane(kuTestCluster))
-		h.r.(*KeystoneApplicationCredentialReconciler).Resolver = &childrenResolver{err: mcruntime.ErrClusterNotFound}
-
-		result, err := h.reconcile(context.Background())
-
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(kacGet(t, h).Status.Conditions).To(BeEmpty())
-	})
-
-	t.Run("a failed read of the order is returned", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		boom := errors.New("boom")
-		h := newKACHarness(t, c5c3v1alpha1.ManagementCluster, &interceptor.Funcs{
-			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*c5c3v1alpha1.KeystoneApplicationCredential); ok {
-					return boom
-				}
-				return cl.Get(ctx, key, obj, opts...)
-			},
-		}, nil, keystoneApplicationCredentialCR(), kacControlPlane(""))
-
-		_, err := h.reconcile(context.Background())
-
-		g.Expect(err).To(MatchError(boom))
-		g.Expect(err.Error()).To(ContainSubstring("fetching KeystoneApplicationCredential"))
-	})
-}
-
 // --- teardown ---
 
 // kacDeletingOrder returns an order marked for deletion with every child

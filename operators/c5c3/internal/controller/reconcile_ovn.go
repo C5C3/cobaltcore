@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 )
@@ -113,9 +114,20 @@ func (r *ControlPlaneReconciler) reconcileOVN(ctx context.Context, cp *c5c3v1alp
 	// The central's own aggregate Ready is what says its databases serve. Its
 	// reason and message are relayed verbatim, because "OVNCentral is not ready"
 	// says nothing an operator can act on while the central's own reason does.
+	// Only a Ready written for the central's current generation counts: one left
+	// from before a spec edit, spec.suspend included, vouches for endpoints the
+	// ovn-operator has not reconciled against that edit.
 	ready := conditions.GetCondition(central.Status.Conditions, conditionTypeReady)
 	if ready == nil {
 		failed("WaitingForOVNCentral", fmt.Sprintf("OVNCentral %s/%s has not reported Ready yet", ns, name))
+		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
+	}
+	if ready.ObservedGeneration != central.Generation {
+		message := fmt.Sprintf("OVNCentral %s/%s has not reported Ready for generation %d yet", ns, name, central.Generation)
+		if conditions.IsTrueAt(central.Status.Conditions, commonreconcile.ConditionTypeSuspended, central.Generation) {
+			message += "; the central is suspended by spec.suspend"
+		}
+		failed("WaitingForOVNCentral", message)
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 	if ready.Status != metav1.ConditionTrue {

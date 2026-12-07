@@ -658,31 +658,6 @@ func TestReconcileCinder_UnresolvableBackingServicesRequeue(t *testing.T) {
 	}
 }
 
-func TestReconcileCinder_GatedOnKeystoneReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := cinderControlPlane()
-	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeKeystoneReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: 1,
-		Reason:             "WaitingForKeystone",
-		Message:            "not ready",
-	})
-	r := newCinderTestReconciler(t, cp)
-
-	res, err := r.reconcileCinder(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(keystoneInfraGateRequeueAfter))
-	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeCinderReady)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForKeystone"))
-
-	var list cinderv1alpha1.CinderList
-	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
-	g.Expect(list.Items).To(BeEmpty())
-}
-
 // TestReconcileCinder_MessagingWaitHalts covers the managed bus whose
 // RabbitmqCluster is not there yet: the delivery is a wait, and until it lands
 // neither the registration nor the child may be written, because a Cinder with no
@@ -942,7 +917,7 @@ func TestReconcileCinder_DynamicCredentialNotReady_DefersProjection(t *testing.T
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForCinderDBCredential"))
-	g.Expect(cond.Message).To(ContainSubstring(cinderDBDynamicCredsPathFor(cp)),
+	g.Expect(cond.Message).To(ContainSubstring(cinderDBCredentialTarget(cp).credsPath),
 		"the condition must name the engine path an operator has to onboard")
 
 	var list cinderv1alpha1.CinderList

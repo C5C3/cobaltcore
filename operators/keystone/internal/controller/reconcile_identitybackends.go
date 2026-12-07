@@ -21,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -145,7 +146,7 @@ func domainsVolumeAndMount(domainsSecretName string) (corev1.Volume, corev1.Volu
 // converged onto this pass's identity-backend projection: the domains and
 // federation-proxy-config volumes reference exactly the Secrets this pass
 // computed (both absent when nothing of that type is projected), and every
-// replica runs the current template (keystoneDeploymentRolledOut). Checking
+// replica runs the current template (deployment.RolledOut). Checking
 // federation-proxy-config alone covers the whole federation projection —
 // buildFederationVolumes adds it unconditionally whenever federation is
 // active, and the federation-metadata / federation-mellon volumes source the
@@ -174,7 +175,7 @@ func (r *KeystoneReconciler) projectionRolledOut(ctx context.Context, children c
 		return false, "the federation projection has not reached the Deployment yet", nil
 	}
 
-	if !keystoneDeploymentRolledOut(&deploy) {
+	if !deployment.RolledOut(&deploy) {
 		return false, "the Keystone Deployment is still rolling out", nil
 	}
 	return true, "", nil
@@ -662,8 +663,10 @@ func (r *KeystoneReconciler) renderDomainConf(ctx context.Context, children clie
 // pruneStaleDomainsSecrets removes historical immutable domains Secrets past
 // the retain count (matching the config-ConfigMap retention). When nothing is
 // projected anymore (empty currentName), every historical Secret is removed —
-// the last backend detached, so no bind password may linger.
-func (r *KeystoneReconciler) pruneStaleDomainsSecrets(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, domainsSecretName string) error {
+// the last backend detached, so no bind password may linger. A Secret an
+// unfinished Job or a CronJob template still reads goes on a later pass
+// (jobMountLookup).
+func (r *KeystoneReconciler) pruneStaleDomainsSecrets(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, domainsSecretName string, inUse *config.InUseLookup) error {
 	retain := defaultConfigMapRetainCount
 	if domainsSecretName == "" {
 		retain = 0
@@ -672,6 +675,7 @@ func (r *KeystoneReconciler) pruneStaleDomainsSecrets(ctx context.Context, child
 		BaseName:    domainsSecretBaseName(keystone),
 		Namespace:   keystone.Namespace,
 		CurrentName: domainsSecretName,
+		InUse:       inUse.Secrets,
 		Retain:      retain,
 	})
 }

@@ -121,32 +121,15 @@ type KeystoneRoleAssignmentReconciler struct {
 // Reconcile drives one KeystoneRoleAssignment: the gates, finalizer
 // installation, the projection and the teardown.
 func (r *KeystoneRoleAssignmentReconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
-	cluster := string(req.ClusterName)
-	oc, err := orderClient(ctx, r.Resolver, r.Client, cluster)
-	if err != nil {
-		// The cluster was deregistered between the event and this pass. Nothing
-		// can be read or written there, and a requeue would only repeat this.
-		log.FromContext(ctx).Info("the cluster the KeystoneRoleAssignment lives on does not resolve; skipping it",
-			"cluster", cluster, "order", req.NamespacedName, "reason", err.Error())
-		return ctrl.Result{}, nil
-	}
-
-	var order c5c3v1alpha1.KeystoneRoleAssignment
-	if err := oc.Get(ctx, req.NamespacedName, &order); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("KeystoneRoleAssignment not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching KeystoneRoleAssignment: %w", err)
-	}
-
-	if order.DeletionTimestamp != nil {
-		return r.reconcileDelete(ctx, oc, &order, cluster)
-	}
-
-	statusBefore := order.Status.DeepCopy()
-	result, err := r.reconcileNormal(ctx, oc, &order, cluster)
-	return r.updateStatus(ctx, oc, &order, statusBefore, result, err)
+	return reconcileOrder(ctx, req, r.Resolver, r.Client,
+		orderHooks[*c5c3v1alpha1.KeystoneRoleAssignment, *c5c3v1alpha1.KeystoneRoleAssignmentStatus]{
+			reconcileNormal: r.reconcileNormal,
+			reconcileDelete: r.reconcileDelete,
+			copyStatus: func(order *c5c3v1alpha1.KeystoneRoleAssignment) *c5c3v1alpha1.KeystoneRoleAssignmentStatus {
+				return order.Status.DeepCopy()
+			},
+			updateStatus: r.updateStatus,
+		})
 }
 
 // reconcileNormal runs the shared gates, then the order's own: the role

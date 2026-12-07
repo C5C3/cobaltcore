@@ -559,7 +559,7 @@ func cinderWorkloadKeys(name, ns, backendName string) []client.ObjectKey {
 // running Deployment controller would: every replica updated, ready and counted,
 // with observedGeneration caught up. That is what both readiness gates read —
 // the surge-tolerant deployment.IsDeploymentReady and the stricter
-// cinderDeploymentRolledOut the RollingUpdate phase waits on.
+// deployment.RolledOut the RollingUpdate phase waits on.
 func markDeploymentReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
 	g := NewGomegaWithT(t)
@@ -593,7 +593,7 @@ func waitForCinderReadyWithWorkloads(t testing.TB, ctx context.Context, mgmt, ch
 			if err := children.Get(ctx, key, d); err != nil {
 				return ""
 			}
-			if deployment.IsDeploymentReady(d) && cinderDeploymentRolledOut(d) {
+			if deployment.IsDeploymentReady(d) && deployment.RolledOut(d) {
 				continue
 			}
 			if err := simulators.SimulateDeploymentReady(ctx, children, key, ptr.Deref(d.Spec.Replicas, 1)); err != nil {

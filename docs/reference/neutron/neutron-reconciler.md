@@ -12,6 +12,22 @@ a non-zero result or an error short-circuits the chain, and every exit path
 persists the conditions and the requeue through the shared status skeleton, which
 skips the write when a pass left status unchanged.
 
+Both passes around the pipelines run on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers. It
+handles deletion before suspension, resolves the target cluster, installs the
+finalizers one per pass, and then calls the pipeline;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller. A `Neutron` carries
+`neutron.openstack.c5c3.io/finalizer`: in managed mode its deletion deletes the
+MariaDB `Database`, `User` and `Grant` this Neutron controls, each with a UID
+and resourceVersion precondition, and holds the finalizer for one more pass when
+it issued a Delete; the mariadb-operator finishes the drop after the CR is gone.
+A brownfield `Neutron` deletes nothing, and a same-named MariaDB CR another
+owner controls is left alone. A `NeutronMetadataAgent` has no `spec.suspend`
+and no finalizer of its own: a local agent leaves its children to garbage
+collection, and a placed one carries the remote-children finalizer alone, with
+its target failures reported on `ChassisReady`.
+
 Every step is instrumented under the `neutron_operator` metrics prefix. Two
 vectors cover both pipelines, because one instrumenter serves both kinds:
 `neutron_operator_reconcile_duration_seconds`, labelled by `sub_reconciler`, and
@@ -37,7 +53,7 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, OVNEndpoints the resolved OVN endpoints, which OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -50,18 +66,18 @@ describes that pattern in full. The table lists what each step does.
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materialises the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
 | OVNEndpoints | Resolves the Northbound and Southbound addresses off the `OVNCentral` named by `spec.ovn.centralRef` | `OVNEndpointsReady` |
+| NetworkPolicy | Creates or removes the NetworkPolicy, with the auto-derived egress set; refuses an empty ingress list | `NetworkPolicyReady` |
 | OVNClientSecret | Mirrors the client identity that central published into `{name}-ovn-client` and digests it. Reports through `OVNEndpointsReady` | `OVNEndpointsReady` |
-| Config | Renders `neutron.conf`, `ml2_conf.ini` and `uwsgi.ini` into an immutable content-addressed ConfigMap, prunes the history to three, and records the `ExtraConfigHealthy` guard. Reports failures through `SecretsReady` | `SecretsReady` |
+| Config | Renders `neutron.conf`, `ml2_conf.ini` and `uwsgi.ini` into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned to three only once the pass has converged, and never below a revision a Job still mounts. Reports failures through `SecretsReady` | `SecretsReady` |
 | OVNDBSync | Projects or removes the `{name}-ovn-db-sync` CronJob and reports on the newest terminal run | `OVNDBSyncReady` |
 | Database | Provisions the schema, gates the requested release against the installed one, and runs the migration Jobs against the rendered config | `DatabaseReady` |
-| Deployment | Ensures the API Deployment, its Service and the PodDisruptionBudget, and stamps `status.endpoint` | `DeploymentReady` |
-| Workers | Ensures the `{name}-periodic-workers` and `{name}-ovn-maintenance-worker` Deployments | `WorkersReady` |
+| Deployment | Ensures the API Deployment, its Service and the PodDisruptionBudget, and stamps `status.endpoint` once every replica runs the current pod template | `DeploymentReady` |
+| Workers | Ensures the `{name}-periodic-workers` and `{name}-ovn-maintenance-worker` Deployments and waits until both have rolled out | `WorkersReady` |
 | BGPCleanup | [`reconcileBGPCleanup`](#reconcilebgpcleanup) removes the Northbound rows of the `ovn-bgp` plugin through the `{name}-bgp-cleanup` Job once `spec.bgp` is cleared and the three Deployments run the configuration without the plugin | `BGPReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's `Accepted` condition | `HTTPRouteReady` |
 | HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache | `NeutronAPIReady` |
 | HPA | Creates or removes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API and the two worker Deployments through the shared VPA flow | `VPAReady` |
-| NetworkPolicy | Creates or removes the NetworkPolicy, with the auto-derived egress set; refuses an empty ingress list | `NetworkPolicyReady` |
 
 The three Secret steps come first, because everything behind them mounts what
 they write: the derived DSN and transport URL are what the pods and the migration
@@ -79,6 +95,10 @@ annotation. The two OVN steps follow, and the config step waits behind both:
 the `[ovn]` section is parameterised by the two resolved addresses, and it names
 the three files of the mirrored client identity.
 
+NetworkPolicy runs once OVNEndpoints and TransportURLSecret have resolved the
+inputs of its egress rules, so the ovn-db-sync CronJob, a migration Job and a
+pod of the next revision start with their peers open.
+
 OVNDBSync runs ahead of Database rather than in the parallel group behind it. The
 pipeline short-circuits at the Database step for as long as a migration Job runs,
 so a step placed behind it would not be reached to report on the schedule during
@@ -91,17 +111,17 @@ plugin, and it waits for all three. It never ends the pass: the pipeline hands
 its requeue to the parallel group, which returns the shorter of that poll and
 its own, so the members of the group run while a detach waits.
 
-Once the Deployment and the Service are in place, the last five steps read none
+Once the Deployment and the Service are in place, the last four steps read none
 of each other's output and run as a parallel group. Each member works on its own
 copy of the CR and always sets its one condition type, so a cluster without a
-gateway, an autoscaler or a network policy still resolves the aggregate through
-the `NotRequired` reasons. `RunParallelGroup` merges the conditions and the
+gateway or an autoscaler still resolves the aggregate through the `NotRequired`
+reasons. `RunParallelGroup` merges the conditions and the
 metadata off a member's copy and nothing else; no member of this group writes any
 other status field, so there is nothing to copy back by hand.
 
 ### NeutronMetadataAgent
 
-![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step sets one condition; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name and the digests, and sets status.installedImage. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
+![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step sets one condition; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name and the digests, and sets status.installedImage. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
 
 The figure draws the steps in call order. The table lists what each one does.
 
@@ -109,7 +129,7 @@ The figure draws the steps in call order. The table lists what each one does.
 | --- | --- | --- |
 | Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
 | Secrets | Gates on the Nova metadata shared secret and the Nova metadata CA bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
-| Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap and prunes the history to three. Reports failures through `SecretsReady` | `SecretsReady` |
+| Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap. The history is pruned to three only once the DaemonSet runs a ready pod of the current template on every node. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
 
@@ -126,7 +146,10 @@ be shared by every CR reconciled concurrently.
 ## Conditions
 
 Each aggregate `Ready` is `True` with reason `AllReady` when every sub-condition
-of that kind is `True`, and `False` with `NotAllReady` otherwise. A `Neutron`
+of that kind is `True` for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+every condition current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation). A `Neutron`
 aggregates twelve, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
@@ -135,8 +158,8 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 | `OVNEndpointsReady` | `Neutron` | `OVNEndpointsResolved` | `OVNCentralNotFound`, `OVNCentralReadError`, `OVNEndpointsPending`, `OVNClientSecretPending`, `OVNClientSecretIncomplete`, `OVNClientSecretReadError`, `OVNClientSecretMirrorFailed`, `TargetClusterUnavailable` |
 | `DatabaseReady` | `Neutron` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, `UpgradeTargetChanged`, `ExpandInProgress`, `ExpandFailed`, `MigrateInProgress`, `MigrateFailed`, `ContractInProgress`, `ContractFailed`, `UpgradeRollingUpdate` |
 | `OVNDBSyncReady` | `Neutron` | `OVNDBSyncNotRequired`, `OVNDBSyncScheduled`, `OVNDBSyncSuspended` | `OVNDBSyncJobFailed` |
-| `DeploymentReady` | `Neutron` | `DeploymentReady` | `WaitingForDeployment` |
-| `WorkersReady` | `Neutron` | `WorkersReady` | `WaitingForWorkers` |
+| `DeploymentReady` | `Neutron` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded` |
+| `WorkersReady` | `Neutron` | `WorkersReady` | `WaitingForWorkers`, `ProgressDeadlineExceeded` |
 | `BGPReady` | `Neutron` | `BGPNotRequired`, `BGPPluginEnabled` | `BGPCleanupPending`, `BGPCleanupRunning`, `BGPCleanupFailed` |
 | `HTTPRouteReady` | `Neutron` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
 | `NeutronAPIReady` | `Neutron` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
@@ -309,9 +332,9 @@ neutron process, so the value has to parse.
 | --- | --- | --- | --- |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL under its key | `RequeueSecretPolling` |
 
-**Error handling:** A failed read or write is returned, and the port and the
-digest are both zero on the waiting path, where the network-policy step then
-omits the messaging rule. The port falls back to 5672 for a URL that names none,
+**Error handling:** A failed read or write is returned, and the waiting path
+ends the pass before the network-policy step, so the live policy keeps the
+broker port it last opened. The port falls back to 5672 for a URL that names none,
 so the derived rule always carries one port. The shared helper reads and writes
 in the CR's own namespace through the CR's own children client, which is why a
 placed `Neutron` whose bus runs on the management cluster has to use
@@ -408,8 +431,14 @@ unresolved, so no pass renders against an incomplete projection. See
 
 **Error handling:** Both failures flip `SecretsReady` to `False` before the error
 is returned, so the aggregate cannot stay stale-`True` at the new generation.
-There is no `True` arm: the Secrets step owns it. Pruning keeps three historical
-ConfigMaps beside the current one, which is what a rollback reads. The
+There is no `True` arm: the Secrets step owns it. The step itself deletes no
+earlier revision. `pruneConfigHistory` runs after the pipeline, only on a pass
+in which every step converged, so the API and worker Deployments run the current
+revision on every replica. It keeps three historical ConfigMaps beside the
+current one, which is what a rollback reads, and every revision a Job still
+mounts: the db-sync and upgrade-phase Jobs and the runs of the ovn-db-sync
+CronJob keep the revision they started with. A failed read of the Jobs deletes
+nothing, and a prune failure is the second message above. The
 `ExtraConfigHealthy` guard runs at the top of the step and raises the
 `ExtraConfigOwnedKeyOverride` Warning on the transition into `False` and whenever
 the overridden-key set changes. See [Controller Events](./neutron-events.md).
@@ -498,7 +527,7 @@ each built from `spec.image`. Neutron's alembic tree splits into an expand and a
 contract branch with no data-migration command between them, so the migrate phase
 prints the revision each branch sits at and exits 0, which keeps the phase
 readable in the Job log. Between migrate and contract the flow parks in
-`RollingUpdate` and waits for the deployment step's `neutronDeploymentRolledOut`
+`RollingUpdate` and waits for the deployment step's `deployment.RolledOut`
 check, so the contract Jobs drop nothing the old pods still read. Fresh installs
 and patch bumps stay on the single-pass `{name}-db-sync` Job, which runs
 `neutron-db-manage upgrade head`; there is no schema-check Job, because that
@@ -536,7 +565,7 @@ it; a wedged upgrade can always be unstuck that way.
 
 **Purpose:** Ensure the API Deployment, its Service on port 9696 and the
 PodDisruptionBudget, and stamp `status.endpoint` with the cluster-local Service
-URL once the Deployment is available. `status.endpoint` is that URL whether or
+URL once the Deployment has rolled out. `status.endpoint` is that URL whether or
 not `spec.gateway` is set, since it reports API readiness rather than the ingress
 path.
 
@@ -580,21 +609,27 @@ through `neutronCommand`. The three credentials travel beside them as oslo.confi
 overrides (`OS_DATABASE__CONNECTION`, `OS_DEFAULT__TRANSPORT_URL`,
 `OS_KEYSTONE_AUTHTOKEN__PASSWORD`), so none of them enters the rendered document.
 
-**The rolled-out gate.** `neutronDeploymentRolledOut` is stricter than the
+**The rolled-out gate.** The shared `deployment.RolledOut` is stricter than the
 surge-tolerant readiness the shared ensure helper reports: it requires the
-deployment controller to have observed the latest generation and every replica to
-be updated, ready and counted, with no surge or old-template pod left. The
-readiness signal turns true as soon as the first new-image pod is ready while
-old-image pods still serve, and the contract phase drops what those pods still
-read, so the `RollingUpdate` to `Contracting` flip waits for this stricter check.
-Only that phase is gated on it; a steady-state rollout keeps the surge-tolerant
-readiness.
+deployment controller to have observed the latest generation and every replica
+the status counts, terminating pods excluded, to be updated, ready and available,
+with no surge or old-template pod left. The readiness signal turns true on the
+first ready new-image pod, so an old healthy replica would vouch for a template
+whose pods never become ready. `DeploymentReady` therefore waits for the stricter
+check on every rollout: the condition describes the current template, and neither
+the config-history prune nor the `RollingUpdate` to `Contracting` flip starts
+while a counted pod runs the old template. Unlike BGPCleanup, neither waits out
+terminating pods. A rollout past its progress deadline keeps the Deployment
+available on the old pods, so the step reports the Deployment's own
+`ProgressDeadlineExceeded` reason and message instead of an endless wait.
 
 **Condition Contract:**
 
 | Status | Reason | Message | RequeueAfter |
 | --- | --- | --- | --- |
+| `False` | `ProgressDeadlineExceeded` | The Deployment's `Progressing` message | `RequeueDeploymentPolling` |
 | `False` | `WaitingForDeployment` | "Neutron API deployment is not yet available" | `RequeueDeploymentPolling` |
+| `False` | `WaitingForDeployment` | "Waiting for every Neutron API replica to run the current pod template and become available" | `RequeueDeploymentPolling` |
 | `False` | `WaitingForDeployment` | "Waiting for the upgraded image to finish rolling out before contracting the database schema" | `RequeueDeploymentPolling` |
 | `True` | `DeploymentReady` | "Neutron API deployment is available" | `RequeueNextPass` on the pass that flips the upgrade phase; none otherwise |
 
@@ -625,14 +660,17 @@ the rendered config sets both worker counts to zero to match.
 
 | Status | Reason | Message | RequeueAfter |
 | --- | --- | --- | --- |
+| `False` | `ProgressDeadlineExceeded` | "Deployment \<name\>: " and the stalled Deployment's `Progressing` message | `RequeueDeploymentPolling` |
 | `False` | `WaitingForWorkers` | "Waiting for the periodic-workers and ovn-maintenance-worker Deployments to become available" | `RequeueDeploymentPolling` |
 | `True` | `WorkersReady` | "The periodic-workers and ovn-maintenance-worker Deployments are available" | none |
 
 **Error handling:** A failed apply names the Deployment in the wrapped error and
 returns it. Both Deployments are applied before readiness is judged, so a cluster
 starting from nothing creates both on its first pass. Judging readiness between
-the two applies would cost one polling interval per Deployment. Readiness is the
-conjunction of the two: one worker down holds `WorkersReady` `False` while
+the two applies would cost one polling interval per Deployment. A worker counts
+as ready once it has rolled out onto the current template, not when its old pods
+keep it available, so no pod of an earlier template still runs the config
+revision the pass is about to prune. Readiness is the conjunction of the two: one worker down holds `WorkersReady` `False` while
 `DeploymentReady` stays `True`, which is what separates an API that serves reads
 from one that serves nothing.
 
@@ -813,7 +851,14 @@ TCP 9696 from the listed sources, plus the Gateway's namespace while
 reaches the API. The pod selector carries no component key, so one policy covers
 the API pods, both worker Deployments and the ovn-db-sync Job pods: all of them
 read the same database and dial the same two OVN databases, and a per-component
-split would duplicate every rule and let the copies drift.
+split would duplicate every rule and let the copies drift. The step applies the
+desired policy as it stands, so a port its inputs no longer name leaves the
+policy on that pass, before the running pods roll. While OVNEndpoints waits,
+because the `OVNCentral` is missing or publishes no address or client Secret,
+the pass ends before this step: the live policy keeps the ports it last opened,
+including those of an address the central withdrew, and a removed
+`spec.networkPolicy` is deleted only on the first pass that resolves the
+endpoints again.
 
 **Egress rule order.** The auto-derived rules are emitted in a fixed order, and
 `spec.networkPolicy.additionalEgress` is appended after them:
@@ -987,7 +1032,11 @@ client keypair. Every other key stays, because the metadata extension of
 
 **Error handling:** As `reconcileConfig` on the `Neutron` side: both failures
 flip `SecretsReady` to `False` before the error is returned, there is no `True`
-arm, and three historical ConfigMaps are retained. The `ExtraConfigHealthy` guard
+arm, and three historical ConfigMaps are retained. The step itself deletes no
+earlier revision. `pruneAgentConfigHistory` runs after the pipeline, only on a
+pass whose DaemonSet runs a ready pod of the current template on every node: a
+DaemonSet rolls node by node, and a pod of an earlier template that restarts on
+a node the rollout has not reached yet still mounts its revision. The `ExtraConfigHealthy` guard
 runs against `MetadataAgentOwnedConfigKeys`, the agent's own ownership registry,
 which is separate from the `Neutron` one because the two kinds render different
 files.
@@ -1039,7 +1088,7 @@ status subresource the apply strips out.
 | `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
 | `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, the wait for a Gateway to accept the route, and the BGP cleanup's wait for the plugin-free rollout and for its Job |
 | `RequeueHealthCheck` (`internal/common/healthcheck/healthcheck.go`) | 10s | Every not-ready outcome of the API probe. The probe itself is bounded by a 10s timeout, and a success is reused for 30s from the shared cache; a converged pass requeues when that cache entry expires |
-| `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold while the MariaDB CRs tear down |
+| `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold on the pass that issued a MariaDB Delete |
 | `RequeueUpgradeWait` (`requeue_intervals.go`) | 30s | The expand, migrate and contract Job waits |
 | `RequeueNextPass` (`internal/common/reconcile/intervals.go`) | 1s | The single pass after a finalizer was added, and the pass that flips the upgrade phase from `RollingUpdate` to `Contracting` |
 

@@ -450,8 +450,8 @@ lists the five steps and what differs per kind.
 | `ConfigProjected` | True | `ConfigProjected` | LDAP: the Keystone Deployment's `domains` volume Secret carries this backend's `keystone.<domain>.conf`. OIDC: the federation Secret mounted by the sidecar carries this backend's client document. SAML: the federation Secret carries this backend's IdP-metadata document. In every case the Deployment has also finished rolling that template out. |
 | `ConfigProjected` | False | `WaitingForProjection` | The projection has not landed in the Deployment's pod template yet. |
 | `ConfigProjected` | False | `WaitingForRollout` | The pod template mounts this backend's config, but replicas of the previous template still serve; the condition flips once every replica runs the projected config. |
-| `Ready` | True | `AllReady` | Every sub-condition of the backend's type is True: two for LDAP, four for OIDC and SAML. |
-| `Ready` | False | `NotAllReady` | At least one sub-condition is not True. |
+| `Ready` | True | `AllReady` | Every sub-condition of the backend's type is True for its current generation: two for LDAP, four for OIDC and SAML. The pass error is not aggregated, so this kind never reports `ReconcileError`. |
+| `Ready` | False | `NotAllReady` | A sub-condition of the backend's type is missing, not True, or was last observed at an older generation, such as a True one a transient failure kept through a spec change. |
 
 An `IdentityAPIError` message that contains `request did not complete within
 10s` means a request of the identity client got no complete answer within its

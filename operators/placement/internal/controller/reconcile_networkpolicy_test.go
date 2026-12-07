@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,27 +70,40 @@ func TestReconcileNetworkPolicy_DisabledDeletesAndNotRequired(t *testing.T) {
 	g.Expect(err).To(HaveOccurred(), "stale NetworkPolicy must be deleted when disabled")
 }
 
+// TestReconcileNetworkPolicy_EnabledAppliesPolicy runs a pass that holds on an
+// available but unconverged rollout after the Keystone endpoint moved to another
+// port. The policy step runs first, so the pass already replaces the live policy
+// with the one the current spec asks for.
 func TestReconcileNetworkPolicy_EnabledAppliesPolicy(t *testing.T) {
 	g := NewGomegaWithT(t)
+	ctx := context.Background()
 	placement := testPlacement()
 	placement.Spec.NetworkPolicy = placementNetworkPolicySpec()
-	r := newNetworkPolicyTestReconciler(placement)
+	live := buildPlacementNetworkPolicy(placement, "placement-system")
+	surging := readyPlacementDeployment(placement)
+	surging.Status.UpdatedReplicas = 0
+	surging.Status.Replicas++
+	placement.Spec.KeystoneEndpoint = "http://keystone.default.svc:5443"
+	r := newNetworkPolicyTestReconciler(placement, live, surging, readyClusterSecretStore(openBaoClusterStoreName),
+		placementDBSecret(), placementServiceUserSecret("pw"))
 	r.OperatorNamespace = "placement-system"
+	_, current, err := r.reconcileConfig(ctx, r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Create(ctx, terminatedSyncJob(placement, current, batchv1.JobComplete, "sync-uid"))).To(Succeed())
 
-	res, err := r.reconcileNetworkPolicy(context.Background(), r.Client, placement)
+	res, err := r.reconcileService(ctx, r.Client, placement)
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
-	cond := conditions.GetCondition(placement.Status.Conditions, conditionTypeNetworkPolicyReady)
-	g.Expect(cond).NotTo(BeNil())
-	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(conditionReasonNetworkPolicyReady))
-
+	g.Expect(res.RequeueAfter).NotTo(BeZero())
+	g.Expect(conditions.GetCondition(placement.Status.Conditions, "DeploymentReady").Reason).
+		To(Equal(conditionReasonWaitingForDeployment))
+	g.Expect(conditions.GetCondition(placement.Status.Conditions, conditionTypeNetworkPolicyReady).Reason).
+		To(Equal(conditionReasonNetworkPolicyReady))
 	var np networkingv1.NetworkPolicy
-	g.Expect(r.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "test-placement"}, &np)).To(Succeed())
-	g.Expect(np.Spec.Ingress[0].From).To(HaveLen(2),
-		"reconcileNetworkPolicy must thread r.OperatorNamespace into the policy")
-	g.Expect(np.Spec.Egress).To(HaveLen(4))
+	g.Expect(r.Get(ctx, types.NamespacedName{Namespace: "default", Name: "test-placement"}, &np)).To(Succeed())
+	g.Expect(np.Spec.Egress[2].Ports[0].Port.IntValue()).To(Equal(5443))
+	g.Expect(np.Spec).To(Equal(buildPlacementNetworkPolicy(placement, r.OperatorNamespace).Spec),
+		"the policy keeps no rule of the previous spec")
 }
 
 func TestReconcileNetworkPolicy_EmptyIngressFailsClosed(t *testing.T) {

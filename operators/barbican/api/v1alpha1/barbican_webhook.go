@@ -23,7 +23,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	"github.com/c5c3/cobaltcore/internal/common/policy"
-	"github.com/c5c3/cobaltcore/internal/common/release"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
 	commonwebhook "github.com/c5c3/cobaltcore/internal/common/webhook"
@@ -107,25 +106,10 @@ func (w *BarbicanWebhook) Default(_ context.Context, obj *Barbican) error {
 	}
 	obj.Spec.Logging.Default()
 
-	// ServiceUser identity defaults: fill each only when empty so an explicit
-	// value is never clobbered. A minimal CR need only supply the password Secret
-	// reference.
-	su := &obj.Spec.ServiceUser
-	if su.Username == "" {
-		su.Username = "barbican"
-	}
-	if su.ProjectName == "" {
-		su.ProjectName = "service"
-	}
-	if su.UserDomainName == "" {
-		su.UserDomainName = "Default"
-	}
-	if su.ProjectDomainName == "" {
-		su.ProjectDomainName = "Default"
-	}
-	if su.SecretRef.Key == "" {
-		su.SecretRef.Key = "password"
-	}
+	// ServiceUser identity defaults fill each field only when empty, so an
+	// explicit value is never clobbered. The reconciler resolves the same
+	// defaults, so a minimal CR need only supply the password Secret reference.
+	obj.Spec.ServiceUser = obj.Spec.EffectiveServiceUser()
 
 	// Default zero-valued sub-fields of spec.apiServer.uwsgi when the block is
 	// non-nil. The leaf defaults are applied by the commonv1.UWSGISpec Default
@@ -836,62 +820,13 @@ func effectiveRetentionDays(c *DBCleanSpec) int32 {
 // name a release or a build that ships no catalog for the release never blocks
 // admission. The exemptions come from catalogExemptions below. Every remaining
 // unknown option or unknown section becomes a field error; every
-// deprecated-but-accepted option becomes a warning naming its replacement.
+// deprecated-but-accepted option becomes a warning naming its replacement. The
+// shared config.OptionCatalog.ValidateOverrides builds those diagnostics;
+// barbican supplies only its exemptions and adds no hint to an unknown section.
 func validateExtraConfigOptions(specPath *field.Path, b *Barbican) (admission.Warnings, field.ErrorList) {
-	if len(b.Spec.ExtraConfig) == 0 {
-		return nil, nil
-	}
-
-	catalog, ok := OptionCatalogForRelease(b.Spec.OpenStackRelease)
-	if !ok {
-		// Fail open with exactly one warning. Distinguish a value that does not name
-		// a release at all from a parseable release the operator ships no catalog
-		// for.
-		rel, err := release.ParseRelease(b.Spec.OpenStackRelease)
-		if err != nil {
-			return admission.Warnings{
-				"spec.extraConfig was not validated against an option catalog: " +
-					"spec.openStackRelease does not name an OpenStack release",
-			}, nil
-		}
-		return admission.Warnings{
-			fmt.Sprintf("spec.extraConfig was not validated against an option catalog: "+
-				"no catalog for release %q is embedded in this operator build",
-				fmt.Sprintf("%d.%d", rel.Year, rel.Minor)),
-		}, nil
-	}
-
-	base := catalog.Release
-	unknown, deprecated := catalog.FindUnknownOptions(b.Spec.ExtraConfig, catalogExemptions(b.Spec.ExtraConfig))
-
-	extraConfigPath := specPath.Child("extraConfig")
-	var errs field.ErrorList
-	for _, u := range unknown {
-		fldPath := extraConfigPath.Key(u.Section).Key(u.Key)
-		if u.SectionUnknown {
-			errs = append(errs, field.Invalid(fldPath, u.Key,
-				fmt.Sprintf("no such section in the barbican %s option catalog", base)))
-			continue
-		}
-		errs = append(errs, field.Invalid(fldPath, u.Key,
-			fmt.Sprintf("no such option in the barbican %s option catalog", base)))
-	}
-
-	var warnings admission.Warnings
-	for _, d := range deprecated {
-		if d.Replacement == "" {
-			warnings = append(warnings, fmt.Sprintf(
-				"spec.extraConfig [%s] %s: deprecated option in barbican %s with no replacement",
-				d.Section, d.Key, base,
-			))
-			continue
-		}
-		warnings = append(warnings, fmt.Sprintf(
-			"spec.extraConfig [%s] %s: deprecated option in barbican %s, replaced by %s",
-			d.Section, d.Key, base, d.Replacement,
-		))
-	}
-	return warnings, errs
+	catalog, _ := OptionCatalogForRelease(b.Spec.OpenStackRelease)
+	return catalog.ValidateOverrides(specPath.Child("extraConfig"), b.Spec.ExtraConfig, b.Spec.OpenStackRelease,
+		catalogExemptions(b.Spec.ExtraConfig), "")
 }
 
 // catalogExemptions builds the exemption set the unknown-option scan runs with:

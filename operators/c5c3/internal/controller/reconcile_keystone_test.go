@@ -714,6 +714,9 @@ func TestReconcileKeystone_InvalidRejectionSurfacesDistinctReason(t *testing.T) 
 		"an Invalid (422) rejection must surface a distinct, actionable reason, not the generic KeystoneError")
 	g.Expect(cond.Message).To(ContainSubstring("immutable"),
 		"the underlying immutability rejection must be carried into the condition message")
+	g.Expect(cond.Message).To(HavePrefix("Keystone API server rejected the projected spec (likely an immutable " +
+		"db/bootstrap field diverged from the frozen Keystone child); reconcile the ControlPlane spec back to the " +
+		"child's values or recreate the Keystone child to recover: "))
 }
 
 func TestReconcileKeystone_ManagedOverridesDBSecretRef(t *testing.T) {

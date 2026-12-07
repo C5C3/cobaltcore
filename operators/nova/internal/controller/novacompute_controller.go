@@ -117,9 +117,12 @@ var novaComputeSubConditionTypes = []string{
 }
 
 // novaComputeSkeleton bundles the shared controller-skeleton glue with the
-// NovaCompute sub-condition vocabulary and status accessor.
+// NovaCompute sub-condition vocabulary and status accessor. Ready requires every
+// sub-condition to describe the current generation and the pass to have
+// succeeded, as it does for the Nova.
 var novaComputeSkeleton = commonreconcile.Skeleton[*novav1alpha1.NovaCompute, novav1alpha1.NovaComputeStatus]{
-	SubConditionTypes: novaComputeSubConditionTypes,
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        novaComputeSubConditionTypes,
 	Conditions: func(cr *novav1alpha1.NovaCompute) *[]metav1.Condition {
 		return &cr.Status.Conditions
 	},

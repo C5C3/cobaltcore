@@ -18,7 +18,6 @@ import (
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -245,32 +244,15 @@ type MariaDBDatabaseReconciler struct {
 // Reconcile drives one MariaDBDatabase: the gates, finalizer installation, the
 // provision and delivery, and the teardown.
 func (r *MariaDBDatabaseReconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
-	cluster := string(req.ClusterName)
-	oc, err := orderClient(ctx, r.Resolver, r.Client, cluster)
-	if err != nil {
-		// The cluster was deregistered between the event and this pass. Nothing
-		// can be read or written there, and a requeue would only repeat this.
-		log.FromContext(ctx).Info("the cluster the MariaDBDatabase lives on does not resolve; skipping it",
-			"cluster", cluster, "order", req.NamespacedName, "reason", err.Error())
-		return ctrl.Result{}, nil
-	}
-
-	var order c5c3v1alpha1.MariaDBDatabase
-	if err := oc.Get(ctx, req.NamespacedName, &order); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("MariaDBDatabase not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching MariaDBDatabase: %w", err)
-	}
-
-	if order.DeletionTimestamp != nil {
-		return r.reconcileDelete(ctx, oc, &order, cluster)
-	}
-
-	statusBefore := order.Status.DeepCopy()
-	result, err := r.reconcileNormal(ctx, oc, &order, cluster)
-	return r.updateStatus(ctx, oc, &order, statusBefore, result, err)
+	return reconcileOrder(ctx, req, r.Resolver, r.Client,
+		orderHooks[*c5c3v1alpha1.MariaDBDatabase, *c5c3v1alpha1.MariaDBDatabaseStatus]{
+			reconcileNormal: r.reconcileNormal,
+			reconcileDelete: r.reconcileDelete,
+			copyStatus: func(order *c5c3v1alpha1.MariaDBDatabase) *c5c3v1alpha1.MariaDBDatabaseStatus {
+				return order.Status.DeepCopy()
+			},
+			updateStatus: r.updateStatus,
+		})
 }
 
 // openBaoDial logs in on OpenBao through OpenBaoDial, or openbao.Login when it

@@ -287,6 +287,8 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
 	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
 	deploy.Status.ReadyReplicas = 3
+	deploy.Status.AvailableReplicas = 3
+	deploy.Status.UpdatedReplicas = 3
 	deploy.Status.Replicas = 3
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{{
 		Type:   appsv1.DeploymentAvailable,
@@ -302,6 +304,45 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	cond := conditions.GetCondition(h.Status.Conditions, "DeploymentReady")
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+}
+
+// TestReconcileDeployment_StalledRolloutIsNotReady pins that the pods of a
+// previous template cannot vouch for a rollout. Under the default surge
+// strategy the old replicas keep the Deployment available while a new pod
+// fails its probes, so availability alone would report DeploymentReady=True
+// for a configuration that never started.
+func TestReconcileDeployment_StalledRolloutIsNotReady(t *testing.T) {
+	g := NewGomegaWithT(t)
+	h := testHorizon()
+	r := newTestReconciler(testScheme(), h)
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
+
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	var deploy appsv1.Deployment
+	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
+	// Three old pods ready and available, one surge pod of the new template
+	// that never becomes ready.
+	deploy.Status.ReadyReplicas = 3
+	deploy.Status.AvailableReplicas = 3
+	deploy.Status.UpdatedReplicas = 1
+	deploy.Status.Replicas = 4
+	deploy.Status.Conditions = []appsv1.DeploymentCondition{{
+		Type:   appsv1.DeploymentAvailable,
+		Status: corev1.ConditionTrue,
+	}}
+	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
+
+	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+	cond := conditions.GetCondition(h.Status.Conditions, "DeploymentReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("WaitingForDeployment"))
+	g.Expect(cond.Message).To(ContainSubstring("current pod template"))
 }
 
 // TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout pins the two-phase

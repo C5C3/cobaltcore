@@ -342,9 +342,10 @@ ControlPlane's own. Each leg is keyed and root-resolved in that namespace
 independently of Keystone, against the MariaDB named by
 `spec.infrastructure.database.clusterRef.name` (default `openstack-db`). The role
 names stay in sync with `dbDynamicRoleFor` in
-`operators/c5c3/internal/controller/reconcile_dbcredentials.go` for Keystone, and
-with `<svc>DBDynamicRoleFor` in `reconcile_<svc>_dbcredentials.go` for every
-`SERVICE_TENANTS` row.
+`operators/c5c3/internal/controller/reconcile_dbcredentials.go` for Keystone,
+with `singleDBCredentialTarget` in the same file for the five single-database
+rows, and with `novaAPIDBDynamicRoleFor` and `novaCellDBDynamicRoleFor` in
+`reconcile_nova_dbcredentials.go` for the two Nova rows.
 
 The Keystone connection also admits the database-engine roles the
 c5c3-operator writes for the ControlPlane's

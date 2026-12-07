@@ -14,15 +14,16 @@ SUB = "one entry after another; the first that returns a requeue or an error end
 EXIT = ["aggregates Ready from the sub-conditions", "writes the status only when it changed"]
 FOOT_LABEL = "A step label is the sub_reconciler value of the operator's metrics."
 FOOT_PATTERN = "The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline."
+# The controllers on lifecycle.Service have no updateStatus of their own: the
+# driver persists the status through the shared skeleton after the pipeline.
+LIFECYCLE_EXIT = "status write"
 
 
-def api_group(api_cond, extra=(), parallel_network_policy=True):
+def api_group(api_cond, extra=()):
     members = [("HTTPRoute", "sets HTTPRouteReady"),
                ("HealthCheck", f"sets {api_cond}"),
                ("HPA", "sets HPAReady"),
                ("VPA", "sets VPAReady")]
-    if parallel_network_policy:
-        members.append(("NetworkPolicy", "sets NetworkPolicyReady"))
     members.extend(extra)
     return group("Parallel group", members)
 
@@ -38,7 +39,7 @@ FIGURES = {
             seq("Database", "sets DatabaseReady", "reads configMapName"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "opens S3 ports before rollout"),
             seq("Deployment", "sets DeploymentReady", "reads the two digests", "sets status.endpoint"),
-            api_group("GlanceAPIReady", [("DBPurge", "sets DBPurgeReady")], parallel_network_policy=False),
+            api_group("GlanceAPIReady", [("DBPurge", "sets DBPurgeReady")]),
         ],
     ),
     "service-barbican-pipeline": dict(
@@ -47,6 +48,7 @@ FIGURES = {
             seq("Secrets", "sets SecretsReady", "hands on authtokenDigest"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("SecretStores", "sets SecretStoresReady", "hands on the store projection", "never ends the pass"),
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "reads the projection"),
             seq("Config", "reports through SecretsReady", "reads the projection", "hands on configSecretName"),
             seq("DBClean", "sets DBCleanReady", "reads configSecretName"),
             seq("Database", "sets DatabaseReady", "reads configSecretName"),
@@ -57,6 +59,7 @@ FIGURES = {
     "service-placement-pipeline": dict(
         name="Sub-reconciler pipeline of the Placement operator",
         entries=[
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "builds from the spec alone"),
             seq("Secrets", "sets SecretsReady", "hands on authtokenDigest"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
@@ -68,9 +71,10 @@ FIGURES = {
     "service-horizon-pipeline": dict(
         name="Sub-reconciler pipeline of the Horizon operator",
         entries=[
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "builds from the spec alone"),
             seq("Secrets", "sets SecretsReady", "hands on secretKeyHash"),
             seq("Config", "sets ConfigReady", "hands on configMapName", "never requeues"),
-            seq("Deployment", "sets DeploymentReady", "reads configMapName and secretKeyHash", "sets status.endpoint"),
+            seq("Deployment", "sets DeploymentReady", "reads configMapName and secretKeyHash", "requeues until every pod runs the current template", "sets status.endpoint"),
             seq("(prune)", "no name and no condition of its own", "drops old ConfigMaps; a failure flips ConfigReady"),
             api_group("HorizonAPIReady"),
         ],
@@ -84,6 +88,7 @@ FIGURES = {
             seq("TransportURLSecret", "reports through SecretsReady", "hands on transportDigest and egressPort"),
             seq("Backends", "sets BackendsReady", "hands on the backends and shareHosts", "never ends the pass"),
             seq("BackupBackend", "sets BackupBackendReady", "hands on the backup backend", "never ends the pass"),
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "reads egressPort and the backends"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName and the backend count"),
             seq("Scheduler", "sets SchedulerReady", "reads the digests and egressPort"),
@@ -122,6 +127,7 @@ FIGURES = {
     ),
     "compute-novacompute-pipeline": dict(
         name="Pipeline of the NovaCompute controller",
+        exit_label="updateStatus",
         entries=[
             seq("NovaRef", "sets NovaReady"),
             seq("Nodes", "sets NodesReady"),
@@ -141,6 +147,7 @@ FIGURES = {
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("TransportURLSecret", "reports through SecretsReady", "hands on transportDigest and egressPort"),
             seq("OVNEndpoints", "sets OVNEndpointsReady", "hands on the resolved OVN endpoints"),
+            seq("NetworkPolicy", "sets NetworkPolicyReady", "reads egressPort and the OVN endpoints"),
             seq("OVNClientSecret", "reports through OVNEndpointsReady", "reads the OVN endpoints", "hands on ovnClientDigest"),
             seq("Config", "reports through SecretsReady", "reads the OVN endpoints", "hands on configMapName", "sets status.bgpTopologyPresent"),
             seq("OVNDBSync", "sets OVNDBSyncReady", "reads configMapName"),
@@ -179,6 +186,7 @@ FIGURES = {
     ),
     "compute-ovnchassis-pipeline": dict(
         name="Pipeline of the OVNChassis controller",
+        exit_label="updateStatus",
         entries=[
             seq("Central", "sets CentralReady", "hands on the resolved central"),
             seq("ClientSecret", "reports through CentralReady", "hands on clientSecretName"),
@@ -195,6 +203,7 @@ FIGURES = {
 
 for fid, f in FIGURES.items():
     spec = dict(fid=fid, name=f["name"], title="Pipeline", subtitle=SUB, entries=f["entries"],
-                exit_notes=EXIT, footer=f.get("footer", [FOOT_LABEL, FOOT_PATTERN]))
+                exit_label=f.get("exit_label", LIFECYCLE_EXIT), exit_notes=EXIT,
+                footer=f.get("footer", [FOOT_LABEL, FOOT_PATTERN]))
     pipeline_figure(spec).write(str(OUT / fid))
     print("wrote", fid)

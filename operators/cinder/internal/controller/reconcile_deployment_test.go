@@ -82,6 +82,7 @@ func markDeploymentRolledOut(deploy *appsv1.Deployment) *appsv1.Deployment {
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
@@ -248,6 +249,45 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal(conditionReasonDeploymentReady))
 	g.Expect(cinder.Status.Endpoint).To(Equal("http://cinder.openstack.svc.cluster.local:8776"))
 	g.Expect(cinder.Status.Endpoint).To(Equal(internalCinderURL(cinder)))
+}
+
+// TestReconcileDeployment_ReadyWaitsForTheWholeRollout pins that the API's
+// DeploymentReady does not take an old replica that still serves for a finished
+// update: a rollout with a replica left on the previous template waits, and one
+// that ran out of its progress deadline reports the deadline.
+func TestReconcileDeployment_ReadyWaitsForTheWholeRollout(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		name := "an old replica still serving"
+		if deadline {
+			name = "a progress deadline exceeded"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cinder := workloadCinder()
+			deploy := readyCinderDeployment(cinder)
+			wantReason := conditionReasonWaitingForDeployment
+			if deadline {
+				wantReason = "ProgressDeadlineExceeded"
+				deploy.Status.Conditions = append(deploy.Status.Conditions, appsv1.DeploymentCondition{
+					Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse,
+					Reason: wantReason, Message: "ReplicaSet has timed out progressing",
+				})
+			} else {
+				deploy.Status.UpdatedReplicas--
+			}
+			r := newCinderTestReconciler(cinder, deploy)
+
+			res, err := r.reconcileDeployment(context.Background(), r.Client, cinder,
+				workloadArtifacts(), workloadDigests{}, 0)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+			cond := cinderCondition(cinder, "DeploymentReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(wantReason))
+			g.Expect(cinder.Status.Endpoint).To(BeEmpty(), "an unfinished rollout stamps no endpoint")
+		})
+	}
 }
 
 // TestReconcileDeployment_ApplyFailureWrapsTheError covers the error path: the
@@ -557,52 +597,6 @@ func TestBuildCinderService_And_PDB(t *testing.T) {
 	deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0)
 	g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(want),
 		"the four Deployments of one CR must not adopt each other's pods")
-}
-
-// TestCinderDeploymentRolledOut covers the strict convergence gate the upgrade
-// flip reads: a surge pod, a lagging status and a replica that is counted but
-// not ready each keep it false.
-func TestCinderDeploymentRolledOut(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(*appsv1.Deployment)
-		want   bool
-	}{
-		{name: "a converged rollout", mutate: func(*appsv1.Deployment) {}, want: true},
-		{
-			name:   "a status predating the template",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.ObservedGeneration = 0 },
-		},
-		{
-			name:   "a surge pod still counted",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.Replicas++ },
-		},
-		{
-			name:   "a replica not ready yet",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.ReadyReplicas-- },
-		},
-		{
-			name:   "a replica still on the old template",
-			mutate: func(deploy *appsv1.Deployment) { deploy.Status.UpdatedReplicas-- },
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			deploy := readyCinderDeployment(workloadCinder())
-			tc.mutate(deploy)
-
-			g.Expect(cinderDeploymentRolledOut(deploy)).To(Equal(tc.want))
-		})
-	}
-
-	t.Run("an HPA-owned count converges at one replica", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		deploy := readyCinderDeployment(workloadCinder())
-		deploy.Spec.Replicas = nil
-
-		g.Expect(desiredReplicas(deploy)).To(Equal(int32(1)))
-	})
 }
 
 // TestBuildCinderDeployment_RendersResourceDefaults verifies that an admitted CR

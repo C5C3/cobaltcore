@@ -47,7 +47,8 @@ var cinderBackupBackendSubConditionTypes = []string{
 var cinderBackupBackendSkeleton = commonreconcile.Skeleton[
 	*cinderv1alpha1.CinderBackupBackend, cinderv1alpha1.CinderBackupBackendStatus,
 ]{
-	SubConditionTypes: cinderBackupBackendSubConditionTypes,
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        cinderBackupBackendSubConditionTypes,
 	Conditions: func(b *cinderv1alpha1.CinderBackupBackend) *[]metav1.Condition {
 		return &b.Status.Conditions
 	},

@@ -27,9 +27,10 @@ import (
 // mariaDBResourceKey returns the client.ObjectKey used for the MariaDB
 // Database, User, and Grant CRs owned by keystone. Keeping the naming
 // convention (keystone.Name, keystone.Namespace) in one place ensures that the
-// provisioning builders, the finalizer cleanup, and the live-resource sentinel
-// never disagree on the key — a future name suffix or namespace override
-// changes here and propagates to every call site.
+// provisioning builders and the database Jobs never disagree on the key. The
+// finalizer cleanup, database.FinalizeOwnedResources, derives the same key
+// from the owner, so a future name suffix or namespace override has to reach
+// it as well.
 func mariaDBResourceKey(keystone *keystonev1alpha1.Keystone) client.ObjectKey {
 	return client.ObjectKey{Name: keystone.Name, Namespace: keystone.Namespace}
 }
@@ -370,12 +371,17 @@ func (r *KeystoneReconciler) upgradeFlowParams(ctx context.Context, children cli
 	}
 }
 
-// finalizeDatabaseResources issues Delete for the MariaDB Database, User, and
-// Grant CRs named after the Keystone CR, delegating to the shared
-// database.FinalizeResources. It returns as soon as the Delete requests have
-// been accepted (or tolerated as NotFound) so the Keystone CR finalizer can be
-// released in the same reconcile pass; see database.FinalizeResources for the
-// deadlock-avoidance rationale.
-func (r *KeystoneReconciler) finalizeDatabaseResources(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) error {
-	return database.FinalizeResources(ctx, children, mariaDBResourceKey(keystone))
+// finalizeDatabaseResources requests deletion of the MariaDB Database, User,
+// and Grant CRs named after the Keystone CR that it controls, delegating to the
+// shared database.FinalizeOwnedResources, and reports whether it requested one.
+// A brownfield CR (no spec.database.clusterRef) requests none: it never created
+// a MariaDB CR, so a same-named one belongs to someone else. It returns as soon
+// as the Delete requests have been accepted (or tolerated as NotFound) so the
+// Keystone CR finalizer can be released in the same reconcile pass; see
+// database.FinalizeOwnedInstance for the deadlock-avoidance rationale.
+func (r *KeystoneReconciler) finalizeDatabaseResources(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (bool, error) {
+	if keystone.Spec.Database.ClusterRef == nil {
+		return false, nil
+	}
+	return database.FinalizeOwnedResources(ctx, children, r.Scheme, keystone)
 }

@@ -345,6 +345,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'OpenBao Bootstrap', link: '/reference/infrastructure/openbao-bootstrap' },
         ],
       },
+      { text: 'Operator Contracts', link: '/reference/operator-contracts' },
       { text: 'Target Clusters', link: '/reference/target-clusters' },
     ],
   },

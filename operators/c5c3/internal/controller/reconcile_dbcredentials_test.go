@@ -1221,3 +1221,48 @@ func TestEnsureServiceDBCredential_PlacedCredentialRoundTripsOnTheTarget(t *test
 		g.Expect(res.IsZero()).To(BeTrue())
 	})
 }
+
+// TestSingleDBCredentialTargets pins the target each single-database service
+// builds, co-located and in a namespace of its own: the qualifier its messages
+// open with (Glance and Placement keep their trailing space), the ServiceAccount
+// and auth role setup-auth.sh binds, the object names tracking the projected
+// child, and the engine role and KV path setup-database-tenant.sh and a Static
+// deployment use. Keystone and Nova build theirs by hand and are pinned in
+// TestDBCredentialKeys_FollowTheKeystoneNamespace and
+// TestNovaDBDynamicKeys_FollowTheNovaNamespace.
+func TestSingleDBCredentialTargets(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ns := &c5c3v1alpha1.ServiceNamespaceSpec{Name: "svc"}
+	assigned := dbCredManagedControlPlane()
+	assigned.Spec.Services.Glance = &c5c3v1alpha1.ServiceGlanceSpec{Namespace: ns}
+	assigned.Spec.Services.Placement = &c5c3v1alpha1.ServicePlacementSpec{Namespace: ns}
+	assigned.Spec.Services.Barbican = &c5c3v1alpha1.ServiceBarbicanSpec{Namespace: ns}
+	assigned.Spec.Services.Neutron = &c5c3v1alpha1.ServiceNeutronSpec{Namespace: ns}
+	assigned.Spec.Services.Cinder = &c5c3v1alpha1.ServiceCinderSpec{Namespace: ns}
+
+	for _, tc := range []struct {
+		service, qualifier string
+		build              func(*c5c3v1alpha1.ControlPlane) dbCredentialTarget
+	}{
+		{"glance", "Glance ", glanceDBCredentialTarget},
+		{"placement", "Placement ", placementDBCredentialTarget},
+		{"barbican", "Barbican", barbicanDBCredentialTarget},
+		{"neutron", "Neutron", neutronDBCredentialTarget},
+		{"cinder", "Cinder", cinderDBCredentialTarget},
+	} {
+		for namespace, cp := range map[string]*c5c3v1alpha1.ControlPlane{"openstack": dbCredManagedControlPlane(), "svc": assigned} {
+			s := tc.service
+			g.Expect(tc.build(cp)).To(Equal(dbCredentialTarget{
+				qualifier:  tc.qualifier,
+				namespace:  namespace,
+				secretName: "controlplane-" + s + "-db-credentials",
+				certName:   "controlplane-" + s + "-db-openbao-client",
+				saName:     s + "-db-creds",
+				vaultRole:  s + "-db",
+				credsPath:  "database/mariadb/creds/" + s + "-" + namespace,
+				kvPath:     "openstack/" + s + "/" + namespace + "/controlplane/db",
+				storeRef:   effectiveControlPlaneStoreRef(cp),
+			}), "%s in namespace %s", s, namespace)
+		}
+	}
+}

@@ -46,7 +46,7 @@ func TestCurrentAggregateRejectsMissingStaleFailedAndErroredObservations(t *test
 		if tc.gate != nil {
 			conds = append(conds, *tc.gate)
 		}
-		setAggregateReady(&conds, tc.generation, []string{"AReady"}, true, tc.passErr)
+		SetCurrentAggregateReady(&conds, tc.generation, []string{"AReady"}, tc.passErr)
 		ready := meta.FindStatusCondition(conds, "Ready")
 		g.Expect(ready.Status).To(gomega.Equal(metav1.ConditionFalse))
 		g.Expect(ready.ObservedGeneration).To(gomega.Equal(tc.generation))

@@ -135,7 +135,9 @@ func markConfigFailed(neutron *neutronv1alpha1.Neutron, err error) {
 // oslo.log fileConfig, and returns the ConfigMap name for the database and
 // deployment steps. Config failures flip SecretsReady=False (the
 // Config→SecretsReady mapping the sibling operators use) so the aggregate Ready
-// cannot stay stale-True at the new generation.
+// cannot stay stale-True at the new generation. The history of earlier
+// revisions is pruned by pruneConfigHistory once the pass has converged, not
+// here, where the pods may still run them.
 //
 // It keeps no last-good artefact the way barbican does: the two OVN steps run
 // ahead of it and short-circuit the pipeline while the endpoints or the client
@@ -193,17 +195,30 @@ func (r *NeutronReconciler) reconcileConfig(ctx context.Context, children client
 	if servicePluginsLoadBGP(merged["DEFAULT"]["service_plugins"]) {
 		neutron.Status.BGPTopologyPresent = true
 	}
+
+	return ctrl.Result{}, configMapName, nil
+}
+
+// pruneConfigHistory deletes the config revisions beyond the retained history
+// once reconcileService has seen the whole pipeline converge on configMapName.
+// A revision a Job still mounts is kept: the db-sync and upgrade-phase Jobs and
+// the runs of the ovn-db-sync CronJob keep the revision they started with
+// however far the Deployments have moved on. A failed read of the Jobs deletes
+// nothing.
+func (r *NeutronReconciler) pruneConfigHistory(ctx context.Context, children client.Client,
+	neutron *neutronv1alpha1.Neutron, configMapName string,
+) error {
+	inUse := config.NewInUseLookup(config.JobReferences(children, neutron.Namespace))
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, neutron, config.PruneOptions{
 		BaseName:    neutron.Name + "-config",
 		Namespace:   neutron.Namespace,
 		CurrentName: configMapName,
 		Retain:      defaultConfigMapRetainCount,
+		InUse:       inUse.ConfigMaps,
 	}); err != nil {
-		markConfigFailed(neutron, err)
-		return ctrl.Result{}, "", fmt.Errorf("pruning config ConfigMaps: %w", err)
+		return fmt.Errorf("pruning config ConfigMaps: %w", err)
 	}
-
-	return ctrl.Result{}, configMapName, nil
+	return nil
 }
 
 // splitML2Sections routes the merged sections to the file their consumer reads
@@ -234,6 +249,7 @@ func splitML2Sections(merged map[string]map[string]string) (neutronConf, ml2Conf
 // their release render byte-identical files.
 func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints, cacheServers string) map[string]map[string]string {
 	logging := commonv1.EffectiveLogging(neutron.Spec.Logging)
+	serviceUser := neutron.Spec.EffectiveServiceUser()
 	notifyNova := fmt.Sprintf("%t", neutron.Spec.Nova != nil)
 	defaults := map[string]map[string]string{
 		"DEFAULT": {
@@ -284,10 +300,10 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 		"keystone_authtoken": keystoneauth.Section(keystoneauth.SectionParams{
 			AuthURL:            neutron.Spec.KeystoneEndpoint,
 			WWWAuthenticateURI: neutron.Spec.EffectiveKeystonePublicEndpoint(),
-			Username:           neutron.Spec.ServiceUser.Username,
-			ProjectName:        neutron.Spec.ServiceUser.ProjectName,
-			UserDomainName:     neutron.Spec.ServiceUser.UserDomainName,
-			ProjectDomainName:  neutron.Spec.ServiceUser.ProjectDomainName,
+			Username:           serviceUser.Username,
+			ProjectName:        serviceUser.ProjectName,
+			UserDomainName:     serviceUser.UserDomainName,
+			ProjectDomainName:  serviceUser.ProjectDomainName,
 			RegionName:         neutron.Spec.Region,
 			MemcachedServers:   cacheServers,
 		}),
@@ -437,12 +453,13 @@ func novaSection(neutron *neutronv1alpha1.Neutron) map[string]string {
 	if nova == nil {
 		return map[string]string{}
 	}
+	notifier := nova.EffectiveServiceUser()
 	section := keystoneauth.ClientSection(keystoneauth.SectionParams{
 		AuthURL:           neutron.Spec.KeystoneEndpoint,
-		Username:          nova.ServiceUser.Username,
-		ProjectName:       nova.ServiceUser.ProjectName,
-		UserDomainName:    nova.ServiceUser.UserDomainName,
-		ProjectDomainName: nova.ServiceUser.ProjectDomainName,
+		Username:          notifier.Username,
+		ProjectName:       notifier.ProjectName,
+		UserDomainName:    notifier.UserDomainName,
+		ProjectDomainName: notifier.ProjectDomainName,
 		RegionName:        nova.Region,
 	})
 	section["endpoint_type"] = "internal"

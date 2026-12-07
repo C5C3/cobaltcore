@@ -23,7 +23,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -90,14 +89,12 @@ func glanceSecretNameExtractor(obj client.Object) []string {
 	return names
 }
 
-const policyConfigMapIndexKey = "spec.policyOverrides.configMapRef.name"
-
 func registerGlanceIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	obj := &glancev1alpha1.Glance{}
 	if err := watch.RegisterSecretNameIndex(ctx, indexer, obj, GlanceSecretNameIndexKey, glanceSecretNameExtractor); err != nil {
 		return err
 	}
-	return watch.RegisterParentRefIndex(ctx, indexer, obj, policyConfigMapIndexKey, glancePolicyConfigMapRef)
+	return watch.RegisterParentRefIndex(ctx, indexer, obj, watch.PolicyConfigMapIndexKey, glancePolicyConfigMapRef)
 }
 
 // GlanceBackendGlanceRefIndexKey is the field-indexer key under which
@@ -340,9 +337,9 @@ var GlanceRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_deployment.go:210 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_config.go:170 (pruneConfigHistory) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_config.go:155 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
-// Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_config.go:176 (pruneConfigHistory) to delete secrets.
+// Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_config.go:161 (pruneConfigHistory) to delete secrets.
 // Unexercised by the e2e suites; used by operators/glance/internal/controller/reconcile_dbconnection_secret.go:49 (reconcileDBConnectionSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=list
@@ -375,7 +372,7 @@ var GlanceRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:719 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/glance/internal/controller/glance_controller.go:679 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Glance API externally.
@@ -538,55 +535,18 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 	return result, err
 }
 
-// reconcileDelete drives the finalizer cleanup when the Glance CR is being
-// deleted. It is a no-op when the finalizer is absent. In managed mode
-// (spec.database.clusterRef is set) it requests deletion of the MariaDB
-// Database, User, and Grant this Glance owns, and holds the finalizer for one
-// more pass whenever it requested one, so the schema teardown starts before the
-// owner-ref chain disappears. A brownfield CR skips that step. It then drops
-// the per-CR metrics, evicts the health-probe cache, and releases the finalizer.
-//
-// A nil children client means the target cluster this CR named is no longer
-// registered. Its MariaDB CRs cannot be reached, so they stay behind on a
-// cluster that has not resolved for the whole abandon window, and the finalizer
-// is released anyway: holding it would only strand the CR in Terminating.
+// reconcileDelete releases the Glance finalizer through
+// database.FinalizeService, which tears down the MariaDB CRs this Glance
+// controls in managed mode, then drops the per-CR metrics and the health-probe
+// cache so a CR recreated under the same name never serves a stale probe.
 func (r *GlanceReconciler) reconcileDelete(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(glance, glanceFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	if children == nil {
-		r.Recorder.Event(glance, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
-			"Target cluster is no longer registered; releasing the Glance finalizer")
-	} else if glance.Spec.Database.ClusterRef != nil {
-		requested, err := database.FinalizeOwnedResources(ctx, children, r.Scheme, glance)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if requested {
-			r.Recorder.Event(glance, corev1.EventTypeNormal, "FinalizingDatabase",
-				"Cleaning up MariaDB Database, User, and Grant before removing Glance")
-			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
-		}
-
-		r.Recorder.Event(glance, corev1.EventTypeNormal, "DatabaseFinalized",
-			"Owned MariaDB resources are absent or terminating; releasing finalizer")
-	}
-
-	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, glance, glanceFinalizer)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-	if outcome == commonreconcile.FinalizerConflict {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	glancemetrics.DeleteForGlance(glance.Name, glance.Namespace)
-	// Drop the per-CR health-probe cache so a CR recreated under the same
-	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	r.evictHealthProbe(client.ObjectKeyFromObject(glance))
-	return ctrl.Result{}, nil
+	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, glance, glanceFinalizer,
+		glance.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
+		"Target cluster is no longer registered; releasing the Glance finalizer",
+		func() {
+			glancemetrics.DeleteForGlance(glance.Name, glance.Namespace)
+			r.evictHealthProbe(client.ObjectKeyFromObject(glance))
+		})
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Glance projected onto
@@ -743,7 +703,7 @@ func (r *GlanceReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		return err
 	}
 
-	b = watchGlancePolicyConfigMaps(b, local.GetClient(), targets)
+	b = commonmulticluster.WatchPolicyConfigMaps[glancev1alpha1.GlanceList](b, local.GetClient(), targets)
 
 	// Watch the MariaDB cluster CR referenced by spec.database.clusterRef so
 	// the operator reflects upstream database outages in DatabaseReady without

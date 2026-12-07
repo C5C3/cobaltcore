@@ -23,6 +23,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -40,10 +41,26 @@ const (
 // Merge strategy: the field manager owns exactly the fields the builder sets
 // (the whole Spec and the operator's labels). Labels or annotations the operator
 // no longer sets are relinquished and removed by the API server, while keys
-// owned by other managers are preserved. A converged NetworkPolicy is applied
-// without a write.
+// owned by other managers are preserved. A converged NetworkPolicy is not sent
+// at all.
+//
+// An egress port without a protocol is sent as TCP, the protocol the API server
+// stores for it; the ports are an atomic list, so a port sent without one would
+// never match the stored policy and would be re-applied on every pass. The
+// rules and ports are copied before that: additionalEgress ports are the CR's.
 func Ensure(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, np *networkingv1.NetworkPolicy) error {
-	return apply.EnsureObject(ctx, c, scheme, owner, np, apply.FieldManager)
+	tcp := corev1.ProtocolTCP
+	np.Spec.Egress = slices.Clone(np.Spec.Egress)
+	for i := range np.Spec.Egress {
+		ports := slices.Clone(np.Spec.Egress[i].Ports)
+		for j := range ports {
+			if ports[j].Protocol == nil {
+				ports[j].Protocol = &tcp
+			}
+		}
+		np.Spec.Egress[i].Ports = ports
+	}
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, np, apply.FieldManager)
 }
 
 // Delete deletes the NetworkPolicy identified by namespace and name. It is a
@@ -52,7 +69,7 @@ func Delete(ctx context.Context, c client.Client, namespace, name string) error 
 	np := &networkingv1.NetworkPolicy{}
 	np.SetName(name)
 	np.SetNamespace(namespace)
-	if err := client.IgnoreNotFound(c.Delete(ctx, np)); err != nil {
+	if err := multicluster.DeleteIfPresent(ctx, c, np); err != nil {
 		return fmt.Errorf("deleting NetworkPolicy %s/%s: %w", namespace, name, err)
 	}
 	return nil

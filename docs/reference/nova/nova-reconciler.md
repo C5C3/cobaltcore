@@ -12,6 +12,14 @@ metrics prefix, and the first step to return a non-zero result or an error
 short-circuits the chain. Conditions and the requeue are persisted on every exit
 path through the shared status skeleton.
 
+The pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers. It
+handles deletion before suspension, resolves the target cluster, installs the
+finalizers one per pass, and then calls the pipeline;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller. The NovaCompute controller keeps its own,
+hand-wired pass.
+
 Two Prometheus vectors cover the pipeline
 (`nova_operator_reconcile_duration_seconds`,
 `nova_operator_reconcile_errors_total`, the latter labelled by `sub_reconciler`
@@ -30,7 +38,7 @@ instrumenter and the metric vectors with it.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Nova operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecrets, TransportURLSecret, Config, ComputeConfig, Database, Conductor, Scheduler, Metadata, ConsoleProxy, Deployment, DBArchive, then a parallel group of HTTPRoute, MetadataHTTPRoute, ConsoleHTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecrets, TransportURLSecret and Config report through SecretsReady. Secrets hands on the credential values and two digests, DBConnectionSecrets the two DSN digests, TransportURLSecret the transport URL, its digest and the broker egress port, and Config the name of the ConfigMap. ComputeConfig reads the transport URL and the values, Database and DBArchive the ConfigMap name, the five workload steps the digests, and Deployment sets status.endpoint. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-nova-pipeline.svg)
+![The sub-reconciler pipeline of the Nova operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecrets, TransportURLSecret, Config, ComputeConfig, Database, Conductor, Scheduler, Metadata, ConsoleProxy, Deployment, DBArchive, then a parallel group of HTTPRoute, MetadataHTTPRoute, ConsoleHTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecrets, TransportURLSecret and Config report through SecretsReady. Secrets hands on the credential values and two digests, DBConnectionSecrets the two DSN digests, TransportURLSecret the transport URL, its digest and the broker egress port, and Config the name of the ConfigMap. ComputeConfig reads the transport URL and the values, Database and DBArchive the ConfigMap name, the five workload steps the digests, and Deployment sets status.endpoint. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-nova-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -42,14 +50,14 @@ describes that pattern in full. The table lists what each step does.
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then on the two database credential Secrets, the service-user password, the metadata shared secret, and, on a TLS bus, the broker CA bundle; reads the three values the later steps need and digests two of them. A metadata shared secret whose key exists but is empty waits like a missing one: nova would verify instance signatures against an empty key | `SecretsReady` |
 | DBConnectionSecrets | Materializes both pymysql DSNs into `{name}-api-db-connection` and `{name}-db-connection` and digests each. The `nova_api` half runs first and returns on its own requeue, so a cell Secret is never derived while the `nova_api` credentials are missing | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into `{name}-transport-url`, digests it, and resolves the broker port the NetworkPolicy member opens and the two bus workloads probe. A brownfield URL without an explicit port or with an IPv6 literal host sets `SecretsReady` False with the reason `TransportURLRejected` before the derived Secret is written, so a restarting pod keeps the last accepted URL: nova expands the cell mapping's `{hostname}:{port}` template from it | `SecretsReady` |
-| Config | Renders `nova.conf` and the four role overlays (plus `logging.ini` under json logging) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError` | `SecretsReady` |
+| Config | Renders `nova.conf` and the four role overlays (plus `logging.ini` under json logging) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError`. The step deletes no earlier revision; see [Config history](#config-history) | `SecretsReady` |
 | ComputeConfig | Applies `{name}-compute-config`, the contract a compute node joins on, and stamps `status.computeConfigSecretRef`. It runs here because four of its keys are values the three steps above read. A fragment carrying a control character is not written: the published Secret stays as it was and the condition goes False. While `spec.remoteCompute` is set it also reads the external transport URL and applies `{name}-remote-compute-config`, stamping `status.remoteComputeConfigSecretRef`; a missing Secret or key waits as `WaitingForRemoteTransportURL` without halting the pipeline. With `spec.remoteCompute.endpointCABundleSecretRef` it then reads the CA bundle of the public endpoints, checks that it holds a PEM certificate, and publishes it as `endpoint-ca.crt`; a bundle that is missing or holds none waits as `WaitingForRemoteEndpointCA`, again without halting the pipeline. During either wait a remote Secret published earlier stays as it was. Without the block it deletes a remote Secret this Nova controls and clears the reference. The condition goes True once both contracts are in the state the spec asks for | `ComputeConfigReady` |
 | Database | Provisions both schemas and cell0, gates the requested release against the installed one, runs the migration Jobs, and promotes `installedRelease`; a release bump instead runs the expand-migrate-contract flow | `DatabaseReady` |
-| Conductor | Ensures the `{name}-conductor` Deployment. No Service, no PodDisruptionBudget, no autoscaling: the conductor takes its work off the bus | `ConductorReady` |
+| Conductor | Ensures the `{name}-conductor` Deployment. No Service, no PodDisruptionBudget, no autoscaling: the conductor takes its work off the bus. Like every workload step it reports ready only once every replica runs the current pod template | `ConductorReady` |
 | Scheduler | Ensures the `{name}-scheduler` Deployment, under the same contract | `SchedulerReady` |
 | Metadata | Ensures the `{name}-metadata` Deployment and its Service on port 8775 | `MetadataReady` |
 | ConsoleProxy | Ensures the `{name}-novncproxy` Deployment and its Service on port 6080, or deletes both when the proxy is switched off | `ConsoleProxyReady` |
-| Deployment | Ensures the API Deployment, its Service (port 8774) and the PDB, and stamps `status.endpoint`. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once every role has converged | `DeploymentReady` |
+| Deployment | Ensures the API Deployment, its Service (port 8774) and the PDB, and stamps `status.endpoint` once the Deployment is available. `DeploymentReady` turns True only once every replica runs the current pod template; an available API still rolling out leaves it False and lets the pass continue. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once every role has converged | `DeploymentReady` |
 | DBArchive | Projects the `{name}-db-archive` CronJob and reports the newest terminal run it spawned. It runs before the parallel group, not inside it: all it needs is the rendered config the Config step produced | `DBArchiveReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
 | MetadataHTTPRoute | The same for `spec.metadata.gateway` | `MetadataHTTPRouteReady` |
@@ -72,14 +80,29 @@ on a workload that is still starting: each sets its condition and returns a zero
 result, so a metadata API mid-rollout does not keep the API step from running,
 and the `Owns(Deployment)` watch re-enqueues the CR as the rollout progresses.
 
+A workload counts as ready only once its rollout has completed. The shared
+readiness check is surge-tolerant: the pods of the previous template keep a
+Deployment available while the pods of a new one never become ready. Each of
+the five workload steps therefore keeps its condition `False` while any replica
+runs an earlier template, under its waiting reason (`WaitingForConductor`,
+`WaitingForScheduler`, `WaitingForMetadata`, `WaitingForConsoleProxy`,
+`WaitingForDeployment`), and under the Deployment's own
+`ProgressDeadlineExceeded` with its message once that rollout stalled. The API
+step does the same for an available API, and returns a zero result rather than a
+requeue, so the routes, the network policy and the autoscaler a new template may
+depend on do not wait on that template's own rollout.
+
 The seven members of the parallel group have no inter-dependency. Each operates on
 its own copy of the CR and sets exactly one condition, and the group merges the
 conditions back before the status write.
 
 ## Conditions
 
-The aggregate `Ready` is True (reason `AllReady`) exactly when all sixteen
-sub-conditions are True; otherwise False (`NotAllReady`). `ExtraConfigHealthy`
+The aggregate `Ready` is True (reason `AllReady`) when all sixteen
+sub-conditions are True for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+all sixteen conditions current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation). `ExtraConfigHealthy`
 is kept outside the aggregate: it reports on an overlay the user owns and must
 not depool a Nova whose API serves fine.
 
@@ -88,11 +111,11 @@ not depool a Nova whose API serves fine.
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `TransportURLRejected`, `ConfigError` |
 | `ComputeConfigReady` | `ComputeConfigPublished` | `ComputeConfigError`, `WaitingForRemoteTransportURL`, `WaitingForRemoteEndpointCA` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
-| `ConductorReady` | `ConductorReady` | `WaitingForConductor` |
-| `SchedulerReady` | `SchedulerReady` | `WaitingForScheduler` |
-| `MetadataReady` | `MetadataReady` | `WaitingForMetadata` |
-| `ConsoleProxyReady` | `ConsoleProxyReady`, `ConsoleProxyDisabled` | `WaitingForConsoleProxy` |
-| `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
+| `ConductorReady` | `ConductorReady` | `WaitingForConductor`, `ProgressDeadlineExceeded` |
+| `SchedulerReady` | `SchedulerReady` | `WaitingForScheduler`, `ProgressDeadlineExceeded` |
+| `MetadataReady` | `MetadataReady` | `WaitingForMetadata`, `ProgressDeadlineExceeded` |
+| `ConsoleProxyReady` | `ConsoleProxyReady`, `ConsoleProxyDisabled` | `WaitingForConsoleProxy`, `ProgressDeadlineExceeded` |
+| `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded` |
 | `DBArchiveReady` | `DBArchiveScheduled`, `DBArchiveSuspended` | `DBArchiveJobFailed` |
 | `NovaAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | errors propagate |
@@ -340,6 +363,24 @@ suspended condition's message; it is just not the state the CR is in.
 See [DBArchiveSpec](./nova-crd.md#dbarchivespec) for the settings and the
 defaults they resolve to.
 
+## Config history
+
+The Config step publishes a content-hashed revision and never deletes one. The
+history is pruned after the pipeline by `pruneConfigHistory`, and only on a
+pass in which every workload step ran with the revision this pass rendered and
+every role reports its Deployment rolled out onto the current pod template
+(`ConductorReady`, `SchedulerReady`, `MetadataReady`, `ConsoleProxyReady` and
+`DeploymentReady` all `True`). A pass that fell back to the last-good config
+prunes nothing, so the revisions a fix could return to stay.
+
+The prune keeps the current revision plus the three newest older ones, and
+every revision a Job still mounts, whatever its age: the migration Jobs carry
+no app labels and the host discovery Job is created by a NovaCompute, so every
+Job in the namespace is read. The archive CronJob needs no pin, since the
+DBArchive step re-applied it with the current revision in the same pass and the
+runs it started earlier are Jobs. A failed Job list deletes nothing, and a
+prune failure reports through `SecretsReady` with the reason `ConfigError`.
+
 ## Requeue semantics
 
 | Interval | Constant | Used by |
@@ -347,7 +388,7 @@ defaults they resolve to.
 | 1s | `RequeueNextPass` | After a finalizer add, and after the `RollingUpdate` to `Contracting` flip |
 | 10s | `RequeueDeploymentPolling` | API Deployment readiness polling, the rollout wait of every workload step during an upgrade, and the wait for a Gateway to report Accepted |
 | 15s | `RequeueSecretPolling` | The secret-store and credential gates, both derived DB-connection steps, the transport-URL step, and an unresolvable target cluster |
-| 30s | `RequeueDatabaseWait` | The MariaDB gate of both blocks, the db-sync wait, the config wait, and the finalizer's cleanup wait |
+| 30s | `RequeueDatabaseWait` | The MariaDB gate of both blocks, the db-sync wait, the config wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s | `RequeueUpgradeWait` | The expand, migrate and contract phase Jobs |
 | 10s / 30s TTL | health-check retry, probe cache | A failed probe of the API root retries; a passing one is reused within the TTL, and a converged pass requeues when that entry expires |
 
@@ -406,18 +447,29 @@ the workloads that carry it. Each is stamped only while it is non-empty, so a
 pass that stopped at a credential gate leaves the annotation alone instead of
 clearing it and rolling every pod.
 
-Deletion runs the `nova.openstack.c5c3.io/finalizer`. It issues Delete on the
-MariaDB `Database`/`User`/`Grant` CRs of both schemas before the owner-ref chain
-disappears, under the names they were provisioned with: the `nova_api` block
-under `{name}-api`, the cell block under `{name}`, with cell0 reached through the
-cell key as an additional schema, so it has no key of its own. Whether anything
-was still live is observed before the Delete is issued, because a Delete flips
-the deletion timestamp and a post-Delete check would always report none-live and
-release immediately. While either schema still had a live CR the finalizer is
-held for one more pass and a `FinalizingDatabase` event is emitted; once neither
-does, `DatabaseFinalized` is emitted, the per-CR metrics are dropped
-(`metrics.DeleteForNova`), the health-probe cache entry is evicted, and the
-finalizer is released.
+Deletion runs the `nova.openstack.c5c3.io/finalizer`. It deletes the MariaDB
+`Database`/`User`/`Grant` CRs this Nova controls in every managed block before
+the owner-ref chain disappears, under the names they were provisioned with: the
+`nova_api` block under `{name}-api`, the cell block under `{name}` together with
+the `Database` and `Grant` of its cell0 schema, which shares the cell block's
+`User`. Each block goes through `database.FinalizeOwnedInstance`, the per-block
+form of the `database.FinalizeOwnedResources` the sibling operators use: it
+deletes a CR only when this Nova controls it, through its owner reference or, on
+a target cluster, its ownership labels, and pins each Delete to a UID and
+resourceVersion precondition, so a same-named MariaDB CR another owner controls
+is left alone. A block in brownfield mode (`host` set, no `clusterRef`) never had
+MariaDB CRs created for it, and its mode is immutable, so nothing is probed or
+deleted under its names. A Nova whose two blocks are both brownfield skips the
+step and emits neither database event. A pass that issued a Delete emits
+`FinalizingDatabase` and holds the finalizer for one more pass; the next pass
+finds the owned CRs terminating or gone, emits `DatabaseFinalized`, releases the
+finalizer, drops the per-CR metrics (`metrics.DeleteForNova`) and evicts the
+health-probe cache entry. The finalizer does not wait for the mariadb-operator to
+drop the schemas: the Nova pods hold their connections until garbage collection
+removes them behind the released finalizer, so the drop is delegated to the
+mariadb-operator. The pass that finds the CR gone drops the metrics and the
+probe cache entry once more, which covers a CR whose finalizer was removed by
+hand.
 
 A CR that names a target cluster carries a second finalizer. After the named
 MariaDB cleanup, a label-selected sweep deletes everything the CR projected onto
@@ -449,7 +501,10 @@ its error backoff.
 A [NovaCompute](./novacompute-crd.md) runs `nova-compute` on one node pool. Its
 controller (`novacompute_controller.go`, recorder `novacompute-controller`)
 runs eight sequential steps under the same `nova_operator` instrumenter. Each
-owns one condition, and the aggregate `Ready` is True only when all eight are.
+owns one condition: `NovaReady`, `NodesReady`, `ConfigReady`, `DaemonSetReady`,
+`VPAReady`, `AggregatesReady`, `ServicesReady` and `TraitsReady`. As for the
+Nova, the pass must succeed and each condition must be True for the current
+generation, and the aggregate `Ready` is True only when all eight are.
 `ExtraConfigHealthy` stays out of it, as it does for the Nova.
 
 ### NovaCompute pipeline
@@ -520,7 +575,10 @@ it reads that Secret beside the contract and waits for it
 (`WaitingForEndpointCABundle`) and for a PEM certificate under its key
 (`EndpointCABundleIncomplete`). It then renders `compute-pool.conf` with
 `spec.extraConfig` merged over it into an immutable `{name}-config-<hash>`
-ConfigMap and prunes the history to the three newest. The hash for the pod
+ConfigMap and prunes the history to the three newest. A revision a live pool pod
+still mounts is kept whatever its age: under the `OnDelete` strategy a pod keeps
+the revision it started with until its node is next drained, and a pod restarted
+in place, as after a node reboot, mounts its volumes again. The hash for the pod
 template covers the contract's key/value pairs. With a bundle, it is the SHA-256
 over that hash, a newline and the bundle.
 

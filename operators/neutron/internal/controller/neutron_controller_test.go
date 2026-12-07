@@ -16,18 +16,23 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 	neutronmetrics "github.com/c5c3/cobaltcore/operators/neutron/internal/metrics"
@@ -209,16 +214,6 @@ func TestReconcile_AddsFinalizerOnFirstPass(t *testing.T) {
 	g.Expect(getNeutron(t, r.Client).Finalizers).To(ContainElement(neutronFinalizer))
 }
 
-func TestReconcile_NotFoundCRIsIgnored(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newNeutronTestReconciler() // no Neutron seeded
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred(), "a deleted CR is not an error")
-	g.Expect(res.IsZero()).To(BeTrue())
-}
-
 // TestReconcile_FailingSecretsStepShortCircuitsPipeline pins the pipeline's
 // short-circuit: the first step to report a non-zero result ends the pass, so no
 // later step can render or project against credentials that are not there.
@@ -344,83 +339,6 @@ func TestReconcile_SuspendedCRTouchesNothing(t *testing.T) {
 		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
 }
 
-// TestReconcile_SuspendedCRStatusConflictRequeues pins that Reconcile
-// returns the suspend gate's result: a Suspended condition write that loses to
-// a concurrent write requeues the pass after RequeueNextPass without an error,
-// and the requeued pass writes the condition. Nothing else requeues a
-// suspended CR.
-func TestReconcile_SuspendedCRStatusConflictRequeues(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron()
-	neutron.Spec.Suspend = true
-	r := newNeutronTestReconciler(neutron)
-	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.ConflictFirstStatusUpdate())
-	ctx := context.Background()
-
-	res, err := r.Reconcile(ctx, neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	g.Expect(conditions.GetCondition(getNeutron(t, r.Client).Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-
-	res, err = r.Reconcile(ctx, neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	suspended := conditions.GetCondition(getNeutron(t, r.Client).Status.Conditions, commonreconcile.ConditionTypeSuspended)
-	g.Expect(suspended).NotTo(BeNil())
-	g.Expect(suspended.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestReconcile_ResumedCRDropsSuspendedCondition pins the resume path: a CR
-// whose spec.suspend was cleared loses the Suspended condition left by the
-// suspended passes, and the same pass goes on to its first pipeline effect.
-func TestReconcile_ResumedCRDropsSuspendedCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron() // no finalizer yet
-	neutron.Status.Conditions = []metav1.Condition{{
-		Type:               commonreconcile.ConditionTypeSuspended,
-		Status:             metav1.ConditionTrue,
-		Reason:             commonreconcile.ReasonReconciliationSuspended,
-		ObservedGeneration: 1,
-		LastTransitionTime: metav1.Now(),
-	}}
-	r := newNeutronTestReconciler(neutron)
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
-	got := getNeutron(t, r.Client)
-	g.Expect(conditions.GetCondition(got.Status.Conditions, commonreconcile.ConditionTypeSuspended)).To(BeNil())
-	g.Expect(got.Finalizers).To(ContainElement(neutronFinalizer))
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-		ContainSubstring(commonreconcile.ReasonReconciliationResumed)))
-}
-
-// TestReconcile_SuspendedTerminatingCRRunsDeletion pins that suspension never
-// holds a deletion: the deletion branch runs ahead of the gate, so a suspended
-// CR with no live MariaDB resource releases its finalizer and is gone.
-func TestReconcile_SuspendedTerminatingCRRunsDeletion(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron()
-	neutron.Finalizers = []string{neutronFinalizer}
-	neutron.Spec.Suspend = true
-	r := newNeutronTestReconciler(neutron) // no MariaDB CRs
-
-	g.Expect(r.Delete(context.Background(), neutron)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{}))
-	var gone neutronv1alpha1.Neutron
-	err = r.Get(context.Background(), neutronRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the finalizer is released as for an unsuspended CR")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).NotTo(ContainElement(
-		ContainSubstring(commonreconcile.ReasonReconciliationSuspended)))
-}
-
 // TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer is the guard
 // against a CR that can never be deleted. Deregistering a target cluster is a
 // documented operation, and a CR that already provisioned on it carries the
@@ -471,84 +389,112 @@ func TestReconcile_TerminatingCR_UnresolvableTargetReleasesFinalizer(t *testing.
 		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
 }
 
-// TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer pins the other
-// half of that contract. Cluster engagement is asynchronous, so a registered
-// cluster does not resolve either while the provider is still syncing after an
-// operator restart. A CR deleted in that window must requeue rather than release
-// its finalizer: abandoning here would leave its children running on a cluster
-// that is perfectly reachable, with no CR left to retry from.
-func TestReconcile_TerminatingCR_TargetNotEngagedYetKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron()
-	neutron.Finalizers = []string{neutronFinalizer}
-	neutron.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "not-engaged-yet"}
-	r := newNeutronTestReconciler(neutron)
-	r.Resolver = unresolvableResolver{}
-
-	// Deleted just now, so the whole abandon window is still ahead.
-	g.Expect(r.Delete(context.Background(), neutron)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-
-	got := getNeutron(t, r.Client)
-	g.Expect(got.Finalizers).To(ContainElement(neutronFinalizer),
-		"a target that may still be engaging must not cost the CR its finalizer")
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		NotTo(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-
-	// The hold lasts minutes, so it has to be readable off the CR: without it, a
-	// namespace stuck Terminating looks like a wedged finalizer and can only be
-	// told apart by correlating operator logs across replicas.
-	cond := neutronCondition(got, "SecretsReady")
-	g.Expect(cond).NotTo(BeNil(), "the deliberate hold must be visible on the CR")
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
-	g.Expect(cond.Message).To(ContainSubstring("not-engaged-yet"))
-}
-
 // --- the database finalizer ------------------------------------------------
 
-func TestReconcileDelete_LiveResourcesRetainFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
+// managedNeutron returns the shared fixture in managed database mode, the mode
+// in which it provisions the MariaDB Database, User and Grant it cleans up.
+func managedNeutron() *neutronv1alpha1.Neutron {
 	neutron := validNeutron()
+	neutron.Spec.Database.Host = ""
+	neutron.Spec.Database.Port = 0
+	neutron.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	return neutron
+}
+
+// mariaDBDatabase returns a MariaDB Database named after the shared fixture.
+// controller names the CR whose controller reference it carries, or none when
+// nil. A finalizer keeps it Terminating after a Delete, the way the MariaDB
+// operator holds it until the schema is dropped.
+func mariaDBDatabase(t *testing.T, controller client.Object) *mariadbv1alpha1.Database {
+	t.Helper()
+	mdb := &mariadbv1alpha1.Database{ObjectMeta: metav1.ObjectMeta{
+		Name:       testNeutronName,
+		Namespace:  testNamespace,
+		Finalizers: []string{"k8s.mariadb.com/database-finalizer"},
+	}}
+	if controller != nil {
+		if err := controllerutil.SetControllerReference(controller, mdb, testScheme()); err != nil {
+			t.Fatalf("setting the controller reference on Database %s: %v", mdb.Name, err)
+		}
+	}
+	return mdb
+}
+
+// TestReconcileDelete_OwnedDatabaseHoldsTheFinalizerOnePass pins the managed
+// cleanup: the pass that requests the deletion of the Database this Neutron
+// controls keeps the finalizer, so the teardown starts before the owner-ref
+// chain goes, and the next pass, which finds the Database terminating, releases
+// it without waiting for the MariaDB operator to drop the schema.
+func TestReconcileDelete_OwnedDatabaseHoldsTheFinalizerOnePass(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron := managedNeutron()
 	neutron.Finalizers = []string{neutronFinalizer}
-	// A live MariaDB Database owned by this Neutron (key is the bare CR name).
-	mdb := &mariadbv1alpha1.Database{}
-	mdb.Name = testNeutronName
-	mdb.Namespace = testNamespace
-	r := newNeutronTestReconciler(neutron, mdb)
+	r := newNeutronTestReconciler(neutron, mariaDBDatabase(t, neutron))
+	g.Expect(r.Delete(ctx, neutron)).To(Succeed())
 
-	// Move the Neutron into the deleting state.
-	g.Expect(r.Delete(context.Background(), neutron)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
+	res, err := r.Reconcile(ctx, neutronRequest)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(RequeueDatabaseWait))
 	g.Expect(getNeutron(t, r.Client).Finalizers).To(ContainElement(neutronFinalizer),
-		"the finalizer is retained one pass while live MariaDB resources remain")
-}
+		"the finalizer is retained one pass after the deletion was requested")
+	var mdb mariadbv1alpha1.Database
+	g.Expect(r.Get(ctx, neutronKey(neutron), &mdb)).To(Succeed())
+	g.Expect(mdb.DeletionTimestamp.IsZero()).To(BeFalse(), "the owned Database is handed to its controller")
 
-func TestReconcileDelete_NoLiveResourcesReleasesFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron()
-	neutron.Finalizers = []string{neutronFinalizer}
-	r := newNeutronTestReconciler(neutron) // no MariaDB CRs
-
-	g.Expect(r.Delete(context.Background(), neutron)).To(Succeed())
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
+	res, err = r.Reconcile(ctx, neutronRequest)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	// With the finalizer released, the fake client garbage-collects the CR.
-	var gone neutronv1alpha1.Neutron
-	err = r.Get(context.Background(), neutronRequest.NamespacedName, &gone)
-	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-		"the finalizer is released when no live MariaDB resource remains")
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, neutronRequest.NamespacedName, &neutronv1alpha1.Neutron{}))).
+		To(BeTrue(), "a terminating Database does not hold the Neutron finalizer")
+	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ContainElements(
+		ContainSubstring("FinalizingDatabase"), ContainSubstring("DatabaseFinalized")))
+}
+
+// TestReconcileDelete_ForeignDatabaseIsLeftAlone pins the ownership check: a
+// Database that only shares the CR's name, such as the one another service of
+// the same name provisioned, is neither deleted nor waited on.
+func TestReconcileDelete_ForeignDatabaseIsLeftAlone(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron := managedNeutron()
+	neutron.Finalizers = []string{neutronFinalizer}
+	foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other-owner", Namespace: testNamespace, UID: "other-uid"}}
+	r := newNeutronTestReconciler(neutron, mariaDBDatabase(t, foreign))
+	g.Expect(r.Delete(ctx, neutron)).To(Succeed())
+
+	res, err := r.Reconcile(ctx, neutronRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, neutronRequest.NamespacedName, &neutronv1alpha1.Neutron{}))).To(BeTrue())
+	var mdb mariadbv1alpha1.Database
+	g.Expect(r.Get(ctx, neutronKey(neutron), &mdb)).To(Succeed())
+	g.Expect(mdb.DeletionTimestamp.IsZero()).To(BeTrue(), "a Database another owner controls must survive")
+}
+
+// TestReconcileDelete_BrownfieldSkipsTheDatabaseStep pins that a CR pointed at
+// an external database, which never provisioned a MariaDB CR, releases its
+// finalizer without touching one that happens to carry its name.
+func TestReconcileDelete_BrownfieldSkipsTheDatabaseStep(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	neutron := validNeutron() // spec.database.host: brownfield
+	neutron.Finalizers = []string{neutronFinalizer}
+	r := newNeutronTestReconciler(neutron, mariaDBDatabase(t, neutron))
+	g.Expect(r.Delete(ctx, neutron)).To(Succeed())
+
+	res, err := r.Reconcile(ctx, neutronRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, neutronRequest.NamespacedName, &neutronv1alpha1.Neutron{}))).To(BeTrue())
+	var mdb mariadbv1alpha1.Database
+	g.Expect(r.Get(ctx, neutronKey(neutron), &mdb)).To(Succeed())
+	g.Expect(mdb.DeletionTimestamp.IsZero()).To(BeTrue())
+	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
 }
 
 // TestReconcile_FinalizerReleaseConflictRequeues pins a release on a copy
@@ -637,18 +583,24 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 	// All but the last sub-condition True: Ready stays False.
 	for _, conditionType := range subConditionTypes[:len(subConditionTypes)-1] {
 		conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
-			Type: conditionType, Status: metav1.ConditionTrue, Reason: "Ready",
+			Type: conditionType, Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: neutron.Generation,
 		})
 	}
-	setReadyCondition(neutron)
+	neutronSkeleton.SetReady(neutron)
 	g.Expect(conditions.GetCondition(neutron.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionFalse))
 
 	// The last one flips Ready True.
 	conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
 		Type: subConditionTypes[len(subConditionTypes)-1], Status: metav1.ConditionTrue, Reason: "Ready",
+		ObservedGeneration: neutron.Generation,
 	})
-	setReadyCondition(neutron)
+	neutronSkeleton.SetReady(neutron)
 	g.Expect(conditions.GetCondition(neutron.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionTrue))
+
+	// Observations from an earlier generation do not vouch for Ready.
+	neutron.Generation++
+	neutronSkeleton.SetReady(neutron)
+	g.Expect(conditions.GetCondition(neutron.Status.Conditions, "Ready").Status).To(Equal(metav1.ConditionFalse))
 }
 
 // --- remote children -------------------------------------------------------
@@ -706,11 +658,10 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other-ovn-client", Namespace: testNamespace}})
 	target := fake.NewClientBuilder().WithScheme(testScheme()).
 		WithObjects(deployment, service, cronJob, grant, unlabelled, foreign).Build()
+	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Client: target})
 
 	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(r.Reconcile(ctx, neutronRequest)).To(BeZero())
 
 	for _, child := range []client.Object{deployment, service, cronJob, grant} {
 		err := target.Get(ctx, client.ObjectKeyFromObject(child), child.DeepCopyObject().(client.Object))
@@ -726,101 +677,44 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		"a completed sweep must release the remote-children finalizer and nothing else")
 }
 
-// TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases covers the
-// deregistered target cluster. Its children cannot be reached, so holding the
-// finalizer would only strand the CR in Terminating; the objects left running are
-// announced rather than silently dropped. Any attempt to sweep through the nil
-// client would fault, which is what proves nothing was deleted.
-func TestReconcileDeleteRemoteChildren_NilChildrenAbandonsAndReleases(t *testing.T) {
+// --- the config history ----------------------------------------------------
+
+// TestReconcile_RequeueingPassKeepsTheConfigHistory pins when the history is
+// pruned: a pass that renders a new revision but waits further down, here on the
+// db-sync Job that migrates against it, keeps every earlier revision, because
+// the pods of the running Deployments still mount one of them. The policy does
+// not wait with them: the moved broker port replaces the old one on that pass.
+func TestReconcile_RequeueingPassKeepsTheConfigHistory(t *testing.T) {
 	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteNeutron(t)
-
-	_, err := r.reconcileDeleteRemoteChildren(context.Background(), nil, terminating)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).
-		To(ContainElement(ContainSubstring("RemoteChildrenAbandoned")))
-	g.Expect(getNeutron(t, r.Client).Finalizers).NotTo(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-		"an unreachable target cluster must not pin the CR forever")
-}
-
-// TestReconcileDeleteRemoteChildren_WithoutFinalizerIsNoOp covers the local CR:
-// it never carries the remote-children finalizer, its children are collected
-// from their owner references, and the caller runs the sweep unconditionally.
-func TestReconcileDeleteRemoteChildren_WithoutFinalizerIsNoOp(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron()
-	neutron.Finalizers = []string{neutronFinalizer}
-	r := newNeutronTestReconciler(neutron)
-
-	_, err := r.reconcileDeleteRemoteChildren(context.Background(), nil, neutron)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty(),
-		"a CR that projected nothing remotely has nothing to abandon")
-	g.Expect(getNeutron(t, r.Client).Finalizers).To(ConsistOf(neutronFinalizer))
-}
-
-// TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer is the guard
-// against a CR that leaves etcd while its children keep running. A list the
-// target cluster refuses says nothing about whether children exist, so the pass
-// has to fail and sweep again on the next one.
-func TestReconcileDeleteRemoteChildren_SweepFailureKeepsFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r, terminating := terminatingRemoteNeutron(t)
-
-	child := ownedRemoteChild(t, terminating,
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: testNeutronName, Namespace: testNamespace}})
-	target := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(child).
-		WithInterceptorFuncs(interceptor.Funcs{
-			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if list.GetObjectKind().GroupVersionKind().Kind == "DeploymentList" {
-					return apierrors.NewForbidden(appsv1.Resource("deployments"), "", nil)
-				}
-				return c.List(ctx, list, opts...)
-			},
-		}).Build()
-
 	ctx := context.Background()
-	_, err := r.reconcileDeleteRemoteChildren(ctx, commonmulticluster.Remote(target), terminating)
-
-	g.Expect(err).To(MatchError(ContainSubstring("listing remote Deployment children for teardown")))
-	g.Expect(target.Get(ctx, client.ObjectKeyFromObject(child), &appsv1.Deployment{})).To(Succeed())
-	g.Expect(getNeutron(t, r.Client).Finalizers).To(ContainElement(commonmulticluster.RemoteChildrenFinalizer),
-		"a failed sweep must keep the finalizer so the next pass retries")
-}
-
-// TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster verifies that a
-// CR naming a target cluster is pinned before anything is projected onto it, so a
-// deletion issued between this pass and the next still funnels through the sweep.
-func TestReconcile_InstallsRemoteChildrenFinalizerForATargetCluster(t *testing.T) {
-	g := NewGomegaWithT(t)
 	neutron := validNeutron()
-	neutron.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "target"}
-	neutron.Finalizers = []string{neutronFinalizer} // skip the database finalizer-add requeue
-	r := newNeutronTestReconciler(neutron)
-
-	res, err := r.Reconcile(context.Background(), neutronRequest)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}),
-		"the pass installing the finalizer must requeue before any sub-reconciler runs")
-	g.Expect(getNeutron(t, r.Client).Finalizers).To(ContainElement(commonmulticluster.RemoteChildrenFinalizer))
-}
-
-// TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer pins the other
-// half. A CR that keeps its children on the management cluster has nothing for
-// the sweep to do, and a finalizer it does not need is one more thing that can
-// block its deletion.
-func TestReconcile_LocalCRNeverCarriesTheRemoteChildrenFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	neutron := validNeutron() // no spec.targetClusterRef: children stay local
 	neutron.Finalizers = []string{neutronFinalizer}
-	r := newNeutronTestReconciler(neutron)
+	neutron.Spec.NetworkPolicy = neutronNetworkPolicySpec()
+	broker := rabbitmqCluster(testRabbitmqClusterName, testNamespace)
+	objs := append([]client.Object{
+		neutron, broker, buildNeutronNetworkPolicy(neutron, "", resolvedOVN(), testBusPort),
+		readyClusterSecretStore(openBaoClusterStoreName), neutronDBSecret(), neutronServiceUserSecret("pw"),
+		rabbitmqDefaultUserSecret("5672"),
+		readyOVNCentral(testOVNCentralName, testNamespace, testNorthboundAddress, testSouthboundAddress, "ovn-client"),
+		ovnClientSecret("ovn-client", testNamespace),
+	}, staleNeutronConfigMaps(neutron, 5)...)
+	c := neutronFakeClientBuilder(objs...).WithStatusSubresource(broker).
+		WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
+	g.Expect(simulators.SimulateRabbitmqClusterReady(ctx, c, client.ObjectKeyFromObject(broker),
+		testRabbitmqUserSecret)).To(Succeed())
+	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(50)}
 
-	_, err := r.Reconcile(context.Background(), neutronRequest)
+	res, err := r.Reconcile(ctx, neutronRequest)
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(getNeutron(t, r.Client).Finalizers).To(ConsistOf(neutronFinalizer),
-		"a local CR must keep the finalizer set it always had")
+	g.Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the pass waits on the schema migration")
+	g.Expect(neutronConfigHistory(t, r.Client, neutron)).To(HaveLen(6),
+		"the five earlier revisions and the one the pass rendered")
+	got := getNeutron(t, r.Client)
+	g.Expect(neutronCondition(got, "DatabaseReady").Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(neutronCondition(got, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	var np networkingv1.NetworkPolicy
+	g.Expect(r.Get(ctx, neutronKey(neutron), &np)).To(Succeed())
+	g.Expect(egressPorts(&np)).To(ContainElement(5672))
+	g.Expect(egressPorts(&np)).NotTo(ContainElement(int(testBusPort)))
 }

@@ -77,6 +77,7 @@ The controller watches the primary Keystone CR and all owned resources:
 | `Certificate` | `Owns()` (optional) | Registered only when the `cert-manager.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. As with the HTTPRoute leg, that detection gates the local watch and answers for CRs without a target cluster, while a CR that names one is probed against its target per pass. Triggers reconciliation when the managed `<name>-db-client` Certificate changes, so later issuance failures surface in `DatabaseTLSReady` (only created when managed DB TLS is enabled). |
 | `Secret` | `Watches()` | Maps Secret events to referencing Keystone CRs via the `KeystoneSecretNameIndexKey` field indexer, with an owner-ref fallback for rotation staging Secrets |
 | `MariaDB` | `Watches()` | Propagates upstream DB cluster health into `DatabaseReady` |
+| `ConfigMap` (policy) | `Watches()` | Maps an event on the ConfigMap `spec.policyOverrides.configMapRef` names to the Keystone CRs in that namespace that name it, through the `spec.policyOverrides.configMapRef.name` field index. The user owns that ConfigMap, so `Owns()` never sees it: an edit re-renders `policy.yaml`, and a missing ConfigMap that appears again ends the `ConfigError` wait at watch latency instead of after the error backoff. The ConfigMap is read on the cluster the workloads run on, so the watch is engaged on the management cluster and on every target cluster, and an event counts only when it comes from the cluster the Keystone projects onto |
 | `Memcached` | `Watches()` (optional) | Registered only when the cluster serves the `memcached.c5c3.io/v1beta1` Memcached kind, detected at startup via the manager's `RESTMapper`. `memcachedToKeystoneMapper` enqueues the Keystone CRs whose `spec.cache.clusterRef` names the Memcached; a changed `status.serverList` re-renders `keystone.conf`. No predicate, because the list lives in status |
 | `ClusterSecretStore` | `Watches()` | Propagates OpenBao-backend health into `SecretsReady`; per-ref fan-out via `storeToKeystoneMapper` (bound to the shared `watch.StoreRefFanOut` for the cluster kind) enqueues only the Keystone CRs whose effective `spec.secretStoreRef` resolves to the changed cluster store. Not registered when the operator runs with `--namespace`: a `Role` cannot grant the cluster-scoped kind, and the Secrets step refuses a cluster store with `ClusterSecretStoreUnsupported` instead |
 | `SecretStore` | `Watches()` | The namespaced twin of the store watch, scoped to the store's own namespace, so a Keystone CR pinned to a per-tenant `SecretStore` still reacts immediately to its backend health (`storeToKeystoneMapper` for the namespaced kind) |
@@ -313,15 +314,33 @@ A pass runs the pipeline one entry after another. The figure draws the order,
 the two groups whose members all run, and the one exit every pass takes to the
 status write.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. DBConnectionSecret hands the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+
+The pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller. `Reconcile` declares the driver with the Keystone
+finalizer, the OpenBao finalizer as an additional one, `SecretsReady` as the
+target condition, and four hooks: `reconcileService` runs the pipeline,
+`finalize` the two named cleanups, `reconcileDeleteRemoteChildren` the sweep,
+and `forget` the in-memory clean-up of a CR that is gone.
 
 One pass, in order:
 
-1. Fetches the Keystone. `NotFound` ends the pass with an empty result.
-2. Hands a Keystone that carries a deletion timestamp to the deletion path:
-   `reconcileDelete`, `reconcileDeleteOpenBao`, then the sweep of the children
-   on a target cluster (see [Finalizer](#finalizer) and
-   [OpenBao Finalizer](#openbao-finalizer)).
+1. Fetches the Keystone. `NotFound` ends the pass with an empty result, after
+   `forget` drops the CR's per-CR metric series, its health-probe cache entry
+   and its config-render cache entry, which also covers a CR whose finalizers
+   were removed by hand.
+2. Hands a Keystone that carries a deletion timestamp and still holds one of
+   its finalizers to the deletion path: `reconcileDelete`,
+   `reconcileDeleteOpenBao`, then the sweep of the children on a target
+   cluster (see [Finalizer](#finalizer) and
+   [OpenBao Finalizer](#openbao-finalizer)). A requeue or an error from one of
+   them defers the next, and a deletion pass that leaves the CR in place writes
+   its changed status. While the target cluster does not resolve, the pass
+   sets `SecretsReady=False/TargetClusterUnavailable` and requeues after 15s;
+   once five minutes have passed since the deletion timestamp, the cleanups
+   run against no cluster and abandon what is there.
 3. Ends the pass while `spec.suspend` is `true`. `GateSuspend` in
    `internal/common/reconcile/suspend.go` sets `Suspended=True` with reason
    `ReconciliationSuspended` and returns an empty result, so nothing requeues
@@ -350,15 +369,16 @@ One pass, in order:
    finalizer is added.
 5. Installs the finalizers `keystone.openstack.c5c3.io/finalizer` and
    `keystone.openstack.c5c3.io/openbao-finalizer`, and
-   `openstack.c5c3.io/remote-children` while `spec.targetClusterRef` is set. A
-   pass that installs one ends with a requeue after 1s.
-6. Runs the pipeline through `RunPipeline`, the rows below. The first entry
-   that returns a requeue or an error ends the pass. A pass that every entry
-   completes is requeued for the moment the probe-cache entry expires
-   (`healthcheck.ScheduleReprobe`, see [`reconcileHealthCheck`](#reconcilehealthcheck)).
-7. Calls `updateStatus()` on every exit path of steps 4 and 6: it recomputes
-   the aggregate `Ready`, stamps `status.observedGeneration`, and skips the
-   write when nothing changed.
+   `openstack.c5c3.io/remote-children` while `spec.targetClusterRef` is set,
+   one per pass. A pass that installs one ends with a requeue after 1s.
+6. Runs the pipeline through `RunPipeline` in `reconcileService`, the rows
+   below. The first entry that returns a requeue or an error ends the pass. A
+   pass that every entry completes is requeued for the moment the probe-cache
+   entry expires (`healthcheck.ScheduleReprobe`, see
+   [`reconcileHealthCheck`](#reconcilehealthcheck)).
+7. Writes the status on every exit path of steps 2, 4 and 6 through the
+   shared `keystoneSkeleton`: it recomputes the aggregate `Ready`, stamps
+   `status.observedGeneration`, and skips the write when nothing changed.
 
 The entries in call order. A member of a parallel group never stops another
 member, and the group returns the shortest requeue of its members.
@@ -375,8 +395,8 @@ member, and the group returns the shortest requeue of its members.
 | `NetworkPolicy` | `reconcileNetworkPolicy` | parallel group 1 | `NetworkPolicyReady` | nothing | never |
 | `Database` | `reconcileDatabase` | in order | `DatabaseReady` | `status.upgradePhase` to `Deployment` | 30s while MariaDB, a db_sync Job or an upgrade phase Job is not done; 1s between two upgrade phases |
 | `PolicyValidation` | `reconcilePolicyValidation` | in order | `PolicyValidReady` | nothing | 15s while the validation Job runs |
-| `Deployment` | `reconcileDeployment` | in order | `DeploymentReady` | `status.endpoint` to `HealthCheck` | 10s while the Deployment is not available; 1s after it ends the `RollingUpdate` phase |
-| `(prune)` | `pruneStaleConfigMaps`, `pruneStaleDomainsSecrets`, `pruneStaleFederationSecrets` | in order | `SecretsReady`, only on failure | nothing | never |
+| `Deployment` | `reconcileDeployment` | in order | `DeploymentReady` | `status.endpoint` to `HealthCheck` | 10s until every replica runs the current pod template and the Deployment is available; 1s after it ends the `RollingUpdate` phase |
+| `(prune)` | `pruneStaleConfigMaps`, `pruneStaleDomainsSecrets`, `pruneStaleFederationSecrets`, behind the rolled-out Deployment and sparing what an unfinished Job or a CronJob template mounts | in order | `SecretsReady`, only on failure | nothing | never |
 | `HTTPRoute` | `reconcileHTTPRoute` | parallel group 2 | `HTTPRouteReady` | nothing | 10s until the Gateway accepts the route |
 | `HealthCheck` | `reconcileHealthCheck` | parallel group 2 | `KeystoneAPIReady` | nothing | 10s while the API does not answer |
 | `HPA` | `reconcileHPA` | parallel group 2 | `HPAReady` | nothing | never |
@@ -406,14 +426,15 @@ The chain is a table-driven pipeline over the shared scaffolding in
 `internal/common/reconcile`. Each step is a `commonreconcile.Step` (`Name` +
 `Fn`); `commonreconcile.RunPipeline` attempts the steps in order (named steps
 wrapped in `instrumenter.Instrument`, empty-`Name` steps run bare because they
-self-instrument or are intentionally uninstrumented) and the single call site
-funnels every exit path through `updateStatus` by construction:
+self-instrument or are intentionally uninstrumented). `reconcileService` returns
+the pipeline's result to the lifecycle driver, which funnels every exit path
+through the status write by construction:
 
 ```go
 result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-    client.ObjectKeyFromObject(&keystone))
-return r.updateStatus(ctx, &keystone, statusBefore, result, err)
+    client.ObjectKeyFromObject(keystone))
+return result, err
 ```
 
 This guarantees:
@@ -422,14 +443,14 @@ This guarantees:
 2. A non-zero result (`!result.IsZero()`) causes an **early return** — status is
    persisted and the reconciler exits.
 3. Status conditions from the failing/requeuing step are **always persisted**
-   via `updateStatus()` before returning.
+   by the lifecycle's status write before returning.
 
 `reconcileConfig` and `pruneStaleConfigMaps` are ordinary steps in this pipeline.
 They signal failure with a bare `error` rather than a status condition of their
 own, so each wraps its call to flip `SecretsReady=False` (via `markConfigFailed`)
-on failure. Without that, `setReadyCondition` would re-aggregate the still-True
-sub-conditions and persist a stale `Ready=True` at the new generation — the
-failure would be visible only in logs and the error counter.
+on failure. The aggregate would turn `Ready` False on the failed pass anyway
+(`ReconcileError`), but `SecretsReady` names the step that failed and keeps
+`Ready` down until a later pass renders again.
 
 A parallel group follows a different contract: all its members run
 simultaneously, errors cancel the errgroup context, and conditions from completed
@@ -437,13 +458,15 @@ sub-reconcilers are merged even on partial failure.
 
 ### Status Update Pattern
 
-`updateStatus()` delegates to the shared `commonreconcile.UpdateStatus`: it
-persists all condition changes via `r.Status().Update()` and returns the
-provided `(result, error)` pair unchanged.
+The lifecycle driver persists the status through `keystoneSkeleton.UpdateStatus`,
+the shared `commonreconcile.UpdateStatus`: it persists all condition changes via
+`r.Status().Update()` and returns the provided `(result, error)` pair
+unchanged.
 
-`Reconcile` snapshots `keystone.Status` immediately after the initial Get and
-threads that snapshot into `updateStatus`. After aggregating `Ready` and stamping
-`ObservedGeneration`, `updateStatus` compares the result against the snapshot with
+The driver snapshots `keystone.Status` after the suspension gate, before the
+deletion path and the pipeline, and threads that snapshot into the write. After
+aggregating `Ready` and stamping `ObservedGeneration`, the write compares the
+result against the snapshot with
 `equality.Semantic.DeepEqual` and **skips** `r.Status().Update()` when nothing
 changed. `meta.SetStatusCondition` preserves `LastTransitionTime` on a no-op
 upsert, so a converged steady-state pass produces a byte-identical status and
@@ -475,16 +498,19 @@ joined error containing only the status update error.
 
 ### Ready Condition Aggregation
 
-On every status write, including a pass that ends early,
-`setReadyCondition()` evaluates whether all sub-condition types are `True` using `conditions.AllTrue()`:
+On every status write, including a pass that ends early, the shared
+`keystoneSkeleton` aggregates the sub-condition types with
+`RequireCurrentGeneration` set:
 
-| All Sub-Conditions True | Ready Condition | Reason |
+| Sub-conditions | Ready Condition | Reason |
 | --- | --- | --- |
-| Yes | `Status: True` | `AllReady` |
-| No (any missing or False) | `Status: False` | `NotAllReady` |
+| All `True` and observed at `keystone.Generation`, and the pass succeeded | `Status: True` | `AllReady` |
+| Any missing, stale (observed at another generation) or not `True` | `Status: False` | `NotAllReady` |
+| All current and `True`; the pass returned an error | `Status: False` | `ReconcileError` |
 
 The `Ready` condition includes `ObservedGeneration` set to `keystone.Generation` so
-clients can detect stale status.
+clients can detect stale status. See
+[Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 ---
 
@@ -553,7 +579,7 @@ output (other than conditions merged after the group completes).
 | `reconcileDatabase` | configMapName | `DatabaseReady` | Config | no (complex state machine) |
 | `reconcilePolicyValidation` | configMapName | `PolicyValidReady` | Config | no (gates Deployment) |
 | `reconcileDeployment` | configMapName, dbConnectionHash, domainsSecretName, federation projection | `DeploymentReady` | Database (implicit) | no |
-| `pruneStaleConfigMaps` | configMapName | `SecretsReady` (False on failure) | Deployment (must be ready) | no |
+| `pruneStaleConfigMaps` | configMapName | `SecretsReady` (False on failure) | Deployment (must be rolled out) | no |
 | `reconcileHTTPRoute` | CR spec | `HTTPRouteReady` | Deployment (ensures backend Service exists) | **yes (group 2)** |
 | `reconcileHealthCheck` | status.endpoint | `KeystoneAPIReady` | Deployment (sets endpoint) | **yes (group 2)** |
 | `reconcileHPA` | CR spec | `HPAReady` | Deployment (naming) | **yes (group 2)** |
@@ -642,9 +668,10 @@ the group.
 ## Finalizer
 
 The KeystoneReconciler installs a finalizer on every Keystone CR so that the
-MariaDB `Database`, `User`, and `Grant` CRs owned by the Keystone are
-deterministically torn down **before** the Keystone CR itself is removed from
-etcd. Without a finalizer, the Keystone CR would be deleted
+deletion of the MariaDB `Database`, `User`, and `Grant` CRs the Keystone controls
+is requested **before** the Keystone CR itself is removed from etcd. The
+mariadb-operator completes the drop afterwards; see
+[Why the finalizer does not wait](#why-the-finalizer-does-not-wait). Without a finalizer, the Keystone CR would be deleted
 immediately on `kubectl delete keystone <name>` and the controller would have
 no opportunity to clean up the MariaDB resources it orchestrated — leaving them
 orphaned when redeploying or tearing down the service.
@@ -662,14 +689,14 @@ The value uses the canonical CRD group prefix (`keystone.openstack.c5c3.io`) so
 that it is unambiguous under `kubectl get keystone -o yaml` and cannot collide
 with finalizers owned by other controllers. The constant is the single source
 of truth used by `Reconcile`, `reconcileDelete`, `finalizeDatabaseResources`,
-`hasLiveMariaDBResources`, the unit and integration tests, and this
-documentation.
+the unit and integration tests, and this documentation.
 
 ### Resources Cleaned Up
 
-When the Keystone CR is deleted, the finalizer cleanup deletes these MariaDB
-CRs (all matched by the Keystone CR's `metadata.name` in the same
-`metadata.namespace`):
+When a Keystone CR in managed mode is deleted, the finalizer cleanup deletes
+these MariaDB CRs, each named after the Keystone CR in its namespace and only
+while this Keystone controls it. A same-named CR with another controller is left
+alone:
 
 | Resource | API Group | Name | Namespace |
 | --- | --- | --- | --- |
@@ -685,8 +712,8 @@ See [Owned Resources](#owned-resources) for the full owner-reference list.
 
 ### Reconcile Branching on DeletionTimestamp
 
-`Reconcile` inspects `metadata.deletionTimestamp` immediately after the CR
-`Get` and before any sub-reconciler executes:
+The lifecycle driver inspects `metadata.deletionTimestamp` immediately after the
+CR `Get` and before the suspension gate or any sub-reconciler executes:
 
 ![How the Keystone reconciler branches on the deletion timestamp. After the fetch of the Keystone, where NotFound ends the pass, a set deletionTimestamp leads to reconcileDelete, the MariaDB finalizer, then reconcileDeleteOpenBao, the OpenBao finalizer, and no sub-reconciler runs against a terminating resource. An unset deletionTimestamp leads to AddFinalizer, which installs keystone.openstack.c5c3.io/finalizer and keystone.openstack.c5c3.io/openbao-finalizer when they are missing and ends such a pass with a requeue after 1s, and then to the sub-reconcilers of the pipeline.](../../diagrams/service-keystone-deletion-branch.svg)
 
@@ -695,8 +722,8 @@ such as `reconcileDatabase` would re-create the very MariaDB CRs the finalizer
 is deleting, producing an infinite reconcile loop. The early branch avoids
 this entirely — Terminating CRs only ever flow through `reconcileDelete`.
 
-On the live-CR path, `controllerutil.AddFinalizer` is called if the finalizer
-is missing and the CR is `Update`d, followed by an early
+On the live-CR path, `commonreconcile.EnsureFinalizer` adds a missing finalizer,
+one per pass, and the CR is `Update`d, followed by an early
 `RequeueAfter: RequeueNextPass` (1s) return. This ensures the next reconcile pass observes the finalizer already
 persisted in etcd rather than a transient in-memory copy, and it makes the
 finalizer installation a single-pass, conflict-safe operation under
@@ -720,16 +747,17 @@ pass:
    one whose finalizer was already released on a prior pass), `reconcileDelete`
    returns `(ctrl.Result{}, nil)` immediately. No Delete calls are issued, no
    Events are emitted.
-2. **Cleanup-work announcement.** `hasLiveMariaDBResources` probes whether any
-   of the three MariaDB CRs is still live (i.e. exists *and* has
-   `DeletionTimestamp == 0`). If so, a single Normal Event with reason
-   `FinalizingDatabase` is emitted. Brownfield CRs skip the event because they
-   never created the MariaDB CRs and there is no cleanup work to announce.
-3. **Cleanup.** `finalizeDatabaseResources` issues `Delete` for each of
-   `Database`, `User`, `Grant` and returns as soon as every Delete is accepted
-   (or tolerated as NotFound). It does **not** block on the MariaDB operator
-   completing its own teardown — see
-   [Why the finalizer does not wait](#why-the-finalizer-does-not-wait).
+2. **Cleanup.** In managed mode (`spec.database.clusterRef` set),
+   `finalizeDatabaseResources` hands the `Database`, `User` and `Grant` named
+   after the Keystone CR to the shared `database.FinalizeOwnedResources`. It
+   deletes each one this Keystone controls that is not terminating yet, with a
+   UID and resourceVersion precondition, and returns as soon as every Delete is
+   accepted (or tolerated as NotFound). It does **not** block on the MariaDB
+   operator completing its own teardown; see
+   [Why the finalizer does not wait](#why-the-finalizer-does-not-wait). With a
+   brownfield database the step issues no Delete at all.
+3. **Cleanup-work announcement.** When the cleanup issued at least one Delete,
+   a single Normal Event with reason `FinalizingDatabase` is emitted.
 4. **Finalizer release.** A Normal Event with reason `DatabaseFinalized` is
    emitted, and the finalizer is removed with one `Update` through
    `commonreconcile.RemoveFinalizer`. The API server then observes an empty
@@ -769,9 +797,12 @@ still reclaimed.
 
 ### NotFound Tolerance and Idempotency
 
-`Delete` on an absent MariaDB CR returns `NotFound`, which
-`finalizeDatabaseResources` logs at `V(1)` and treats as success — the CR was
-already garbage-collected, externally deleted, or never existed.
+`database.FinalizeOwnedResources` reads each MariaDB CR before it deletes it.
+A CR that is absent, already terminating, or controlled by another owner is
+skipped, and a `Delete` that answers `NotFound` counts as success: the CR was
+already garbage-collected, externally deleted, or never existed. The `UID` and
+`resourceVersion` precondition on the `Delete` makes a CR replaced or re-owned
+between the read and the delete survive.
 
 This tolerance makes `finalizeDatabaseResources` **idempotent**: calling it
 twice in a row with no MariaDB CRs present returns `nil` both times, and no
@@ -792,22 +823,20 @@ surfacing spurious errors or Events.
 
 Brownfield deployments (`spec.database.host` set, `spec.database.clusterRef`
 nil) never create MariaDB CRs — the operator connects to a pre-existing
-external MariaDB cluster. The finalizer path is intentionally **branch-free**:
-brownfield CRs still receive the finalizer on first reconcile and still flow
-through `reconcileDelete` on deletion, but every `Delete` call is a no-op
-NotFound. Consequences:
+external MariaDB cluster. Brownfield CRs still receive the finalizer on first
+reconcile and still flow through `reconcileDelete` on deletion, but
+`finalizeDatabaseResources` issues no `Delete` for them: a MariaDB CR that
+happens to carry the Keystone's name belongs to someone else. Consequences:
 
-- The finalizer is removed in the same reconcile pass that observes deletion —
-  the same pass-count as managed mode after the wait was removed.
-- No `FinalizingDatabase` event is emitted (there is no real cleanup work to
-  announce — `hasLiveMariaDBResources` returns `false` because the probe
-  observes zero live MariaDB CRs).
+- The finalizer is removed in the same reconcile pass that observes deletion,
+  the same pass-count as managed mode.
+- No `FinalizingDatabase` event is emitted, since no Delete was issued.
 - A `DatabaseFinalized` event **is** emitted — it is the common signal that
   the finalizer has released the CR.
 - No spurious NotFound errors reach the user.
 
-This keeps brownfield and managed-mode deletion paths symmetric in code while
-preserving the correct observable behaviour.
+Both modes keep the same observable deletion path, one pass and the same
+release event, while only managed mode touches MariaDB CRs.
 
 ### Upgrade Path
 
@@ -831,13 +860,13 @@ target cluster is gone:
 
 | Reason | Type | Message | Emitted When |
 | --- | --- | --- | --- |
-| `FinalizingDatabase` | `Normal` | `"Cleaning up MariaDB Database, User, and Grant before removing Keystone"` | First terminating reconcile pass where at least one MariaDB CR is still live (not emitted for brownfield CRs or when all CRs are already gone) |
-| `DatabaseFinalized` | `Normal` | `"MariaDB Database, User, and Grant removed; releasing finalizer"` | Once per termination, immediately before `RemoveFinalizer` + `Update` |
+| `FinalizingDatabase` | `Normal` | `"Cleaning up MariaDB Database, User, and Grant before removing Keystone"` | A terminating reconcile pass that issued a Delete for a MariaDB CR this Keystone controls (not emitted for brownfield CRs or when all CRs are already gone) |
+| `DatabaseFinalized` | `Normal` | `"MariaDB Database, User, and Grant marked for deletion; releasing finalizer"` | Once per termination, immediately before `RemoveFinalizer` + `Update` |
 | `RemoteChildrenAbandoned` | `Warning` | `"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it"` | The CR's `spec.targetClusterRef` no longer resolves while it terminates. Replaces both Normal Events for that pass: nothing on the deregistered cluster can be reached, so each finalizer is released against no cleanup at all. See [Target Clusters](../target-clusters.md) |
 
 > **Note:** The two Events are intentionally asymmetric. A
 > brownfield-terminating CR (or a managed CR whose MariaDB resources were
-> already removed externally before deletion) emits only `DatabaseFinalized`,
+> already removed externally, or are already terminating) emits only `DatabaseFinalized`,
 > **not** `FinalizingDatabase`, because there is no real cleanup work to
 > announce. `DatabaseFinalized` is therefore the common, authoritative signal
 > that the finalizer has released the CR; `FinalizingDatabase` is a
@@ -865,7 +894,7 @@ deletion. The finalizer is deliberately additive, not a replacement:
 | Mechanism | What it guarantees |
 | --- | --- |
 | Owner references | MariaDB CRs are eventually garbage-collected after Keystone CR removal |
-| Finalizer | Keystone CR is removed **only after** all three MariaDB CRs are confirmed NotFound; cleanup is observable via Events and logs |
+| Finalizer | The deletion of the MariaDB CRs this Keystone controls is requested **before** the Keystone CR leaves etcd; the mariadb-operator completes the drop, and the request is observable via Events and logs |
 
 The two mechanisms do not conflict: `Delete` is idempotent under `NotFound`,
 so if GC removes a CR before the finalizer's `Delete` call, the finalizer
@@ -1338,8 +1367,8 @@ attaching a debugger. Reusing `SecretsReady` (instead of introducing a new
 condition type) keeps the status surface coherent — any secret-store
 lifecycle concern (initial ExternalSecret sync, ClusterSecretStore
 health, finalizer teardown) appears under the same condition type.
-The condition is persisted through
-the existing `updateStatus` path so the message stays fresh across
+The condition is persisted by the status write `lifecycle.Service` runs
+after a deletion hook that requeues, so the message stays fresh across
 requeues at the `RequeueSecretPolling` (15s) interval.
 
 The condition clears together with the Keystone CR itself: once both
@@ -1455,7 +1484,7 @@ after a full reconcile loop, every condition in the status carries the correct
 | `CredentialKeysReady` | `reconcileCredentialKeys` | Credential keys Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `NetworkPolicyReady` | `reconcileNetworkPolicy` | NetworkPolicy configured or not required |
 | `PolicyValidReady` | `reconcilePolicyValidation` | Policy override validation passed or not required |
-| `DeploymentReady` | `reconcileDeployment` | Deployment available and Service created |
+| `DeploymentReady` | `reconcileDeployment` | Deployment rolled out onto the current pod template and available, Service created |
 | `KeystoneAPIReady` | `reconcileHealthCheck` | Keystone API responding to HTTP health check |
 | `HTTPRouteReady` | `reconcileHTTPRoute` | HTTPRoute accepted by Gateway, not required (no `spec.gateway`), Gateway API CRD missing on the cluster the children land on (reason `GatewayAPINotInstalled`), or that cluster could not be probed for the kind (reason `CapabilityProbeFailed`) |
 | `HPAReady` | `reconcileHPA` | HPA configured or not required |
@@ -2305,7 +2334,9 @@ func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children c
 ```
 
 **Purpose:** Ensure the Keystone API Deployment and Service exist with the correct
-spec. Sets `status.endpoint` when the Deployment becomes available.
+spec. Sets `status.endpoint` once every replica runs the current pod template and
+the Deployment is available. Until then the step holds the pipeline behind it,
+the config prune included.
 
 > **Note:** This sub-reconciler accepts the `configMapName` returned by
 > `reconcileConfig` to reference the correct immutable ConfigMap in volume mounts.
@@ -2444,9 +2475,10 @@ endpoint whichever selector the Service carries, while requiring full readiness
 would strand a Deployment that never reaches it — a third replica pending on
 resource pressure or on an unsatisfiable topology-spread constraint — on the wide
 selector permanently, and with it on the maintenance-pod race the narrowing
-closes. (The stricter `keystoneDeploymentRolledOut`, which does require
-readiness, gates the RollingUpdate → Contracting flip, where old-image pods must
-be gone before their columns are dropped.)
+closes. (The stricter shared `deployment.RolledOut`, which does require
+readiness, gates `DeploymentReady` itself and with it the RollingUpdate →
+Contracting flip, where old-image pods must be gone before their columns are
+dropped.)
 
 The narrowing is a one-way migration, so the reconciler latches it: when the
 Deployment is not converged it reads the live Service and keeps the narrow
@@ -2473,7 +2505,7 @@ drops.
 
 **Status Endpoint:**
 
-When the Deployment becomes ready, `status.endpoint` is set via the
+When the Deployment has rolled out, `status.endpoint` is set via the
 `keystoneStatusEndpoint` helper (defined in `reconcile_httproute.go`):
 
 | `spec.gateway` | Resulting `status.endpoint` |
@@ -2554,8 +2586,17 @@ two-phase narrowing.
 
 | Status | Reason | Message | RequeueAfter |
 | --- | --- | --- | --- |
+| `False` | `ProgressDeadlineExceeded` | The Deployment's `Progressing` message: the rollout of the current template stalled while the old pods keep it available | 10s |
 | `False` | `WaitingForDeployment` | "Keystone API deployment is not yet available" | 10s |
+| `False` | `WaitingForDeployment` | "Waiting for all Keystone API replicas to finish rolling out and become available" | 10s |
+| `False` | `WaitingForDeployment` | "Waiting for the upgraded image to finish rolling out before contracting the database schema" | 10s |
 | `True` | `DeploymentReady` | "Keystone API deployment is available" | — |
+
+The shared readiness check `deployment.IsDeploymentReady` is surge-tolerant: it
+turns true while the pods of the previous template alone still serve, so a new
+template that never becomes ready would read as available.
+`DeploymentReady` therefore also waits for `deployment.RolledOut`, which needs
+every replica updated, ready and available with no old-template pod left.
 
 **Error handling:** Errors from `deployment.EnsureDeployment()`,
 `deployment.EnsureService()`, and `deployment.EnsurePDB()` are wrapped with context
@@ -2574,7 +2615,7 @@ and returned.
 
 ```go
 func (r *KeystoneReconciler) pruneStaleConfigMaps(ctx context.Context, children client.Client,
-   keystone *keystonev1alpha1.Keystone, configMapName string) error
+   keystone *keystonev1alpha1.Keystone, configMapName string, inUse *config.InUseLookup) error
 ```
 
 **Purpose:** Remove historical immutable ConfigMaps that exceed the retain count
@@ -2586,10 +2627,22 @@ of `{name}-config-{hash}` ConfigMaps in the namespace.
 > that derives the `baseName` from the Keystone CR name and passes the hardcoded
 > retain count.
 
-**Placement rationale:** Pruning runs after `reconcileDeployment` returns ready to
-ensure all pods are running the new configuration before old ConfigMaps are deleted.
-During a rolling update, old ReplicaSet pods still reference the previous ConfigMap —
-pruning before Deployment readiness could delete a ConfigMap that is still mounted.
+**Placement rationale:** Pruning runs after `reconcileDeployment` reports the
+rollout complete, to ensure all API pods are running the new configuration before
+old ConfigMaps are deleted. During a rolling update, old ReplicaSet pods still
+reference the previous ConfigMap, and pruning before the rollout completes could
+delete a ConfigMap that is still mounted.
+
+The rollout says nothing about the workloads outside the API Deployment: a
+db_sync or bootstrap Job started on an earlier revision keeps running, and the
+TrustFlush CronJob moves to this pass's revision only after the prune.
+`jobMountLookup` builds the `PruneOptions.InUse` observation from the pod
+template of every Job in the namespace that has not finished and the job
+template of every CronJob, and a revision any of them reads is kept whatever its
+age. A finished Job is left out, since its pods are done with their volumes and
+the bootstrap Job is kept indefinitely. One observation serves the three prunes
+of a pass, the ConfigMaps and the domains and federation Secrets alike, and a
+failed read deletes nothing.
 
 **Parameters:**
 
@@ -2597,14 +2650,11 @@ pruning before Deployment readiness could delete a ConfigMap that is still mount
 | --- | --- | --- |
 | `keystone` | CR | Owning Keystone CR (provides UID for owner-reference filtering and name for baseName) |
 | `configMapName` | `reconcileConfig` return value | Currently active ConfigMap name (never deleted) |
+| `inUse` | `jobMountLookup` | The revisions an unfinished Job or a CronJob template still reads (never deleted) |
 
-**Delegation:**
-
-```go
-baseName := fmt.Sprintf("%s-config", keystone.Name)
-config.PruneImmutableConfigMaps(ctx, r.Client, keystone,
-    baseName, keystone.Namespace, configMapName, defaultConfigMapRetainCount)
-```
+**Delegation:** a thin wrapper around `config.PruneImmutableConfigMaps` with
+`PruneOptions{BaseName: "{name}-config", CurrentName: configMapName, Retain:
+defaultConfigMapRetainCount, InUse: inUse.ConfigMaps}`.
 
 **Constants:**
 
@@ -2617,6 +2667,8 @@ config.PruneImmutableConfigMaps(ctx, r.Client, keystone,
 | State | Result |
 | --- | --- |
 | 5 historical ConfigMaps, retain=3 | 2 oldest deleted, 3 newest + current remain (4 total) |
+| 5 historical ConfigMaps, retain=3, a running db_sync Job mounts the oldest | Only the second oldest deleted; the mounted one stays until the Job finishes |
+| The Job or CronJob list fails | Nothing deleted; the error is returned |
 | 2 historical ConfigMaps, retain=3 | No-op (fewer than retain count) |
 | 0 historical ConfigMaps | No-op |
 | ConfigMap owned by different CR | Skipped (owner UID mismatch) |
@@ -3626,7 +3678,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 | `reconcileNetworkPolicy` | — | — | API error → exponential backoff |
 | `reconcileConfig` | — | — | Secret read / render / ConfigMap failure → `SecretsReady=False`, exponential backoff |
 | `reconcilePolicyValidation` | Job running | 15s | `ErrJobFailed` from validation → descriptive error |
-| `reconcileDeployment` | Deployment not available | 10s | API error → exponential backoff |
+| `reconcileDeployment` | Deployment not available, rollout not complete, or rollout past its progress deadline | 10s | API error → exponential backoff |
 | `pruneStaleConfigMaps` | — | — | List/delete failure → `SecretsReady=False`, exponential backoff |
 | `reconcileHTTPRoute` | Gateway has not yet set `Accepted=True` on parent status | 10s | API error on ensure/get/delete → exponential backoff |
 | `reconcileHealthCheck` | Non-2xx, timeout, DNS, connection refused | 10s | Malformed URL → exponential backoff |

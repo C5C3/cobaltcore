@@ -458,8 +458,9 @@ idea.
 | both | False | `ControlPlaneNotFound` | `spec.controlPlaneRef` does not resolve. Deferred, not failed: GitOps may apply the registration first. |
 | both | False | `NamespaceNotAllowed` | The ControlPlane does not admit registrations from this namespace. Nothing is projected. See [Namespace consent](#namespace-consent). |
 | both | False | `WaitingForAdminCredential` | The ControlPlane's `AdminCredentialReady` is not True, so K-ORC cannot reach Keystone yet. |
-| `Ready` | True | `AllReady` | Both sub-conditions are present and True. |
-| `Ready` | False | `NotAllReady` | At least one sub-condition is not True. |
+| `Ready` | True | `AllReady` | Both sub-conditions are True for the current generation and the pass succeeded. |
+| `Ready` | False | `NotAllReady` | A sub-condition is not True or was last observed at an older generation. |
+| `Ready` | False | `ReconcileError` | Both sub-conditions are current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass. |
 
 The three shared reasons are written onto every **declared** block. An
 undeclared block keeps its `NotDeclared` True: a gate the registration never

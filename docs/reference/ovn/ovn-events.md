@@ -89,8 +89,9 @@ emits neither.
 | `ReconciliationSuspended` | Normal | `spec.suspend` is `true` and the CR does not carry `Suspended=True` yet; the gate sets the condition | `Reconciliation suspended by spec.suspend` |
 | `ReconciliationResumed` | Normal | `spec.suspend` is cleared on a CR that carries a `Suspended` condition; the gate removes it | `Reconciliation resumed: spec.suspend is cleared` |
 
-**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called from
-`Reconcile` in `ovncentral_controller.go` right after the deletion branch
+**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called by
+the shared `lifecycle.Service` (`internal/common/lifecycle`) right after the
+deletion stage
 
 ### Finalization
 

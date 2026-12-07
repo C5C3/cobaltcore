@@ -28,8 +28,8 @@
 //     <name>-primary, or <name>), assembles the DSN, materialises the derived
 //     <name>-db-connection Secret, and returns the digest that rolls the pods
 //     on a credential rotation or a route change.
-//   - FinalizeResources and HasLiveResources drive the finalizer cleanup of the
-//     owned MariaDB CRs.
+//   - FinalizeOwnedResources and FinalizeOwnedInstance drive the finalizer
+//     cleanup of the MariaDB CRs the owner controls.
 //
 // A CR that owns several database blocks calls the flows once per block with a
 // derived instance name (for example <name>-api), so every derived resource,

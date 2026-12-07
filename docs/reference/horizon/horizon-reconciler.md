@@ -13,9 +13,17 @@ instrumented under the `horizon_operator` metrics prefix
 non-zero result or an error short-circuits the chain — conditions and the
 requeue are persisted on every exit path.
 
+The pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers. It
+handles deletion before suspension, resolves the target cluster, installs the
+remote-children finalizer on a CR that names a target cluster, and then calls
+the pipeline;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller.
+
 ## Pipeline
 
-![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; the prune step has none of its own, and a failure of it flips ConfigReady. Secrets hands on the hash of the secret key and Config the name of the ConfigMap, which Deployment reads before it sets status.endpoint. Config never requeues. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
+![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; the prune step has none of its own, and a failure of it flips ConfigReady. Secrets hands on the hash of the secret key and Config the name of the ConfigMap, which Deployment reads. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -24,20 +32,26 @@ describes that pattern in full. The table lists what each step does.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
+| NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace — via `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation | `SecretsReady` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
-| Deployment | Ensures the uWSGI Deployment (login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB; sets `status.endpoint` | `DeploymentReady` |
-| (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current); failures flip `ConfigReady` |  |
+| Deployment | Ensures the uWSGI Deployment (login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
+| (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
 | HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache — rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone | `HorizonAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the dashboard Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
-| NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
+
+NetworkPolicy runs first, because it builds the policy from the spec alone: the
+dashboard pods start under the policy the current spec requests.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) exactly when
-all eight sub-conditions are `True`:
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all eight
+sub-conditions are `True` for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+all eight conditions current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
@@ -89,7 +103,7 @@ cleared on a suspended CR.
 
 | Interval | Used by |
 | --- | --- |
-| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
+| 10s | Deployment readiness and rollout polling, HTTPRoute acceptance, health-check retry |
 | 15s | ESO secret gate polling |
 | 30s TTL | Health-probe cache (a passing login-page probe is reused within the TTL); a converged pass requeues when the entry expires, so the dashboard is probed again |
 
@@ -102,12 +116,21 @@ cleared on a suspended CR.
 - **Deletion needs no finalizer** on the management cluster: every owned
   resource is namespace-scoped and carries a controller owner reference, so
   Kubernetes garbage collection reclaims the whole set when the CR is deleted.
+  Such a CR leaves etcd on the Delete, and the pass that finds it gone drops
+  its health-probe cache entry.
   A projection on a target cluster carries no owner reference that cluster can
   resolve, so a Horizon with a `targetClusterRef` carries the
-  `openstack.c5c3.io/remote-children` finalizer instead.
+  `openstack.c5c3.io/remote-children` finalizer instead, installed only once
+  the target has resolved. While the target does not resolve during the
+  deletion, the CR reports `SecretsReady=False` with reason
+  `TargetClusterUnavailable` and requeues after 15 s; once `AbandonAfter`
+  (5 minutes) has passed since the deletion timestamp, the finalizer is
+  released without reaching the projection and a `RemoteChildrenAbandoned`
+  Warning names what stays behind.
   `commonreconcile.SweepRemoteChildren` deletes its children there and then
   releases the finalizer with one update through
-  `commonreconcile.RemoveFinalizer`. A 404 on the update means an earlier pass
+  `commonreconcile.RemoveFinalizer`; a completed sweep also drops the
+  health-probe cache entry. A 404 on the update means an earlier pass
   already released the CR, and the pass ends. A 409 means the pass read a stale
   copy: it logs the Info line `finalizer removal conflict, requeueing` and
   requeues after `RequeueNextPass` (1 s), so the next pass sweeps again from a

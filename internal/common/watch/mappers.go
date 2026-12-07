@@ -304,6 +304,37 @@ func RegisterParentRefIndex(
 	return nil
 }
 
+// PolicyConfigMapIndexKey is the RegisterParentRefIndex key under which a
+// service CR is indexed by the ConfigMap its spec.policyOverrides.configMapRef
+// names.
+const PolicyConfigMapIndexKey = "spec.policyOverrides.configMapRef.name"
+
+// PolicyConfigMapRef returns the PolicyConfigMapIndexKey extractor for the CR
+// type PT whose spec.policyOverrides overrides reads: the name its configMapRef
+// carries, or "" when it names none or the object is not a PT.
+func PolicyConfigMapRef[PT client.Object](overrides func(PT) *commonv1.PolicySpec) func(client.Object) string {
+	return func(obj client.Object) string {
+		if cr, ok := obj.(PT); ok {
+			if po := overrides(cr); po != nil && po.ConfigMapRef != nil {
+				return po.ConfigMapRef.Name
+			}
+		}
+		return ""
+	}
+}
+
+// PolicyConfigMapMapper maps a ConfigMap event to the CRs of list type L in its
+// namespace whose spec.policyOverrides.configMapRef names it, through the
+// PolicyConfigMapIndexKey index. It keys on the name alone, so the event that
+// restores a missing ConfigMap wakes a CR the same way an edit does.
+func PolicyConfigMapMapper[L any, PL interface {
+	*L
+	client.ObjectList
+}](c client.Reader) handler.MapFunc {
+	return ParentToSatellitesMapper(c, func() client.ObjectList { return PL(new(L)) },
+		PolicyConfigMapIndexKey, "listing CRs referencing policy ConfigMap")
+}
+
 // SatelliteToParentMapper returns a MapFunc that maps a satellite event to one
 // reconcile request for the parent it attaches to, in the satellite's own
 // namespace. parentName extracts the parent reference; an object of another

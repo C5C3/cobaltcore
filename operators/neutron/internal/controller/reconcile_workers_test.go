@@ -178,6 +178,42 @@ func TestReconcileWorkers_WaitsForBothDeployments(t *testing.T) {
 		g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForWorkers))
 	})
 
+	t.Run("a worker still running a pod of the previous template holds the condition", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := validNeutron()
+		workers := readyWorkerDeployments(neutron)
+		surging := workers[0].(*appsv1.Deployment)
+		surging.Status.Replicas++
+		r := newNeutronTestReconciler(append(workers, neutron)...)
+
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+		g.Expect(neutronCondition(neutron, conditionTypeWorkersReady).Reason).To(Equal(conditionReasonWaitingForWorkers))
+	})
+
+	t.Run("a stalled rollout names the worker", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := validNeutron()
+		workers := readyWorkerDeployments(neutron)
+		stalled := workers[1].(*appsv1.Deployment)
+		stalled.Status.Conditions = append(stalled.Status.Conditions, appsv1.DeploymentCondition{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse,
+			Reason: deployment.ReasonProgressDeadlineExceeded, Message: "timed out progressing",
+		})
+		r := newNeutronTestReconciler(append(workers, neutron)...)
+
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+		cond := neutronCondition(neutron, conditionTypeWorkersReady)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(deployment.ReasonProgressDeadlineExceeded))
+		g.Expect(cond.Message).To(ContainSubstring("Deployment " + stalled.Name + ": timed out progressing"))
+	})
+
 	t.Run("both ready resolves the condition", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		neutron := validNeutron()

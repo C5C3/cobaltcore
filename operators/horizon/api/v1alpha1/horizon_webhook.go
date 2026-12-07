@@ -76,12 +76,8 @@ func (w *HorizonWebhook) Default(_ context.Context, obj *Horizon) error {
 	// commonv1.DeploymentSpec Default method so they cannot drift across
 	// operators.
 	obj.Spec.Deployment.Default()
-	if obj.Spec.Cache.Backend == "" {
-		obj.Spec.Cache.Backend = DefaultCacheBackend
-	}
-	if obj.Spec.SecretKeyRef.Key == "" {
-		obj.Spec.SecretKeyRef.Key = DefaultSecretKeyKey
-	}
+	obj.Spec.Cache.Backend = obj.Spec.EffectiveCacheBackend()
+	obj.Spec.SecretKeyRef.Key = obj.Spec.EffectiveSecretKeyKey()
 	// Materialize spec.logging with the production baseline (Format=text,
 	// Level=INFO, Debug=false) via the shared LoggingSpec Default method.
 	if obj.Spec.Logging == nil {
@@ -160,9 +156,7 @@ func DefaultMultiDomain(md *MultiDomainSpec) {
 	if md == nil || !md.Enabled {
 		return
 	}
-	if md.DefaultDomain == "" {
-		md.DefaultDomain = DefaultMultiDomainDefaultDomain
-	}
+	md.DefaultDomain = md.EffectiveDefaultDomain()
 }
 
 // ValidateCreate implements admission.Validator[*Horizon].

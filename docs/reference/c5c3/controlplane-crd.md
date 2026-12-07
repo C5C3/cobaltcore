@@ -4112,8 +4112,11 @@ reads: one namespace per `spec.namespaceAssignments` entry, on the cluster the
 entry names.
 
 `Ready` is `True` (reason `AllReady`) **only** when all sub-conditions are
-`True` (via `conditions.AllTrue`); otherwise it is `False` (reason
-`NotAllReady`). One exception bypasses the aggregation: when a namespace holds
+`True` and were observed at the ControlPlane's current `metadata.generation`,
+and the pass that wrote them succeeded. Otherwise it is `False`: reason
+`NotAllReady` names the first missing, stale or unready sub-condition, and
+reason `ReconcileError` reports a failed pass. A spec edit therefore holds
+`Ready` at `False` until every step has re-evaluated it. One exception bypasses the aggregation: when a namespace holds
 more than one ControlPlane (possible only for CRs that predate the
 one-per-namespace webhook guard or bypassed it), every CR except the oldest is
 parked with `Ready=False` reason `DuplicateControlPlane` naming the incumbent,
@@ -4288,7 +4291,7 @@ central it does not own.
 | `False` | `OVNCentralNotFound` | No `OVNCentral` of that name exists in the resolved namespace. The message carries the full `<namespace>/<name>` the ref resolved to. Requeue 15s. |
 | `False` | `OVNCentralReadError` | The `OVNCentral` CRD is not served on this cluster, in which case the message says to install the ovn-operator and the pass requeues after 15s; any other read failure is returned as an error. |
 | `False` | `OVNCentralNotExternallyReachable` | The network service runs on another cluster than the central, and the central does not set both `spec.northbound.externallyReachable` and `spec.southbound.externallyReachable`. The Neutron pods would reach the databases over the node network, which the in-cluster addresses do not serve. Requeue 15s. |
-| `False` | `WaitingForOVNCentral` | The central has not reported `Ready` yet, or reports it not `True`. The central's own reason and message are relayed verbatim, since "not ready" alone names nothing to act on. Requeue 15s. |
+| `False` | `WaitingForOVNCentral` | The central has not reported `Ready` for its current generation yet, or reports it not `True`. A stale `Ready` is named with the generation it lags, and a suspended central says so; otherwise the central's own reason and message are relayed verbatim, since "not ready" alone names nothing to act on. Requeue 15s. |
 | `False` | `OVNEndpointsPending` | The central reports `Ready` but has not published one of the two database addresses or `status.clientSecretName` yet; the ovn-operator fills them in as its children converge. The message names the missing fields. Requeue 15s. |
 
 ### NeutronReady
@@ -4619,8 +4622,9 @@ Set by `setReadyCondition`.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `AllReady` | All twenty-one sub-conditions are `True`. |
-| `False` | `NotAllReady` | One or more sub-conditions are not `True`. |
+| `True` | `AllReady` | All twenty-one sub-conditions are `True` at the current generation, and the pass succeeded. |
+| `False` | `NotAllReady` | One or more sub-conditions are missing, not `True`, or observed at an earlier generation. The message names the first. |
+| `False` | `ReconcileError` | Every sub-condition is `True` at the current generation, but the pass returned an error. |
 
 ---
 

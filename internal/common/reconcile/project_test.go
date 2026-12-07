@@ -17,6 +17,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/managedfields"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -45,34 +46,87 @@ func projectParams(child *skelCR, conds *[]metav1.Condition) ChildProjectionPara
 	}
 }
 
-func TestProjectChild_MirrorsChildReady(t *testing.T) {
-	g := gomega.NewWithT(t)
-	s := skelScheme(t)
-	owner := newSkelCR()
-	owner.Name = "owner"
-	// Pre-create the child with a Ready condition so the applied server object
-	// carries it back for the readiness mirror.
+// desiredChild is the child as a projection builds it: name and namespace only,
+// and no generation, which only the API server assigns.
+func desiredChild() *skelCR {
 	child := newSkelCR()
 	child.Name = "child"
-	conditions.SetCondition(&child.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue})
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, child).
-		WithStatusSubresource(child).
-		WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
+	child.Generation = 0
+	return child
+}
 
-	desired := newSkelCR()
-	desired.Name = "child"
-	var conds []metav1.Condition
-	res, err := ProjectChild(context.Background(), c, s, owner, projectParams(desired, &conds))
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(res.IsZero()).To(gomega.BeTrue())
-	cond := conditions.GetCondition(conds, "ChildReady")
-	g.Expect(cond.Status).To(gomega.Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(gomega.Equal("ChildIsReady"))
-	g.Expect(cond.ObservedGeneration).To(gomega.Equal(int64(5)))
-	// SSA set the owner as controller.
-	fetched := &skelCR{}
-	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(desired), fetched)).To(gomega.Succeed())
-	g.Expect(metav1.IsControlledBy(fetched, owner)).To(gomega.BeTrue())
+// TestProjectChild_MirrorsReadyOnlyForTheChildGeneration wires the readiness
+// mirror to the generation the apply response carries: Ready=True observed for
+// the child's own generation reports the owner's condition True, while a Ready
+// left over from the generation before a spec change keeps the owner waiting and
+// requeues. The remaining Ready shapes are covered by conditions.IsReadyAt.
+func TestProjectChild_MirrorsReadyOnlyForTheChildGeneration(t *testing.T) {
+	const childGeneration = 3
+	waiting := metav1.Condition{
+		Type:               "ChildReady",
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: 5,
+		Reason:             "WaitingForChild",
+		Message:            "child not ready",
+	}
+	ready := metav1.Condition{
+		Type:               "ChildReady",
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: 5,
+		Reason:             "ChildIsReady",
+		Message:            "child is ready",
+	}
+	tests := []struct {
+		name       string
+		childReady *metav1.Condition
+		want       metav1.Condition
+		wantResult ctrl.Result
+	}{
+		{
+			name:       "Ready=True for the previous generation waits",
+			childReady: &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: childGeneration - 1, Reason: "AllReady"},
+			want:       waiting,
+			wantResult: ctrl.Result{RequeueAfter: 10 * time.Second},
+		},
+		{
+			name:       "Ready=True for the current generation is mirrored",
+			childReady: &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: childGeneration, Reason: "AllReady"},
+			want:       ready,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			s := skelScheme(t)
+			owner := newSkelCR()
+			owner.Name = "owner"
+			// The live child carries the status the apply response returns.
+			live := newSkelCR()
+			live.Name = "child"
+			live.Generation = childGeneration
+			conditions.SetCondition(&live.Status.Conditions, *tt.childReady)
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, live).
+				WithStatusSubresource(live).
+				WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
+
+			desired := desiredChild()
+			var conds []metav1.Condition
+			res, err := ProjectChild(context.Background(), c, s, owner, projectParams(desired, &conds))
+
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(res).To(gomega.Equal(tt.wantResult))
+			g.Expect(desired.Generation).To(gomega.Equal(int64(childGeneration)),
+				"the mirror reads the generation the apply response carries")
+			g.Expect(conds).To(gomega.HaveLen(1))
+			got := conds[0]
+			got.LastTransitionTime = metav1.Time{}
+			g.Expect(got).To(gomega.Equal(tt.want))
+			// SSA set the owner as controller.
+			fetched := &skelCR{}
+			g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(desired), fetched)).To(gomega.Succeed())
+			g.Expect(metav1.IsControlledBy(fetched, owner)).To(gomega.BeTrue())
+		})
+	}
 }
 
 func TestProjectChild_WaitsWhenChildNotReady(t *testing.T) {
@@ -83,15 +137,15 @@ func TestProjectChild_WaitsWhenChildNotReady(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
 
-	desired := newSkelCR()
-	desired.Name = "child"
 	var conds []metav1.Condition
-	res, err := ProjectChild(context.Background(), c, s, owner, projectParams(desired, &conds))
+	res, err := ProjectChild(context.Background(), c, s, owner, projectParams(desiredChild(), &conds))
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(res.RequeueAfter).To(gomega.Equal(10 * time.Second))
+	g.Expect(res).To(gomega.Equal(ctrl.Result{RequeueAfter: 10 * time.Second}))
 	cond := conditions.GetCondition(conds, "ChildReady")
 	g.Expect(cond.Status).To(gomega.Equal(metav1.ConditionFalse))
+	g.Expect(cond.ObservedGeneration).To(gomega.Equal(int64(5)))
 	g.Expect(cond.Reason).To(gomega.Equal("WaitingForChild"))
+	g.Expect(cond.Message).To(gomega.Equal("child not ready"))
 }
 
 func TestProjectChild_InvalidRejectionSurfacesDistinctReason(t *testing.T) {

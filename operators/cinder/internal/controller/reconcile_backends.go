@@ -160,6 +160,15 @@ func backendSecretBaseName(cinder *cinderv1alpha1.Cinder, name string) string {
 // CinderBackend watch wakes the parent when a backend's status flips. Only
 // genuine infrastructure failures (List, Get, create and prune errors) surface
 // as errors.
+//
+// It gates on CredentialsReady whatever generation the condition was reported
+// for, unlike glance, which requires the current one. The render re-reads and
+// re-checks the RBD key itself (readRBDKey, cephFilesFault) and an NFS backend
+// carries no credential, so a spec edit the backend controller has not gated
+// yet brings no unverified input into the projection. Requiring the current
+// generation would instead drop the edited backend for that window, and an
+// unprojected backend loses its cinder-volume Deployment
+// (pruneVolumeDeployments).
 func (r *CinderReconciler) reconcileBackends(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder,
 ) (ctrl.Result, []backendProjection, []string, error) {
@@ -227,14 +236,8 @@ func (r *CinderReconciler) reconcileBackends(ctx context.Context, children clien
 		if err != nil {
 			return ctrl.Result{}, nil, nil, fmt.Errorf("creating backend secret for %q: %w", backend.Name, err)
 		}
-		if err := config.PruneImmutableSecrets(ctx, children, r.Scheme, cinder, config.PruneOptions{
-			BaseName:    baseName,
-			Namespace:   cinder.Namespace,
-			CurrentName: secretName,
-			Retain:      defaultConfigMapRetainCount,
-		}); err != nil {
-			return ctrl.Result{}, nil, nil, fmt.Errorf("pruning backend Secrets for %q: %w", backend.Name, err)
-		}
+		// The superseded revisions of this base name stay until the volume service
+		// has rolled onto this one (pruneArtifactHistory).
 
 		projection := rendered.projection
 		projection.secretName = secretName

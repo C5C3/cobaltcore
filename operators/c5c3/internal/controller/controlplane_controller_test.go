@@ -65,45 +65,46 @@ func trueCondition(condType string) metav1.Condition {
 	}
 }
 
-func TestAggregateReady_AllTrue(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	conds := make([]metav1.Condition, 0, len(subConditionTypes))
-	for _, ct := range subConditionTypes {
-		conds = append(conds, trueCondition(ct))
+// TestAggregateReady pins the ControlPlane's Ready to its sub-condition
+// vocabulary at the plane's generation: Ready is True only while every
+// sub-condition is True for the current generation, and a missing, False or
+// earlier-generation one holds it False, the service types included.
+func TestAggregateReady(t *testing.T) {
+	notReady := func(c *metav1.Condition) { c.Status, c.Reason = metav1.ConditionFalse, "NotReady" }
+	missing := func(c *metav1.Condition) { c.Type = "" }
+	stale := func(c *metav1.Condition) { c.ObservedGeneration = 2 }
+	for _, tc := range []struct {
+		blocked     string
+		edit        func(*metav1.Condition)
+		wantMessage string
+	}{
+		{wantMessage: "All sub-conditions are ready"},
+		{conditionTypeNovaReady, notReady, conditionTypeNovaReady + ": NotReady"},
+		{conditionTypeCinderReady, notReady, conditionTypeCinderReady + ": NotReady"},
+		{conditionTypeOVNReady, notReady, conditionTypeOVNReady + ": NotReady"},
+		{conditionTypeNeutronReady, notReady, conditionTypeNeutronReady + ": NotReady"},
+		{conditionTypeKeystoneReady, missing, conditionTypeKeystoneReady + " has not been reported"},
+		{conditionTypeHorizonReady, stale, conditionTypeHorizonReady + " last observed generation 2"},
+	} {
+		t.Run(tc.wantMessage, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := &c5c3v1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "cp", Namespace: "openstack", Generation: 3}}
+			for _, ct := range subConditionTypes {
+				c := trueCondition(ct)
+				c.ObservedGeneration = 3
+				if ct == tc.blocked {
+					tc.edit(&c)
+				}
+				if c.Type != "" {
+					conditions.SetCondition(&cp.Status.Conditions, c)
+				}
+			}
+			setReadyCondition(cp)
+			ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
+			g.Expect(ready.Status == metav1.ConditionTrue).To(Equal(tc.blocked == ""))
+			g.Expect(ready.Message).To(Equal(tc.wantMessage))
+		})
 	}
-
-	g.Expect(conditions.AllTrue(conds, subConditionTypes...)).To(BeTrue(),
-		"aggregate Ready must be true when all sub-conditions are True")
-}
-
-func TestAggregateReady_MissingCondition(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	// Drop the last sub-condition so one is missing entirely.
-	conds := make([]metav1.Condition, 0, len(subConditionTypes)-1)
-	for _, ct := range subConditionTypes[:len(subConditionTypes)-1] {
-		conds = append(conds, trueCondition(ct))
-	}
-
-	g.Expect(conditions.AllTrue(conds, subConditionTypes...)).To(BeFalse(),
-		"aggregate Ready must be false when a sub-condition is missing")
-}
-
-func TestAggregateReady_OneFalse(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	conds := make([]metav1.Condition, 0, len(subConditionTypes))
-	for i, ct := range subConditionTypes {
-		c := trueCondition(ct)
-		if i == 0 {
-			c.Status = metav1.ConditionFalse
-		}
-		conds = append(conds, c)
-	}
-
-	g.Expect(conditions.AllTrue(conds, subConditionTypes...)).To(BeFalse(),
-		"aggregate Ready must be false when any sub-condition is False")
 }
 
 // TestSetServicesStatus_WritesPhaseAndKeystoneReadiness verifies that
@@ -474,98 +475,6 @@ func TestSetServicesStatus_NovaEntry(t *testing.T) {
 	g.Expect(cp.Status.Services).To(HaveLen(7))
 	g.Expect(findServiceStatus(cp.Status.Services, "nova")).To(BeNil())
 	g.Expect(cp.Status.Services[6].Name).To(Equal("cinder"))
-}
-
-// TestAggregateReady_NovaBlocksIt pins the condition type the compute service
-// contributes to the aggregate vocabulary: with every sub-condition True the
-// plane reports Ready, and NovaReady turning False takes it back to
-// False/NotAllReady.
-func TestAggregateReady_NovaBlocksIt(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := &c5c3v1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "cp", Namespace: "openstack"},
-	}
-	for _, ct := range subConditionTypes {
-		conditions.SetCondition(&cp.Status.Conditions, trueCondition(ct))
-	}
-
-	blocking := trueCondition(conditionTypeNovaReady)
-	blocking.Status = metav1.ConditionFalse
-	blocking.Reason = "WaitingForPlacement"
-	conditions.SetCondition(&cp.Status.Conditions, blocking)
-	setReadyCondition(cp)
-
-	ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-	g.Expect(ready).NotTo(BeNil())
-	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(ready.Reason).To(Equal("NotAllReady"))
-
-	conditions.SetCondition(&cp.Status.Conditions, trueCondition(conditionTypeNovaReady))
-	setReadyCondition(cp)
-	ready = conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestAggregateReady_CinderBlocksIt pins the condition type the block-storage
-// service contributes to the aggregate vocabulary: with every sub-condition True
-// the plane reports Ready, and CinderReady turning False takes it back to
-// False/NotAllReady.
-func TestAggregateReady_CinderBlocksIt(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := &c5c3v1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "cp", Namespace: "openstack"},
-	}
-	for _, ct := range subConditionTypes {
-		conditions.SetCondition(&cp.Status.Conditions, trueCondition(ct))
-	}
-
-	blocking := trueCondition(conditionTypeCinderReady)
-	blocking.Status = metav1.ConditionFalse
-	blocking.Reason = "WaitingForKeystone"
-	conditions.SetCondition(&cp.Status.Conditions, blocking)
-	setReadyCondition(cp)
-
-	ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-	g.Expect(ready).NotTo(BeNil())
-	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(ready.Reason).To(Equal("NotAllReady"))
-
-	conditions.SetCondition(&cp.Status.Conditions, trueCondition(conditionTypeCinderReady))
-	setReadyCondition(cp)
-	ready = conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-}
-
-// TestAggregateReady_OVNAndNeutronBlockIt pins the two condition types the network
-// service contributes to the aggregate vocabulary: with every sub-condition True
-// the plane reports Ready, and either of the two turning False takes it back to
-// False/NotAllReady.
-func TestAggregateReady_OVNAndNeutronBlockIt(t *testing.T) {
-	for _, blocked := range []string{conditionTypeOVNReady, conditionTypeNeutronReady} {
-		t.Run(blocked, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			cp := &c5c3v1alpha1.ControlPlane{
-				ObjectMeta: metav1.ObjectMeta{Name: "cp", Namespace: "openstack"},
-			}
-			for _, ct := range subConditionTypes {
-				conditions.SetCondition(&cp.Status.Conditions, trueCondition(ct))
-			}
-			setReadyCondition(cp)
-			ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-			g.Expect(ready).NotTo(BeNil())
-			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-
-			blocking := trueCondition(blocked)
-			blocking.Status = metav1.ConditionFalse
-			blocking.Reason = "NotReady"
-			conditions.SetCondition(&cp.Status.Conditions, blocking)
-			setReadyCondition(cp)
-
-			ready = conditions.GetCondition(cp.Status.Conditions, conditionTypeReady)
-			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(ready.Reason).To(Equal("NotAllReady"))
-		})
-	}
 }
 
 // releasesAt reports every service at release, as observedServiceReleases does

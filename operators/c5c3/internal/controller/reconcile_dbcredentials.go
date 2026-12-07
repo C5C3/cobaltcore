@@ -205,7 +205,7 @@ type dbCredentialTarget struct {
 	// qualifier is the service name the error and log messages this concern emits
 	// prefix themselves with, so each service names itself in the ControlPlane
 	// condition it surfaces through: empty for Keystone ("ensuring DB credential
-	// ServiceAccount"), "Glance" for Glance ("ensuring Glance DB credential
+	// ServiceAccount"), "Barbican" for Barbican ("ensuring Barbican DB credential
 	// ServiceAccount"). Message sites splice it through prefix(), never directly.
 	qualifier string
 	// namespace is the SERVICE namespace every object lands in, beside the
@@ -234,10 +234,9 @@ type dbCredentialTarget struct {
 	targetLabels map[string]string
 }
 
-// prefix returns qualifier as a message prefix: the service name plus the
-// separating space, or "" for the unqualified (Keystone) concern. Keeping the
-// separator here rather than inside the qualifier literal means no message
-// depends on an invisible trailing space surviving every future edit.
+// prefix returns qualifier as a message prefix: the qualifier plus the
+// separating space, or "" for the unqualified (Keystone) concern. The Glance and
+// Placement qualifiers end in a space of their own, so their messages carry two.
 func (t dbCredentialTarget) prefix() string {
 	if t.qualifier == "" {
 		return ""
@@ -255,6 +254,38 @@ func keystoneDBCredentialTarget(cp *c5c3v1alpha1.ControlPlane) dbCredentialTarge
 		vaultRole:  dbDynamicVaultRole,
 		credsPath:  dbDynamicCredsPathFor(cp),
 		kvPath:     dbCredentialRemoteKeyFor(cp),
+		storeRef:   effectiveControlPlaneStoreRef(cp),
+	}
+}
+
+// singleDBCredentialTarget describes the DB-credential concern of Glance,
+// Placement, Barbican, Neutron, or Cinder, each of which connects to one
+// database. qualifier names the service in its messages, service keys the two
+// OpenBao handles, child is the projected child the Secret and Certificate names
+// track, and saName and vaultRole are the ServiceAccount and Kubernetes-auth role
+// setup-auth.sh binds. Every object lands in namespace, the SERVICE namespace,
+// beside the database it issues against and the child that consumes it.
+//
+// Both OpenBao handles are keyed on that namespace alone. The engine role
+// <service>-<namespace> MUST stay in sync with the role-name derivation in
+// deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh; it is
+// collision-free because namespaces are cluster-unique, so the
+// <service>-db-dynamic policy can scope reads by the caller's
+// service_account_namespace with an EXACT match. The static KV path serves only
+// the Static opt-out / brownfield-migration branch; nothing seeds it, so a
+// ControlPlane on that branch must seed it (username, password) out-of-band.
+func singleDBCredentialTarget(
+	cp *c5c3v1alpha1.ControlPlane, qualifier, service, namespace, child, saName, vaultRole string,
+) dbCredentialTarget {
+	return dbCredentialTarget{
+		qualifier:  qualifier,
+		namespace:  namespace,
+		secretName: child + dbCredentialSecretNameSuffix,
+		certName:   child + dbCredentialClientCertSuffix,
+		saName:     saName,
+		vaultRole:  vaultRole,
+		credsPath:  "database/mariadb/creds/" + service + "-" + namespace,
+		kvPath:     "openstack/" + service + "/" + namespace + "/" + cp.Name + "/db",
 		storeRef:   effectiveControlPlaneStoreRef(cp),
 	}
 }

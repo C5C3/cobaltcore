@@ -19,7 +19,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -346,8 +345,6 @@ func (r *ControlPlaneReconciler) reconcileCinderBackupBackend(
 // the resolved backing services, the Keystone endpoint derived top-down through
 // cinderKeystoneEndpoint), and folds both children's readiness into CinderReady.
 func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	// spec.services.cinder is optional. When unset, this ControlPlane manages no
 	// block-storage service and reports CinderReady as not-managed so the aggregate
 	// Ready condition is not blocked (staged adoption). A previously-projected child
@@ -406,16 +403,8 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	}
 
 	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Cinder projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeCinderReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Cinder projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeCinderReady, conditionTypeKeystoneReady); wait {
+		return res, nil
 	}
 
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
@@ -673,29 +662,8 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// a standalone-CR concern.
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
-		commonreconcile.ChildProjectionParams[*cinderv1alpha1.Cinder]{
-			Child:          cn,
-			ConditionType:  conditionTypeCinderReady,
-			ReadyReason:    "CinderReady",
-			ReadyMessage:   "Projected Cinder CR is ready",
-			WaitingReason:  "WaitingForCinder",
-			WaitingMessage: fmt.Sprintf("Cinder %q is not ready", cn.Name),
-			// An Invalid (HTTP 422) rejection from the Cinder API server means the
-			// projected spec violates a CRD/webhook rule: surface a distinct,
-			// actionable reason so the wedge is diagnosable from the condition.
-			RejectedReason: "CinderProjectionRejected",
-			RejectedMessage: func(err error) string {
-				return fmt.Sprintf("Cinder API server rejected the projected spec; reconcile the ControlPlane spec "+
-					"to a valid projection to recover: %v", err)
-			},
-			ErrorReason:     "CinderError",
-			ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Cinder: %v", err) },
-			WaitRequeue:     infraRequeueAfter,
-			Conditions:      &cp.Status.Conditions,
-			Generation:      cp.Generation,
-			ChildConditions: func(c *cinderv1alpha1.Cinder) []metav1.Condition { return c.Status.Conditions },
-			Unowned:         crossNamespace,
-		})
+		serviceChildProjection(cp, conditionTypeCinderReady, cn, crossNamespace,
+			func(c *cinderv1alpha1.Cinder) []metav1.Condition { return c.Status.Conditions }))
 	if err != nil {
 		return res, err
 	}

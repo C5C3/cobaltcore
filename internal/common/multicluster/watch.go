@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,6 +27,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 )
 
 // ChildToOwner maps a child on a target cluster back to the CR that owns it,
@@ -355,6 +357,20 @@ func AddInputWatch(
 	return b.
 		Watches(obj, LocalRequests(fn), append([]mcbuilder.WatchesOption{EngageLocalCluster, EngageNoProviderClusters}, extra...)...).
 		Watches(obj, RemoteRequests(fn, targets), append(RemoteWatchOptions(gvk), extra...)...), nil
+}
+
+// WatchPolicyConfigMaps adds the leg that wakes a CR of list type L when the
+// ConfigMap its spec.policyOverrides.configMapRef names changes, appears or goes
+// away (watch.PolicyConfigMapMapper). The service reads that ConfigMap with the
+// children client, beside its workload, so the one leg engages the management
+// cluster and every provider cluster, and RemoteRequests keeps an event only
+// from the cluster the CR projects onto, the empty name standing for a local CR.
+func WatchPolicyConfigMaps[L any, PL interface {
+	*L
+	client.ObjectList
+}](b *mcbuilder.Builder, local client.Reader, targets TargetClusterFunc) *mcbuilder.Builder {
+	return b.Watches(&corev1.ConfigMap{}, RemoteRequests(watch.PolicyConfigMapMapper[L, PL](local), targets),
+		EngageLocalCluster, mcbuilder.WithEngageWithProviderClusters(true))
 }
 
 // AddRemoteChildWatches adds one watch leg per projected kind to b: provider

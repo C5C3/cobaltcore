@@ -380,7 +380,7 @@ func TestReconcileGlance_DynamicCredentialNotReady_DefersProjection(t *testing.T
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForGlanceDBCredential"))
-	g.Expect(cond.Message).To(ContainSubstring(glanceDBDynamicCredsPathFor(cp)),
+	g.Expect(cond.Message).To(ContainSubstring(glanceDBCredentialTarget(cp).credsPath),
 		"the condition must name the engine path an operator has to onboard")
 
 	var list glancev1alpha1.GlanceList
@@ -651,31 +651,6 @@ func TestDeleteOrphanedGlance_NamesTheOrphanCleanupPhase(t *testing.T) {
 	g.Expect(err.Error()).To(HavePrefix("orphan cleanup: "),
 		"the orphan sweep must name its own phase, not the reconcile-time prune's")
 	g.Expect(err.Error()).To(ContainSubstring("pruning undeclared GlanceBackend"))
-}
-
-func TestReconcileGlance_GatedOnKeystoneReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := glanceControlPlane()
-	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeKeystoneReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: 1,
-		Reason:             "WaitingForKeystone",
-		Message:            "not ready",
-	})
-	r := newGlanceTestReconciler(t, cp)
-
-	res, err := r.reconcileGlance(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(keystoneInfraGateRequeueAfter))
-	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeGlanceReady)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForKeystone"))
-
-	var list glancev1alpha1.GlanceList
-	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
-	g.Expect(list.Items).To(BeEmpty())
 }
 
 // TestReconcileGlance_GatedOnRegistrationAccountNotReady pins the registration
@@ -1572,7 +1547,7 @@ func TestReconcileGlance_DBCredentialExternalSecretShape(t *testing.T) {
 	g.Expect(es.Spec.SecretStoreRef.Name).To(Equal("openbao-tenant-store"))
 	g.Expect(es.Spec.DataFrom).To(BeEmpty(), "the Static ExternalSecret must not use a generator")
 	g.Expect(es.Spec.Data).To(HaveLen(2))
-	wantKey := glanceDBCredentialRemoteKeyFor(cp)
+	wantKey := glanceDBCredentialTarget(cp).kvPath
 	g.Expect(wantKey).To(Equal("openstack/glance/default/cp/db"))
 	for _, d := range es.Spec.Data {
 		g.Expect(d.RemoteRef.Key).To(Equal(wantKey))

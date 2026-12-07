@@ -12,6 +12,13 @@ return a non-zero result or an error short-circuits the chain. Conditions and th
 requeue are persisted on every exit path through the shared status skeleton,
 which also skips the write when a pass left status unchanged.
 
+The pass around the pipeline runs on `lifecycle.Service`
+(`internal/common/lifecycle`), the shared driver of the service controllers. It
+handles deletion before suspension, resolves the target cluster, installs the
+finalizers one per pass, and then calls the pipeline;
+[Operator Contracts](../operator-contracts.md#lifecycle-stages) describes the
+stages for every controller.
+
 Two Prometheus vectors cover the pipeline
 (`placement_operator_reconcile_duration_seconds`,
 `placement_operator_reconcile_errors_total`, the latter labelled by
@@ -25,7 +32,7 @@ that CR's finalizer completes.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name and the two digests and sets status.endpoint. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
+![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name and the two digests and sets status.endpoint. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -34,16 +41,16 @@ describes that pattern in full. The table lists what each step does.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
+| NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
-| Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and prunes the history down to three, and records the `ExtraConfigHealthy` guard. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
+| Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
-| Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` | `DeploymentReady` |
+| Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment` | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since placement answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
 | HealthCheck | HTTP GET of the cluster-local `/` version document through the shared TTL probe cache | `PlacementAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
-| NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 
 `DBConnectionSecret` and `Config` reuse `SecretsReady` instead of a dedicated
 `ConfigReady` condition, the same mapping the sibling operators use: both produce
@@ -51,7 +58,10 @@ Secret and ConfigMap artefacts that gate the same downstream graph, so a distinc
 `sub_reconciler` label on the error counter disambiguates them during triage
 while the status contract stays minimal.
 
-The five members of the parallel group have no inter-dependency once the
+NetworkPolicy runs first, because it builds the policy from the spec alone: the
+db-sync Job and the API pods start under the policy the current spec requests.
+
+The four members of the parallel group have no inter-dependency once the
 Deployment and Service exist. Each works on its own copy of the CR, sets one
 condition type, and always sets it, so a cluster without Gateway API or without
 autoscaling still resolves the aggregate through the `NotRequired` reasons.
@@ -59,7 +69,10 @@ autoscaling still resolves the aggregate through the `NotRequired` reasons.
 ## Conditions
 
 The aggregate `Ready` condition is `True` (reason `AllReady`) when all eight
-sub-conditions are `True`, and `False` (`NotAllReady`) otherwise.
+sub-conditions are `True` for the current generation and the pass succeeds. A
+missing, stale or unready condition gives `NotAllReady`, and a failed pass with
+all eight conditions current and true gives `ReconcileError`; see
+[Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
@@ -150,6 +163,12 @@ are invisible to the config loader and are reached through the options that name
 them. The `placement-manage` and `placement-status` CLIs read neither the
 environment variable nor a config directory, so the db-sync Job passes
 `--config-file /etc/placement/placement.conf` on each of its three commands.
+The Job mounts the same content-hashed ConfigMap the Config step rendered in
+that pass. The history of earlier revisions is pruned only after a pass in
+which every step converged, so a pod of an unfinished rollout never loses its
+revision, and a revision any Job in the namespace still reads is kept however
+old it is: the migration Jobs carry no app labels to select them by. A failed
+read of the Jobs deletes nothing.
 
 ## Database
 
@@ -249,7 +268,7 @@ can still hold its connections.
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
 | 15s | ESO secret-gate polling (Secrets, DBConnectionSecret) |
-| 30s | MariaDB and db-sync database wait, and the finalizer hold while the MariaDB CRs tear down |
+| 30s | MariaDB and db-sync database wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s TTL | Health-probe cache (a passing `/` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
 ## Rotation and deletion
@@ -268,12 +287,14 @@ can still hold its connections.
   which bounds every database socket read and write. It is a plain value with no
   digest annotation, and the operator omits it while
   `spec.extraConfig.placement_database.connection_parameters` is set.
-- **Deletion** runs the `placement.openstack.c5c3.io/finalizer`. It issues Delete
-  on the MariaDB `Database`/`User`/`Grant` CRs before the owner-ref chain
-  disappears, emitting `FinalizingDatabase` while cleanup remains and
-  `DatabaseFinalized` when the finalizer is released. Whether cleanup remains is
-  observed before the Delete, since a Delete flips `DeletionTimestamp` and a
-  post-Delete check would always report nothing live and release immediately.
+- **Deletion** runs the `placement.openstack.c5c3.io/finalizer`. In managed
+  mode it deletes the MariaDB `Database`/`User`/`Grant` CRs this Placement
+  controls through `database.FinalizeOwnedResources`, each with a UID and
+  resourceVersion precondition, before the owner-ref chain disappears. A pass
+  that issued a Delete emits `FinalizingDatabase` and holds the finalizer for
+  one more pass; the next pass finds them terminating or gone, emits
+  `DatabaseFinalized` and releases the finalizer. A brownfield CR deletes
+  nothing.
   Every other owned resource is namespace-scoped with a controller owner
   reference, so Kubernetes garbage collection reclaims it. Releasing the
   finalizer also drops the CR's metric series and evicts its health-probe cache
@@ -319,6 +340,15 @@ Beyond the owned set it watches:
   Secret event resolves in one lookup instead of listing every Placement in the
   namespace. ESO-managed Secrets are owned by the ExternalSecret controller, so
   an owner-reference watch alone would never match them.
+- **ConfigMaps** named by `spec.policyOverrides.configMapRef`, mapped to the
+  Placement CRs that name them through the
+  `spec.policyOverrides.configMapRef.name` field index. The user owns that
+  ConfigMap, so `Owns` never sees it. An edit renders a new `policy.yaml`
+  revision, and a missing ConfigMap that appears again ends the `ConfigError`
+  wait at watch latency instead of after the error backoff. The ConfigMap is
+  read on the cluster the workloads run on, so the watch is engaged on the
+  management cluster and on every target cluster, and an event counts only
+  when it comes from the cluster the Placement projects onto.
 - **MariaDB** clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for the periodic
   requeue.

@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -140,8 +139,6 @@ func neutronEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
 // spec.nova and, once the child has converged on the spec.nova-free spec,
 // deletes the registration (pruneNeutronNovaNotifierRegistration).
 func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	// spec.services.neutron is optional. When unset, this ControlPlane manages no
 	// network service and reports NeutronReady as not-managed so the aggregate
 	// Ready condition is not blocked (staged adoption). A previously-projected child
@@ -199,32 +196,12 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 
-	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Neutron projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeNeutronReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Neutron projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
-	}
-
-	// Gate on OVNReady. A Neutron pointed at a central whose databases do not serve
-	// cannot program a single network, so the projection waits for the verdict
-	// reconcileOVN mirrored earlier in this same pass.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeOVNReady) {
-		logger.Info("OVN not ready, deferring Neutron projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeNeutronReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForOVN",
-			Message:            "OVNReady is not True; Neutron projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	// Gate on KeystoneReady, then on OVNReady. A Neutron pointed at a central whose
+	// databases do not serve cannot program a single network, so the projection
+	// waits for the verdict reconcileOVN mirrored earlier in this same pass.
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeNeutronReady,
+		conditionTypeKeystoneReady, conditionTypeOVNReady); wait {
+		return res, nil
 	}
 
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
@@ -477,29 +454,8 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// standalone-CR concern.
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
-		commonreconcile.ChildProjectionParams[*neutronv1alpha1.Neutron]{
-			Child:          nn,
-			ConditionType:  conditionTypeNeutronReady,
-			ReadyReason:    "NeutronReady",
-			ReadyMessage:   "Projected Neutron CR is ready",
-			WaitingReason:  "WaitingForNeutron",
-			WaitingMessage: fmt.Sprintf("Neutron %q is not ready", nn.Name),
-			// An Invalid (HTTP 422) rejection from the Neutron API server means the
-			// projected spec violates a CRD/webhook rule: surface a distinct,
-			// actionable reason so the wedge is diagnosable from the condition.
-			RejectedReason: "NeutronProjectionRejected",
-			RejectedMessage: func(err error) string {
-				return fmt.Sprintf("Neutron API server rejected the projected spec; reconcile the ControlPlane spec "+
-					"to a valid projection to recover: %v", err)
-			},
-			ErrorReason:     "NeutronError",
-			ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Neutron: %v", err) },
-			WaitRequeue:     infraRequeueAfter,
-			Conditions:      &cp.Status.Conditions,
-			Generation:      cp.Generation,
-			ChildConditions: func(n *neutronv1alpha1.Neutron) []metav1.Condition { return n.Status.Conditions },
-			Unowned:         crossNamespace,
-		})
+		serviceChildProjection(cp, conditionTypeNeutronReady, nn, crossNamespace,
+			func(n *neutronv1alpha1.Neutron) []metav1.Condition { return n.Status.Conditions }))
 	if err != nil {
 		return res, err
 	}

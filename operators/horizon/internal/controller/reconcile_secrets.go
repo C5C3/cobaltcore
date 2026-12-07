@@ -18,16 +18,6 @@ import (
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
-// effectiveSecretKeyKey returns the Secret data key holding the Django
-// SECRET_KEY, defaulting to horizonv1alpha1.DefaultSecretKeyKey when
-// spec.secretKeyRef.key is empty (a CR that bypassed the defaulting webhook).
-func effectiveSecretKeyKey(horizon *horizonv1alpha1.Horizon) string {
-	if key := horizon.Spec.SecretKeyRef.Key; key != "" {
-		return key
-	}
-	return horizonv1alpha1.DefaultSecretKeyKey
-}
-
 // reconcileSecrets checks that the ESO-provided Django SECRET_KEY Secret
 // exists before proceeding and returns the SHA-256 digest of the key
 // material. The digest is stamped into a pod-template annotation by
@@ -61,7 +51,7 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 	// Secret is read first (steady-state fast path) and the ExternalSecret is
 	// only consulted to attribute the cause of a miss.
 	key := client.ObjectKey{Namespace: horizon.Namespace, Name: horizon.Spec.SecretKeyRef.Name}
-	dataKey := effectiveSecretKeyKey(horizon)
+	dataKey := horizon.Spec.EffectiveSecretKeyKey()
 	state, err := secrets.GateSyncedSecret(ctx, children, key, dataKey)
 	if err != nil {
 		return ctrl.Result{}, "", err

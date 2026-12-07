@@ -24,6 +24,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
 
@@ -62,7 +63,8 @@ func placementFakeClientBuilder(objs ...client.Object) *fake.ClientBuilder {
 		WithScheme(testScheme()).
 		WithObjects(objs...).
 		WithStatusSubresource(&placementv1alpha1.Placement{}).
-		WithIndex(&placementv1alpha1.Placement{}, PlacementSecretNameIndexKey, placementSecretNameExtractor)
+		WithIndex(&placementv1alpha1.Placement{}, PlacementSecretNameIndexKey, placementSecretNameExtractor).
+		WithIndex(&placementv1alpha1.Placement{}, watch.PolicyConfigMapIndexKey, watch.ParentRefIndexer(placementPolicyConfigMapRef))
 }
 
 // newPlacementTestReconciler builds a PlacementReconciler over a fake client

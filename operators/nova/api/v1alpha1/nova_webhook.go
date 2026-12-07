@@ -276,22 +276,8 @@ func (w *NovaWebhook) Default(_ context.Context, obj *Nova) error {
 	// ServiceUser identity defaults. The block is required, so only its fields
 	// are filled, and each only when empty so an explicit value is never
 	// clobbered. A minimal block need only supply the password Secret reference.
-	su := &obj.Spec.ServiceUser
-	if su.Username == "" {
-		su.Username = "nova"
-	}
-	if su.ProjectName == "" {
-		su.ProjectName = "service"
-	}
-	if su.UserDomainName == "" {
-		su.UserDomainName = "Default"
-	}
-	if su.ProjectDomainName == "" {
-		su.ProjectDomainName = "Default"
-	}
-	if su.SecretRef.Key == "" {
-		su.SecretRef.Key = DefaultServiceUserSecretKey
-	}
+	// The reconciler renders from the same resolution.
+	obj.Spec.ServiceUser = obj.Spec.EffectiveServiceUser()
 
 	if obj.Spec.Metadata.SharedSecretRef.Key == "" {
 		obj.Spec.Metadata.SharedSecretRef.Key = DefaultSharedSecretKey

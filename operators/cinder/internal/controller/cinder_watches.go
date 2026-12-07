@@ -222,6 +222,11 @@ func memcachedToCinderMapper(c client.Reader) handler.MapFunc {
 		})
 }
 
+// cinderPolicyConfigMapRef is the watch.PolicyConfigMapIndexKey extractor for Cinder.
+var cinderPolicyConfigMapRef = watch.PolicyConfigMapRef(func(c *cinderv1alpha1.Cinder) *commonv1.PolicySpec {
+	return c.Spec.PolicyOverrides
+})
+
 // storeToCinderMapper returns a MapFunc that enqueues the Cinder CRs whose
 // effective secret store reference resolves to the changed store object.
 // watchedKind selects which store scope this mapper is registered against — a

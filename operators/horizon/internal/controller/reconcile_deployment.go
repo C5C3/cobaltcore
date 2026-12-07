@@ -75,7 +75,8 @@ func selectorLabels(horizon *horizonv1alpha1.Horizon) map[string]string {
 
 // reconcileDeployment ensures the dashboard Deployment, Service, and PDB
 // exist with the correct spec. It sets the DeploymentReady condition and the
-// status endpoint when the Deployment becomes available.
+// status endpoint once the Deployment is available and its rollout has
+// converged on the current pod template.
 func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string) (ctrl.Result, error) {
 	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, horizon, deploy)
@@ -144,6 +145,24 @@ func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children cl
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
+	// Availability alone tolerates a surge: the pods of the previous template
+	// keep the Deployment available while a new template's pods fail, so an
+	// old healthy replica would vouch for a rollout that never lands. The
+	// rollout is done only once every replica runs the current template and is
+	// available, which is also what lets the prune step after this one drop
+	// older ConfigMaps.
+	if !deployment.RolledOut(deploy) {
+		log.FromContext(ctx).Info("Horizon dashboard deployment still rolling out, requeuing")
+		conditions.SetCondition(&horizon.Status.Conditions, metav1.Condition{
+			Type:               "DeploymentReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: horizon.Generation,
+			Reason:             "WaitingForDeployment",
+			Message:            "Waiting for every Horizon dashboard replica to run the current pod template and become available",
+		})
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
+	}
+
 	// Status.Endpoint derivation is delegated to horizonStatusEndpoint so
 	// that the gateway-aware public URL is used when spec.gateway is set, and
 	// the cluster-local URL otherwise.
@@ -194,7 +213,7 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 						LocalObjectReference: corev1.LocalObjectReference{
 							Name: horizon.Spec.SecretKeyRef.Name,
 						},
-						Key: effectiveSecretKeyKey(horizon),
+						Key: horizon.Spec.EffectiveSecretKeyKey(),
 					},
 				},
 			}},

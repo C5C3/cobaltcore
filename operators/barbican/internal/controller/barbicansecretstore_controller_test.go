@@ -621,6 +621,9 @@ func TestSecretStoreReconcile_ManagedMintsCredentials(t *testing.T) {
 	g.Expect(condition(updated, conditionTypeCredentialsReady).Reason).To(Equal(conditionReasonCredentialsAvailable))
 	g.Expect(condition(updated, "Ready").Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(updated.Status.ObservedGeneration).To(Equal(int64(1)))
+	updated.Generation++
+	_, _ = f.reconciler.updateStatus(context.Background(), updated, &updated.Status, ctrl.Result{}, nil)
+	g.Expect(condition(updated, "Ready").Message).To(ContainSubstring("last observed generation"))
 }
 
 // ptrTrue returns a pointer to true, for the owner-reference assertion.

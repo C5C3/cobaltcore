@@ -331,8 +331,9 @@ has to outlive the selection.
 Eight sub-reconcilers set eight condition types: the client-Secret step reports
 under `CentralReady`, the condition of the central step before it, and the
 Fabric step also sets `RoutesAdvertised`, which is no sub-condition. The
-aggregate `Ready` is `True` only when the other seven are. For the pipeline that
-sets them see [Reconciler Architecture](./ovn-reconciler.md).
+aggregate `Ready` is `True` only when the other seven are, for the current
+generation, and the pass succeeded. For the pipeline that sets them see
+[Reconciler Architecture](./ovn-reconciler.md).
 
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
@@ -372,7 +373,8 @@ sets them see [Reconciler Architecture](./ovn-reconciler.md).
 | `RoutesAdvertised` | Unknown | `RouteProbeDeferred` | The `OVNCentral` has not published its Southbound address; no Job runs |
 | `RoutesAdvertised` | Unknown | `RouteProbePending` | No probe Job has finished yet |
 | `Ready` | True | `AllReady` | All seven sub-conditions are True |
-| `Ready` | False | `NotAllReady` | At least one is not |
+| `Ready` | False | `NotAllReady` | At least one is missing, observed at an earlier generation, or not True |
+| `Ready` | False | `ReconcileError` | All seven are current and True, and the pass returned an error |
 | `VPAReady` | True | `VPAReady` | The VerticalPodAutoscaler of every opted-in workload is applied; the message names them. See [VerticalAutoscalingSpec](../keystone/keystone-crd.md#vpaready-condition) |
 | `VPAReady` | True | `VPANotRequired` | No workload opts in (`spec.verticalAutoscaling` unset); a VPA the CR created before is deleted |
 | `VPAReady` | False | `VPANotInstalled` | A workload opts in, but the cluster the children land on does not serve `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`. Nothing is created, and the other conditions still converge |

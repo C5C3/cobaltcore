@@ -47,6 +47,7 @@ func readyBarbicanDeployment(barbican *barbicanv1alpha1.Barbican) *appsv1.Deploy
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
@@ -126,6 +127,25 @@ func TestReconcileDeployment_CreatesWorkloadAndWaitsForRollout(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForDeployment))
 	g.Expect(barbican.Status.Endpoint).To(BeEmpty(),
 		"the endpoint is only advertised once the Deployment is available")
+}
+
+// Old-template pods keep a surge ready while the new template never becomes
+// ready; they must not vouch for it, so the step keeps waiting.
+func TestReconcileDeployment_SurgeReadyRolloutKeepsWaiting(t *testing.T) {
+	g := NewGomegaWithT(t)
+	barbican := testBarbican()
+	surging := readyBarbicanDeployment(barbican)
+	surging.Status.UpdatedReplicas = 0
+	surging.Status.Replicas++
+	r := newBarbicanTestReconciler(barbican, surging)
+
+	res, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
+		validProjection(), deploymentConfigSecretName, "", "")
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).NotTo(BeZero())
+	g.Expect(barbicanCondition(barbican, "DeploymentReady").Reason).To(Equal(conditionReasonWaitingForDeployment))
+	g.Expect(barbican.Status.Endpoint).To(BeEmpty())
 }
 
 // status.endpoint is the same URL the rendered [DEFAULT] host_href carries, so

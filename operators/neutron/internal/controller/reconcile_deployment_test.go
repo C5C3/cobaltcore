@@ -43,8 +43,8 @@ func neutronKey(neutron *neutronv1alpha1.Neutron) client.ObjectKey {
 }
 
 // readyNeutronDeployment returns the API Deployment the step builds, with the
-// status of a completed rollout: every replica updated, ready, counted, and the
-// Available condition set.
+// status of a completed rollout: every replica updated, ready, available,
+// counted, and the Available condition set.
 func readyNeutronDeployment(neutron *neutronv1alpha1.Neutron) *appsv1.Deployment {
 	deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "")
 	markDeploymentRolledOut(deploy)
@@ -59,6 +59,7 @@ func markDeploymentRolledOut(deploy *appsv1.Deployment) {
 	deploy.Status.ObservedGeneration = 1
 	deploy.Status.ReadyReplicas = replicas
 	deploy.Status.UpdatedReplicas = replicas
+	deploy.Status.AvailableReplicas = replicas
 	deploy.Status.Replicas = replicas
 	deploy.Status.Conditions = []appsv1.DeploymentCondition{
 		{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
@@ -536,6 +537,64 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilTheImageIsDrained(t *testing
 		recorder, ok := r.Recorder.(*record.FakeRecorder)
 		g.Expect(ok).To(BeTrue())
 		g.Expect(collectEvents(recorder)).To(ContainElement(ContainSubstring("DeploymentRolloutComplete")))
+	})
+}
+
+// TestReconcileDeployment_WaitsForTheRolloutToComplete pins the steady-state
+// gate: a Deployment that is available by the surge-tolerant measure while a pod
+// of the previous template still serves is not ready, because that pod still
+// runs the old config revision and an old healthy replica must not vouch for the
+// current spec.
+func TestReconcileDeployment_WaitsForTheRolloutToComplete(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := validNeutron()
+	surging := readyNeutronDeployment(neutron)
+	surging.Status.Replicas++
+	r := newNeutronTestReconciler(neutron, surging)
+
+	res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+	cond := neutronCondition(neutron, "DeploymentReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForDeployment))
+	g.Expect(cond.Message).To(ContainSubstring("current pod template"))
+	g.Expect(neutron.Status.Endpoint).To(BeEmpty())
+}
+
+// TestReconcileDeployment_StalledRolloutReportsTheDeadline pins the report of a
+// rollout past its progress deadline: the old pods keep the Deployment
+// Available, so only the Progressing condition of the current generation tells
+// a stalled rollout from one that is still under way. TestRolloutStalled in
+// internal/common/deployment covers a deadline reported for an earlier
+// generation.
+func TestReconcileDeployment_StalledRolloutReportsTheDeadline(t *testing.T) {
+	stalled := func(neutron *neutronv1alpha1.Neutron) *appsv1.Deployment {
+		deploy := readyNeutronDeployment(neutron)
+		deploy.Status.UpdatedReplicas = 0
+		deploy.Status.Conditions = append(deploy.Status.Conditions, appsv1.DeploymentCondition{
+			Type:    appsv1.DeploymentProgressing,
+			Status:  corev1.ConditionFalse,
+			Reason:  deployment.ReasonProgressDeadlineExceeded,
+			Message: `ReplicaSet "neutron-abc" has timed out progressing.`,
+		})
+		return deploy
+	}
+
+	t.Run("the current rollout", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := validNeutron()
+		r := newNeutronTestReconciler(neutron, stalled(neutron))
+
+		res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
+		cond := neutronCondition(neutron, "DeploymentReady")
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(deployment.ReasonProgressDeadlineExceeded))
+		g.Expect(cond.Message).To(ContainSubstring("has timed out progressing"))
 	})
 }
 

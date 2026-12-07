@@ -7,6 +7,7 @@
 package database
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	envtestutil "github.com/c5c3/cobaltcore/internal/common/testutil/envtest"
@@ -80,10 +82,34 @@ func TestIntegration_ReconcileProvision(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(simulators.SimulateGrantReady(ctx, c, dbKey)).To(Succeed())
 
-	// All three Ready: provisioning is complete.
+	// All three Ready: provisioning is complete, on the readiness the API server
+	// reports, without sending any of the three converged CRs.
+	counted := &applyCounter{Client: c}
+	params.Client = counted
 	res, err = ReconcileProvision(ctx, params)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(counted.applies).To(BeZero())
+
+	// A resized connection cap is still applied, and only to the User.
+	params.MaxUserConnections = 20
+	_, err = ReconcileProvision(ctx, params)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(counted.applies).To(Equal(1))
+	user := &mariadbv1alpha1.User{}
+	g.Expect(c.Get(ctx, dbKey, user)).To(Succeed())
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(20)))
+}
+
+// applyCounter counts the applies sent through the client it wraps.
+type applyCounter struct {
+	client.Client
+	applies int
+}
+
+func (c *applyCounter) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.applies++
+	return c.Client.Apply(ctx, obj, opts...)
 }
 
 // TestIntegration_ReconcileProvision_additionalSchemas drives a two-schema block
@@ -188,8 +214,10 @@ func TestIntegration_ReconcileProvision_additionalSchemas(t *testing.T) {
 	}
 
 	// The finalizer sweeps the additional schema's CRs along with the primary
-	// ones.
-	g.Expect(FinalizeResources(ctx, c, primaryKey, "nova_cell0")).To(Succeed())
+	// ones, all controlled by an owner named apart from the instance.
+	requested, err := FinalizeOwnedInstance(ctx, c, scheme, owner, "nova", "nova_cell0")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(requested).To(BeTrue())
 	swept := []struct {
 		obj client.Object
 		key client.ObjectKey

@@ -10,10 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
@@ -553,43 +556,194 @@ func TestReconcileConfig_UserConnectionParametersRenderIntoTheFile(t *testing.T)
 	})
 }
 
-// TestReconcileConfig_PrunesToRetainCount pins the rollback depth: three
-// historical ConfigMaps survive beside the current one.
-func TestReconcileConfig_PrunesToRetainCount(t *testing.T) {
+// TestReconcileConfig_PolicyConfigMapInputs covers the policy ConfigMap as a
+// resolved input: an edit renders a new revision, and a ConfigMap that cannot be
+// read renders nothing, so the revision the pods mount stays in place and
+// SecretsReady reports the failure.
+func TestReconcileConfig_PolicyConfigMapInputs(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cinder := cinderForConfig()
+	rules := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "cinder-policy", Namespace: testNamespace},
+		Data:       map[string]string{"policy.yaml": "volume:create: role:admin"},
+	}
+	cinder.Spec.PolicyOverrides = &commonv1.PolicySpec{
+		ConfigMapRef: &corev1.LocalObjectReference{Name: rules.Name},
+	}
+	r, first := renderConfig(t, cinder, rules)
+	g.Expect(renderedConfigMap(t, r, first.configMapName).Data[policyYAMLDataKey]).To(ContainSubstring("role:admin"))
+
+	rules.Data["policy.yaml"] = "volume:create: role:member"
+	g.Expect(r.Update(ctx, rules)).To(Succeed())
+	_, edited, err := r.reconcileConfig(ctx, r.Client, cinder)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(edited.configMapName).NotTo(Equal(first.configMapName), "a policy edit renders a new revision")
+
+	g.Expect(r.Delete(ctx, rules)).To(Succeed())
+	before := listNames(t, r, &corev1.ConfigMapList{}, configBaseName(cinder))
+	_, art, err := r.reconcileConfig(ctx, r.Client, cinder)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(art).To(Equal(configArtifacts{}))
+	g.Expect(listNames(t, r, &corev1.ConfigMapList{}, configBaseName(cinder))).To(ConsistOf(before),
+		"a failed read writes no revision and deletes none")
+	cond := cinderCondition(cinder, "SecretsReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
+}
+
+// TestReconcileConfig_ServiceUserDefaultsReachTheRender pins that a CR written
+// past the defaulting webhook renders the identity an admitted one does: the
+// reconciler resolves the same defaults (CinderSpec.EffectiveServiceUser), and
+// an explicit value still wins.
+func TestReconcileConfig_ServiceUserDefaultsReachTheRender(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := cinderForConfig()
-	baseName := cinder.Name + "-config"
+	cinder.Spec.ServiceUser = &cinderv1alpha1.ServiceUserSpec{
+		ProjectName: "services",
+		SecretRef:   commonv1.SecretRefSpec{Name: "cinder-service-user"},
+	}
+
+	conf := renderCinderConf(t, cinder)
+
+	section := iniSection(conf, "keystone_authtoken")
+	g.Expect(section).To(HaveKeyWithValue("username", "cinder"))
+	g.Expect(section).To(HaveKeyWithValue("project_name", "services"))
+	g.Expect(section).To(HaveKeyWithValue("user_domain_name", "Default"))
+	g.Expect(section).To(HaveKeyWithValue("project_domain_name", "Default"))
+	g.Expect(effectiveServiceUserKey(cinder)).To(Equal("password"))
+	g.Expect(cinder.Spec.ServiceUser.Username).To(BeEmpty(), "resolving the defaults leaves the spec alone")
+}
+
+// revision returns one content-hashed revision of an artefact the Cinder owns
+// under baseName, created at second i so the pruner orders it.
+func revision(obj client.Object, cinder *cinderv1alpha1.Cinder, baseName string, i int) client.Object {
+	obj.SetName(fmt.Sprintf("%s-%d", baseName, i))
+	obj.SetNamespace(testNamespace)
+	obj.SetLabels(map[string]string{config.ConfigBaseLabelKey: baseName})
+	obj.SetOwnerReferences([]metav1.OwnerReference{
+		*metav1.NewControllerRef(cinder, cinderv1alpha1.GroupVersion.WithKind("Cinder")),
+	})
+	obj.SetCreationTimestamp(metav1.NewTime(time.Unix(int64(i+1), 0)))
+	return obj
+}
+
+// listNames returns the names of the objects list holds under baseName.
+func listNames(t *testing.T, r *CinderReconciler, list client.ObjectList, baseName string) []string {
+	t.Helper()
+	if err := r.List(context.Background(), list, client.InNamespace(testNamespace),
+		client.MatchingLabels{config.ConfigBaseLabelKey: baseName}); err != nil {
+		t.Fatalf("listing %s revisions: %v", baseName, err)
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		t.Fatalf("extracting %s revisions: %v", baseName, err)
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		names = append(names, item.(client.Object).GetName())
+	}
+	return names
+}
+
+// TestReconcileConfig_LeavesHistoryToTheConvergedPass pins that rendering a
+// revision deletes none: the pods of the rollout it starts still mount the
+// previous ones.
+func TestReconcileConfig_LeavesHistoryToTheConvergedPass(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := cinderForConfig()
+	base := configBaseName(cinder)
 
 	stale := make([]client.Object, 0, 5)
 	for i := range 5 {
-		stale = append(stale, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-stale%d", baseName, i),
-				Namespace: testNamespace,
-				Labels:    map[string]string{config.ConfigBaseLabelKey: baseName},
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: cinderv1alpha1.GroupVersion.String(),
-					Kind:       "Cinder",
-					Name:       cinder.Name,
-					UID:        cinder.UID,
-					Controller: ptr.To(true),
-				}},
-			},
-		})
+		stale = append(stale, revision(&corev1.ConfigMap{}, cinder, base, i))
 	}
 	r, art := renderConfig(t, cinder, stale...)
 
-	var configMaps corev1.ConfigMapList
-	g.Expect(r.List(context.Background(), &configMaps, client.InNamespace(testNamespace),
-		client.MatchingLabels{config.ConfigBaseLabelKey: baseName})).To(Succeed())
+	g.Expect(listNames(t, r, &corev1.ConfigMapList{}, base)).To(HaveLen(len(stale) + 1))
+	g.Expect(listNames(t, r, &corev1.ConfigMapList{}, base)).To(ContainElement(art.configMapName))
+}
 
-	names := make([]string, 0, len(configMaps.Items))
-	for i := range configMaps.Items {
-		names = append(names, configMaps.Items[i].Name)
+// TestPruneArtifactHistory pins the rollback depth and the two things that keep
+// a superseded revision beyond it: a rollout still in flight, which keeps every
+// revision, and a Job that mounts one, which keeps that one.
+func TestPruneArtifactHistory(t *testing.T) {
+	ctx := context.Background()
+	cinder := cinderForConfig()
+	configBase := configBaseName(cinder)
+	backendBase := backendSecretBaseName(cinder, "nfs")
+	backupBase := backupSecretBaseName(cinder, "target")
+
+	fixture := func(extra ...client.Object) (*CinderReconciler, *pipelineState) {
+		objs := []client.Object{cinder}
+		for i := range 6 {
+			objs = append(objs,
+				revision(&corev1.ConfigMap{}, cinder, configBase, i),
+				revision(&corev1.Secret{}, cinder, backendBase, i),
+				revision(&corev1.Secret{}, cinder, backupBase, i))
+		}
+		backend := testBackendProjection("nfs")
+		backend.secretName = backendBase + "-5"
+		backup := testBackupProjection()
+		backup.name = "target"
+		backup.secretName = backupBase + "-5"
+		return newCinderTestReconciler(append(objs, extra...)...), &pipelineState{
+			art:      configArtifacts{configMapName: configBase + "-5"},
+			backends: []backendProjection{backend},
+			backup:   backup,
+		}
 	}
-	g.Expect(names).To(HaveLen(defaultConfigMapRetainCount+1),
-		"the current ConfigMap plus %d historical ones", defaultConfigMapRetainCount)
-	g.Expect(names).To(ContainElement(art.configMapName))
+
+	t.Run("a converged pass keeps the current revision and three more", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		// A purge run started from an older CronJob template still mounts revision 1.
+		purge := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "purge", Namespace: testNamespace}}
+		purge.Spec.Template.Spec.Volumes = []corev1.Volume{{
+			Name: configVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: configBase + "-1"},
+			}},
+		}}
+		r, state := fixture(purge, readyCinderDeployment(cinder))
+
+		g.Expect(r.pruneArtifactHistory(ctx, r.Client, cinder, state)).To(Succeed())
+
+		g.Expect(listNames(t, r, &corev1.ConfigMapList{}, configBase)).To(ConsistOf(
+			configBase+"-1", configBase+"-2", configBase+"-3", configBase+"-4", configBase+"-5"),
+			"revision 1 stays while the Job mounts it")
+		g.Expect(listNames(t, r, &corev1.SecretList{}, backendBase)).To(ConsistOf(
+			backendBase+"-2", backendBase+"-3", backendBase+"-4", backendBase+"-5"))
+		g.Expect(listNames(t, r, &corev1.SecretList{}, backupBase)).To(ConsistOf(
+			backupBase+"-2", backupBase+"-3", backupBase+"-4", backupBase+"-5"))
+
+		g.Expect(r.Delete(ctx, purge)).To(Succeed())
+		g.Expect(r.pruneArtifactHistory(ctx, r.Client, cinder, state)).To(Succeed())
+		g.Expect(listNames(t, r, &corev1.ConfigMapList{}, configBase)).NotTo(ContainElement(configBase+"-1"),
+			"the revision goes with the last Job that mounted it")
+	})
+
+	t.Run("a rollout in flight keeps every revision", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		rolling := readyCinderDeployment(cinder)
+		rolling.Status.UpdatedReplicas--
+		r, state := fixture(rolling)
+
+		g.Expect(r.pruneArtifactHistory(ctx, r.Client, cinder, state)).To(Succeed())
+
+		g.Expect(listNames(t, r, &corev1.ConfigMapList{}, configBase)).To(HaveLen(6))
+		g.Expect(listNames(t, r, &corev1.SecretList{}, backendBase)).To(HaveLen(6))
+		g.Expect(listNames(t, r, &corev1.SecretList{}, backupBase)).To(HaveLen(6))
+	})
+
+	t.Run("a pass without a rendered revision prunes nothing", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		r, state := fixture()
+		state.art = configArtifacts{}
+
+		g.Expect(r.pruneArtifactHistory(ctx, r.Client, cinder, state)).To(Succeed())
+
+		g.Expect(listNames(t, r, &corev1.ConfigMapList{}, configBase)).To(HaveLen(6))
+	})
 }
 
 // TestOperatorDefaults_RegistryDriftGuard asserts that every key the renderer

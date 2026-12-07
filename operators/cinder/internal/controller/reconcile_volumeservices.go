@@ -233,12 +233,13 @@ func (r *CinderReconciler) reconcileVolumeServices(ctx context.Context, children
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("ensuring volume Deployment %s: %w", deploy.Name, err)
 		}
-		if !ready {
+		// Under the Recreate strategy the old pod still counts as ready until the
+		// deployment controller stops it, so a backend waits for its whole rollout.
+		backendRolledOut := deployment.RolledOut(deploy)
+		if !ready || !backendRolledOut {
 			notReady = append(notReady, backend.name)
 		}
-		if !cinderDeploymentRolledOut(deploy) {
-			rolledOut = false
-		}
+		rolledOut = rolledOut && backendRolledOut
 	}
 
 	stopped, err := r.pruneVolumeDeployments(ctx, children, cinder, backends)

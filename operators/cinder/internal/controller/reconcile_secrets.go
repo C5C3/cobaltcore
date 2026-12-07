@@ -20,12 +20,13 @@ import (
 
 // effectiveServiceUserKey returns the Secret data key holding the service-user
 // password, defaulting to "password" when spec.serviceUser.secretRef.key is
-// empty (a CR that bypassed the defaulting webhook). A Cinder deployed without
-// the Keystone integration carries no spec.serviceUser at all; callers gate on
-// that before they use the key.
+// empty (a CR that bypassed the defaulting webhook), the default the webhook
+// applies (CinderSpec.EffectiveServiceUser). A Cinder deployed without the
+// Keystone integration carries no spec.serviceUser at all; callers gate on that
+// before they use the key.
 func effectiveServiceUserKey(cinder *cinderv1alpha1.Cinder) string {
-	if cinder.Spec.ServiceUser != nil && cinder.Spec.ServiceUser.SecretRef.Key != "" {
-		return cinder.Spec.ServiceUser.SecretRef.Key
+	if serviceUser := cinder.Spec.EffectiveServiceUser(); serviceUser != nil {
+		return serviceUser.SecretRef.Key
 	}
 	return "password"
 }

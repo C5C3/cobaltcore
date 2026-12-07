@@ -20,6 +20,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 )
@@ -1210,14 +1211,21 @@ func TestEnsureHPA_idempotent(t *testing.T) {
 	s := newScheme()
 	owner := testOwner()
 
+	applies := 0
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithObjects(owner).
+		WithReturnManagedFields().
+		WithInterceptorFuncs(interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			applies++
+			return c.Apply(ctx, obj, opts...)
+		}}).
 		Build()
 
 	ctx := context.Background()
 	g.Expect(EnsureHPA(ctx, c, s, owner, testHPA())).To(Succeed())
 	g.Expect(EnsureHPA(ctx, c, s, owner, testHPA())).To(Succeed())
+	g.Expect(applies).To(Equal(1), "a converged HPA should not be applied again")
 
 	list := &autoscalingv2.HorizontalPodAutoscalerList{}
 	g.Expect(c.List(ctx, list, client.InNamespace("default"))).To(Succeed())
@@ -1341,16 +1349,4 @@ func TestDeleteHPA_deletes(t *testing.T) {
 	list := &autoscalingv2.HorizontalPodAutoscalerList{}
 	g.Expect(c.List(context.Background(), list, client.InNamespace("default"))).To(Succeed())
 	g.Expect(list.Items).To(BeEmpty())
-}
-
-func TestDeleteHPA_noop_when_absent(t *testing.T) {
-	g := NewGomegaWithT(t)
-	s := newScheme()
-
-	c := fake.NewClientBuilder().
-		WithScheme(s).
-		Build()
-
-	err := DeleteHPA(context.Background(), c, "default", "nonexistent-hpa")
-	g.Expect(err).NotTo(HaveOccurred())
 }

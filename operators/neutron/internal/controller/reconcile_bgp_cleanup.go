@@ -201,7 +201,7 @@ func pluginFreeRolloutPending(ctx context.Context, children client.Client,
 		case err != nil:
 			return "", fmt.Errorf("reading Deployment %s: %w", name, err)
 		}
-		if !neutronDeploymentRolledOut(&deploy) ||
+		if !deployment.RolledOut(&deploy) ||
 			ptr.Deref(deploy.Status.TerminatingReplicas, 0) != 0 ||
 			mountedConfigMap(&deploy) != configMapName {
 			return "Deployment " + name, nil

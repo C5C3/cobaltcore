@@ -175,19 +175,22 @@ deletion branch runs before the gate.
 | `ReconciliationSuspended` | Normal | `spec.suspend` is `true` and the CR does not carry `Suspended=True` yet; the gate sets the condition | `Reconciliation suspended by spec.suspend` |
 | `ReconciliationResumed` | Normal | `spec.suspend` is cleared on a CR that carries a `Suspended` condition; the gate removes it | `Reconciliation resumed: spec.suspend is cleared` |
 
-**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called from
-`Reconcile` in `barbican_controller.go` right after the deletion branch
+**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called by
+the shared `lifecycle.Service` (`internal/common/lifecycle`) right after the
+deletion stage
 
 ### Finalization
 
-Emitted while the finalizer tears a deleted Barbican CR down.
-`FinalizingDatabase` is gated on live MariaDB cleanup work remaining, so
-brownfield CRs (no MariaDB CRs) and repeated requeue polls do not produce noise.
+Emitted while the finalizer tears a deleted Barbican CR down. Both database
+events are managed-mode only: a brownfield CR (`spec.database.host`, no
+`clusterRef`) created no MariaDB CRs and releases its finalizer without either.
+`FinalizingDatabase` fires only on a pass that issued a Delete, so a pass that
+finds the CRs terminating or gone does not repeat it.
 
 | Reason | Type | Trigger Condition | Example Message |
 | --- | --- | --- | --- |
-| `FinalizingDatabase` | Normal | Deletion begins while MariaDB Database/User/Grant CRs are still live | `Cleaning up MariaDB Database, User, and Grant before removing Barbican` |
-| `DatabaseFinalized` | Normal | MariaDB resources marked for deletion; finalizer released | `MariaDB Database, User, and Grant marked for deletion; releasing finalizer` |
+| `FinalizingDatabase` | Normal | The pass issued a Delete for a MariaDB Database, User or Grant this Barbican controls; the finalizer is held for one more pass | `Cleaning up MariaDB Database, User, and Grant before removing Barbican` |
+| `DatabaseFinalized` | Normal | No MariaDB CR this Barbican controls is left live (each is terminating or gone); the finalizer is released | `Owned MariaDB resources are absent or terminating; releasing finalizer` |
 | `RemoteChildrenAbandoned` | Warning | Deletion begins while the target cluster the CR named no longer resolves; the finalizer is released without touching what was written there | `Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it` |
 
 **Source:** `reconcileDelete` in `barbican_controller.go`
@@ -281,7 +284,7 @@ groups:
 
 ## Event Flow
 
-![The event flow of the Barbican operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. BarbicanReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; reconcileSecretStores() emits Warning BarbicanSecretStoreSkipped when credentials unreadable; Warning SecretStoreDetached when store de-projected; nothing when no/several defaults (condition only); reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys (gated on transition into ExtraConfigHealthy=False, Reason=OwnedKeysOverridden); reconcileDBClean() emits Warning DBCleanJobFailed when newest terminal run failed; Warning DBCleanMetricEmissionDeferred when Job-UID patch fails; reconcileDatabase() emits nothing when tag/release mismatch (condition only); Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or ImageReleaseMismatch when release gate refuses; Warning DBSyncFailed when db_sync fails; Warning DBIndexFailed when db-index fails; Normal DatabaseSynced when both Jobs succeed; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; BarbicanSecretStoreReconciler.Reconcile(): Warning InstanceNotFound or WaitingForInstance or WaitingForInstanceTLS or InstanceNotProvisioned or ProvisioningDenied or OpenBaoUnreachable or InvalidCredentials when reconcileManaged(); Warning WaitingForCredentials or InvalidCredentials or InsufficientCapabilities or OpenBaoUnreachable when reconcileBrownfield(); nothing when config projection observed (condition only);](../../diagrams/service-barbican-events.svg)
+![The event flow of the Barbican operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. BarbicanReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when Delete issued on an owned MariaDB CR; Normal DatabaseFinalized when owned MariaDB CRs terminating or gone; reconcileSecretStores() emits Warning BarbicanSecretStoreSkipped when credentials unreadable; Warning SecretStoreDetached when store de-projected; nothing when no/several defaults (condition only); reconcileDBConnectionSecret() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when spec.extraConfig overrides operator-owned keys (gated on transition into ExtraConfigHealthy=False, Reason=OwnedKeysOverridden); reconcileDBClean() emits Warning DBCleanJobFailed when newest terminal run failed; Warning DBCleanMetricEmissionDeferred when Job-UID patch fails; reconcileDatabase() emits nothing when tag/release mismatch (condition only); Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or ImageReleaseMismatch when release gate refuses; Warning DBSyncFailed when db_sync fails; Warning DBIndexFailed when db-index fails; Normal DatabaseSynced when both Jobs succeed; Warning DBSyncMetricEmissionDeferred when Job-UID patch fails; BarbicanSecretStoreReconciler.Reconcile(): Warning InstanceNotFound or WaitingForInstance or WaitingForInstanceTLS or InstanceNotProvisioned or ProvisioningDenied or OpenBaoUnreachable or InvalidCredentials when reconcileManaged(); Warning WaitingForCredentials or InvalidCredentials or InsufficientCapabilities or OpenBaoUnreachable when reconcileBrownfield(); nothing when config projection observed (condition only);](../../diagrams/service-barbican-events.svg)
 
 The figure draws which sub-reconciler emits which event, and on what. The
 [Event Reasons Reference](#event-reasons-reference) describes every reason.

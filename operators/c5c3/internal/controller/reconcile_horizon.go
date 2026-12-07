@@ -134,16 +134,8 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 	}
 
 	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Horizon projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypeHorizonReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Horizon projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeHorizonReady, conditionTypeKeystoneReady); wait {
+		return res, nil
 	}
 
 	// Resolve the Horizon image. spec.services.horizon.image overrides the
@@ -334,15 +326,17 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		return ctrl.Result{}, err
 	}
 
-	// Mirror the child's Ready condition into HorizonReady.
-	if !conditions.IsReady(horizon.Status.Conditions) {
+	// Mirror the child's Ready condition into HorizonReady. CreateOrUpdate leaves
+	// the generation this projection produced in horizon, and only a Ready
+	// reported for it counts.
+	if !conditions.IsReadyAt(horizon.Status.Conditions, horizon.Generation) {
 		logger.Info("Horizon CR not ready, requeuing", "horizon", horizon.Name)
 		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeHorizonReady,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cp.Generation,
 			Reason:             "WaitingForHorizon",
-			Message:            fmt.Sprintf("Horizon %q is not ready", horizon.Name),
+			Message:            horizonWaitingMessage(horizon),
 		})
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
@@ -372,6 +366,20 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 	return ctrl.Result{}, nil
 }
 
+// horizonWaitingMessage is the HorizonReady message while the projected child
+// is not Ready for its current generation, naming a Ready left from an earlier
+// one and a child suspended by hand, which holds the change until resumed.
+func horizonWaitingMessage(horizon *horizonv1alpha1.Horizon) string {
+	if conditions.Observe(horizon.Status.Conditions, conditionTypeReady, horizon.Generation) != conditions.ObservationStale {
+		return fmt.Sprintf("Horizon %q is not ready", horizon.Name)
+	}
+	message := fmt.Sprintf("Horizon %q has not reported Ready for generation %d yet", horizon.Name, horizon.Generation)
+	if conditions.IsTrueAt(horizon.Status.Conditions, commonreconcile.ConditionTypeSuspended, horizon.Generation) {
+		message += "; the child is suspended by spec.suspend"
+	}
+	return message
+}
+
 // projectWebSSO decides what to write onto the Horizon child's spec.websso.
 // current is the block already carried by the fetched child.
 //
@@ -381,14 +389,29 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 // objects, so the SSO button still completes, and clearing the block would roll
 // the dashboard twice (once on the demotion, once on recovery) for nothing.
 // Only a genuine detach, or a ControlPlane spec that no longer carries the
-// browser-facing endpoints the hand-off needs, clears it.
+// browser-facing endpoints the hand-off needs, clears it. The endpoints are
+// checked first, so no retention outlives them.
+//
+// An OIDC backend whose Ready predates its current spec retains current too,
+// whatever its peers report: rebuilding before it confirms the edit would roll
+// the dashboard twice for choices Keystone may not carry yet.
 func projectWebSSO(
 	ctx context.Context,
 	cp *c5c3v1alpha1.ControlPlane,
 	backends []keystonev1alpha1.KeystoneIdentityBackend,
 	current *horizonv1alpha1.WebSSOSpec,
 ) *horizonv1alpha1.WebSSOSpec {
-	if websso := horizonWebSSO(ctx, cp, backends); websso != nil {
+	keystoneURL := webSSOKeystoneURL(ctx, cp, backends)
+	if keystoneURL == "" {
+		return nil
+	}
+	if backendsPendingReady(backends, keystonev1alpha1.IdentityBackendTypeOIDC) {
+		log.FromContext(ctx).Info("an OIDC identity backend has not reported Ready for its current generation yet; "+
+			"retaining the dashboard's websso block until it does",
+			"retained", current != nil)
+		return current
+	}
+	if websso := horizonWebSSO(ctx, keystoneURL, backends); websso != nil {
 		return websso
 	}
 	if backendsAwaitingReady(backends, keystonev1alpha1.IdentityBackendTypeOIDC) {
@@ -457,7 +480,7 @@ func unlistedLDAPDomains(
 	var unlisted []string
 	for i := range backends {
 		b := &backends[i]
-		if b.Spec.Type != keystonev1alpha1.IdentityBackendTypeLDAP || !conditions.IsReady(b.Status.Conditions) {
+		if b.Spec.Type != keystonev1alpha1.IdentityBackendTypeLDAP || !conditions.IsReadyAt(b.Status.Conditions, b.Generation) {
 			continue
 		}
 		listed := slices.ContainsFunc(md.DomainChoices, func(c horizonv1alpha1.DomainChoice) bool {
@@ -506,7 +529,8 @@ const maxProjectedFederationChoices = 16
 // so the dashboard renders no WEBSSO_* settings at all and the login page shows
 // the plain credentials form.
 //
-// It ALSO returns nil when the ControlPlane cannot complete a WebSSO hand-off,
+// keystoneURL is the one webSSOKeystoneURL resolved: projectWebSSO projects no
+// block at all when the ControlPlane cannot complete a WebSSO hand-off,
 // even though backends are Ready. The hand-off needs two endpoints the backends
 // know nothing about: a trusted dashboard origin (trustedDashboards), without
 // which Keystone bounces the browser with "… is not a trusted dashboard host"
@@ -523,20 +547,9 @@ const maxProjectedFederationChoices = 16
 // KeystoneURL is the BROWSER-facing endpoint (keystonePublicEndpoint), not the
 // cluster-local one the dashboard's own Django backend talks to: the SSO
 // redirect is followed by the user's browser.
-func horizonWebSSO(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, backends []keystonev1alpha1.KeystoneIdentityBackend) *horizonv1alpha1.WebSSOSpec {
+func horizonWebSSO(ctx context.Context, keystoneURL string, backends []keystonev1alpha1.KeystoneIdentityBackend) *horizonv1alpha1.WebSSOSpec {
 	federated := readyFederationBackends(backends)
 	if len(federated) == 0 {
-		return nil
-	}
-	logger := log.FromContext(ctx)
-
-	keystoneURL := keystonePublicEndpoint(cp.Spec.Services.Keystone)
-	if len(trustedDashboards(cp)) == 0 || keystoneURL == "" {
-		logger.Info("Ready OIDC identity backends found, but the WebSSO hand-off has no browser-facing endpoints; "+
-			"omitting the login page's SSO choices",
-			"readyBackends", len(federated),
-			"trustedDashboardOrigin", cp.Spec.Services.Horizon.DerivedPublicEndpoint(),
-			"keystoneURL", keystoneURL)
 		return nil
 	}
 
@@ -545,7 +558,7 @@ func horizonWebSSO(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, backends 
 		for i := maxProjectedFederationChoices; i < len(federated); i++ {
 			dropped = append(dropped, federated[i].Name)
 		}
-		logger.Info("More Ready OIDC identity backends than the Horizon websso block can carry; dropping the excess",
+		log.FromContext(ctx).Info("More Ready OIDC identity backends than the Horizon websso block can carry; dropping the excess",
 			"max", maxProjectedFederationChoices, "dropped", dropped)
 		federated = federated[:maxProjectedFederationChoices]
 	}
@@ -575,6 +588,27 @@ func horizonWebSSO(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, backends 
 		InitialChoice: horizonv1alpha1.DefaultWebSSOLocalChoiceID,
 		KeystoneURL:   keystoneURL,
 	}
+}
+
+// webSSOKeystoneURL returns the browser-facing Keystone URL the WebSSO hand-off
+// redirects to, or "" when cp lacks either endpoint the hand-off needs (see
+// horizonWebSSO). It logs the gap while OIDC backends are attached, whose SSO
+// choices the missing endpoints withhold.
+func webSSOKeystoneURL(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, backends []keystonev1alpha1.KeystoneIdentityBackend) string {
+	keystoneURL := keystonePublicEndpoint(cp.Spec.Services.Keystone)
+	if len(trustedDashboards(cp)) > 0 && keystoneURL != "" {
+		return keystoneURL
+	}
+	if slices.ContainsFunc(backends, func(b keystonev1alpha1.KeystoneIdentityBackend) bool {
+		return b.Spec.Type == keystonev1alpha1.IdentityBackendTypeOIDC
+	}) {
+		log.FromContext(ctx).Info("OIDC identity backends are attached, but the WebSSO hand-off has no browser-facing endpoints; "+
+			"omitting the login page's SSO choices",
+			"readyBackends", len(readyFederationBackends(backends)),
+			"trustedDashboardOrigin", cp.Spec.Services.Horizon.DerivedPublicEndpoint(),
+			"keystoneURL", keystoneURL)
+	}
+	return ""
 }
 
 // horizonMultiDomain builds the Horizon child's spec.multiDomain once any LDAP

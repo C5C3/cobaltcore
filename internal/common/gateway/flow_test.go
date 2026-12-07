@@ -210,7 +210,8 @@ func TestReconcileHTTPRoute_GatewayNilDeleteErrorPropagates(t *testing.T) {
 	g := gomega.NewWithT(t)
 	s := flowScheme(t)
 	boom := apierrors.NewInternalError(errors.New("boom"))
-	c := fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(interceptor.Funcs{
+	existing := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "ks", Namespace: "openstack"}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(existing).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 			return boom
 		},

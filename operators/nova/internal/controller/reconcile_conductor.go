@@ -53,14 +53,7 @@ func (r *NovaReconciler) reconcileConductor(ctx context.Context, children client
 	}
 
 	if nova.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!novaDeploymentRolledOut(deploy) {
-		conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-			Type:               "ConductorReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: nova.Generation,
-			Reason:             conditionReasonWaitingForConductor,
-			Message:            "Waiting for the upgraded image to finish rolling out on the conductor",
-		})
+		markRolloutPending(nova, deploy, "ConductorReady", conditionReasonWaitingForConductor, "Nova conductor") {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
@@ -72,6 +65,11 @@ func (r *NovaReconciler) reconcileConductor(ctx context.Context, children client
 			Reason:             conditionReasonWaitingForConductor,
 			Message:            "Nova conductor deployment is not yet available",
 		})
+		return ctrl.Result{}, nil
+	}
+
+	// Available is not Ready while old-template replicas still serve.
+	if markRolloutPending(nova, deploy, "ConductorReady", conditionReasonWaitingForConductor, "Nova conductor") {
 		return ctrl.Result{}, nil
 	}
 

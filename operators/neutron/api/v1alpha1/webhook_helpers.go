@@ -165,69 +165,18 @@ func carriedRejectedKeyWarnings(
 // admission. registry carries the kind's owned keys, which are exempt from the
 // scan so an operator-owned key never doubles as an unknown option. Every
 // remaining unknown option or unknown section becomes a field error; every
-// deprecated-but-accepted option becomes a warning naming its replacement.
+// deprecated-but-accepted option becomes a warning naming its replacement. The
+// diagnostics come from the shared config.OptionCatalog.ValidateOverrides;
+// neutron supplies only the owned-key exemptions and no section hint.
 func validateExtraConfigOptions(
 	specPath *field.Path,
 	openStackRelease string,
 	extraConfig map[string]map[string]string,
 	registry []config.OwnedKey,
 ) (admission.Warnings, field.ErrorList) {
-	if len(extraConfig) == 0 {
-		return nil, nil
-	}
-
-	catalog, ok := OptionCatalogForRelease(openStackRelease)
-	if !ok {
-		// Fail open with exactly one warning. Distinguish a value that does not name
-		// a release at all from a parseable release the operator ships no catalog
-		// for.
-		rel, err := release.ParseRelease(openStackRelease)
-		if err != nil {
-			return admission.Warnings{
-				"spec.extraConfig was not validated against an option catalog: " +
-					"spec.openStackRelease does not name an OpenStack release",
-			}, nil
-		}
-		return admission.Warnings{
-			fmt.Sprintf("spec.extraConfig was not validated against an option catalog: "+
-				"no catalog for release %q is embedded in this operator build",
-				fmt.Sprintf("%d.%d", rel.Year, rel.Minor)),
-		}, nil
-	}
-
-	base := catalog.Release
-	unknown, deprecated := catalog.FindUnknownOptions(extraConfig, config.CatalogExemptions{
-		Keys: config.KeyExemptionsFromRegistry(registry),
-	})
-
-	extraConfigPath := specPath.Child("extraConfig")
-	var errs field.ErrorList
-	for _, u := range unknown {
-		fldPath := extraConfigPath.Key(u.Section).Key(u.Key)
-		if u.SectionUnknown {
-			errs = append(errs, field.Invalid(fldPath, u.Key,
-				fmt.Sprintf("no such section in the neutron %s option catalog", base)))
-			continue
-		}
-		errs = append(errs, field.Invalid(fldPath, u.Key,
-			fmt.Sprintf("no such option in the neutron %s option catalog", base)))
-	}
-
-	var warnings admission.Warnings
-	for _, d := range deprecated {
-		if d.Replacement == "" {
-			warnings = append(warnings, fmt.Sprintf(
-				"spec.extraConfig [%s] %s: deprecated option in neutron %s with no replacement",
-				d.Section, d.Key, base,
-			))
-			continue
-		}
-		warnings = append(warnings, fmt.Sprintf(
-			"spec.extraConfig [%s] %s: deprecated option in neutron %s, replaced by %s",
-			d.Section, d.Key, base, d.Replacement,
-		))
-	}
-	return warnings, errs
+	catalog, _ := OptionCatalogForRelease(openStackRelease)
+	return catalog.ValidateOverrides(specPath.Child("extraConfig"), extraConfig, openStackRelease,
+		config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(registry)}, "")
 }
 
 // extraConfigCatalogInputsChanged reports whether anything the extraConfig

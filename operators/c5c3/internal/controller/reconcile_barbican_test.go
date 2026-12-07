@@ -722,31 +722,6 @@ func TestReconcileBarbican_UnresolvableBackingServicesRequeue(t *testing.T) {
 	})
 }
 
-func TestReconcileBarbican_GatedOnKeystoneReady(t *testing.T) {
-	g := NewGomegaWithT(t)
-	cp := barbicanControlPlane()
-	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeKeystoneReady,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: 1,
-		Reason:             "WaitingForKeystone",
-		Message:            "not ready",
-	})
-	r := newBarbicanTestReconciler(t, cp)
-
-	res, err := r.reconcileBarbican(context.Background(), cp)
-
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.RequeueAfter).To(Equal(keystoneInfraGateRequeueAfter))
-	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeBarbicanReady)
-	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(cond.Reason).To(Equal("WaitingForKeystone"))
-
-	var list barbicanv1alpha1.BarbicanList
-	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
-	g.Expect(list.Items).To(BeEmpty())
-}
-
 // TestReconcileBarbican_GatedOnRegistrationAccountNotReady pins the registration
 // gate: while the child's AccountReady is False no Barbican is projected, the
 // child's own reason and message are relayed, and a Barbican projected by an
@@ -947,7 +922,7 @@ func TestReconcileBarbican_DynamicCredentialNotReady_DefersProjection(t *testing
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForBarbicanDBCredential"))
-	g.Expect(cond.Message).To(ContainSubstring(barbicanDBDynamicCredsPathFor(cp)),
+	g.Expect(cond.Message).To(ContainSubstring(barbicanDBCredentialTarget(cp).credsPath),
 		"the condition must name the engine path an operator has to onboard")
 
 	var list barbicanv1alpha1.BarbicanList

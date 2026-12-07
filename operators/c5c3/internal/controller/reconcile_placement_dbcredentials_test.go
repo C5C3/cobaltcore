@@ -56,26 +56,6 @@ func placementLeftoverClientCert(cp *c5c3v1alpha1.ControlPlane) *unstructured.Un
 	return cert
 }
 
-// TestPlacementDBDynamicKeys_FollowThePlacementNamespace pins the re-keying of the
-// two OpenBao handles onto the PLACEMENT service namespace: the engine role name,
-// the dynamic creds path, and the static KV path all track it, so placement's
-// engine plumbing is keystone-independent. The role name MUST stay in sync with
-// setup-database-tenant.sh.
-func TestPlacementDBDynamicKeys_FollowThePlacementNamespace(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	cp := placementControlPlane() // no namespace assignment; placement shares "default"
-	g.Expect(placementDBDynamicRoleFor(cp)).To(Equal("placement-default"),
-		"an unassigned Placement keeps the ControlPlane-namespace-derived role name")
-	g.Expect(placementDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/placement-default"))
-	g.Expect(placementDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/placement/default/cp/db"))
-
-	cp.Spec.Services.Placement.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "compute"}
-	g.Expect(placementDBDynamicRoleFor(cp)).To(Equal("placement-compute"))
-	g.Expect(placementDBDynamicCredsPathFor(cp)).To(Equal("database/mariadb/creds/placement-compute"))
-	g.Expect(placementDBCredentialRemoteKeyFor(cp)).To(Equal("openstack/placement/compute/cp/db"))
-}
-
 // TestReconcilePlacement_DynamicDefaultProjectsEngineObjects verifies a managed
 // shared placement database (default Dynamic) projects the generator-backed
 // ExternalSecret (no static Data), the VaultDynamicSecret with role placement-db
@@ -192,7 +172,7 @@ func TestReconcilePlacement_StaticOptOutProjectsKVAndTearsDownDynamic(t *testing
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(es.Spec.DataFrom).To(BeEmpty(), "the Static opt-out must project the KV ExternalSecret")
 			g.Expect(es.Spec.Data).To(HaveLen(2))
-			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(placementDBCredentialRemoteKeyFor(cp)))
+			g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal(placementDBCredentialTarget(cp).kvPath))
 
 			_, vdsErr := getPlacementVDS(t, r, cp)
 			g.Expect(apierrors.IsNotFound(vdsErr)).To(BeTrue(),

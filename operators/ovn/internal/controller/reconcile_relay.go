@@ -158,13 +158,15 @@ func (r *OVNCentralReconciler) reconcileRelay(ctx context.Context, children clie
 		cr.Status.RelayDbAddress = ""
 	}
 
-	if !ready {
+	// As for northd, the relays of a previous template cannot vouch for a
+	// rollout that has not landed.
+	if !ready || !deployment.TemplateConverged(deploy) {
 		conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeRelayReady,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cr.Generation,
 			Reason:             conditionReasonDeploymentProgressing,
-			Message:            "Waiting for the sb-relay Deployment to become available",
+			Message:            "Waiting for every sb-relay replica to run the current pod template and become available",
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}

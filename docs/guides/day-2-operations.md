@@ -336,8 +336,12 @@ nothing for it, and the workloads that already run keep running. `Ready` keeps
 the value of the last full pass, and so does `status.observedGeneration`. A spec
 change made in the meantime, by you or by the ControlPlane's projection, shows
 as `status.observedGeneration` below `metadata.generation` and takes effect on
-resume. `KeystoneReady` on the ControlPlane keeps mirroring the child's `Ready`,
-so the services that wait for Keystone keep reconciling.
+resume. Setting `spec.suspend` is such a change itself, and the ControlPlane
+counts a child's `Ready` only at the child's current generation. On its next
+pass the ControlPlane therefore reports `KeystoneReady=False` with reason
+`WaitingForKeystone`, and the projections that wait for Keystone hold their
+changes until the child resumes. The service CRs already projected keep
+reconciling under their own operators.
 
 Rotations the operator drives wait for the resume too. The Fernet and
 credential-key CronJobs keep firing, but the operator commits the staged keys

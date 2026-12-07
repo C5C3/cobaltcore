@@ -71,6 +71,8 @@ func TestReconcileMissingParentAndFailedFinalizerWrite(t *testing.T) {
 		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return writeErr },
 	}).Build()
 	s := service(c, nil, false)
+	notFound := 0
+	s.OnNotFound = func(ctrl.Request) { notFound++ }
 	g.Expect(s.Reconcile(t.Context(), request, &parent{})).To(BeZero())
 
 	g.Expect(c.Create(t.Context(), p)).To(Succeed())
@@ -79,6 +81,7 @@ func TestReconcileMissingParentAndFailedFinalizerWrite(t *testing.T) {
 	g.Expect(err).To(MatchError(writeErr))
 	g.Expect(c.Get(t.Context(), request.NamespacedName, p)).To(Succeed())
 	g.Expect(p.Finalizers).To(BeEmpty())
+	g.Expect(notFound).To(Equal(1), "only the missing CR reaches OnNotFound")
 }
 
 func TestReconcileFinalizersAndSteadyState(t *testing.T) {
@@ -88,6 +91,7 @@ func TestReconcileFinalizersAndSteadyState(t *testing.T) {
 	remote := fake.NewClientBuilder().Build()
 	s := service(c, &commonv1.TargetClusterRefSpec{Name: "target"}, false)
 	s.Resolver = mctest.ResolverFor(mctest.TargetCluster{Client: remote})
+	s.AdditionalFinalizers = []string{"test.c5c3.io/extra"}
 	run := func() (ctrl.Result, error) { return s.Reconcile(t.Context(), request, &parent{}) }
 
 	next := ctrl.Result{RequeueAfter: time.Minute}
@@ -101,12 +105,14 @@ func TestReconcileFinalizersAndSteadyState(t *testing.T) {
 		})
 		return next, workErr
 	}
-	for _, want := range [][]string{{finalizer}, {finalizer, multicluster.RemoteChildrenFinalizer}} {
+	var want []string
+	for _, name := range []string{finalizer, "test.c5c3.io/extra", multicluster.RemoteChildrenFinalizer} {
+		want = append(want, name)
 		g.Expect(run()).To(Equal(ctrl.Result{RequeueAfter: reconcile.RequeueNextPass}))
 		g.Expect(c.Get(t.Context(), request.NamespacedName, p)).To(Succeed())
-		g.Expect(p.Finalizers).To(ConsistOf(want))
+		g.Expect(p.Finalizers).To(Equal(want))
 	}
-	g.Expect(syncCalls).To(BeZero(), "Sync must wait until both finalizers have been persisted")
+	g.Expect(syncCalls).To(BeZero(), "Sync must wait until every finalizer has been persisted")
 	g.Expect(run()).To(Equal(next))
 	g.Expect(c.Get(t.Context(), request.NamespacedName, p)).To(Succeed())
 	g.Expect(meta.IsStatusConditionTrue(p.Status.Conditions, "Ready")).To(BeTrue())
@@ -175,23 +181,29 @@ func TestReconcileDeletionWaitsForTarget(t *testing.T) {
 func TestReconcileDeletionWhileSuspended(t *testing.T) {
 	retry := ctrl.Result{RequeueAfter: time.Minute}
 	failure := errors.New("cleanup failed")
+	both := []string{finalizer, multicluster.RemoteChildrenFinalizer}
 	for _, tc := range []struct {
 		name                        string
+		held                        []string
+		noFinalize                  bool
 		finalizeResult, sweepResult ctrl.Result
 		finalizeErr, sweepErr       error
 		wantCalls                   []string
 	}{
-		{name: "finalizer requeues", finalizeResult: retry, wantCalls: []string{"finalize"}},
-		{name: "finalizer fails", finalizeErr: failure, wantCalls: []string{"finalize"}},
-		{name: "sweep requeues", sweepResult: retry, wantCalls: []string{"finalize", "sweep"}},
-		{name: "sweep fails", sweepErr: failure, wantCalls: []string{"finalize", "sweep"}},
-		{name: "cleanup completes", wantCalls: []string{"finalize", "sweep"}},
+		{name: "finalizer requeues", held: both, finalizeResult: retry, wantCalls: []string{"finalize"}},
+		{name: "finalizer fails", held: both, finalizeErr: failure, wantCalls: []string{"finalize"}},
+		{name: "sweep requeues", held: both, sweepResult: retry, wantCalls: []string{"finalize", "sweep"}},
+		{name: "sweep fails", held: both, sweepErr: failure, wantCalls: []string{"finalize", "sweep"}},
+		{name: "cleanup completes", held: both, wantCalls: []string{"finalize", "sweep"}},
+		{name: "no remote-children finalizer to sweep", held: []string{finalizer}, wantCalls: []string{"finalize"}},
+		{name: "no service finalizer", held: []string{multicluster.RemoteChildrenFinalizer}, noFinalize: true, wantCalls: []string{"sweep"}},
+		{name: "no finalizer of ours", held: []string{"example.com/foreign"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			p := newParent()
 			now := metav1.Now()
-			p.DeletionTimestamp, p.Finalizers = &now, []string{finalizer}
+			p.DeletionTimestamp, p.Finalizers = &now, tc.held
 			c := fake.NewClientBuilder().WithObjects(p).WithStatusSubresource(p).Build()
 			s := service(c, nil, true)
 			var calls []string
@@ -205,12 +217,19 @@ func TestReconcileDeletionWhileSuspended(t *testing.T) {
 				calls = append(calls, "sweep")
 				return tc.sweepResult, tc.sweepErr
 			}
+			if tc.noFinalize {
+				s.Finalizer, s.Finalize = "", nil
+			}
 			result, err := s.Reconcile(t.Context(), request, &parent{})
-			g.Expect(result).To(Equal(cmp.Or(tc.finalizeResult, tc.sweepResult)))
-			if want := cmp.Or(tc.finalizeErr, tc.sweepErr); !errors.Is(err, want) {
-				t.Fatalf("Reconcile returned %v, want %v", err, want)
+			wantResult, wantErr := cmp.Or(tc.finalizeResult, tc.sweepResult), cmp.Or(tc.finalizeErr, tc.sweepErr)
+			g.Expect(result).To(Equal(wantResult))
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("Reconcile returned %v, want %v", err, wantErr)
 			}
 			g.Expect(calls).To(Equal(tc.wantCalls))
+			g.Expect(c.Get(t.Context(), request.NamespacedName, p)).To(Succeed())
+			g.Expect(p.Status.ObservedGeneration != 0).To(Equal(!wantResult.IsZero() || wantErr != nil),
+				"only a deletion pass that leaves the CR in place persists its status")
 		})
 	}
 }

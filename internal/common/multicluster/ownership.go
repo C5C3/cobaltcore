@@ -5,6 +5,7 @@
 package multicluster
 
 import (
+	"context"
 	"fmt"
 	"maps"
 
@@ -111,6 +112,19 @@ func LiveReader(c client.Client) client.Reader {
 		return remote.reader
 	}
 	return c
+}
+
+// DeleteIfPresent deletes the object named by obj only when a read through
+// LiveReader(c) finds it, so a child already gone costs no DELETE. A NotFound
+// from either call is success; from the delete it means the object went after
+// the read. Whatever holds the name is deleted, with no precondition. A local
+// read comes from the cache, and the owner's watch on the kind requeues the
+// owner for an object the cache has not seen yet.
+func DeleteIfPresent(ctx context.Context, c client.Client, obj client.Object) error {
+	if err := LiveReader(c).Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(c.Delete(ctx, obj))
 }
 
 // Controls reports whether owner owns obj: either it is obj's controller owner

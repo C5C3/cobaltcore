@@ -395,8 +395,9 @@ lists the five steps and what differs per kind.
 | `CredentialsReady` | CinderBackupBackend | False | `TargetClusterUnavailable` | The parent Cinder's `spec.targetClusterRef` names a target cluster that is not registered or no longer resolves. See [Target Clusters](../target-clusters.md). |
 | `ConfigProjected` | CinderBackupBackend | True | `ConfigProjected` | The `backup` volume of the `cinder-backup` Deployment references the Secret rendered for this backend. The controller compares the name of that Secret and does not read it. |
 | `ConfigProjected` | CinderBackupBackend | False | `WaitingForProjection` | The projection has not landed in the Deployment yet, or the parent Cinder no longer exists and the standing claim is stale. |
-| `Ready` | CinderBackupBackend | True | `AllReady` | Both sub-conditions are True. |
-| `Ready` | CinderBackupBackend | False | `NotAllReady` | At least one sub-condition is not True. |
+| `Ready` | CinderBackupBackend | True | `AllReady` | Both sub-conditions are True for the backup backend's current generation and the pass succeeded. |
+| `Ready` | CinderBackupBackend | False | `NotAllReady` | A sub-condition is missing, not True, or was last observed at an older generation. |
+| `Ready` | CinderBackupBackend | False | `ReconcileError` | Both sub-conditions are current and True, but the pass returned an error. The sub-conditions keep their status, and `Ready` returns to True on the next successful pass. |
 | `BackupBackendReady` | Cinder | True | `BackupBackendProjected` | The single attached, credential-ready backup backend is rendered. |
 | `BackupBackendReady` | Cinder | True | `NoBackupBackend` | No CinderBackupBackend is attached. Backups are opt-in, and a Cinder without them still serves volumes. |
 | `BackupBackendReady` | Cinder | False | `WaitingForBackupBackend` | The attached backup backend is not yet credential-ready, or was skipped for a fault; the message names it. |

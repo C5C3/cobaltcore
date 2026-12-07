@@ -14,7 +14,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -23,7 +22,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -32,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -99,10 +98,13 @@ var centralSubConditionTypes = []string{
 
 // centralSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking) with the
-// OVNCentral sub-condition vocabulary and status accessor.
+// OVNCentral sub-condition vocabulary and status accessor. Ready requires every
+// sub-condition to be observed at the current generation, so a condition left
+// over from an earlier spec cannot vouch for the new one.
 var centralSkeleton = commonreconcile.Skeleton[*ovnv1alpha1.OVNCentral, ovnv1alpha1.OVNCentralStatus]{
-	SubConditionTypes: centralSubConditionTypes,
-	Conditions:        func(c *ovnv1alpha1.OVNCentral) *[]metav1.Condition { return &c.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        centralSubConditionTypes,
+	Conditions:               func(c *ovnv1alpha1.OVNCentral) *[]metav1.Condition { return &c.Status.Conditions },
 }
 
 // certificateGVK identifies the cert-manager Certificate kind every OVN
@@ -199,8 +201,8 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // No create and no delete: both CR kinds are written by whoever deploys the
 // control plane. The operator reads them, stamps their status and manages their
 // finalizers, and never brings one into being or takes it away.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/ovncentral_controller.go:353 (Reconcile) to update ovncentrals.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/ovnchassis_controller.go:265 (Reconcile) to update ovnchassis.
+// Unexercised by the e2e suites; used by internal/common/reconcile/finalizer.go:27 (EnsureFinalizer) to update ovncentrals.
+// Unexercised by the e2e suites; used by operators/ovn/internal/controller/ovnchassis_controller.go:276 (Reconcile) to update ovnchassis.
 // +kubebuilder:rbac:groups=ovn.openstack.c5c3.io,resources=ovncentrals;ovnchassis,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=ovn.openstack.c5c3.io,resources=ovncentrals/status,verbs=get;update
 // +kubebuilder:rbac:groups=ovn.openstack.c5c3.io,resources=ovnchassis/status,verbs=get;update
@@ -217,7 +219,7 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // another cluster than its central.
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_database.go:201 (reconcileRaftDatabase) to delete configmaps.
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_backup.go:214 (reconcileBackup) to delete persistentvolumeclaims.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:237 (deleteRelay) to delete services.
+// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:239 (deleteRelay) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services;configmaps;persistentvolumeclaims,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_client_secret.go:151 (writeChassisClientSecret) to create secrets.
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_client_secret.go:172 (writeChassisClientSecret) to update secrets.
@@ -227,7 +229,7 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // statefulsets carry the northbound and southbound databases, deployments the
 // northd and relay tiers, daemonsets the per-node chassis pods.
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_ovs.go:107 (reconcileOVS) to delete daemonsets.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:234 (deleteRelay) to delete deployments.
+// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:236 (deleteRelay) to delete deployments.
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_database.go:221 (reconcileRaftDatabase) to delete statefulsets.
 // +kubebuilder:rbac:groups=apps,resources=statefulsets;deployments;daemonsets,verbs=get;list;watch;create;patch;delete
 // jobs covers the chassis maintenance Jobs; cronjobs covers the recurring
@@ -241,14 +243,14 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // The operator issues the OVN client and server certificates through
 // cert-manager and reads back the Secrets they write.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:240 (deleteRelay) to delete certificates.
+// Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_relay.go:242 (deleteRelay) to delete certificates.
 // Unexercised by the e2e suites; used by internal/common/tls/tls.go:65 (EnsureCertificate) to update certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // verticalpodautoscalers carry the opt-in VPAs of the databases, northd, the
 // relay and the chassis DaemonSets.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/ovn/internal/controller/ovncentral_controller.go:602 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/ovn/internal/controller/ovncentral_controller.go:516 (setupWithOptions) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // The validating webhooks look up every priorityClassName the two CR kinds
 // reference, through the uncached API reader that runs as this ServiceAccount.
@@ -258,119 +260,49 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // no watch verb.
 // +kubebuilder:rbac:groups=frrk8s.metallb.io,resources=frrconfigurations,verbs=get;list;create;patch;delete
 
-// Reconcile is the main reconciliation loop for the OVNCentral CR. It fetches
-// the CR, drives the teardown of a terminating one, ends the pass for a
-// suspended one, ensures the remote-children finalizer, then runs the
-// sub-reconciler pipeline. Every exit funnels through updateStatus, which
-// re-aggregates the Ready condition and stamps ObservedGeneration.
+// Reconcile runs the shared service lifecycle around the OVNCentral pipeline.
+// r.Client reads the CR on the management cluster; the hooks receive the
+// target cluster's client for a placed CR, or r.Client for a local one.
+//
+// OVNCentral installs no finalizer of its own. A CR that keeps its children on
+// the management cluster carries none at all and leaves etcd on the Delete, so
+// the pass that finds it gone is the only one that sees the deletion: that pass
+// drops its per-CR metric series. A placed CR carries the remote-children
+// finalizer, and the sweep is its whole teardown: the databases and their
+// volumes are children like the rest.
+//
+// TLSReady carries an unresolvable target, because every later step waits
+// behind the certificates it gates.
 func (r *OVNCentralReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cr ovnv1alpha1.OVNCentral
-	if err := r.Get(ctx, req.NamespacedName, &cr); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("OVNCentral resource not found; likely deleted")
-			// The per-CR series are dropped here rather than from the teardown
-			// path, which a CR keeping its children on the management cluster never
-			// reaches: it carries no finalizer, so it leaves etcd on the Delete and
-			// this pass is the only one that observes the deletion. Dropping series
-			// for a name that recorded none is a no-op.
+	driver := lifecycle.Service[*ovnv1alpha1.OVNCentral, ovnv1alpha1.OVNCentralStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        centralSkeleton,
+		TargetCondition: conditionTypeTLSReady,
+		Fields: func(cr *ovnv1alpha1.OVNCentral) lifecycle.Fields[ovnv1alpha1.OVNCentralStatus] {
+			return lifecycle.Fields[ovnv1alpha1.OVNCentralStatus]{
+				Target:             cr.Spec.TargetClusterRef,
+				Suspended:          cr.Spec.Suspend,
+				Status:             &cr.Status,
+				CopyStatus:         cr.Status.DeepCopy,
+				ObservedGeneration: &cr.Status.ObservedGeneration,
+			}
+		},
+		Sync: func(ctx context.Context, children client.Client, cr *ovnv1alpha1.OVNCentral) (ctrl.Result, error) {
+			return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, cr))
+		},
+		Sweep: r.reconcileDeleteRemoteChildren,
+		OnNotFound: func(req ctrl.Request) {
 			ovnmetrics.DeleteForOVNCentral(req.Name, req.Namespace)
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching OVNCentral: %w", err)
+		},
 	}
-
-	// Handle deletion: sweep what this CR projected onto the target cluster it
-	// names and release the finalizer that held it open for the sweep. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on: engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !cr.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, cr.Spec.TargetClusterRef, *cr.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := cr.Status.DeepCopy()
-			centralSkeleton.MarkFailed(&cr, conditionTypeTLSReady,
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					cr.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &cr, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		return r.reconcileDeleteRemoteChildren(ctx, children, &cr)
-	}
-
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &cr,
-		&cr.Status.Conditions, cr.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status and
-	// its finalizer live there); children carries everything the CR projects into
-	// the target cluster. The resolution runs before the finalizer is added so a
-	// CR naming an unresolvable cluster stays clean of finalizers: nothing was
-	// created for it, so there is nothing to clean up, and a finalizer would only
-	// block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, cr.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write. TLSReady is the pipeline's
-		// first gate, so the failure lands on the condition the rest of the graph
-		// waits behind.
-		statusBefore := cr.Status.DeepCopy()
-		centralSkeleton.MarkFailed(&cr, conditionTypeTLSReady, commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &cr, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A CR that keeps its children on the management cluster
-	// keeps the garbage collection cascade, which reaps them from their owner
-	// references, so it has nothing for a finalizer to hold it open for.
-	// spec.targetClusterRef is immutable, so the condition cannot flip under a
-	// live CR.
-	//
-	// It is installed before any sub-reconciler runs, so a deletion issued
-	// between this pass and the next still funnels through the sweep. Requeuing
-	// after the Update guarantees the next reconcile observes the persisted
-	// finalizer rather than the in-memory copy.
-	if cr.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &cr,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-		}
-	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn). Taken after the finalizer add so an early requeue
-	// there does not race a status write.
-	statusBefore := cr.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, &cr))
-	return r.updateStatus(ctx, &cr, statusBefore, result, err)
+	return driver.Reconcile(ctx, req, &ovnv1alpha1.OVNCentral{})
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one OVNCentral.
 // Each step runs in dependency order; the first to return a non-zero result or
-// an error short-circuits the chain and funnels through updateStatus.
+// an error short-circuits the chain, and the lifecycle persists the status.
 //
 // TLS is the first gate: every OVN connection is authenticated with the
 // certificates it requests, so a database projected before them would come up
@@ -481,24 +413,6 @@ func (r *OVNCentralReconciler) reconcileParallelGroup(
 func (r *OVNCentralReconciler) reconcileDeleteRemoteChildren(ctx context.Context, children client.Client, cr *ovnv1alpha1.OVNCentral) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		cr, cr.Spec.TargetClusterRef, children, OVNCentralRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *OVNCentralReconciler) updateStatus(ctx context.Context, cr *ovnv1alpha1.OVNCentral, statusBefore *ovnv1alpha1.OVNCentralStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return centralSkeleton.UpdateStatus(ctx, r.Client, cr, statusBefore, &cr.Status, func() {
-		cr.Status.ObservedGeneration = cr.Generation
-	}, result, reconcileErr)
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with the OVNCentral
-// sub-condition vocabulary.
-func setReadyCondition(cr *ovnv1alpha1.OVNCentral) {
-	centralSkeleton.SetReady(cr)
 }
 
 // SetupWithManager registers the OVNCentralReconciler with the controller

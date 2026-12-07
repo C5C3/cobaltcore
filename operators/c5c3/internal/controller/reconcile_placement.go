@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -94,8 +93,6 @@ func placementEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
 // (placementKeystoneEndpoint) — and folds both children's readiness into
 // PlacementReady.
 func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	// spec.services.placement is optional. When unset, this ControlPlane manages no
 	// placement service and reports PlacementReady as not-managed so the aggregate
 	// Ready condition is not blocked (staged adoption). A previously-projected child
@@ -152,16 +149,8 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	}
 
 	// Gate on KeystoneReady.
-	if !conditions.AllTrue(cp.Status.Conditions, conditionTypeKeystoneReady) {
-		logger.Info("Keystone not ready, deferring Placement projection")
-		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
-			Type:               conditionTypePlacementReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: cp.Generation,
-			Reason:             "WaitingForKeystone",
-			Message:            "KeystoneReady is not True; Placement projection deferred",
-		})
-		return ctrl.Result{RequeueAfter: keystoneInfraGateRequeueAfter}, nil
+	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypePlacementReady, conditionTypeKeystoneReady); wait {
+		return res, nil
 	}
 
 	// Register Placement against the identity plane: one KeystoneService child
@@ -323,29 +312,8 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	pl.Spec.Jobs = projectJobs(plSizing.Jobs)
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
-		commonreconcile.ChildProjectionParams[*placementv1alpha1.Placement]{
-			Child:          pl,
-			ConditionType:  conditionTypePlacementReady,
-			ReadyReason:    "PlacementReady",
-			ReadyMessage:   "Projected Placement CR is ready",
-			WaitingReason:  "WaitingForPlacement",
-			WaitingMessage: fmt.Sprintf("Placement %q is not ready", pl.Name),
-			// An Invalid (HTTP 422) rejection from the Placement API server means the
-			// projected spec violates a CRD/webhook rule — surface a distinct,
-			// actionable reason so the wedge is diagnosable from the condition.
-			RejectedReason: "PlacementProjectionRejected",
-			RejectedMessage: func(err error) string {
-				return fmt.Sprintf("Placement API server rejected the projected spec; reconcile the ControlPlane spec "+
-					"to a valid projection to recover: %v", err)
-			},
-			ErrorReason:     "PlacementError",
-			ErrorMessage:    func(err error) string { return fmt.Sprintf("create-or-update Placement: %v", err) },
-			WaitRequeue:     infraRequeueAfter,
-			Conditions:      &cp.Status.Conditions,
-			Generation:      cp.Generation,
-			ChildConditions: func(p *placementv1alpha1.Placement) []metav1.Condition { return p.Status.Conditions },
-			Unowned:         crossNamespace,
-		})
+		serviceChildProjection(cp, conditionTypePlacementReady, pl, crossNamespace,
+			func(p *placementv1alpha1.Placement) []metav1.Condition { return p.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
 	}

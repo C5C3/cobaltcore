@@ -189,23 +189,8 @@ func (w *CinderWebhook) Default(_ context.Context, obj *Cinder) error {
 	// Keystone-free deployment omits it together with spec.keystoneEndpoint), and
 	// each field is filled only when empty so an explicit value is never
 	// clobbered. A minimal block need only supply the password Secret reference.
-	if su := obj.Spec.ServiceUser; su != nil {
-		if su.Username == "" {
-			su.Username = "cinder"
-		}
-		if su.ProjectName == "" {
-			su.ProjectName = "service"
-		}
-		if su.UserDomainName == "" {
-			su.UserDomainName = "Default"
-		}
-		if su.ProjectDomainName == "" {
-			su.ProjectDomainName = "Default"
-		}
-		if su.SecretRef.Key == "" {
-			su.SecretRef.Key = "password"
-		}
-	}
+	// The reconciler resolves the same defaults for a CR written past admission.
+	obj.Spec.ServiceUser = obj.Spec.EffectiveServiceUser()
 
 	// Barbican is the only castellan key manager this operator supports, so a
 	// present block that names none is filled rather than rejected.

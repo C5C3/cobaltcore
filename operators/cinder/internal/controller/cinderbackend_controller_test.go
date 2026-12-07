@@ -384,6 +384,9 @@ func TestCinderBackendReconcile_ConfigProjectedOnceTheVolumeDeploymentMountsTheS
 	ready := backendCondition(updated, "Ready")
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue),
 		"both sub-conditions are True, so the aggregate is too")
+	updated.Generation++
+	cinderBackendSkeleton.SetReady(updated)
+	g.Expect(backendCondition(updated, "Ready").Message).To(ContainSubstring("last observed generation"))
 }
 
 // Every break in the chain from the Deployment to the rendered section is a

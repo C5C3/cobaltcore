@@ -238,9 +238,15 @@ func TestReconcile_EnsuresWhenConfigured(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(npOwner()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).Build()
 	var conds []metav1.Condition
+	// An egress port without a protocol is applied as the TCP the API server
+	// stores, and the CR's additionalEgress it comes from is left unwritten.
+	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
+	additional := []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{}, {Protocol: &udp}}}}
+	desired := desiredPolicy()
+	desired.Spec.Egress = additional
 
 	res, err := Reconcile(context.Background(), c, s, npOwner(), FlowParams{
-		Configured: true, IngressSourceCount: 1, Desired: desiredPolicy(),
+		Configured: true, IngressSourceCount: 1, Desired: desired,
 		Name: "svc", Namespace: "ns",
 		Conditions: &conds, Generation: 1, ConditionType: "NetworkPolicyReady",
 	})
@@ -249,5 +255,7 @@ func TestReconcile_EnsuresWhenConfigured(t *testing.T) {
 	fetched := &networkingv1.NetworkPolicy{}
 	g.Expect(c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: "svc"}, fetched)).To(gomega.Succeed())
 	g.Expect(fetched.OwnerReferences).To(gomega.HaveLen(1))
+	g.Expect(fetched.Spec.Egress[0].Ports).To(gomega.Equal([]networkingv1.NetworkPolicyPort{{Protocol: &tcp}, {Protocol: &udp}}))
+	g.Expect(additional[0].Ports[0].Protocol).To(gomega.BeNil())
 	g.Expect(conditions.GetCondition(conds, "NetworkPolicyReady").Reason).To(gomega.Equal(ReasonNetworkPolicyReady))
 }

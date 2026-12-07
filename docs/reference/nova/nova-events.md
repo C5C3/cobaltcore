@@ -170,19 +170,23 @@ deletion branch runs before the gate.
 | `ReconciliationSuspended` | Normal | `spec.suspend` is `true` and the CR does not carry `Suspended=True` yet; the gate sets the condition | `Reconciliation suspended by spec.suspend` |
 | `ReconciliationResumed` | Normal | `spec.suspend` is cleared on a CR that carries a `Suspended` condition; the gate removes it | `Reconciliation resumed: spec.suspend is cleared` |
 
-**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called from
-`Reconcile` in `nova_controller.go` right after the deletion branch
+**Source:** `GateSuspend` in `internal/common/reconcile/suspend.go`, called by
+the shared `lifecycle.Service` (`internal/common/lifecycle`) right after the
+deletion stage
 
 ### Finalization
 
-Emitted while the finalizer tears a deleted Nova CR down. `FinalizingDatabase`
-is gated on live MariaDB cleanup work remaining, so brownfield CRs and repeated
-requeue polls produce no noise.
+Emitted while the finalizer tears a deleted Nova CR down. The database events
+cover the managed blocks only (`clusterRef` set): a brownfield block created no
+MariaDB CRs, so nothing is probed or deleted under its names, and a Nova whose
+two blocks are both brownfield releases its finalizer without either event.
+`FinalizingDatabase` fires only on a pass that requests a new deletion, so
+repeated requeue polls produce no noise.
 
 | Reason | Type | Trigger condition | Example message |
 | --- | --- | --- | --- |
-| `FinalizingDatabase` | Normal | Deletion begins while the MariaDB Database/User/Grant CRs of either schema are still live | `Cleaning up the MariaDB Databases, Users, and Grants of both schemas before removing Nova` |
-| `DatabaseFinalized` | Normal | The MariaDB resources of both schemas are marked for deletion; the finalizer is released | `MariaDB Databases, Users, and Grants marked for deletion; releasing finalizer` |
+| `FinalizingDatabase` | Normal | The pass requested deletion of at least one MariaDB Database, User or Grant CR this Nova controls in a managed block | `Cleaning up the MariaDB Databases, Users, and Grants of both schemas before removing Nova` |
+| `DatabaseFinalized` | Normal | Every MariaDB CR this Nova controls in a managed block is absent or already terminating; the finalizer is released | `Owned MariaDB resources are absent or terminating; releasing finalizer` |
 | `RemoteChildrenAbandoned` | Warning | Deletion begins while the target cluster the CR named no longer resolves; the finalizer is released without touching what was written there | `Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Databases, Users, and Grants on it` |
 
 **Source:** `reconcileDelete` in `nova_controller.go`; the shared
@@ -288,7 +292,7 @@ Job the terminal state was read off.
 
 ## Event flow
 
-![The event flow of the Nova operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. NovaReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when MariaDB CRs still live; Normal DatabaseFinalized when MariaDB cleanup done; Warning RemoteChildrenAbandoned when target cluster gone; reconcileDBConnectionSecrets() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides an operator-owned key; reconcileDatabase() emits Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Normal CellsReportUnavailable when cell map unreadable; Warning DBSyncMetricEmissionDeferred or CellsReportEmissionDeferred when Job-UID patch fails; Normal UpgradeCheckCompleted and Warning UpgradeCheckWarnings when expand phase terminal; Normal UpgradeInitiated or ExpandComplete or MigrateComplete or UpgradeComplete or UpgradeAborted and Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or UpgradeTargetChanged or ExpandFailed or MigrateFailed or ContractFailed when release upgrade; reconcileDeployment() emits Normal DeploymentRolloutComplete when every role rolled out mid-upgrade; reconcileDBArchive() emits Warning DBArchiveJobFailed when newest run failed; Warning DBArchiveMetricEmissionDeferred when Job-UID patch fails; NovaComputeReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal ComputeConfigMirrorReaped when last pool on the cluster (one per mirror); Warning RemoteChildrenAbandoned when target cluster gone; reconcileNovaComputeNodes() emits Warning NodeConflict when new conflict; reconcileNovaComputeConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides a reported key; reconcileNovaComputeAggregates() emits Normal AggregateCreated when aggregate created; Normal AggregateDeleted when unneeded aggregate deleted; Warning AggregateKept when unneeded aggregate with foreign metadata; reconcileNovaComputeServices() emits Normal ComputeServiceDisabled when leaving node disabled; Normal ComputeServiceDeleted when released node deleted;](../../diagrams/compute-nova-events.svg)
+![The event flow of the Nova operator: the two reconcilers, the sub-reconcilers that emit events, and for each the condition and the event it emits. NovaReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal FinalizingDatabase when Delete issued on an owned MariaDB CR; Normal DatabaseFinalized when owned MariaDB CRs terminating or gone; Warning RemoteChildrenAbandoned when target cluster gone; reconcileDBConnectionSecrets() emits Warning DatabaseMaxScaleBypassed when MaxScale named, not routed through; reconcileConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides an operator-owned key; reconcileDatabase() emits Warning DBSyncFailed when db_sync fails; Normal DatabaseSynced when db_sync succeeds; Normal CellsReportUnavailable when cell map unreadable; Warning DBSyncMetricEmissionDeferred or CellsReportEmissionDeferred when Job-UID patch fails; Normal UpgradeCheckCompleted and Warning UpgradeCheckWarnings when expand phase terminal; Normal UpgradeInitiated or ExpandComplete or MigrateComplete or UpgradeComplete or UpgradeAborted and Warning VersionParseError or DowngradeNotSupported or UpgradePathInvalid or UpgradeTargetChanged or ExpandFailed or MigrateFailed or ContractFailed when release upgrade; reconcileDeployment() emits Normal DeploymentRolloutComplete when every role rolled out mid-upgrade; reconcileDBArchive() emits Warning DBArchiveJobFailed when newest run failed; Warning DBArchiveMetricEmissionDeferred when Job-UID patch fails; NovaComputeReconciler.Reconcile(): reconcileDelete() (deletionTimestamp set) emits Normal ComputeConfigMirrorReaped when last pool on the cluster (one per mirror); Warning RemoteChildrenAbandoned when target cluster gone; reconcileNovaComputeNodes() emits Warning NodeConflict when new conflict; reconcileNovaComputeConfig() emits Warning ExtraConfigOwnedKeyOverride when extraConfig overrides a reported key; reconcileNovaComputeAggregates() emits Normal AggregateCreated when aggregate created; Normal AggregateDeleted when unneeded aggregate deleted; Warning AggregateKept when unneeded aggregate with foreign metadata; reconcileNovaComputeServices() emits Normal ComputeServiceDisabled when leaving node disabled; Normal ComputeServiceDeleted when released node deleted;](../../diagrams/compute-nova-events.svg)
 
 The figure draws which sub-reconciler emits which event, and on what. The
 [Event Reasons Reference](#event-reasons) describes every reason.

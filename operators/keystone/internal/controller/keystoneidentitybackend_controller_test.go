@@ -319,8 +319,9 @@ func TestBackendReconcile_AdminSecretMissingWaits(t *testing.T) {
 // testProjectedDeployment returns the rolled-out Keystone Deployment carrying
 // the projection volumes: the domains volume when domainsSecretName is
 // non-empty, the federation volumes when federationSecretName is. The status
-// is stamped fully converged (every replica updated, ready, and counted at
-// the observed generation) so the fixture passes keystoneDeploymentRolledOut.
+// is stamped fully converged (every replica updated, ready, available, and
+// counted at the observed generation) so the fixture passes
+// deployment.RolledOut.
 func testProjectedDeployment(ks *keystonev1alpha1.Keystone, domainsSecretName, federationSecretName string) *appsv1.Deployment {
 	var volumes []corev1.Volume
 	if domainsSecretName != "" {
@@ -351,6 +352,7 @@ func testProjectedDeployment(ks *keystonev1alpha1.Keystone, domainsSecretName, f
 			Replicas:           replicas,
 			UpdatedReplicas:    replicas,
 			ReadyReplicas:      replicas,
+			AvailableReplicas:  replicas,
 		},
 	}
 }
@@ -380,6 +382,9 @@ func TestBackendReconcile_ConfigProjectedFlipsOnDeploymentObservation(t *testing
 	ready := commonconditions.GetCondition(updated.Status.Conditions, "Ready")
 	g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(ready.Reason).To(Equal("AllReady"))
+	updated.Generation++
+	_, _ = r.updateStatus(context.Background(), updated, &updated.Status, ctrl.Result{}, nil)
+	g.Expect(commonconditions.GetCondition(updated.Status.Conditions, "Ready").Message).To(ContainSubstring("last observed generation"))
 }
 
 // TestSAMLBackendReconcile_ConfigProjectedPublishesSPMetadataSecretName pins

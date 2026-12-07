@@ -18,7 +18,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -27,7 +26,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -41,6 +39,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -152,9 +151,9 @@ func registerNeutronIndexes(ctx context.Context, indexer client.FieldIndexer) er
 
 // subConditionTypes lists the condition types set by the individual Neutron
 // sub-reconcilers. The aggregate Ready condition is True only when all of these
-// are True. Every parallel-group member (HTTPRoute, HealthCheck, HPA,
-// NetworkPolicy) always sets its condition, configured-ready, NotRequired, or
-// waiting, so a gateway-less or autoscaling-less cluster still resolves the
+// are True. NetworkPolicy and every parallel-group member (HTTPRoute,
+// HealthCheck, HPA) always set their condition, configured-ready, NotRequired,
+// or waiting, so a gateway-less or autoscaling-less cluster still resolves the
 // aggregate (the NotRequired paths report True), exactly as the sibling
 // operators aggregate their optional conditions.
 var subConditionTypes = []string{
@@ -190,10 +189,13 @@ var httpRouteGVK = schema.GroupVersionKind{
 // neutronSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking) with
 // neutron's sub-condition vocabulary and status accessor. The wrapper helpers
-// below delegate to it.
+// below delegate to it. Ready requires every sub-condition to be observed at
+// the current generation and the pass to succeed, so a condition left True by an
+// earlier generation never vouches for a spec the pipeline has not reached yet.
 var neutronSkeleton = commonreconcile.Skeleton[*neutronv1alpha1.Neutron, neutronv1alpha1.NeutronStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(n *neutronv1alpha1.Neutron) *[]metav1.Condition { return &n.Status.Conditions },
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(n *neutronv1alpha1.Neutron) *[]metav1.Condition { return &n.Status.Conditions },
 }
 
 // NeutronReconciler reconciles a Neutron object. Its fields mirror the sibling
@@ -296,7 +298,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons/status,verbs=get;update
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:157 (reconcileDeployment) to update neutrons/finalizers.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons/finalizers,verbs=update
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/neutronmetadataagent_controller.go:360 (Reconcile) to update neutronmetadataagents.
+// Unexercised by the e2e suites; used by internal/common/lifecycle/lifecycle.go:125 (Reconcile) to update neutronmetadataagents.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutronmetadataagents,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutronmetadataagents/status,verbs=get;update
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_daemonset.go:155 (reconcileDaemonSet) to update neutronmetadataagents/finalizers.
@@ -308,7 +310,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=ovn.openstack.c5c3.io,resources=ovncentrals;ovnchassis,verbs=get;list;watch
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:168 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_config.go:177 (reconcileConfig) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_config.go:212 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:338 (ReconcileTransportURLSecret) to delete secrets.
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_ovn.go:240 (writeOVNClientSecret) to update secrets.
@@ -351,7 +353,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_hpa.go:30 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_vpa.go:21 (reconcileVPA) to create, patch and delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/neutron_controller.go:852 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/neutron_controller.go:751 (setupWithOptions) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Neutron API
@@ -365,129 +367,74 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Neutron CR. It fetches the
-// CR, drives the finalizer-gated deletion path, ends the pass for a suspended
-// CR, ensures the finalizers, then runs the sub-reconciler pipeline. Every exit
-// funnels through updateStatus, which re-aggregates the Ready condition and
-// stamps ObservedGeneration.
+// Reconcile runs the shared service lifecycle around the Neutron pipeline. The
+// lifecycle orders the stages: deletion ahead of suspension, the target-cluster
+// resolution ahead of the finalizers (so a CR naming an unresolvable cluster
+// stays clean of them), the Neutron finalizer and then the remote-children
+// finalizer of a placed CR, each persisted on its own pass before Sync can
+// create a child. An unresolvable target reports under SecretsReady, the first
+// gate of the pipeline. Every Sync exit writes changed status, re-aggregating
+// Ready and stamping status.observedGeneration.
+//
+// On deletion, reconcileDelete hands the owned MariaDB CRs to their controller
+// before reconcileDeleteRemoteChildren sweeps the rest by ownership label: the
+// named cleanup waits one pass on the CRs it deletes, and a sweep running first
+// would delete them out from under it. r.Client reads the CR and the OVNCentral
+// on the management cluster; the hooks receive the children client.
 func (r *NeutronReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var neutron neutronv1alpha1.Neutron
-	if err := r.Get(ctx, req.NamespacedName, &neutron); err != nil {
-		if apierrors.IsNotFound(err) {
+	driver := lifecycle.Service[*neutronv1alpha1.Neutron, neutronv1alpha1.NeutronStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        neutronSkeleton,
+		Finalizer:       neutronFinalizer,
+		TargetCondition: "SecretsReady",
+		Fields: func(n *neutronv1alpha1.Neutron) lifecycle.Fields[neutronv1alpha1.NeutronStatus] {
+			return lifecycle.Fields[neutronv1alpha1.NeutronStatus]{
+				Target:             n.Spec.TargetClusterRef,
+				Suspended:          n.Spec.Suspend,
+				Status:             &n.Status,
+				CopyStatus:         n.Status.DeepCopy,
+				ObservedGeneration: &n.Status.ObservedGeneration,
+			}
+		},
+		Sync:     r.reconcileService,
+		Finalize: r.reconcileDelete,
+		Sweep:    r.reconcileDeleteRemoteChildren,
+		OnNotFound: func(ctrl.Request) {
 			log.FromContext(ctx).V(1).Info("Neutron resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Neutron: %w", err)
+		},
 	}
+	return driver.Reconcile(ctx, req, &neutronv1alpha1.Neutron{})
+}
 
-	// Handle deletion via the finalizer: issue Delete on the MariaDB CRs, then
-	// release the finalizer once no live (not-yet-deleted) resource remains. The
-	// cleanup itself sets no conditions, so it returns directly without
-	// updateStatus; only the hold on an unresolvable target below reports.
-	//
-	// It comes before the target-cluster resolution below and uses the deletion
-	// variant, which never fails the pass: a CR whose cluster was deregistered
-	// after the finalizer went on would otherwise short-circuit on the
-	// unresolvable ref on every pass and stay Terminating forever. A target that
-	// has not resolved yet requeues instead of being given up on: engagement is
-	// asynchronous, so an operator restart looks exactly like a deregistration
-	// until the provider has synced.
-	if !neutron.DeletionTimestamp.IsZero() {
-		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-			ctx, r.Resolver, r.Client, neutron.Spec.TargetClusterRef, *neutron.DeletionTimestamp)
-		if wait {
-			// The hold goes on the CR, not only into the operator's log. It is a
-			// deliberate state a CR can sit in for minutes, and "Terminating,
-			// waiting on the target cluster" has to be distinguishable from a
-			// wedged finalizer without correlating logs across replicas. This exit
-			// precedes the pipeline's status snapshot below, so it takes its own
-			// baseline for the skip-unchanged write.
-			statusBefore := neutron.Status.DeepCopy()
-			neutronSkeleton.MarkFailed(&neutron, "SecretsReady",
-				commonmulticluster.TargetClusterUnavailable,
-				fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-					neutron.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-			return r.updateStatus(ctx, &neutron, statusBefore,
-				ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-		}
-		if result, err := r.reconcileDelete(ctx, children, &neutron); !result.IsZero() || err != nil {
-			return result, err
-		}
-		// The label-selected sweep runs after the named MariaDB cleanup, never
-		// before it: that flow waits one pass on the CRs it deletes by name, and a
-		// sweep running first would delete them out from under it. The ordering
-		// mirrors the local one, where the garbage collection cascade starts only
-		// once every finalizer has been released.
-		return r.reconcileDeleteRemoteChildren(ctx, children, &neutron)
-	}
-
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &neutron,
-		&neutron.Status.Conditions, neutron.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Resolve the client every child object of this CR is read and written with.
-	// The embedded client stays on the management cluster (the CR, its status, its
-	// finalizers and the OVNCentral it names live there); children carries
-	// everything the CR projects into the target cluster. The resolution runs
-	// before the finalizer is added so a CR naming an unresolvable cluster stays
-	// clean of finalizers: nothing was created for it, so there is nothing to
-	// clean up, and a finalizer would only block its deletion.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, neutron.Spec.TargetClusterRef)
-	if err != nil {
-		// This exit precedes the pipeline's status snapshot below, so it takes its
-		// own baseline for the skip-unchanged write.
-		statusBefore := neutron.Status.DeepCopy()
-		neutronSkeleton.MarkFailed(&neutron, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &neutron, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// Ensure the finalizer is installed before any sub-reconciler runs so a
-	// deletion issued before the next pass still funnels through reconcileDelete.
-	// Requeuing after the Update guarantees the next reconcile observes the
-	// persisted finalizer rather than the in-memory copy.
-	if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &neutron, neutronFinalizer); err != nil {
-		return ctrl.Result{}, err
-	} else if added {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-
-	// The remote-children finalizer goes on only when the CR projects onto a
-	// target cluster. A local CR keeps the garbage collection cascade, which reaps
-	// its children from their owner references, so it has nothing for this
-	// finalizer to hold the CR open for. spec.targetClusterRef is immutable, so
-	// the condition cannot flip under a live CR.
-	if neutron.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &neutron,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
+// reconcileService runs the sub-reconciler pipeline of one Neutron. Once every
+// step has converged, the API and worker Deployments run the current config
+// revision to completion, so the config history is pruned only then, and never
+// below a revision a Job still mounts. A pass that requeues or fails keeps every
+// revision an old pod may still mount.
+func (r *NeutronReconciler) reconcileService(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
+	var configMapName string
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, neutron, &configMapName))
+	if err == nil && result.IsZero() {
+		if err = r.pruneConfigHistory(ctx, children, neutron, configMapName); err != nil {
+			markConfigFailed(neutron, err)
 		}
 	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a pass
-	// leaves status unchanged (no write → no watch event → no resourceVersion
-	// churn). Taken after the finalizer add so an early requeue there does not
-	// race a status write.
-	statusBefore := neutron.Status.DeepCopy()
-
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, &neutron))
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&neutron))
-	return r.updateStatus(ctx, &neutron, statusBefore, result, err)
+		client.ObjectKeyFromObject(neutron))
+	return result, err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Neutron.
 // Each step runs in dependency order; the first to return a non-zero result or
-// an error short-circuits the chain and funnels through updateStatus.
+// an error short-circuits the chain and funnels through the lifecycle's status
+// write. renderedConfig receives the name of the config ConfigMap the Config
+// step rendered, which reconcileService prunes the history against.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
-func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron) []commonreconcile.Step {
+func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron, renderedConfig *string) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
 	// reconcile pass, captured by the step closures. The five digests are the
 	// content digests of the service-user password, the assembled DSN, the
@@ -523,7 +470,7 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		}},
 		// reconcileTransportURLSecret materialises the rabbit:// URL into the
 		// derived <neutron.Name>-transport-url Secret. It also reports the broker
-		// port the networkpolicy member opens as an egress peer.
+		// port the NetworkPolicy step opens as an egress peer.
 		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, transportDigest, egressPort, err = r.reconcileTransportURLSecret(ctx, children, neutron)
 			return res, err
@@ -534,6 +481,12 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		{Name: "OVNEndpoints", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			ovn, res, err = r.reconcileOVNEndpoints(ctx, neutron)
 			return res, err
+		}},
+		// reconcileNetworkPolicy applies the policy as soon as its two dynamic
+		// inputs, the broker port and the OVN addresses, are resolved, so it is in
+		// place before any Job or pod that reaches them starts.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, neutron, ovn, egressPort)
 		}},
 		// reconcileOVNClientSecret mirrors the client identity the central
 		// published into the namespace the Neutron pods run in. It runs behind
@@ -549,6 +502,7 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		// on failure via markConfigFailed, so the wrapper only threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, configMapName, err = r.reconcileConfig(ctx, children, neutron, ovn)
+			*renderedConfig = configMapName
 			return res, err
 		}},
 		// reconcileOVNDBSync projects the recurring synchronisation CronJob. It
@@ -595,12 +549,12 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 			return ctrl.Result{}, nil
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute, HealthCheck,
-		// HPA, and NetworkPolicy have no inter-dependency and run concurrently.
+		// HPA and VPA have no inter-dependency and run concurrently.
 		// Each member sets exactly one condition type; the group self-instruments
 		// its members, so this step carries no sub_reconciler name. It returns the
 		// shorter of its own requeue and the poll of BGPCleanup.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			result, err := r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children, ovn, egressPort))
+			result, err := r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children))
 			return commonreconcile.ShortestRequeue(result, bgpCleanupPoll), err
 		}},
 	}
@@ -608,13 +562,12 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces. ovn and egressPort are the
-// outputs earlier steps produced in the same pass.
+// none of them reads a value another one produces.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
-func (r *NeutronReconciler) parallelSteps(children client.Client, ovn resolvedOVNEndpoints, egressPort int32) []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron] {
+func (r *NeutronReconciler) parallelSteps(children client.Client) []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron] {
 	return []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron]{
 		{
 			Name:          "HTTPRoute",
@@ -644,13 +597,6 @@ func (r *NeutronReconciler) parallelSteps(children client.Client, ovn resolvedOV
 				return r.reconcileVPA(ctx, children, n)
 			},
 		},
-		{
-			Name:          "NetworkPolicy",
-			ConditionType: conditionTypeNetworkPolicyReady,
-			Fn: func(ctx context.Context, n *neutronv1alpha1.Neutron) (ctrl.Result, error) {
-				return r.reconcileNetworkPolicy(ctx, children, n, ovn, egressPort)
-			},
-		},
 	}
 }
 
@@ -668,66 +614,18 @@ func (r *NeutronReconciler) reconcileParallelGroup(
 	return neutronSkeleton.RunParallelGroup(ctx, neutron, instrumenter.Instrument, subs)
 }
 
-// reconcileDelete drives the finalizer cleanup when the Neutron CR is being
-// deleted. It is a no-op when the finalizer is absent. Otherwise it issues Delete
-// on the MariaDB Database/User/Grant CRs (idempotent, NotFound-tolerant) and,
-// while at least one of them was still live (not yet issued a Delete), holds the
-// finalizer for one more pass so the schema teardown is triggered before the
-// owner-ref chain disappears. Once no live resource remains it drops the per-CR
-// metrics, evicts the health-probe cache, and releases the finalizer.
-//
-// A nil children client means the target cluster this CR named is no longer
-// registered. Its MariaDB CRs cannot be reached, so they stay behind on a cluster
-// that has not resolved for the whole abandon window, and the finalizer is
-// released anyway: holding it would only strand the CR in Terminating.
+// reconcileDelete releases the Neutron finalizer through
+// database.FinalizeService, which tears down the MariaDB CRs this Neutron
+// controls in managed mode, then drops the per-CR metrics and the health-probe
+// cache so a CR recreated under the same name never serves a stale probe.
 func (r *NeutronReconciler) reconcileDelete(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(neutron, neutronFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	key := client.ObjectKey{Name: neutron.Name, Namespace: neutron.Namespace}
-
-	if children == nil {
-		r.Recorder.Event(neutron, corev1.EventTypeWarning, "RemoteChildrenAbandoned",
-			"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it")
-	} else {
-		// Observe whether any MariaDB CR is still live BEFORE issuing the Delete: a
-		// Delete flips DeletionTimestamp, so a post-Delete check would always report
-		// none-live and release immediately. Gating on the pre-Delete observation
-		// keeps the CR alive one extra pass so the teardown is actually triggered.
-		hasLive, err := database.HasLiveResources(ctx, children, key)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := database.FinalizeResources(ctx, children, key); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if hasLive {
-			r.Recorder.Event(neutron, corev1.EventTypeNormal, "FinalizingDatabase",
-				"Cleaning up MariaDB Database, User, and Grant before removing Neutron")
-			return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
-		}
-
-		r.Recorder.Event(neutron, corev1.EventTypeNormal, "DatabaseFinalized",
-			"MariaDB Database, User, and Grant marked for deletion; releasing finalizer")
-	}
-
-	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, neutron, neutronFinalizer)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-	if outcome == commonreconcile.FinalizerConflict {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-	}
-	// A CR already gone runs the clean-up below as well: it is keyed on the
-	// name and namespace alone, and no other path runs it.
-	neutronmetrics.DeleteForNeutron(neutron.Name, neutron.Namespace)
-	// Drop the per-CR health-probe cache so a CR recreated under the same
-	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
-	r.healthProbeCache.Evict(key)
-	return ctrl.Result{}, nil
+	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, neutron, neutronFinalizer,
+		neutron.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
+		"Target cluster is no longer registered; releasing the finalizer without deleting the MariaDB Database, User, and Grant on it",
+		func() {
+			neutronmetrics.DeleteForNeutron(neutron.Name, neutron.Namespace)
+			r.healthProbeCache.Evict(client.ObjectKeyFromObject(neutron))
+		})
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Neutron projected onto
@@ -738,24 +636,6 @@ func (r *NeutronReconciler) reconcileDelete(ctx context.Context, children client
 func (r *NeutronReconciler) reconcileDeleteRemoteChildren(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
 	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		neutron, neutron.Spec.TargetClusterRef, children, NeutronRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to the shared skeleton: the write is skipped when
-// the pass left status semantically unchanged from the statusBefore snapshot, a
-// failed write is joined with reconcileErr, and the mutate hook re-aggregates the
-// Ready condition on every persist and stamps status.observedGeneration.
-func (r *NeutronReconciler) updateStatus(ctx context.Context, neutron *neutronv1alpha1.Neutron, statusBefore *neutronv1alpha1.NeutronStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return neutronSkeleton.UpdateStatus(ctx, r.Client, neutron, statusBefore, &neutron.Status, func() {
-		neutron.Status.ObservedGeneration = neutron.Generation
-	}, result, reconcileErr)
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with neutron's sub-condition
-// vocabulary.
-func setReadyCondition(neutron *neutronv1alpha1.Neutron) {
-	neutronSkeleton.SetReady(neutron)
 }
 
 // SetupWithManager registers the NeutronReconciler with the controller manager.

@@ -10072,19 +10072,15 @@ spec:
                   and for every outgoing service call.
                 properties:
                   projectDomainName:
-                    description: |-
-                      ProjectDomainName is the domain the service project lives in
-                      ([keystone_authtoken] project_domain_name). Webhook-defaulted to "Default".
+                    description: ProjectDomainName is the project's domain. Defaults
+                      to Default.
                     type: string
                   projectName:
-                    description: |-
-                      ProjectName is the Keystone project the service user scopes to
-                      ([keystone_authtoken] project_name). Webhook-defaulted to "service".
+                    description: ProjectName is the service project. Defaults to service.
                     type: string
                   secretRef:
-                    description: |-
-                      SecretRef references the Secret holding the service user's password. The
-                      key is webhook-defaulted to "password".
+                    description: SecretRef selects the password. Its key defaults
+                      to password.
                     properties:
                       key:
                         type: string
@@ -10102,14 +10098,13 @@ spec:
                     - name
                     type: object
                   userDomainName:
-                    description: |-
-                      UserDomainName is the domain the service user lives in
-                      ([keystone_authtoken] user_domain_name). Webhook-defaulted to "Default".
+                    description: UserDomainName is the user's domain. Defaults to
+                      Default.
                     type: string
                   username:
                     description: |-
-                      Username is the Keystone username Nova authenticates as
-                      ([keystone_authtoken] username). Webhook-defaulted to "nova".
+                      Username is the Keystone service username. Each operator defaults it to
+                      the name of its service, such as glance.
                     type: string
                 required:
                 - secretRef

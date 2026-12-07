@@ -352,36 +352,12 @@ type (
 	GatewayParentRefSpec       = commonv1.GatewayParentRefSpec
 )
 
-// ServiceUserSpec identifies the Keystone service account Neutron uses to
-// validate tokens and call other services, and references the Secret holding its
-// password. The name and domain fields are optional; the defaulting webhook
-// materializes them (username neutron, projectName service, userDomainName and
-// projectDomainName Default), so a minimal CR need only supply the password
-// Secret reference.
-type ServiceUserSpec struct {
-	// Username is the Keystone username Neutron authenticates as
-	// ([keystone_authtoken] username). Webhook-defaulted to "neutron".
-	// +optional
-	Username string `json:"username,omitempty"`
+// ServiceUserSpec identifies the Neutron service account. Its username defaults to neutron.
+type ServiceUserSpec = commonv1.ServiceUserSpec
 
-	// ProjectName is the Keystone project the service user scopes to
-	// ([keystone_authtoken] project_name). Webhook-defaulted to "service".
-	// +optional
-	ProjectName string `json:"projectName,omitempty"`
-
-	// UserDomainName is the domain the service user lives in
-	// ([keystone_authtoken] user_domain_name). Webhook-defaulted to "Default".
-	// +optional
-	UserDomainName string `json:"userDomainName,omitempty"`
-
-	// ProjectDomainName is the domain the service project lives in
-	// ([keystone_authtoken] project_domain_name). Webhook-defaulted to "Default".
-	// +optional
-	ProjectDomainName string `json:"projectDomainName,omitempty"`
-
-	// SecretRef references the Secret holding the service user's password. The
-	// key is webhook-defaulted to "password".
-	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
+// EffectiveServiceUser resolves the same identity during admission and reconciliation.
+func (s *NeutronSpec) EffectiveServiceUser() ServiceUserSpec {
+	return s.ServiceUser.WithDefaults("neutron")
 }
 
 // NovaSpec configures the Nova the Neutron server notifies about port state and
@@ -404,8 +380,8 @@ type NovaSpec struct {
 
 // NovaNotifierUserSpec identifies the Keystone account Neutron sends its Nova
 // notifications as, and references the Secret holding that account's password.
-// It carries the field set of ServiceUserSpec with defaults of its own: the
-// defaulting webhook materializes them (username neutron-nova, projectName
+// It carries the field set of ServiceUserSpec but stays a local type, so its
+// schema documents defaults of its own: the defaulting webhook materializes them (username neutron-nova, projectName
 // service, userDomainName and projectDomainName Default), so a minimal block
 // need only supply the password Secret reference. The account is separate from
 // spec.serviceUser because the notifier calls the compute API as a user with
@@ -434,6 +410,12 @@ type NovaNotifierUserSpec struct {
 	// SecretRef references the Secret holding the notifier account's password.
 	// The key is webhook-defaulted to "password".
 	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
+}
+
+// EffectiveServiceUser resolves the notifier identity the defaulting webhook
+// materializes inside a present spec.nova block.
+func (n *NovaSpec) EffectiveServiceUser() NovaNotifierUserSpec {
+	return NovaNotifierUserSpec(commonv1.ServiceUserSpec(n.ServiceUser).WithDefaults("neutron-nova"))
 }
 
 // APIServerSpec tunes the Neutron API server process. It carries the uWSGI

@@ -81,13 +81,18 @@ func (r *OVNCentralReconciler) reconcileNorthd(ctx context.Context, children cli
 		return ctrl.Result{}, err
 	}
 
-	if !ready {
+	// Availability alone tolerates a surge: the pods of the previous image keep
+	// the Deployment available while a pod of the new one fails on a Southbound
+	// schema it cannot compile against. Recording the image then would open the
+	// chassis upgrade gate for an image the central never ran, so northd counts
+	// as rolled out only once every pod runs the current template.
+	if !ready || !deployment.TemplateConverged(deploy) {
 		conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeNorthdReady,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: cr.Generation,
 			Reason:             conditionReasonDeploymentProgressing,
-			Message:            "Waiting for the northd Deployment to become available",
+			Message:            "Waiting for every northd replica to run the current pod template and become available",
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}

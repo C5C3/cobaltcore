@@ -24,6 +24,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/watch"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
 
@@ -257,6 +258,32 @@ func TestMemcachedToBarbicanMapper(t *testing.T) {
 	mc.SetName("mc")
 
 	reqs := memcachedToBarbicanMapper(c)(context.Background(), mc)
+
+	g := NewGomegaWithT(t)
+	g.Expect(reqs).To(ConsistOf(reconcile.Request{
+		NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "match"},
+	}))
+}
+
+// TestPolicyConfigMapToBarbicanMapper pins that a policy ConfigMap event wakes
+// exactly the Barbican in its namespace that names it, so an idle Barbican
+// picks up a policy edit or a restored ConfigMap.
+func TestPolicyConfigMapToBarbicanMapper(t *testing.T) {
+	withPolicy := func(name, namespace, configMap string) *barbicanv1alpha1.Barbican {
+		cr := testBarbican()
+		cr.Name, cr.Namespace = name, namespace
+		cr.Spec.PolicyOverrides = &commonv1.PolicySpec{ConfigMapRef: &corev1.LocalObjectReference{Name: configMap}}
+		return cr
+	}
+	c := barbicanFakeClientBuilder(
+		withPolicy("match", testNamespace, "rules"),
+		withPolicy("other-ns", "elsewhere", "rules"),
+		withPolicy("other-name", testNamespace, "other-rules"),
+		testBarbican(),
+	).Build()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "rules", Namespace: testNamespace}}
+
+	reqs := watch.PolicyConfigMapMapper[barbicanv1alpha1.BarbicanList](c)(context.Background(), cm)
 
 	g := NewGomegaWithT(t)
 	g.Expect(reqs).To(ConsistOf(reconcile.Request{

@@ -64,16 +64,16 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	// from parallelSteps below. The arguments of both methods are the outputs of
 	// earlier steps, and none of them is read here: only the step names and the
 	// members' condition types are.
-	for _, step := range r.pipelineSteps(r.Client, validNeutron()) {
+	for _, step := range r.pipelineSteps(r.Client, validNeutron(), new(string)) {
 		add(step.Name)
 	}
-	for _, sub := range r.parallelSteps(r.Client, resolvedOVNEndpoints{}, 0) {
+	for _, sub := range r.parallelSteps(r.Client) {
 		add(sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",
 			sub.Name, sub.ConditionType, subReconcilerConditionTypes[sub.Name])
 	}
-	for _, step := range agent.pipelineSteps(agent.Client, validAgent()) {
+	for _, step := range agent.pipelineSteps(agent.Client, validAgent(), new(string)) {
 		add(step.Name)
 	}
 

@@ -66,14 +66,7 @@ func (r *NovaReconciler) reconcileMetadata(ctx context.Context, children client.
 	}
 
 	if nova.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate &&
-		!novaDeploymentRolledOut(deploy) {
-		conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{
-			Type:               "MetadataReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: nova.Generation,
-			Reason:             conditionReasonWaitingForMetadata,
-			Message:            "Waiting for the upgraded image to finish rolling out on the metadata API",
-		})
+		markRolloutPending(nova, deploy, "MetadataReady", conditionReasonWaitingForMetadata, "Nova metadata API") {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueDeploymentPolling}, nil
 	}
 
@@ -85,6 +78,11 @@ func (r *NovaReconciler) reconcileMetadata(ctx context.Context, children client.
 			Reason:             conditionReasonWaitingForMetadata,
 			Message:            "Nova metadata deployment is not yet available",
 		})
+		return ctrl.Result{}, nil
+	}
+
+	// Available is not Ready while old-template replicas still serve.
+	if markRolloutPending(nova, deploy, "MetadataReady", conditionReasonWaitingForMetadata, "Nova metadata API") {
 		return ctrl.Result{}, nil
 	}
 

@@ -41,6 +41,7 @@ spec:
                       type: string
                 passwordSecretKeyRef:
                   type: object
+                  x-kubernetes-map-type: atomic
                   properties:
                     name:
                       type: string

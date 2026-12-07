@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/apply"
+	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 )
 
@@ -69,11 +70,10 @@ func EnsureDeployment(ctx context.Context, c client.Client, scheme *runtime.Sche
 	}
 
 	// Server-Side Apply manages only the fields the builder sets, so server
-	// defaults are never clobbered and a converged spec is applied without a
-	// write. The apply response is decoded back into deploy, so readiness is
-	// read from server-fresh state without a re-Get that the reconciler's cache
-	// could answer with a stale (pre-update) object during an upgrade.
-	if err := apply.EnsureObject(ctx, c, scheme, owner, deploy, apply.FieldManager); err != nil {
+	// defaults are never clobbered, and a converged spec is not sent at all.
+	// Either way deploy holds the API server's answer, the uncached read or the
+	// apply response, so readiness reflects the fresh rollout state.
+	if err := apply.EnsureObjectIfChanged(ctx, c, scheme, owner, deploy, apply.FieldManager); err != nil {
 		return false, err
 	}
 
@@ -103,7 +103,7 @@ func EnsureService(ctx context.Context, c client.Client, scheme *runtime.Scheme,
 		}
 	}
 
-	return apply.EnsureObject(ctx, c, scheme, owner, svc, apply.FieldManager)
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, svc, apply.FieldManager)
 }
 
 // TemplateConverged reports whether every pod of the Deployment belongs to its
@@ -121,7 +121,7 @@ func EnsureService(ctx context.Context, c client.Client, scheme *runtime.Scheme,
 // wide selector forever, and with it on the maintenance-pod race the narrowing
 // closes. Callers that need full convergence *including* readiness — the
 // RollingUpdate → Contracting flip, which drops columns old-image pods still
-// read — keep their own stricter check.
+// read — use the stricter RolledOut.
 func TemplateConverged(deploy *appsv1.Deployment) bool {
 	return deploy.Status.ObservedGeneration >= deploy.Generation &&
 		deploy.Status.Replicas > 0 &&
@@ -162,16 +162,16 @@ func APISelectorNarrowed(ctx context.Context, c client.Reader, namespace, name s
 // and the reference is re-enforced on every apply so out-of-band drift is
 // corrected.
 func EnsurePDB(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, pdb *policyv1.PodDisruptionBudget) error {
-	return apply.EnsureObject(ctx, c, scheme, owner, pdb, apply.FieldManager)
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, pdb, apply.FieldManager)
 }
 
 // EnsureHPA creates a HorizontalPodAutoscaler if it does not exist or applies
 // its desired state via Server-Side Apply if it already exists. An owner
 // reference is set so the HPA is garbage-collected when the owning resource is
 // deleted, and the reference is re-enforced on every apply so out-of-band drift
-// is corrected.
+// is corrected. A converged HPA is not sent at all.
 func EnsureHPA(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, hpa *autoscalingv2.HorizontalPodAutoscaler) error {
-	return apply.EnsureObject(ctx, c, scheme, owner, hpa, apply.FieldManager)
+	return apply.EnsureObjectIfChanged(ctx, c, scheme, owner, hpa, apply.FieldManager)
 }
 
 // DeleteHPA deletes the HorizontalPodAutoscaler identified by namespace and
@@ -180,7 +180,7 @@ func DeleteHPA(ctx context.Context, c client.Client, namespace, name string) err
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 	hpa.SetName(name)
 	hpa.SetNamespace(namespace)
-	if err := client.IgnoreNotFound(c.Delete(ctx, hpa)); err != nil {
+	if err := multicluster.DeleteIfPresent(ctx, c, hpa); err != nil {
 		return fmt.Errorf("deleting HorizontalPodAutoscaler %s/%s: %w", namespace, name, err)
 	}
 	return nil

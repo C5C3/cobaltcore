@@ -16,14 +16,12 @@ package controller
 
 import (
 	"context"
-	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -31,8 +29,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
@@ -44,6 +40,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -216,11 +213,11 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/reconcile/finalizer.go:27 (EnsureFinalizer) to update horizons.
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons/status,verbs=get;update
-// Unexercised by the e2e suites; used by internal/common/apply/apply.go:53 (EnsureObject) to update horizons/finalizers.
+// Unexercised by the e2e suites; used by internal/common/apply/apply.go:86 (ensureObject) to update horizons/finalizers.
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons/finalizers,verbs=update
-// Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:53 (EnsureDeployment) to delete deployments.
+// Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:54 (EnsureDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:125 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:126 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // The Django SECRET_KEY Secret is ESO-managed; the operator only reads it to
@@ -232,12 +229,12 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Unexercised by the e2e suites; used by internal/common/config/ownership.go:154 (RecordExtraConfigHealth) to patch events.
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
-// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:130 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:132 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:213 (ReconcileVPAs) to delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/horizon/internal/controller/horizon_controller.go:627 (SetupWithManager) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/horizon_controller.go:551 (SetupWithManager) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the dashboard externally.
@@ -260,107 +257,46 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
 
-// Reconcile is the main reconciliation loop for the Horizon CR.
+// Reconcile runs the shared service lifecycle around the Horizon pipeline.
+// r.Client reads the Horizon CR on the management cluster; the hooks receive
+// the target cluster's client for a placed CR, or r.Client for a local one.
+//
+// Horizon installs no finalizer of its own. A CR that keeps its children on
+// the management cluster carries none at all and leaves etcd on the Delete,
+// so the pass that finds it gone is the only one that sees the deletion: that
+// pass drops its health-probe cache entry. A placed CR carries the
+// remote-children finalizer, which the sweep releases once the projection is
+// deleted.
 func (r *HorizonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	// Fetch the Horizon CR.
-	var horizon horizonv1alpha1.Horizon
-	if err := r.Get(ctx, req.NamespacedName, &horizon); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("Horizon resource not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching Horizon: %w", err)
-	}
-
-	// A CR whose children stay on the management cluster carries no finalizer:
-	// every owned resource is namespace-scoped and reclaimed by Kubernetes
-	// garbage collection via ownerReferences, so a deleting CR needs no cleanup
-	// pass — skip all work and let GC finish.
-	//
-	// A CR that projects onto a target cluster carries the remote-children
-	// finalizer and sweeps instead. Its children are written unowned there (an
-	// owner reference would name a UID that cluster cannot resolve) and no
-	// cascade crosses the boundary, so the projection is deleted from here. A
-	// target cluster that stays unresolvable past the abandon window is the one
-	// case that keeps the projection.
-	//
-	// The sweep resolves through the deletion variant, which never fails the
-	// pass: a CR whose cluster was deregistered after the finalizer went on would
-	// otherwise short-circuit on the unresolvable ref on every pass and stay
-	// Terminating forever. A target that has not resolved yet requeues instead of
-	// being given up on — engagement is asynchronous, so an operator restart
-	// looks exactly like a deregistration until the provider has synced.
-	if !horizon.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&horizon, commonmulticluster.RemoteChildrenFinalizer) {
-			children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
-				ctx, r.Resolver, r.Client, horizon.Spec.TargetClusterRef, *horizon.DeletionTimestamp)
-			if wait {
-				// The hold goes on the CR, not only into the operator's log. It is a
-				// deliberate state a CR can sit in for minutes, and "Terminating,
-				// waiting on the target cluster" has to be distinguishable from a
-				// wedged finalizer without correlating logs across replicas.
-				statusBefore := horizon.Status.DeepCopy()
-				horizonSkeleton.MarkFailed(&horizon, "SecretsReady",
-					commonmulticluster.TargetClusterUnavailable,
-					fmt.Errorf("target cluster %s does not resolve; waiting at least %s before abandoning its children",
-						horizon.Spec.TargetClusterRef.Name, commonmulticluster.AbandonAfter))
-				return r.updateStatus(ctx, &horizon, statusBefore,
-					ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
+	driver := lifecycle.Service[*horizonv1alpha1.Horizon, horizonv1alpha1.HorizonStatus]{
+		Client:          r.Client,
+		Resolver:        r.Resolver,
+		Recorder:        r.Recorder,
+		Skeleton:        horizonSkeleton,
+		TargetCondition: "SecretsReady",
+		Fields: func(h *horizonv1alpha1.Horizon) lifecycle.Fields[horizonv1alpha1.HorizonStatus] {
+			return lifecycle.Fields[horizonv1alpha1.HorizonStatus]{
+				Target:             h.Spec.TargetClusterRef,
+				Suspended:          h.Spec.Suspend,
+				Status:             &h.Status,
+				CopyStatus:         h.Status.DeepCopy,
+				ObservedGeneration: &h.Status.ObservedGeneration,
 			}
-			if result, err := r.reconcileDeleteRemoteChildren(ctx, children, &horizon); err != nil || !result.IsZero() {
-				return result, err
-			}
-		}
-		log.FromContext(ctx).V(1).Info("Horizon resource is being deleted; owned resources are garbage-collected via ownerReferences")
-		r.evictHealthProbe(client.ObjectKeyFromObject(&horizon))
-		return ctrl.Result{}, nil
+		},
+		Sync:  r.reconcileService,
+		Sweep: r.reconcileDeleteRemoteChildren,
+		OnNotFound: func(req ctrl.Request) {
+			r.evictHealthProbe(req.NamespacedName)
+		},
 	}
+	return driver.Reconcile(ctx, req, &horizonv1alpha1.Horizon{})
+}
 
-	// A suspended CR ends the pass here. The deletion branch above still runs
-	// its cleanup; nothing below runs until spec.suspend is cleared.
-	if stop, gateResult, err := commonreconcile.GateSuspend(ctx, r.Client, r.Recorder, &horizon,
-		&horizon.Status.Conditions, horizon.Spec.Suspend); stop || err != nil {
-		return gateResult, err
-	}
-
-	// Snapshot the persisted status so updateStatus can skip the write when a
-	// pass leaves status unchanged (no write → no watch event → no
-	// resourceVersion churn).
-	statusBefore := horizon.Status.DeepCopy()
-
-	// Resolve the client every child object of this CR is read and written
-	// with. The embedded client stays on the management cluster (the CR and its
-	// status live there); children carries everything the CR projects into the
-	// target cluster. The deletion branch above already returned, so a
-	// terminating CR never reaches this resolution: it fails the pass on an
-	// unresolvable ref, which would keep a finalized CR from ever reaching its
-	// sweep.
-	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, horizon.Spec.TargetClusterRef)
-	if err != nil {
-		horizonSkeleton.MarkFailed(&horizon, "SecretsReady", commonmulticluster.TargetClusterUnavailable, err)
-		return r.updateStatus(ctx, &horizon, statusBefore,
-			ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil)
-	}
-
-	// The remote-children finalizer is horizon's first and only finalizer, and
-	// it goes on only when the CR projects onto a target cluster. A local CR
-	// keeps the garbage collection cascade, which reaps its children from their
-	// owner references, so it stays finalizer-free: a finalizer it does not need
-	// is one more deletion-time step that can fail. spec.targetClusterRef is
-	// immutable, so the condition cannot flip under a live CR.
-	if horizon.Spec.TargetClusterRef != nil {
-		if added, err := commonreconcile.EnsureFinalizer(ctx, r.Client, &horizon,
-			commonmulticluster.RemoteChildrenFinalizer); err != nil {
-			return ctrl.Result{}, err
-		} else if added {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
-		}
-	}
-
-	// Run the sub-reconciler pipeline. Steps are attempted in dependency
-	// order; the first to return a non-zero result or an error short-circuits
-	// the chain and funnels through updateStatus, so conditions and the
-	// requeue/error are persisted by construction on every exit path.
+// reconcileService runs the sub-reconciler pipeline. Steps are attempted in
+// dependency order; the first to return a non-zero result or an error
+// short-circuits the chain, and the lifecycle persists the conditions and the
+// requeue/error on every exit path.
+func (r *HorizonReconciler) reconcileService(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon) (ctrl.Result, error) {
 	var configMapName string
 	// secretKeyHash is the SHA-256 digest of the Django SECRET_KEY material
 	// produced by reconcileSecrets; it is threaded to reconcileDeployment as a
@@ -369,12 +305,18 @@ func (r *HorizonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// Pod restart).
 	var secretKeyHash string
 	pipeline := []commonreconcile.Step{
+		// reconcileNetworkPolicy builds the policy from the spec alone, so it runs
+		// first: the dashboard pods it selects always start under the policy the
+		// current spec requests, even while a rollout is in flight.
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, horizon)
+		}},
 		{Name: "Secrets", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			var (
 				res ctrl.Result
 				err error
 			)
-			res, secretKeyHash, err = r.reconcileSecrets(ctx, children, &horizon)
+			res, secretKeyHash, err = r.reconcileSecrets(ctx, children, horizon)
 			return res, err
 		}},
 		// reconcileConfig must run before Deployment, which mounts the
@@ -382,40 +324,43 @@ func (r *HorizonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// rather than the standard (ctrl.Result, error): the wrapper captures
 		// the ConfigMap name via closure and, on failure, flips
 		// ConfigReady=False via markConfigFailed so the aggregate Ready cannot
-		// stay stale-True at the new generation.
+		// stay stale-True at the new generation. A failure writes no ConfigMap
+		// and never reaches Deployment, so the running pods keep the last
+		// configuration that rendered.
 		{Name: "Config", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			var err error
-			configMapName, err = r.reconcileConfig(ctx, children, &horizon)
+			configMapName, err = r.reconcileConfig(ctx, children, horizon)
 			if err != nil {
-				markConfigFailed(&horizon, err)
+				markConfigFailed(horizon, err)
 			}
 			return ctrl.Result{}, err
 		}},
+		// reconcileDeployment requeues until every replica runs the current pod
+		// template, so nothing below runs during a rollout.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, &horizon, configMapName, secretKeyHash)
+			return r.reconcileDeployment(ctx, children, horizon, configMapName, secretKeyHash)
 		}},
-		// Prune stale immutable ConfigMaps after Deployment is ready so all
-		// pods run the new config before old ConfigMaps are deleted.
-		// Uninstrumented (no sub_reconciler name); a prune failure is a
-		// config-concern failure, so it flips ConfigReady=False via
-		// markConfigFailed rather than leaving the aggregate Ready stale-True.
+		// Prune stale immutable ConfigMaps once the rollout has converged, so no
+		// pod still mounts one of them. Uninstrumented (no sub_reconciler name);
+		// a prune failure is a config-concern failure, so it flips
+		// ConfigReady=False via markConfigFailed rather than leaving the
+		// aggregate Ready stale-True.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			if err := r.pruneStaleConfigMaps(ctx, children, &horizon, configMapName); err != nil {
-				markConfigFailed(&horizon, err)
+			if err := r.pruneStaleConfigMaps(ctx, children, horizon, configMapName); err != nil {
+				markConfigFailed(horizon, err)
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{}, nil
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute,
-		// HealthCheck, HPA, and NetworkPolicy have no inter-dependency:
-		// HTTPRoute needs the backend Service, HealthCheck needs
-		// Status.Endpoint (both set by reconcileDeployment above), HPA targets
-		// the Deployment, and NetworkPolicy uses selector labels derived from
-		// the CR. Each member sets exactly one condition type, so they merge
-		// back independently. The group self-instruments its members, so this
+		// HealthCheck, HPA, and VPA have no inter-dependency: HTTPRoute needs the
+		// backend Service, HealthCheck needs Status.Endpoint (both set by
+		// reconcileDeployment above), and HPA and VPA target the Deployment.
+		// Each member sets exactly one condition type, so they merge back
+		// independently. The group self-instruments its members, so this
 		// step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, &horizon, []commonreconcile.ParallelStep[*horizonv1alpha1.Horizon]{
+			return r.reconcileParallelGroup(ctx, horizon, []commonreconcile.ParallelStep[*horizonv1alpha1.Horizon]{
 				{
 					Name:          "HTTPRoute",
 					ConditionType: conditionTypeHTTPRouteReady,
@@ -444,63 +389,42 @@ func (r *HorizonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 						return r.reconcileVPA(ctx, children, h)
 					},
 				},
-				{
-					Name:          "NetworkPolicy",
-					ConditionType: conditionTypeNetworkPolicyReady,
-					Fn: func(ctx context.Context, h *horizonv1alpha1.Horizon) (ctrl.Result, error) {
-						return r.reconcileNetworkPolicy(ctx, children, h)
-					},
-				},
 			})
 		}},
 	}
 
-	// commonreconcile.RunPipeline short-circuits on the first non-zero result
-	// or error; both the short-circuit and the fully-successful chain funnel
-	// through updateStatus, which recomputes the aggregate Ready condition. A
-	// fully-successful chain is requeued for the probe-cache expiry, so the
+	// A fully-successful chain is requeued for the probe-cache expiry, so the
 	// next pass probes the API again.
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
-		client.ObjectKeyFromObject(&horizon))
-	return r.updateStatus(ctx, &horizon, statusBefore, result, err)
+		client.ObjectKeyFromObject(horizon))
+	return result, err
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Horizon projected onto
 // the target cluster it names, selected on the ownership labels Claim stamped on
 // those objects, and releases the remote-children finalizer that held the CR in
-// etcd for it, as commonreconcile.SweepRemoteChildren documents.
+// etcd for it, as commonreconcile.SweepRemoteChildren documents. A completed
+// sweep also drops the CR's health-probe cache entry.
 func (r *HorizonReconciler) reconcileDeleteRemoteChildren(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon) (ctrl.Result, error) {
-	return commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
+	result, err := commonreconcile.SweepRemoteChildren(ctx, r.Client, r.Resolver, r.Recorder, r.Scheme,
 		horizon, horizon.Spec.TargetClusterRef, children, HorizonRemoteChildKinds)
-}
-
-// updateStatus persists the current status conditions and returns the given
-// result and error, delegating to commonreconcile.UpdateStatus: the write is
-// skipped when the pass left status semantically unchanged from the
-// statusBefore snapshot, and a failed write is joined with reconcileErr so
-// the original reconcile failure stays visible. The mutate hook re-aggregates
-// the Ready condition on every persist and stamps status.observedGeneration.
-func (r *HorizonReconciler) updateStatus(ctx context.Context, horizon *horizonv1alpha1.Horizon, statusBefore *horizonv1alpha1.HorizonStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return horizonSkeleton.UpdateStatus(ctx, r.Client, horizon, statusBefore, &horizon.Status, func() {
-		horizon.Status.ObservedGeneration = horizon.Generation
-	}, result, reconcileErr)
+	if err == nil && result.IsZero() {
+		r.evictHealthProbe(client.ObjectKeyFromObject(horizon))
+	}
+	return result, err
 }
 
 // horizonSkeleton bundles the shared controller-skeleton glue (Ready
 // aggregation, no-op-skipping status writes, config-failure marking, and
 // parallel-group execution) with horizon's sub-condition vocabulary and status
-// accessor. The wrapper methods below delegate to it.
+// accessor. Ready requires every sub-condition to be observed at the current
+// generation, so a condition left over from an earlier spec cannot vouch for
+// the new one. The wrapper methods below delegate to it.
 var horizonSkeleton = commonreconcile.Skeleton[*horizonv1alpha1.Horizon, horizonv1alpha1.HorizonStatus]{
-	SubConditionTypes: subConditionTypes,
-	Conditions:        func(h *horizonv1alpha1.Horizon) *[]metav1.Condition { return &h.Status.Conditions },
-}
-
-// setReadyCondition sets the aggregate Ready condition based on all
-// sub-conditions, delegating to the shared skeleton with horizon's
-// sub-condition vocabulary.
-func setReadyCondition(horizon *horizonv1alpha1.Horizon) {
-	horizonSkeleton.SetReady(horizon)
+	RequireCurrentGeneration: true,
+	SubConditionTypes:        subConditionTypes,
+	Conditions:               func(h *horizonv1alpha1.Horizon) *[]metav1.Condition { return &h.Status.Conditions },
 }
 
 // markConfigFailed flips ConfigReady to False so a reconcileConfig or config

@@ -146,11 +146,24 @@ func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, 
 		novaComputeSkeleton.MarkFailed(cr, conditionTypeConfigReady, conditionReasonConfigError, err)
 		return ctrl.Result{}, err
 	}
+	// A pool pod keeps the revision it was started with until it is replaced,
+	// which under the OnDelete strategy is whenever its node is next drained, so
+	// a revision a live pod mounts is kept whatever its age: a pod restarted in
+	// place, as after a node reboot, mounts its volumes again.
+	pods := config.NewInUseLookup(func(ctx context.Context, refs *config.References) error {
+		reader, err := r.poolPodReader(ctx, children, cr)
+		if err != nil {
+			return err
+		}
+		return config.PodReferences(reader, cr.Namespace,
+			client.MatchingLabels(novaComputeSelectorLabels(cr)))(ctx, refs)
+	})
 	if err := config.PruneImmutableConfigMaps(ctx, children, r.Scheme, cr, config.PruneOptions{
 		BaseName:    baseName,
 		Namespace:   cr.Namespace,
 		CurrentName: configMapName,
 		Retain:      defaultConfigMapRetainCount,
+		InUse:       pods.ConfigMaps,
 	}); err != nil {
 		err = fmt.Errorf("pruning pool config ConfigMaps: %w", err)
 		novaComputeSkeleton.MarkFailed(cr, conditionTypeConfigReady, conditionReasonConfigError, err)

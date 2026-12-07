@@ -121,6 +121,32 @@ func TestReconcileSecrets_DigestChangesWithKeyMaterial(t *testing.T) {
 	g.Expect(digest1).NotTo(Equal(digest2), "a rotated SECRET_KEY must produce a different digest so the Deployment rolls")
 }
 
+// TestReconcileSecrets_DigestIgnoresTheRestOfTheSecret pins the other half: the
+// Secret watch wakes the CR on every write to the Secret, and only a new key
+// value may roll the dashboard. ESO rewrites labels and annotations on every
+// sync, and a second data key is nothing the pods read.
+func TestReconcileSecrets_DigestIgnoresTheRestOfTheSecret(t *testing.T) {
+	g := NewGomegaWithT(t)
+	h := testHorizon()
+	r1 := newTestReconciler(
+		testScheme(), h,
+		readyClusterSecretStore(openBaoClusterStoreName),
+		secretKeySecret("horizon-secret-key", "default", "secret-key", "value-one"),
+	)
+	_, digest1, err := r1.reconcileSecrets(context.Background(), r1.Client, h)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	resynced := secretKeySecret("horizon-secret-key", "default", "secret-key", "value-one")
+	resynced.Labels = map[string]string{"reconcile.external-secrets.io/managed": "true"}
+	resynced.Annotations = map[string]string{"reconcile.external-secrets.io/data-hash": "resynced"}
+	resynced.Data["unrelated"] = []byte("not mounted")
+	r2 := newTestReconciler(testScheme(), h, readyClusterSecretStore(openBaoClusterStoreName), resynced)
+	_, digest2, err := r2.reconcileSecrets(context.Background(), r2.Client, h)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(digest2).To(Equal(digest1), "only the SECRET_KEY value may change the rollout digest")
+}
+
 // TestReconcileSecrets_NamespacedStoreReady_GatesThroughTenantStore verifies a
 // Horizon that selects a namespaced SecretStore gates SecretsReady on that
 // store (resolved in the Horizon's own namespace), not the cluster store.
@@ -178,10 +204,10 @@ func TestEffectiveSecretKeyKey_DefaultsWhenEmpty(t *testing.T) {
 	h := testHorizon()
 	h.Spec.SecretKeyRef.Key = ""
 
-	g.Expect(effectiveSecretKeyKey(h)).To(Equal("secret-key"))
+	g.Expect(h.Spec.EffectiveSecretKeyKey()).To(Equal("secret-key"))
 
 	h.Spec.SecretKeyRef.Key = "custom"
-	g.Expect(effectiveSecretKeyKey(h)).To(Equal("custom"))
+	g.Expect(h.Spec.EffectiveSecretKeyKey()).To(Equal("custom"))
 }
 
 // TestReconcileSecrets_NamespaceScopedRefusesClusterStore pins the refusal a
