@@ -231,13 +231,7 @@ func (w *BarbicanWebhook) validate(ctx context.Context, b *Barbican, extra field
 	// Defense-in-depth image tag-or-digest check alongside the
 	// +kubebuilder:validation:XValidation rule on commonv1.ImageSpec: at least
 	// one of tag or digest must be set.
-	if b.Spec.Image.Tag == "" && b.Spec.Image.Digest == "" {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("image"),
-			b.Spec.Image,
-			"at least one of image.tag or image.digest must be set",
-		))
-	}
+	allErrs = append(allErrs, validation.ImageTagOrDigest(specPath.Child("image"), b.Spec.Image)...)
 
 	// Defense-in-depth database/cache mutual-exclusivity and
 	// Dynamic-requires-clusterRef checks alongside the
@@ -306,67 +300,8 @@ func (w *BarbicanWebhook) validate(ctx context.Context, b *Barbican, extra field
 		}
 	}
 
-	// Defense-in-depth logging validation alongside the CRD enum markers on
-	// LoggingSpec.Format / .Level. Map values cannot be expressed as a CRD enum on
-	// additionalProperties, so the per-logger level check has no schema-layer
-	// counterpart — the webhook is the only enforcement point for that case.
-	if b.Spec.Logging != nil {
-		loggingPath := specPath.Child("logging")
-		validLevels := map[string]struct{}{
-			"DEBUG":    {},
-			"INFO":     {},
-			"WARNING":  {},
-			"ERROR":    {},
-			"CRITICAL": {},
-		}
-		if b.Spec.Logging.Format != "" && b.Spec.Logging.Format != "text" && b.Spec.Logging.Format != "json" {
-			allErrs = append(allErrs, field.NotSupported(
-				loggingPath.Child("format"),
-				b.Spec.Logging.Format,
-				[]string{"text", "json"},
-			))
-		}
-		if b.Spec.Logging.Level != "" {
-			if _, ok := validLevels[b.Spec.Logging.Level]; !ok {
-				allErrs = append(allErrs, field.NotSupported(
-					loggingPath.Child("level"),
-					b.Spec.Logging.Level,
-					[]string{"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"},
-				))
-			}
-		}
-		perLoggerPath := loggingPath.Child("perLoggerLevels")
-		for name, lvl := range b.Spec.Logging.PerLoggerLevels {
-			if name == "" {
-				allErrs = append(allErrs, field.Invalid(
-					perLoggerPath,
-					name,
-					"logger name must not be empty",
-				))
-				continue
-			}
-			// The name renders into the [DEFAULT] default_log_levels CSV
-			// (RenderSortedPairs), which the INI renderer writes verbatim, so a
-			// newline in it injects arbitrary config lines the same way an
-			// extraConfig key would.
-			if validation.HasControlChars(name) {
-				allErrs = append(allErrs, field.Invalid(
-					perLoggerPath,
-					name,
-					"logger name must not contain a newline or carriage return: it is rendered "+
-						"verbatim into barbican.conf, so a newline injects arbitrary config lines",
-				))
-				continue
-			}
-			if _, ok := validLevels[lvl]; !ok {
-				allErrs = append(allErrs, field.Invalid(
-					perLoggerPath.Key(name),
-					lvl,
-					"level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL",
-				))
-			}
-		}
-	}
+	// Defense-in-depth logging checks alongside the LoggingSpec enum markers.
+	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), b.Spec.Logging, "barbican.conf")...)
 
 	// Defense-in-depth range check on spec.deployment.terminationGracePeriodSeconds
 	// alongside the +kubebuilder:validation:Minimum=10 marker.
@@ -587,77 +522,9 @@ func (w *BarbicanWebhook) validate(ctx context.Context, b *Barbican, extra field
 	// cron-grammar check that has no schema counterpart.
 	allErrs = append(allErrs, validateDBClean(specPath.Child("dbClean"), b.Spec.DBClean)...)
 
-	// extraConfig sanity: reject an empty section name or an empty option key so
-	// the rendered barbican.conf never carries a nameless [<section>] or a bare
-	// "= value" line. extraConfig is a preserve-unknown-fields map, so CEL cannot
-	// constrain its keys — the webhook is the sole admission-time gate.
-	//
-	// It also rejects a newline or carriage return in a section name, a key, OR a
-	// value. The INI renderer writes each verbatim ("[%s]" for the section,
-	// "%s = %s" per option), so such a character injects arbitrary additional
-	// config lines — smuggling a whole [section]/key past the (section,
-	// key)-name-keyed ownership (FindOwnedOverrides) and catalog
-	// (FindUnknownOptions) gates, which inspect map structure only and never look
-	// inside a value.
-	for section, opts := range b.Spec.ExtraConfig {
-		if section == "" {
-			allErrs = append(allErrs, field.Invalid(
-				specPath.Child("extraConfig"),
-				section,
-				"extraConfig section name must not be empty",
-			))
-			continue
-		}
-		if validation.HasControlChars(section) {
-			allErrs = append(allErrs, field.Invalid(
-				specPath.Child("extraConfig"),
-				section,
-				"extraConfig section name must not contain a newline or carriage return",
-			))
-			continue
-		}
-		for key, value := range opts {
-			if key == "" {
-				allErrs = append(allErrs, field.Invalid(
-					specPath.Child("extraConfig").Key(section),
-					key,
-					"extraConfig key must not be empty",
-				))
-				continue
-			}
-			if validation.HasControlChars(key) || validation.HasControlChars(value) {
-				allErrs = append(allErrs, field.Invalid(
-					specPath.Child("extraConfig").Key(section).Key(key),
-					key,
-					"extraConfig key and value must not contain a newline or carriage return: "+
-						"the rendered INI writes them verbatim, so a newline injects arbitrary config lines",
-				))
-			}
-		}
-	}
-
-	// Reject an extraConfig override of any Rejected owned key. The rejection list
-	// is driven by the owned-config-key registry's Rejected flag; for barbican it is
-	// [keystone_authtoken] password and the two [vault_plugin] credential keys, each
-	// inert at runtime (env-injected) but copied into the rendered config Secret
-	// every API pod mounts if rendered. Admission is the only gate before the
-	// credential reaches that Secret, so this is a rejection, not a
-	// reported-but-honored override.
-	for _, e := range OwnedConfigKeys {
-		if !e.Rejected {
-			continue
-		}
-		if _, ok := b.Spec.ExtraConfig[e.Section][e.Key]; ok {
-			msg := fmt.Sprintf("%s is managed via %s and must not be set in extraConfig", e.Key, e.OwnedBy)
-			if e.Impact != "" {
-				msg += fmt.Sprintf(" (%s)", e.Impact)
-			}
-			allErrs = append(allErrs, field.Forbidden(
-				specPath.Child("extraConfig").Key(e.Section).Key(e.Key),
-				msg,
-			))
-		}
-	}
+	// extraConfig sanity: the shape rules and the Rejected owned keys. extraConfig is
+	// a preserve-unknown-fields map, so the webhook is the sole admission-time gate.
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, b.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
 
 	// Validate that resource requests do not exceed limits.
 	if b.Spec.Deployment.Resources != nil && b.Spec.Deployment.Resources.Limits != nil {

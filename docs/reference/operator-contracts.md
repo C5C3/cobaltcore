@@ -22,7 +22,7 @@ names below carry the `<service>.openstack.c5c3.io/` prefix.
 | Keystone, Glance, Placement, Barbican, Neutron, Cinder, Nova | `lifecycle.Service` | yes | current generation | `SecretsReady` | `<service>.openstack.c5c3.io/finalizer`: delegated MariaDB cleanup; Keystone adds `openbao-finalizer`, the confirmed OpenBao backup purge |
 | Horizon, OVNCentral | `lifecycle.Service` | yes | current generation | `SecretsReady`, OVNCentral `TLSReady` | none |
 | NeutronMetadataAgent | `lifecycle.Service` | no | current generation | `ChassisReady` | none; the remote sweep also reaps its shared-secret copies |
-| GlanceBackend, CinderBackupBackend | `internal/common/satellite` | no | current generation | `CredentialsReady` | none; the parent drops it from its projection |
+| GlanceBackend, CinderBackupBackend | `lifecycle.Service` | no | current generation | `CredentialsReady` | none; the parent drops it from its projection |
 | CinderBackend | `internal/common/satellite` | no | current generation | `CredentialsReady` | `service-remove`: confirmed `cinder-volume` removal ([Detaching a backend](./cinder/cinder-backend-crd.md#detaching-a-backend)) |
 | BarbicanSecretStore | `internal/common/satellite` | no | current generation | `CredentialsReady` | remote only, while the parent projects onto a target: deletes the AppRole Secret |
 | KeystoneIdentityBackend | own controller: its domain has a Keystone lifecycle | no | current generation, ignoring pass errors | n/a | `identitybackend`: confirmed de-projection and domain deletion policy |

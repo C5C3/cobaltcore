@@ -19,10 +19,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -96,22 +96,16 @@ type CinderBackupBackendReconciler struct {
 // aggregated status. A deleting backend returns early doing nothing — there is
 // nothing to clean up (see the type doc).
 func (r *CinderBackupBackendReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var backupBackend cinderv1alpha1.CinderBackupBackend
-	if err := r.Get(ctx, req.NamespacedName, &backupBackend); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("CinderBackupBackend not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching CinderBackupBackend: %w", err)
-	}
-
-	if backupBackend.DeletionTimestamp != nil {
-		return ctrl.Result{}, nil
-	}
-
-	statusBefore := backupBackend.Status.DeepCopy()
-	result, err := r.reconcileNormal(ctx, &backupBackend)
-	return r.updateStatus(ctx, &backupBackend, statusBefore, result, err)
+	return lifecycle.Service[*cinderv1alpha1.CinderBackupBackend, cinderv1alpha1.CinderBackupBackendStatus]{
+		Client:   r.Client,
+		Skeleton: cinderBackupBackendSkeleton,
+		Fields: func(cr *cinderv1alpha1.CinderBackupBackend) lifecycle.Fields[cinderv1alpha1.CinderBackupBackendStatus] {
+			return lifecycle.Fields[cinderv1alpha1.CinderBackupBackendStatus]{
+				Status: &cr.Status, CopyStatus: cr.Status.DeepCopy, ObservedGeneration: &cr.Status.ObservedGeneration,
+			}
+		},
+		Sync: r.reconcileNormal,
+	}.Reconcile(ctx, req, &cinderv1alpha1.CinderBackupBackend{})
 }
 
 // reconcileNormal reports the credential gate and observes the config
@@ -120,9 +114,7 @@ func (r *CinderBackupBackendReconciler) Reconcile(ctx context.Context, req ctrl.
 // not credential-ready, so there is nothing to observe yet. Both steps read
 // objects that belong to the parent Cinder, so it opens by resolving that
 // parent's target cluster into the children client.
-func (r *CinderBackupBackendReconciler) reconcileNormal(ctx context.Context,
-	backupBackend *cinderv1alpha1.CinderBackupBackend,
-) (ctrl.Result, error) {
+func (r *CinderBackupBackendReconciler) reconcileNormal(ctx context.Context, _ client.Client, backupBackend *cinderv1alpha1.CinderBackupBackend) (ctrl.Result, error) {
 	children, parent, result, err := r.resolveChildren(ctx, backupBackend)
 	if children == nil {
 		return result, err
@@ -288,20 +280,6 @@ func (r *CinderBackupBackendReconciler) setCondition(backupBackend *cinderv1alph
 		Reason:             reason,
 		Message:            message,
 	})
-}
-
-// updateStatus persists the backup backend status via the shared helper: the
-// write is skipped when the pass left status unchanged, the aggregate Ready is
-// re-derived from the sub-condition set on every persist, and ObservedGeneration
-// is stamped.
-func (r *CinderBackupBackendReconciler) updateStatus(ctx context.Context,
-	backupBackend *cinderv1alpha1.CinderBackupBackend,
-	statusBefore *cinderv1alpha1.CinderBackupBackendStatus, result ctrl.Result, reconcileErr error,
-) (ctrl.Result, error) {
-	return cinderBackupBackendSkeleton.UpdateStatus(ctx, r.Client, backupBackend, statusBefore,
-		&backupBackend.Status, func() {
-			backupBackend.Status.ObservedGeneration = backupBackend.Generation
-		}, result, reconcileErr)
 }
 
 // SetupWithManager registers the CinderBackupBackendReconciler with the

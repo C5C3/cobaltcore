@@ -213,13 +213,7 @@ func (w *HorizonWebhook) validate(ctx context.Context, h *Horizon, extra field.E
 	// Defense-in-depth image tag-or-digest check alongside the
 	// +kubebuilder:validation:XValidation rule on commonv1.ImageSpec: at least
 	// one of tag or digest must be set.
-	if h.Spec.Image.Tag == "" && h.Spec.Image.Digest == "" {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("image"),
-			h.Spec.Image,
-			"at least one of image.tag or image.digest must be set",
-		))
-	}
+	allErrs = append(allErrs, validation.ImageTagOrDigest(specPath.Child("image"), h.Spec.Image)...)
 
 	// Defense-in-depth cache mutual-exclusivity check alongside the
 	// +kubebuilder:validation:XValidation CEL rule on the shared commonv1

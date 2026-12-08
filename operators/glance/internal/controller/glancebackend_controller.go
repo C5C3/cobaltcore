@@ -16,10 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -116,25 +116,16 @@ type GlanceBackendReconciler struct {
 // store section, and persist the aggregated status. A deleting backend returns
 // early doing nothing — there is nothing to clean up (see the type doc).
 func (r *GlanceBackendReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var backend glancev1alpha1.GlanceBackend
-	if err := r.Get(ctx, req.NamespacedName, &backend); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).V(1).Info("GlanceBackend not found; likely deleted")
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("fetching GlanceBackend: %w", err)
-	}
-
-	// No finalizer: an S3 backend has no external resources, so a deletion just
-	// detaches. The parent Glance re-aggregates via its watch on GlanceBackend,
-	// so there is nothing for this controller to do on teardown.
-	if backend.DeletionTimestamp != nil {
-		return ctrl.Result{}, nil
-	}
-
-	statusBefore := backend.Status.DeepCopy()
-	result, err := r.reconcileNormal(ctx, &backend)
-	return r.updateStatus(ctx, &backend, statusBefore, result, err)
+	return lifecycle.Service[*glancev1alpha1.GlanceBackend, glancev1alpha1.GlanceBackendStatus]{
+		Client:   r.Client,
+		Skeleton: glanceBackendSkeleton,
+		Fields: func(cr *glancev1alpha1.GlanceBackend) lifecycle.Fields[glancev1alpha1.GlanceBackendStatus] {
+			return lifecycle.Fields[glancev1alpha1.GlanceBackendStatus]{
+				Status: &cr.Status, CopyStatus: cr.Status.DeepCopy, ObservedGeneration: &cr.Status.ObservedGeneration,
+			}
+		},
+		Sync: r.reconcileNormal,
+	}.Reconcile(ctx, req, &glancev1alpha1.GlanceBackend{})
 }
 
 // reconcileNormal gates on the S3 credentials Secret, then observes the config
@@ -144,7 +135,7 @@ func (r *GlanceBackendReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 //
 // Both observations read objects that belong to the parent Glance, so it opens
 // by resolving that parent's target cluster into the children client.
-func (r *GlanceBackendReconciler) reconcileNormal(ctx context.Context, backend *glancev1alpha1.GlanceBackend) (ctrl.Result, error) {
+func (r *GlanceBackendReconciler) reconcileNormal(ctx context.Context, _ client.Client, backend *glancev1alpha1.GlanceBackend) (ctrl.Result, error) {
 	children, result, err := r.resolveChildren(ctx, backend)
 	if children == nil {
 		return result, err
@@ -336,16 +327,6 @@ func (r *GlanceBackendReconciler) setConfigProjected(backend *glancev1alpha1.Gla
 		Reason:             reason,
 		Message:            message,
 	})
-}
-
-// updateStatus persists the backend status via the shared helper: the write is
-// skipped when the pass left status unchanged, the aggregate Ready is
-// re-derived from the sub-condition set on every persist, and ObservedGeneration
-// is stamped.
-func (r *GlanceBackendReconciler) updateStatus(ctx context.Context, backend *glancev1alpha1.GlanceBackend, statusBefore *glancev1alpha1.GlanceBackendStatus, result ctrl.Result, reconcileErr error) (ctrl.Result, error) {
-	return glanceBackendSkeleton.UpdateStatus(ctx, r.Client, backend, statusBefore, &backend.Status, func() {
-		backend.Status.ObservedGeneration = backend.Generation
-	}, result, reconcileErr)
 }
 
 // SetupWithManager registers the GlanceBackendReconciler with the controller

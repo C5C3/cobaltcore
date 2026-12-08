@@ -270,7 +270,7 @@ func (w *CinderWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Cind
 
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
-	if extraConfigCatalogInputsChanged(
+	if validation.ExtraConfigCatalogInputsChanged(
 		oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease,
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
 	) {
@@ -303,7 +303,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 
 	// Defense-in-depth image checks alongside the +kubebuilder:validation markers
 	// and the XValidation rule on commonv1.ImageSpec.
-	allErrs = append(allErrs, validateImage(specPath.Child("image"), c.Spec.Image)...)
+	allErrs = append(allErrs, validation.Image(specPath.Child("image"), c.Spec.Image)...)
 
 	// Defense-in-depth database/cache/messaging mutual-exclusivity and
 	// Dynamic-requires-clusterRef checks alongside the
@@ -457,7 +457,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 		}
 	}
 
-	allErrs = append(allErrs, validateLogging(specPath.Child("logging"), c.Spec.Logging, "cinder.conf")...)
+	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), c.Spec.Logging, "cinder.conf")...)
 
 	// Defense-in-depth autoscaling validation alongside kubebuilder markers and
 	// CEL rules. The HPA targets the API Deployment alone, so every cross-field
@@ -575,7 +575,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 	}
 
 	allErrs = append(allErrs, validateDBPurge(specPath.Child("dbPurge"), c.Spec.DBPurge)...)
-	allErrs = append(allErrs, validateExtraConfigShape(specPath, c.Spec.ExtraConfig, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, c.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 

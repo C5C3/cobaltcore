@@ -428,13 +428,7 @@ func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.Err
 	// Defense-in-depth image tag-or-digest check alongside the
 	// +kubebuilder:validation:XValidation rule on commonv1.ImageSpec: at least
 	// one of tag or digest must be set.
-	if g.Spec.Image.Tag == "" && g.Spec.Image.Digest == "" {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("image"),
-			g.Spec.Image,
-			"at least one of image.tag or image.digest must be set",
-		))
-	}
+	allErrs = append(allErrs, validation.ImageTagOrDigest(specPath.Child("image"), g.Spec.Image)...)
 
 	// Defense-in-depth database/cache mutual-exclusivity and
 	// Dynamic-requires-clusterRef checks alongside the
@@ -761,78 +755,9 @@ func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.Err
 		}
 	}
 
-	// extraConfig sanity: reject an empty section name or an empty option key so
-	// the rendered glance-api.conf never carries a nameless [<section>] or a
-	// bare "= value" line. extraConfig is a preserve-unknown-fields map, so CEL
-	// cannot constrain its keys — the webhook is the sole admission-time gate.
-	//
-	// It also rejects a newline or carriage return in a section name, a key, OR a
-	// value. RenderINIMulti writes each verbatim ("[%s]" for the section, "%s = %s"
-	// per option), so such a character injects arbitrary additional config lines —
-	// smuggling a whole [section]/key past the (section, key)-name-keyed ownership
-	// (FindOwnedOverrides) and catalog (FindUnknownOptions) gates, which inspect
-	// map structure only and never look inside a value. Same guard, same reasoning
-	// as the ControlPlane's validateINIShape over services.glance.extraConfig and
-	// as GlanceBackend's extraOptions values.
-	for section, opts := range g.Spec.ExtraConfig {
-		if section == "" {
-			allErrs = append(allErrs, field.Invalid(
-				specPath.Child("extraConfig"),
-				section,
-				"extraConfig section name must not be empty",
-			))
-			continue
-		}
-		if validation.HasControlChars(section) {
-			allErrs = append(allErrs, field.Invalid(
-				specPath.Child("extraConfig"),
-				section,
-				"extraConfig section name must not contain a newline or carriage return",
-			))
-			continue
-		}
-		for key, value := range opts {
-			if key == "" {
-				allErrs = append(allErrs, field.Invalid(
-					specPath.Child("extraConfig").Key(section),
-					key,
-					"extraConfig key must not be empty",
-				))
-				continue
-			}
-			if validation.HasControlChars(key) || validation.HasControlChars(value) {
-				allErrs = append(allErrs, field.Invalid(
-					specPath.Child("extraConfig").Key(section).Key(key),
-					key,
-					"extraConfig key and value must not contain a newline or carriage return: "+
-						"the rendered INI writes them verbatim, so a newline injects arbitrary config lines",
-				))
-			}
-		}
-	}
-
-	// Reject an extraConfig override of any Rejected owned key. The rejection
-	// list is driven by the owned-config-key registry's Rejected flag; for glance
-	// it is [keystone_authtoken] password, whose file value is inert at runtime
-	// (env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD) but would leak the
-	// service password into the namespace-readable ConfigMap if rendered.
-	// Admission is the only gate before the credential reaches the ConfigMap, so
-	// this is a rejection, not a reported-but-honored override.
-	for _, e := range OwnedConfigKeys {
-		if !e.Rejected {
-			continue
-		}
-		if _, ok := g.Spec.ExtraConfig[e.Section][e.Key]; ok {
-			msg := fmt.Sprintf("%s is managed via %s and must not be set in extraConfig", e.Key, e.OwnedBy)
-			if e.Impact != "" {
-				msg += fmt.Sprintf(" (%s)", e.Impact)
-			}
-			allErrs = append(allErrs, field.Forbidden(
-				specPath.Child("extraConfig").Key(e.Section).Key(e.Key),
-				msg,
-			))
-		}
-	}
+	// extraConfig sanity: the shape rules and the Rejected owned keys. extraConfig is
+	// a preserve-unknown-fields map, so the webhook is the sole admission-time gate.
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, g.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
 
 	// Validate that resource requests do not exceed limits.
 	if g.Spec.Deployment.Resources != nil && g.Spec.Deployment.Resources.Limits != nil {

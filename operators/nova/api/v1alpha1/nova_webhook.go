@@ -386,7 +386,7 @@ func (w *NovaWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Nova) 
 
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
-	if extraConfigCatalogInputsChanged(
+	if validation.ExtraConfigCatalogInputsChanged(
 		oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease,
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
 	) {
@@ -445,7 +445,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 
 	// Defense-in-depth image checks alongside the +kubebuilder:validation markers
 	// and the XValidation rule on commonv1.ImageSpec.
-	allErrs = append(allErrs, validateImage(specPath.Child("image"), n.Spec.Image)...)
+	allErrs = append(allErrs, validation.Image(specPath.Child("image"), n.Spec.Image)...)
 
 	// Defense-in-depth database/cache/messaging mutual-exclusivity and
 	// Dynamic-requires-clusterRef checks alongside the
@@ -674,7 +674,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 		))
 	}
 
-	allErrs = append(allErrs, validateLogging(specPath.Child("logging"), n.Spec.Logging, "nova.conf")...)
+	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), n.Spec.Logging, "nova.conf")...)
 
 	// Defense-in-depth autoscaling validation alongside kubebuilder markers and
 	// CEL rules. The HPA targets the API Deployment alone, so every cross-field
@@ -773,7 +773,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 	}
 
 	allErrs = append(allErrs, validateDBArchive(specPath.Child("dbArchive"), n.Spec.DBArchive)...)
-	allErrs = append(allErrs, validateExtraConfigShape(specPath, n.Spec.ExtraConfig, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, n.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 
