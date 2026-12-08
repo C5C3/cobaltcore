@@ -217,7 +217,7 @@ func (w *NeutronWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Neu
 
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
-	if extraConfigCatalogInputsChanged(
+	if validation.ExtraConfigCatalogInputsChanged(
 		oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease,
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
 	) {
@@ -264,7 +264,7 @@ func (w *NeutronWebhook) validate(
 
 	// Defense-in-depth image checks alongside the +kubebuilder:validation markers
 	// and the XValidation rule on commonv1.ImageSpec.
-	allErrs = append(allErrs, validateImage(specPath.Child("image"), n.Spec.Image)...)
+	allErrs = append(allErrs, validation.Image(specPath.Child("image"), n.Spec.Image)...)
 
 	// Defense-in-depth database/cache/messaging mutual-exclusivity and
 	// Dynamic-requires-clusterRef checks alongside the
@@ -387,7 +387,7 @@ func (w *NeutronWebhook) validate(
 		}
 	}
 
-	allErrs = append(allErrs, validateLogging(specPath.Child("logging"), n.Spec.Logging, "neutron.conf")...)
+	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), n.Spec.Logging, "neutron.conf")...)
 
 	if n.Spec.APIServer != nil && n.Spec.APIServer.UWSGI != nil {
 		uwsgiPath := specPath.Child("apiServer", "uwsgi")
@@ -540,7 +540,7 @@ func (w *NeutronWebhook) validate(
 	}
 
 	allErrs = append(allErrs, validateOVNDBSync(specPath.Child("ovnDBSync"), n.Spec.OVNDBSync)...)
-	allErrs = append(allErrs, validateExtraConfigShape(specPath, n.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, n.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
 
 	// The spec.jobs block: requests within limits, an existing priority class,
 	// and its own placement.

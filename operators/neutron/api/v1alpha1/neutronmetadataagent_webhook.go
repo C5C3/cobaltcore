@@ -155,7 +155,7 @@ func validateMetadataAgentNameLength(name string) field.ErrorList {
 func (w *NeutronMetadataAgentWebhook) ValidateUpdate(_ context.Context, oldObj, newObj *NeutronMetadataAgent) (admission.Warnings, error) {
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
-	if extraConfigCatalogInputsChanged(
+	if validation.ExtraConfigCatalogInputsChanged(
 		oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease,
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
 	) {
@@ -214,7 +214,7 @@ func (w *NeutronMetadataAgentWebhook) validate(
 	specPath := field.NewPath("spec")
 
 	allErrs := validation.TargetClusterRef(specPath.Child("targetClusterRef"), a.Spec.TargetClusterRef)
-	allErrs = append(allErrs, validateImage(specPath.Child("image"), a.Spec.Image)...)
+	allErrs = append(allErrs, validation.Image(specPath.Child("image"), a.Spec.Image)...)
 	// Defense-in-depth twins of the verticalAutoscaling markers and CEL rules,
 	// plus the minAllowed-above-maxAllowed rule CEL cannot express.
 	allErrs = append(allErrs, validation.VerticalAutoscaling(specPath.Child("verticalAutoscaling"), a.Spec.VerticalAutoscaling)...)
@@ -313,9 +313,9 @@ func (w *NeutronMetadataAgentWebhook) validate(
 		}
 	}
 
-	allErrs = append(allErrs, validateLogging(
+	allErrs = append(allErrs, validation.Logging(
 		specPath.Child("logging"), a.Spec.Logging, "neutron_ovn_metadata_agent.ini")...)
-	allErrs = append(allErrs, validateExtraConfigShape(
+	allErrs = append(allErrs, validation.ExtraConfigShape(
 		specPath, a.Spec.ExtraConfig, oldExtraConfig, MetadataAgentOwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)

@@ -148,7 +148,7 @@ func (w *NovaComputeWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj 
 	var warnings admission.Warnings
 	// The release both revisions are checked against is the Nova's, so only the
 	// overlay itself can change the outcome: the same value goes in twice.
-	if extraConfigCatalogInputsChanged("", "", oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig) {
+	if validation.ExtraConfigCatalogInputsChanged("", "", oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig) {
 		var catalogErrs field.ErrorList
 		var err error
 		warnings, catalogErrs, err = w.novaComputeCatalogCheck(ctx, newObj)
@@ -201,7 +201,7 @@ func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) er
 
 	allErrs := validation.TargetClusterRef(specPath.Child("targetClusterRef"), nc.Spec.TargetClusterRef)
 	if nc.Spec.Image != nil {
-		allErrs = append(allErrs, validateImage(specPath.Child("image"), *nc.Spec.Image)...)
+		allErrs = append(allErrs, validation.Image(specPath.Child("image"), *nc.Spec.Image)...)
 	}
 
 	// The webhook twin of the MinLength marker on NovaRef.Name.
@@ -236,7 +236,7 @@ func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) er
 		))
 	}
 
-	allErrs = append(allErrs, validateExtraConfigShape(specPath, nc.Spec.ExtraConfig, NovaComputeOwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, nc.Spec.ExtraConfig, nil, NovaComputeOwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 

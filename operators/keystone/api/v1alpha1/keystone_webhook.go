@@ -342,13 +342,7 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 	// Defense-in-depth image tag-or-digest check alongside the
 	// +kubebuilder:validation:XValidation rule on commonv1.ImageSpec: at least
 	// one of tag or digest must be set.
-	if k.Spec.Image.Tag == "" && k.Spec.Image.Digest == "" {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("image"),
-			k.Spec.Image,
-			"at least one of image.tag or image.digest must be set",
-		))
-	}
+	allErrs = append(allErrs, validation.ImageTagOrDigest(specPath.Child("image"), k.Spec.Image)...)
 
 	// Defense-in-depth federation proxy-image checks alongside the
 	// commonv1.ImageSpec markers (MinLength on repository, the tag-or-digest
