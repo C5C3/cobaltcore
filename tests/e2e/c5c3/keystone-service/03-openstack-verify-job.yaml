@@ -69,7 +69,8 @@ spec:
           grep -q "${ENDPOINT_URL}" /tmp/catalog.txt
           if [ -n "${OLD_PASSWORD}" ]; then
             echo "== the pre-rotation password must be rejected =="
-            if OLD_OUT="$(openstack --os-cloud admin --os-password "${OLD_PASSWORD}" token issue 2>&1)"; then
+            # A generated password can start with a dash. Bind it to the option.
+            if OLD_OUT="$(openstack --os-cloud admin --os-password="${OLD_PASSWORD}" token issue 2>&1)"; then
               echo "ERROR: the pre-rotation password still authenticates"
               exit 1
             fi
