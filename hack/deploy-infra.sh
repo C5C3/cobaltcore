@@ -533,9 +533,6 @@ ENVOY_GATEWAY_CRDS_URL="${ENVOY_GATEWAY_CRDS_URL:-https://github.com/envoyproxy/
 # via renovate.json custom managers.
 FLUX_OPERATOR_VERSION="v0.61.0"
 
-# OpenBao init parameters (match deploy/bases/shared-openbao/bootstrap/init-unseal.sh)
-KEY_SHARES=5
-KEY_THRESHOLD=3
 # OPENBAO_NAMESPACE is the namespace the OpenBao server runs in. The bootstrap
 # scripts (deploy/bases/shared-openbao/bootstrap/) resolve the same OPENBAO_NAMESPACE env var
 # in common.sh (same 'shared-services' default), so setting it once configures
@@ -2688,24 +2685,8 @@ openbao_kube_exec() {
 }
 
 # ---------------------------------------------------------------------------
-# openbao_kube_exec_stdin — Like openbao_kube_exec but with stdin forwarding
-# (-i), so secret material can be piped in instead of passed as an argument.
-# An argument is readable in two places: kubectl encodes every element of the
-# remote command as a repeated `command=` query parameter and the API server
-# records that request URI in its audit log, and inside the container the
-# expanded argument sits in /proc/<pid>/cmdline for as long as the call runs.
-# ---------------------------------------------------------------------------
-openbao_kube_exec_stdin() {
-  kubectl exec -i -n "${OPENBAO_NAMESPACE}" openbao-0 -- \
-    env BAO_ADDR="${BAO_ADDR}" VAULT_CACERT="${VAULT_CACERT}" VAULT_CLIENT_CERT="${VAULT_CLIENT_CERT}" VAULT_CLIENT_KEY="${VAULT_CLIENT_KEY}" "$@"
-}
-
-# ---------------------------------------------------------------------------
-# openbao_init_unseal — Initialize and unseal openbao-0 (single replica).
-#
-# The production init-unseal.sh hardcodes 3 replicas (HA mode) but the kind
-# cluster runs only 1 replica. Rather than modifying the production script,
-# we perform initialization and unsealing inline for just openbao-0.
+# openbao_init_unseal — Wait for openbao-0, then run the shared bootstrap
+# for the single replica deployed by the kind and lab overlays.
 # ---------------------------------------------------------------------------
 openbao_init_unseal() {
   log "--- OpenBao Init & Unseal (single-replica mode) ---"
@@ -2729,69 +2710,10 @@ openbao_init_unseal() {
     exit 1
   fi
 
-  local initialized
-  initialized=$(echo "${status_json}" | jq -r '.initialized') || true
-
-  if [[ "${initialized}" == "true" ]]; then
-    log "OpenBao is already initialized. Skipping initialization."
-  else
-    log "Initializing OpenBao (key-shares=${KEY_SHARES}, key-threshold=${KEY_THRESHOLD})..."
-
-    local init_output
-    init_output=$(openbao_kube_exec \
-      bao operator init \
-        -key-shares="${KEY_SHARES}" \
-        -key-threshold="${KEY_THRESHOLD}" \
-        -format=json)
-
-    log "Initialization successful. Storing init output in Secret ${OPENBAO_NAMESPACE}/${SECRET_NAME}..."
-
-    local encoded
-    encoded=$(echo -n "${init_output}" | base64 | tr -d '\n')
-    cat <<EOF | kubectl apply -f -
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ${SECRET_NAME}
-  namespace: ${OPENBAO_NAMESPACE}
-type: Opaque
-data:
-  init-output: ${encoded}
-EOF
-
-    log "Secret ${OPENBAO_NAMESPACE}/${SECRET_NAME} created."
-  fi
-
-  # Check seal status and unseal if needed.
-  local rc=0
-  status_json=$(openbao_kube_exec bao status -format=json 2>/dev/null) || rc=$?
-
-  if [[ "${rc}" -eq 0 ]]; then
-    log "openbao-0 is already unsealed. Skipping unseal."
-    return 0
-  fi
-
-  log "Unsealing openbao-0..."
-
-  local init_output
-  init_output=$(kubectl get secret "${SECRET_NAME}" \
-    -n "${OPENBAO_NAMESPACE}" \
-    -o jsonpath='{.data.init-output}' | base64 -d)
-
-  # `bao operator unseal` takes the share only from an argument or an
-  # interactive terminal prompt, so the share goes to sys/unseal instead:
-  # `key=-` tells `bao write` to read the value from stdin, keeping it out of
-  # both argv copies openbao_kube_exec_stdin describes. printf is a bash
-  # builtin, so the share never reaches a local argv either.
-  local i
-  for i in $(seq 0 $(( KEY_THRESHOLD - 1 ))); do
-    local key
-    key=$(echo "${init_output}" | jq -r ".unseal_keys_b64[${i}]")
-    printf '%s' "${key}" | openbao_kube_exec_stdin bao write sys/unseal key=- > /dev/null
-    log "  Applied unseal key $((i + 1))/${KEY_THRESHOLD} to openbao-0."
-  done
-
-  log "openbao-0 unsealed successfully."
+  OPENBAO_PODS=openbao-0 \
+    BAO_ADDR="${BAO_ADDR}" VAULT_CACERT="${VAULT_CACERT}" \
+    VAULT_CLIENT_CERT="${VAULT_CLIENT_CERT}" VAULT_CLIENT_KEY="${VAULT_CLIENT_KEY}" \
+    bash "${REPO_ROOT}/deploy/bases/shared-openbao/bootstrap/init-unseal.sh"
 }
 
 # ---------------------------------------------------------------------------

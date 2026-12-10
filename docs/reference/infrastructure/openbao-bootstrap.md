@@ -171,8 +171,8 @@ environment injection:
 
 Defaults are set in `deploy/bases/shared-openbao/bootstrap/common.sh` and forwarded by every
 `bao`-invoking wrapper (`bao_exec`, `bao_exec_stdin` in `common.sh`, the private
-`kube_exec` and `kube_exec_stdin` in `init-unseal.sh`, and `openbao_kube_exec`
-and `openbao_kube_exec_stdin` in `hack/deploy-infra.sh`). The `_stdin` variants
+`kube_exec` and `kube_exec_stdin` in `init-unseal.sh`, and the
+`openbao_kube_exec` readiness probe in `hack/deploy-infra.sh`). The `_stdin` variants
 add `kubectl exec -i` so secret material — an unseal share, a policy body — is
 piped in instead of passed as an argument, where it would appear both in the API
 server's audit log (as a `command=` query parameter) and in
@@ -207,7 +207,9 @@ export BAO_TOKEN=$(kubectl get secret openbao-init-keys -n shared-services \
 
 ### init-unseal.sh
 
-**Purpose:** Initialize OpenBao with Shamir secret sharing and unseal all 3 replicas.
+**Purpose:** Initialize OpenBao with Shamir secret sharing and unseal the configured replicas.
+The shared deployment defaults to three pods. After its readiness wait,
+`hack/deploy-infra.sh` calls this script with `OPENBAO_PODS=openbao-0` for its single replica.
 
 **File:** `deploy/bases/shared-openbao/bootstrap/init-unseal.sh`
 
@@ -216,7 +218,7 @@ export BAO_TOKEN=$(kubectl get secret openbao-init-keys -n shared-services \
 | Key shares | 5 |
 | Key threshold | 3 |
 | Output format | JSON |
-| Target pods | `openbao-0`, `openbao-1`, `openbao-2` |
+| Target pods | `OPENBAO_PODS`, defaults to `openbao-0 openbao-1 openbao-2` |
 | Namespace | `shared-services` |
 
 **Behavior:**
@@ -228,7 +230,7 @@ export BAO_TOKEN=$(kubectl get secret openbao-init-keys -n shared-services \
    token) as a Kubernetes Secret `openbao-init-keys` in the `shared-services` namespace.
 3. If already initialized: retrieves existing unseal keys from the `openbao-init-keys`
    Secret.
-4. Iterates over all 3 pods (`openbao-0`, `openbao-1`, `openbao-2`) and unseals each
+4. Iterates over the configured pods and unseals each
    by providing 3 unseal keys (meeting the threshold).
 5. Skips unsealing for pods that are already unsealed.
 

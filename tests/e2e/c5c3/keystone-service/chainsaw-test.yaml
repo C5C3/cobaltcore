@@ -185,9 +185,8 @@ spec:
           # seeds, the fernet and credential-key backups. It stays out of argv.
           #
           # An argument is readable in two places an environment variable is
-          # not, which is why hack/deploy-infra.sh and
-          # deploy/bases/shared-openbao/bootstrap/init-unseal.sh both keep a stdin variant of
-          # their exec helper: kubectl encodes every element of the remote
+          # not, which is why deploy/bases/shared-openbao/bootstrap/init-unseal.sh
+          # keeps a stdin variant of its exec helper: kubectl encodes every element of the remote
           # command as a repeated `command=` query parameter and the API server
           # records that request URI in its audit log, and the expanded argument
           # sits in world-readable /proc/<pid>/cmdline — of the local kubectl on
