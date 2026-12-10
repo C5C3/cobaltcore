@@ -247,8 +247,9 @@ kind cluster name that mirrors the `CLUSTER_NAME` default in `hack/deploy-infra.
 No workflow pins kind. The `create-kind-cluster` composite action installs the
 `KIND_VERSION` of `hack/install-test-deps.sh`, the version local development
 installs, for every E2E job, for the reusable
-`.github/workflows/e2e-operator-upgrade.yaml` and for the nightlies
-`.github/workflows/performance.yaml` and `.github/workflows/flux-path.yaml`.
+`.github/workflows/e2e-operator-upgrade.yaml`, for the nightlies
+`.github/workflows/performance.yaml` and `.github/workflows/flux-path.yaml`, and
+for `.github/workflows/spike-kolla-keystone.yaml`.
 `helm/kind-action` defaults to v0.31.0, whose kindnetd does not enforce NetworkPolicy
 egress against the post-DNAT destination; the one pin keeps CI on the enforcing build
 and in lockstep with local development. Renovate bumps it in
@@ -2808,6 +2809,221 @@ signature.
 | `tests/unit/hack/ci_helm_push.bats` | The `digest` and `ref` outputs of `hack/ci-helm-push.sh`, and the exit 1 when helm prints no `Pushed` or `Digest` line |
 | `tests/unit/ci/operator_image_jobs.bats` | The `--metadata-file` of the manifest step and the `digest` it writes, and the failure without one |
 | `tests/unit/ci/publish_signing.bats` | `id-token: write` on the three jobs alone and not in the workflow-level permissions, their `Setup Docker registry` and sign steps in order, `setup-buildx: 'false'` in the two chart jobs, no `cosign` command in `ci.yaml`, the push-only condition, and the `target_cluster_chart` paths |
+
+## Kolla-Ansible spike workflow
+
+`.github/workflows/spike-kolla-keystone.yaml`, named `Spike: Kolla-Ansible
+Keystone`, runs the spike of #1944. It deploys a Kolla-Ansible Keystone of release
+2026.1 next to a kind cluster on a `self-hosted` runner and measures what #1943
+needs for its migration test. The workflow is not part of `ci.yaml`. The e2e job
+of #1951 replaces it.
+
+The target is `kolla-spike-host`, a privileged container with systemd as PID 1
+and a Docker daemon of its own, at 198.18.0.10 on the Docker network `kolla-spike`
+(198.18.0.0/24), which the kind node joins. The VIP is 198.18.0.250, in the half
+of the subnet Docker never hands out. The container's `/var/lib/docker` is the
+volume `kolla-spike-docker`, so Kolla's images and volumes live on it and go with
+it. The deploy script makes every mount in the container shared, since
+`kolla_toolbox` binds `/run` with shared propagation and systemd does not make
+`/` shared inside a container. Nothing of the deployment touches the runner's
+packages, sysctls, network links or `/etc`, and no step needs sudo.
+
+`globals.yml` enables Keystone, turns off RabbitMQ and Fluentd, and sets
+`prechecks_enable_host_ntp_checks: "no"`, since the container runs no time
+daemon.
+
+### Pinned inputs
+
+Every input of a deployment is pinned but Kolla's images:
+
+| Input | Pin |
+| --- | --- |
+| Kolla-Ansible | the commit `KOLLA_ANSIBLE_REF` of `hack/ci-kolla-deploy.sh` |
+| Base image of `kolla-spike-host` | `BASE_IMAGE` of `hack/ci-kolla-deploy.sh`, `ubuntu:24.04` at a digest |
+| Ubuntu packages of `kolla-spike-host`, Docker among them | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it |
+| Python packages of the venv | `hack/ci-kolla-constraints.txt`, one `name==version` per package, passed to `pip install --constraint` |
+| Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float |
+| Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled |
+
+The pin files carry no Renovate rule: the e2e job of #1951 owns the pins once it
+replaces the spike, and mirroring the images is its decision too.
+
+### Triggers and concurrency
+
+| Event | Runs |
+| --- | --- |
+| `pull_request` that changes the workflow or a `hack/ci-kolla-*` file | `spike` |
+| `workflow_dispatch` | `spike` |
+
+The path filter `hack/ci-kolla-*` covers the four scripts, the file they source
+(`hack/ci-kolla-common.sh`) and both pin files. A fork's pull request does not run
+the job: its `if:` states the fork clause (see
+`tests/unit/ci/self_hosted_fork_guard.bats`), which a dispatch, with no pull
+request, always passes.
+
+The concurrency group is `spike-kolla-keystone-<ref>` with
+`cancel-in-progress: false`, so a newer push waits for the run in flight: a
+deployment cut off halfway leaves no record, and the next job's sweep would have to
+clear it. GitHub keeps one pending run per group, so at most one run waits.
+
+### Job
+
+The job `spike` runs on `self-hosted` with a 90-minute wall and the top-level
+permission `contents: read` alone. It sets `KOLLA_OUT` to `_output/kolla-spike`.
+
+| # | Step | Runs | Condition |
+| --- | --- | --- | --- |
+| 1 | checkout | `actions/checkout`, `persist-credentials: false` | |
+| 2 | Sweep Kolla leftovers | `hack/ci-kolla-sweep.sh` | |
+| 3 | Audit the baseline | `hack/ci-kolla-sweep.sh --audit` | |
+| 4 | Create kind cluster | the [`create-kind-cluster`](#composite-action-create-kind-cluster) action with `hack/kind-config.yaml` | |
+| 5 | Secure disk space | `hack/ci-ensure-disk-space.sh` with `DISK_SPACE_REQUIRED_GIB: "20"` | |
+| 6 | Set up Buildx for K-ORC provenance | `docker/setup-buildx-action`, driver `docker` | |
+| 7 | Deploy K-ORC | `hack/ci-deploy-korc.sh` | |
+| 8 | Interrupt a deployment | `hack/ci-kolla-deploy.sh` with `KOLLA_INTERRUPT_AT_CONTAINER: mariadb` | |
+| 9 | Sweep the interrupted deployment | `hack/ci-kolla-sweep.sh` | |
+| 10 | Audit after the interruption | `hack/ci-kolla-sweep.sh --audit` into `audit-interrupted.txt` | `!cancelled()` and step 9 not skipped |
+| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` | |
+| 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` | |
+| 13 | Probe RabbitMQ | `hack/ci-kolla-probe.sh rabbitmq` | `!cancelled()` |
+| 14 | Probe K-ORC | `hack/ci-kolla-probe.sh korc` | `!cancelled()` |
+| 15 | Sweep | `hack/ci-kolla-sweep.sh` | `always()` |
+| 16 | Audit the runner | `hack/ci-kolla-sweep.sh --audit` into `audit-final.txt` | `always()` |
+| 17 | Write the record | `hack/ci-kolla-record.sh`, then `record.md` into the step summary | `always()` |
+| 18 | Upload the record | `actions/upload-artifact`, artifact `kolla-spike`, 14 days | `always()` |
+| 19 | Delete kind cluster | `hack/ci-delete-kind-cluster.sh` | `always()` |
+
+The interruption in step 8 ends the deployment the way a cancelled job does, so
+every run tests the sweep against a half-deployed runner. The 20 GiB of step 5 is
+provisional: the ten Kolla images are about 2.2 GB compressed, and the record's
+disk figures set the value for #1951. `tests/unit/ci/kolla_spike_workflow.bats`
+checks the triggers, the concurrency group, the `if:` expression and the steps.
+
+### Scripts
+
+All four scripts source `hack/ci-kolla-common.sh`, which holds the names of the
+spike's Docker objects, the label `cobaltcore.kolla-spike=true` every one of them
+carries, the defaults of `KOLLA_WORK` and `KIND_CLUSTER`, and the prefix
+`KOLLA_HOST_ROOT` the tests put in front of every host path. The scripts write into
+`KOLLA_OUT`. They exit 0 when done, 1 on a failure and 2 on a usage error, and
+each failure prints an `::error::` annotation; the record script never exits 1.
+Their tests live under `tests/unit/hack/ci_kolla_*.bats` and fake Docker and
+kubectl; in the tests of the deploy and the sweep, a call to sudo, `ip`, `sysctl`
+or `apt-get` fails the test.
+
+#### hack/ci-kolla-deploy.sh
+
+`hack/ci-kolla-deploy.sh` takes no argument. It builds and starts the target,
+installs Kolla-Ansible and its collections into a venv inside it from the pins
+above, and runs `kolla-ansible prechecks --use-test-images`, `pull`, `deploy` and
+`post-deploy` with the venv's `bin` first on `PATH`. It never runs
+`bootstrap-servers`, which would reconfigure Docker and edit `/etc/hosts`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KOLLA_OUT` | `_output/kolla-spike` | Measurement directory |
+| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/kolla-spike` | Working directory (mode 700), never uploaded. Holds `target.env` (mode 600) with the API address, the VIP and the admin password for the probes |
+| `KOLLA_INTERRUPT_AT_CONTAINER` | (empty) | Runs the sequence after the target in a process group of its own and kills the group with `KILL` once the target's Docker holds a container of this name. Writes `interrupt.txt` alone and exits 0. When preparing the target fails or the sequence ends first, `interrupt.txt` says so and the script exits 1 |
+| `KIND_CLUSTER` | `cobaltcore` | kind cluster whose node joins `kolla-spike` |
+
+Exit 0 means deployed, or interrupted as asked. A failed phase records `failed` in
+`timings.tsv` and exits 1. The admin password is masked in the log, never on a
+command line and never in `KOLLA_OUT`.
+
+#### hack/ci-kolla-sweep.sh
+
+`hack/ci-kolla-sweep.sh [--audit]` removes what the spike left on the runner and
+reads no state from the job that left it. It runs in this order and skips a step
+with nothing to remove:
+
+1. Containers attached to a network labelled `cobaltcore.kolla-spike=true`
+   without the label (the kind node) are disconnected, then the labelled
+   containers, volumes and networks are removed, then the image
+   `cobaltcore/kolla-spike-host:local`. Kolla's containers, volumes and images
+   live in the target's Docker, on the labelled volume, and go with it.
+2. `/tmp/kolla-spike` and `KOLLA_WORK`.
+
+Docker is the runner user's own daemon, so the sweep needs no sudo. It does not
+call `kolla-ansible destroy`: removing the target takes everything Kolla-Ansible
+made with it. With `--audit` it changes nothing and prints
+`residue: <kind> <name>` per leftover, then `audit: no residue` or
+`audit: <n> residue`, and exits 1 on a residue.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/kolla-spike` | Working directory of the deploy script, removed in step 2 |
+| `KOLLA_OUT` | (empty) | When set, appends `sweep` to `timings.tsv` and `after-sweep` to `disk.tsv` |
+| `KOLLA_AUDIT_FILE` | (empty) | File the audit also writes its output to |
+
+Exit 1 also covers a `docker` that cannot list what is there, since an empty list
+would read as a runner with nothing left. Exit 2 covers a missing `docker`.
+
+#### hack/ci-kolla-probe.sh
+
+`hack/ci-kolla-probe.sh <reach|rabbitmq|korc>` reads `KOLLA_WORK/target.env` as
+data. Each check runs one embedded Python program in the pod `kolla-probe` or in
+`kolla_toolbox`, which takes the admin password from its environment. The pods,
+the Secrets and the NodePort Service `kolla-http` live in the namespace
+`kolla-spike`.
+
+| Probe | Checks | Fails on |
+| --- | --- | --- |
+| `reach` | From the pod: Keystone's `/v3` on the VIP, a password login of `admin`, the server greeting of ProxySQL on the VIP and of MariaDB on the API address, and Memcached's `version`. From `kolla_toolbox`: the NodePort Service at the kind node's address on `kolla-spike`, and its ClusterIP | any row but the ClusterIP row, which shows whether a route would be needed |
+| `rabbitmq` | The `rabbitmq` container, the notification driver of the rendered `keystone.conf`, Keystone's health, AMQP errors in its logs, and a token issue | `rabbitmq_left_out=no` |
+| `korc` | Per case, a seeded service and endpoint: `managed-delete` expects the row gone after the CR's delete, `managed-detach` and `import-then-promote` expect it kept. Every Endpoint CR names the import of the Region `RegionOne`; when that import is not `Available`, no Endpoint CR is applied and the Endpoint rows read `no-region` at once | a row that differs from K-ORC's source, a CR not `Available` in time, or a Region import that is not `Available` |
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KOLLA_OUT` | `_output/kolla-spike` | Measurement directory |
+| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/kolla-spike` | Directory that holds `target.env` |
+| `KIND_CLUSTER` | `cobaltcore` | kind cluster |
+| `KORC_SOURCE` | `deploy/bases/operators/sources/k-orc.yaml` | Flux source that names the K-ORC commit recorded in `korc.tsv` |
+| `WAIT_TIMEOUT` | `180s` | Wait for a pod or a K-ORC CR |
+
+#### hack/ci-kolla-record.sh
+
+`hack/ci-kolla-record.sh` takes no argument and writes `KOLLA_OUT/record.md` from
+the files below, with the headings Environment, Answers, Timings, Disk, Images and
+volumes, Memory, Reachability, RabbitMQ, K-ORC and Residue. Answers holds one line
+per question of the spike with its verdict and the files behind it. A missing
+file renders as `not measured`, and the script exits 0 with whatever it finds, so
+a red run still uploads a record. Its one variable is `KOLLA_OUT`, with the same
+default as above.
+
+| File | Written by | Content |
+| --- | --- | --- |
+| `env.txt` | deploy | `key=value` facts: runner, OS, kernel, `/dev/kvm`, CPU virtualisation flags, Kolla-Ansible commit, base image, archive snapshot, Docker and Python versions of the target; a fact whose command fails reads `unknown` |
+| `timings.tsv` | deploy, sweep | `<phase><TAB><seconds>`, or `failed`, per phase, and a `sweep` row per sweep |
+| `disk.tsv` | deploy, sweep | `<point><TAB><used KiB><TAB><free KiB>` at `start`, `after-pull`, `after-deploy` and `after-sweep` |
+| `images.tsv`, `volumes.tsv` | deploy | Kolla's images with digest and size, and its volumes with size |
+| `memory.tsv`, `containers.txt` | deploy | `docker stats` per Kolla container, and their names |
+| `interrupt.txt` | deploy, interrupt mode | `interrupted at <name> after <seconds>s`, `prepare-target failed (exit <n>) before <name>` or `sequence ended (exit <n>) before <name> after <seconds>s` |
+| `audit-interrupted.txt`, `audit-final.txt` | sweep `--audit` | the audit after the interruption and at the end |
+| `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>` |
+| `rabbitmq.txt` | probe `rabbitmq` | `key=value` lines ending in `rabbitmq_left_out=<yes or no>` |
+| `korc.tsv` | probe `korc` | the K-ORC commit, then `<kind><TAB><case><TAB><adopted><TAB><row after delete><TAB><expected><TAB><match or differ>` |
+
+The record counts the last row of each name in `timings.tsv` and `disk.tsv`,
+since a job sweeps three times. A K-ORC row of `timeout`, `unknown` or
+`no-region` makes the K-ORC answer `unclear`.
+
+### What stays on a runner
+
+The sweep leaves two things behind:
+
+- The BuildKit cache of the target's image build, which holds the base image's
+  layers. The runner's own disk guard clears it once the Docker disk is 80% full
+  after a job (see `hack/ci-ensure-disk-space.sh`).
+- A loaded `ip_vs` module. Kolla-Ansible's `modprobe ip_vs` in the privileged
+  target loads it into the runner's kernel, and nothing records whether it was
+  loaded before, so the sweep does not unload it. The audit prints it as a
+  `note:` line, which does not fail it.
+
+### The record and the issue comment
+
+The job writes `record.md` into its step summary and uploads `KOLLA_OUT` as the
+artifact `kolla-spike` for 14 days, after a red step too. The workflow holds no
+write token: a maintainer writes the comment on #1944 from the record.
 
 ## Reusable CI Scripts
 
