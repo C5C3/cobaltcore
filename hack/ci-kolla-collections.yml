@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Ansible collections that hack/ci-kolla-deploy.sh installs for the
+# spike (#1944) in place of `kolla-ansible install-deps`: the collections of
+# requirements.yml and requirements-core.yml of Kolla-Ansible at
+# KOLLA_ANSIBLE_REF, at the versions spike run 48657120306 installed within
+# their ranges, and community.library_inventory_filtering_v1, which
+# community.docker pulls in. openstack.kolla is the head of its
+# stable/2026.1 branch on 2026-12-06. No Renovate rule: the e2e leg that
+# keeps the deployment owns its pins (#1951).
+---
+collections:
+  - name: https://opendev.org/openstack/ansible-collection-kolla
+    type: git
+    version: d391697ea4a0d3a5e421c0685e7156ddf6165646
+  - name: ansible.netcommon
+    source: https://galaxy.ansible.com
+    version: 8.8.0
+  - name: ansible.posix
+    source: https://galaxy.ansible.com
+    version: 2.2.2
+  - name: ansible.utils
+    source: https://galaxy.ansible.com
+    version: 6.1.1
+  - name: community.crypto
+    source: https://galaxy.ansible.com
+    version: 3.6.0
+  - name: community.docker
+    source: https://galaxy.ansible.com
+    version: 4.8.10
+  - name: community.general
+    source: https://galaxy.ansible.com
+    version: 11.4.10
+  - name: community.library_inventory_filtering_v1
+    source: https://galaxy.ansible.com
+    version: 1.1.5
+  - name: containers.podman
+    source: https://galaxy.ansible.com
+    version: 1.21.2
