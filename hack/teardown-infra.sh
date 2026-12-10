@@ -608,8 +608,8 @@ read_openbao_status() {
 # Nothing is done without openbao-0 (a second run, a deploy that stopped
 # before it) or when OpenBao is unsealed or was never initialized. A sealed
 # OpenBao gets the first <threshold> unseal keys of the Secret
-# openbao-init-keys, which hack/deploy-infra.sh writes at init, sent the way
-# its openbao_init_unseal sends them: on stdin to sys/unseal, so no key is an
+# openbao-init-keys, which the shared init-unseal.sh writes at init, sent the way
+# that script sends them: on stdin to sys/unseal, so no key is an
 # argument of kubectl or bao. Exits 1 before any delete when the pod, the seal
 # status or the Secret cannot be read, the Secret holds fewer keys than the
 # threshold, OpenBao rejects a key, or it is still sealed afterwards.

@@ -3,10 +3,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify that neither unseal implementation ever passes a Shamir share as a
-# command-line argument: the production bring-up path
-# deploy/bases/shared-openbao/bootstrap/init-unseal.sh and the single-replica kind path
-# hack/deploy-infra.sh::openbao_init_unseal.
+# Verify that both bootstrap entry points keep Shamir shares off the command
+# line: init-unseal.sh for the shared deployment and openbao_init_unseal
+# in hack/deploy-infra.sh for single-replica deployments.
 #
 # A share on the remote command line is readable twice. `kubectl exec` encodes
 # every element of the remote command as a repeated `command=` query parameter
@@ -140,5 +139,6 @@ run_deploy_infra_unseal() {
 
   assert_eq "openbao_init_unseal completes" "0" "$status"
   assert_contains "the run reports the unseal" "$output" "openbao-0 unsealed successfully"
+  assert_contains "deploy-infra invokes the shared bootstrap" "$output" "=== OpenBao Init & Unseal ==="
   assert_shares_only_on_stdin "deploy-infra.sh" 3
 }
