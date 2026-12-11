@@ -247,9 +247,8 @@ kind cluster name that mirrors the `CLUSTER_NAME` default in `hack/deploy-infra.
 No workflow pins kind. The `create-kind-cluster` composite action installs the
 `KIND_VERSION` of `hack/install-test-deps.sh`, the version local development
 installs, for every E2E job, for the reusable
-`.github/workflows/e2e-operator-upgrade.yaml`, for the nightlies
-`.github/workflows/performance.yaml` and `.github/workflows/flux-path.yaml`, and
-for `.github/workflows/spike-kolla-keystone.yaml`.
+`.github/workflows/e2e-operator-upgrade.yaml`, and for the nightlies
+`.github/workflows/performance.yaml` and `.github/workflows/flux-path.yaml`.
 `helm/kind-action` defaults to v0.31.0, whose kindnetd does not enforce NetworkPolicy
 egress against the post-DNAT destination; the one pin keeps CI on the enforcing build
 and in lockstep with local development. Renovate bumps it in
@@ -2810,13 +2809,11 @@ signature.
 | `tests/unit/ci/operator_image_jobs.bats` | The `--metadata-file` of the manifest step and the `digest` it writes, and the failure without one |
 | `tests/unit/ci/publish_signing.bats` | `id-token: write` on the three jobs alone and not in the workflow-level permissions, their `Setup Docker registry` and sign steps in order, `setup-buildx: 'false'` in the two chart jobs, no `cosign` command in `ci.yaml`, the push-only condition, and the `target_cluster_chart` paths |
 
-## Kolla-Ansible spike workflow
+## Kolla-Ansible scripts
 
-`.github/workflows/spike-kolla-keystone.yaml`, named `Spike: Kolla-Ansible
-Keystone`, runs the spike of #1944. It deploys a Kolla-Ansible Keystone of release
-2026.1 next to a kind cluster on a `self-hosted` runner and measures what #1943
-needs for its migration test. The workflow is not part of `ci.yaml`. The e2e job
-of #1951 replaces it.
+The scripts `hack/ci-kolla-*.sh` deploy a Kolla-Ansible Keystone of release
+2026.1 next to a kind cluster on a `self-hosted` runner, probe it, sweep it away
+and render a record of the measurements. No workflow runs them yet.
 
 The target is `kolla-spike-host`, a privileged container with systemd as PID 1
 and a Docker daemon of its own, at 198.18.0.10 on the Docker network `kolla-spike`
@@ -2845,59 +2842,8 @@ Every input of a deployment is pinned but Kolla's images:
 | Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float |
 | Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled |
 
-The pin files carry no Renovate rule: the e2e job of #1951 owns the pins once it
-replaces the spike, and mirroring the images is its decision too.
-
-### Triggers and concurrency
-
-| Event | Runs |
-| --- | --- |
-| `pull_request` that changes the workflow or a `hack/ci-kolla-*` file | `spike` |
-| `workflow_dispatch` | `spike` |
-
-The path filter `hack/ci-kolla-*` covers the four scripts, the file they source
-(`hack/ci-kolla-common.sh`) and both pin files. A fork's pull request does not run
-the job: its `if:` states the fork clause (see
-`tests/unit/ci/self_hosted_fork_guard.bats`), which a dispatch, with no pull
-request, always passes.
-
-The concurrency group is `spike-kolla-keystone-<ref>` with
-`cancel-in-progress: false`, so a newer push waits for the run in flight: a
-deployment cut off halfway leaves no record, and the next job's sweep would have to
-clear it. GitHub keeps one pending run per group, so at most one run waits.
-
-### Job
-
-The job `spike` runs on `self-hosted` with a 90-minute wall and the top-level
-permission `contents: read` alone. It sets `KOLLA_OUT` to `_output/kolla-spike`.
-
-| # | Step | Runs | Condition |
-| --- | --- | --- | --- |
-| 1 | checkout | `actions/checkout`, `persist-credentials: false` | |
-| 2 | Sweep Kolla leftovers | `hack/ci-kolla-sweep.sh` | |
-| 3 | Audit the baseline | `hack/ci-kolla-sweep.sh --audit` | |
-| 4 | Create kind cluster | the [`create-kind-cluster`](#composite-action-create-kind-cluster) action with `hack/kind-config.yaml` | |
-| 5 | Secure disk space | `hack/ci-ensure-disk-space.sh` with `DISK_SPACE_REQUIRED_GIB: "20"` | |
-| 6 | Set up Buildx for K-ORC provenance | `docker/setup-buildx-action`, driver `docker` | |
-| 7 | Deploy K-ORC | `hack/ci-deploy-korc.sh` | |
-| 8 | Interrupt a deployment | `hack/ci-kolla-deploy.sh` with `KOLLA_INTERRUPT_AT_CONTAINER: mariadb` | |
-| 9 | Sweep the interrupted deployment | `hack/ci-kolla-sweep.sh` | |
-| 10 | Audit after the interruption | `hack/ci-kolla-sweep.sh --audit` into `audit-interrupted.txt` | `!cancelled()` and step 9 not skipped |
-| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` | |
-| 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` | |
-| 13 | Probe RabbitMQ | `hack/ci-kolla-probe.sh rabbitmq` | `!cancelled()` |
-| 14 | Probe K-ORC | `hack/ci-kolla-probe.sh korc` | `!cancelled()` |
-| 15 | Sweep | `hack/ci-kolla-sweep.sh` | `always()` |
-| 16 | Audit the runner | `hack/ci-kolla-sweep.sh --audit` into `audit-final.txt` | `always()` |
-| 17 | Write the record | `hack/ci-kolla-record.sh`, then `record.md` into the step summary | `always()` |
-| 18 | Upload the record | `actions/upload-artifact`, artifact `kolla-spike`, 14 days | `always()` |
-| 19 | Delete kind cluster | `hack/ci-delete-kind-cluster.sh` | `always()` |
-
-The interruption in step 8 ends the deployment the way a cancelled job does, so
-every run tests the sweep against a half-deployed runner. The 20 GiB of step 5 is
-provisional: the ten Kolla images are about 2.2 GB compressed, and the record's
-disk figures set the value for #1951. `tests/unit/ci/kolla_spike_workflow.bats`
-checks the triggers, the concurrency group, the `if:` expression and the steps.
+The pin files carry no Renovate rule: the e2e job of #1951 owns the pins, and
+mirroring the images is its decision too.
 
 ### Scripts
 
@@ -3018,12 +2964,6 @@ The sweep leaves two things behind:
   target loads it into the runner's kernel, and nothing records whether it was
   loaded before, so the sweep does not unload it. The audit prints it as a
   `note:` line, which does not fail it.
-
-### The record and the issue comment
-
-The job writes `record.md` into its step summary and uploads `KOLLA_OUT` as the
-artifact `kolla-spike` for 14 days, after a red step too. The workflow holds no
-write token: a maintainer writes the comment on #1944 from the record.
 
 ## Reusable CI Scripts
 
