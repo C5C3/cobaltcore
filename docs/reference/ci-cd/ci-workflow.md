@@ -164,6 +164,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies | the job that runs that suite |
 | `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**` | the job that runs it |
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
+| `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
 | `tests_operator_upgrade` | the inputs every operator upgrade suite shares: `tests/e2e-operator-upgrade/chainsaw-config.yaml`, `hack/ci-fetch-released-operator.sh`, `hack/ci-read-chart-version.sh`, `hack/ci-operator-upgrade-leg.sh`, `hack/ci-deploy-operator.sh`, `.github/workflows/e2e-operator-upgrade.yaml`, `hack/install-test-deps.sh` (the `KIND_VERSION` every job creates its cluster with) | every `e2e-operator-upgrade` job |
 | `tests_operator_upgrade_<op>` (one per operator) | `tests/e2e-operator-upgrade/<op>-helm-upgrade/**`; cinder and nova also `tests/e2e/cinder/broker-vhost.sh`; keystone also `hack/ci-operator-upgrade-crd-window.sh`, which its suite calls, and `tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/**` with the `tests/e2e-chaos/lib/workload.sh` and `workload.py` that suite calls | that operator's `e2e-operator-upgrade` job |
 | `tests_bgp_fabric` | `tests/e2e-bgp-fabric/**`, `deploy/overlays/kind/frr-k8s/**` | `e2e-bgp-fabric` |
@@ -400,8 +401,9 @@ only the `ci:measure-sizing` label sets it. On a push to `main` the script sets
 `build-e2e-images` to `false`, and `e2e-operators` holds every operator when the
 `go_common` or `publish_legacy` class changed, otherwise the operators whose own
 class or `image_<op>` class changed. A `schedule` or `workflow_dispatch` event
-ignores every class and label: `e2e-chaos` and `build-e2e-images` are `true`,
-every other flag is `false`, the change sets are `[]`, and the three matrices
+ignores every class and label: `e2e-chaos`, `e2e-chaos-random`,
+`e2e-brownfield-kolla` and `build-e2e-images` are `true`, every other flag is
+`false`, the change sets are `[]`, and the three matrices
 hold `__none__`. That case runs last, so neither a tag ref nor the push case
 undoes it.
 [Change classes and labels](#change-classes-and-labels) describes the classes
@@ -423,6 +425,7 @@ The flags come first. Each one is `true` or `false`:
 | `e2e-infra` | Gates `e2e-infra` |
 | `e2e-chaos` | Gates `e2e-chaos` |
 | `e2e-chaos-random` | Gates `e2e-chaos-random` |
+| `e2e-brownfield-kolla` | Gates `e2e-brownfield-kolla` |
 | `e2e-prometheus` | Gates `e2e-prometheus` |
 | `e2e-controlplane` | Gates `e2e-controlplane` |
 | `e2e-controlplane-sso` | Gates `e2e-controlplane-sso` |
