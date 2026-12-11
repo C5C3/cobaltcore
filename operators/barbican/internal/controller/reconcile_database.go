@@ -46,7 +46,7 @@ func barbicanMaxUserConnections(barbican *barbicanv1alpha1.Barbican) int32 {
 	if barbican.Spec.APIServer != nil {
 		uwsgi = barbican.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, barbicanv1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&barbican.Spec.Deployment, barbican.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*threads + 2
 }
 

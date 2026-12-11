@@ -668,7 +668,7 @@ func glanceAPIConcurrency(glance *glancev1alpha1.Glance) (processes, threads int
 	if glance.Spec.APIServer != nil {
 		uwsgi = glance.Spec.APIServer.UWSGI
 	}
-	return deployment.EffectiveUWSGIConcurrency(uwsgi)
+	return deployment.EffectiveUWSGIConcurrency(uwsgi, glancev1alpha1.DefaultUWSGIThreads)
 }
 
 // glanceUWSGIChunkedInputLimit is the --chunked-input-limit the uWSGI launch
@@ -687,8 +687,9 @@ func glanceUWSGICommand(apiServer *glancev1alpha1.APIServerSpec) []string {
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI: uwsgi,
-		Bind:  fmt.Sprintf(":%d", glanceAPIPort),
+		UWSGI:          uwsgi,
+		DefaultThreads: glancev1alpha1.DefaultUWSGIThreads,
+		Bind:           fmt.Sprintf(":%d", glanceAPIPort),
 		// Glance streams image uploads and downloads with chunked transfer
 		// encoding, so uWSGI must accept chunked request bodies and re-chunk
 		// responses. These flags are always on regardless of the tuning knobs.

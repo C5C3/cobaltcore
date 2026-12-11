@@ -377,7 +377,7 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleAPI)
-	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(nova.Spec.API.UWSGI)
+	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(nova.Spec.API.UWSGI, novav1alpha1.DefaultAPIUWSGIThreads)
 	return deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           nova.Name,
@@ -392,7 +392,7 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 			Name:            novaAPIContainerName,
 			Image:           nova.Spec.Image.Reference(),
 			ImagePullPolicy: nova.Spec.Image.EffectivePullPolicy(),
-			Command:         novaUWSGICommand(nova.Spec.API.UWSGI, novaAPIPort, novaAPIWSGIModule),
+			Command:         novaUWSGICommand(nova.Spec.API.UWSGI, novaAPIPort, novaAPIWSGIModule, novav1alpha1.DefaultAPIUWSGIThreads),
 			Env:             novaWorkloadEnv(nova, roleAPI),
 			Ports: []corev1.ContainerPort{{
 				Name:          "nova-api",
@@ -422,18 +422,20 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 // novaUWSGICommand constructs the uWSGI container command of one HTTP front
 // end. Token emission and default resolution are owned by
 // deployment.BuildUWSGICommand; this function only assembles the nova
-// parameters.
+// parameters. defaultThreads is the front end's own thread default,
+// DefaultAPIUWSGIThreads or DefaultMetadataUWSGIThreads.
 //
 // The launch mode is --module: the image ships no entry script, so the WSGI
 // application is imported. It carries no --pyargv, unlike the sibling
 // operators: nova's WSGI entry points take no arguments and read the documents
 // they load from OS_NOVA_CONFIG_DIR and OS_NOVA_CONFIG_FILES, which
 // novaWorkloadEnv sets for both front ends.
-func novaUWSGICommand(uwsgi *novav1alpha1.UWSGISpec, port int32, module string) []string {
+func novaUWSGICommand(uwsgi *novav1alpha1.UWSGISpec, port int32, module string, defaultThreads int32) []string {
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:  uwsgi,
-		Bind:   fmt.Sprintf(":%d", port),
-		Module: module,
+		UWSGI:          uwsgi,
+		DefaultThreads: defaultThreads,
+		Bind:           fmt.Sprintf(":%d", port),
+		Module:         module,
 	})
 }
 

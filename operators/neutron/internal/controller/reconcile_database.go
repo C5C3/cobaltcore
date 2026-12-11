@@ -111,7 +111,7 @@ func neutronMaxUserConnections(neutron *neutronv1alpha1.Neutron) int32 {
 	if neutron.Spec.APIServer != nil {
 		uwsgi = neutron.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, neutronv1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&neutron.Spec.Deployment, neutron.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(neutronProcessPoolConnections+threads-1) +
 		2*(deployment.EffectiveReplicas(&neutron.Spec.Workers.Deployment)+deployment.RollingUpdateReserve)*neutronProcessPoolConnections + 2
 }

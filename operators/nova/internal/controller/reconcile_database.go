@@ -300,8 +300,8 @@ func blockDatabase(nova *novav1alpha1.Nova, block dbBlock) *commonv1.DatabaseSpe
 func novaMaxUserConnections(nova *novav1alpha1.Nova, block dbBlock) int32 {
 	spec := &nova.Spec
 
-	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(spec.API.UWSGI)
-	metadataProcesses, metadataThreads := deployment.EffectiveUWSGIConcurrency(spec.Metadata.UWSGI)
+	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(spec.API.UWSGI, novav1alpha1.DefaultAPIUWSGIThreads)
+	metadataProcesses, metadataThreads := deployment.EffectiveUWSGIConcurrency(spec.Metadata.UWSGI, novav1alpha1.DefaultMetadataUWSGIThreads)
 
 	total := (deployment.EffectiveMaxReplicas(&spec.API.Deployment, spec.Autoscaling)+deployment.RollingUpdateReserve)*apiProcesses*apiThreads +
 		(deployment.EffectiveReplicas(&spec.Metadata.Deployment)+deployment.RollingUpdateReserve)*metadataProcesses*metadataThreads +

@@ -274,7 +274,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 	if dbConnectionHash != "" {
 		podAnnotations = map[string]string{dbConnectionHashAnnotation: dbConnectionHash}
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI, keystonev1alpha1.DefaultUWSGIThreads)
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      keystone.Namespace,
 		Name:           subResourceName(keystone),
@@ -634,10 +634,11 @@ func uwsgiCommand(uwsgi *keystonev1alpha1.UWSGISpec, federationActive bool) []st
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:        uwsgi,
-		Bind:         bind,
-		WSGIFilePath: "/var/lib/openstack/bin/keystone-wsgi-public",
-		TrailingArgs: []string{"--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"},
+		UWSGI:          uwsgi,
+		DefaultThreads: keystonev1alpha1.DefaultUWSGIThreads,
+		Bind:           bind,
+		WSGIFilePath:   "/var/lib/openstack/bin/keystone-wsgi-public",
+		TrailingArgs:   []string{"--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"},
 	})
 }
 

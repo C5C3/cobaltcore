@@ -257,7 +257,7 @@ func barbicanAPIMemory(barbican *barbicanv1alpha1.Barbican) resource.Quantity {
 	if barbican.Spec.APIServer != nil {
 		uwsgi = barbican.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, barbicanv1alpha1.DefaultUWSGIThreads)
 	return commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads)
 }
 
@@ -466,9 +466,10 @@ func barbicanUWSGICommand(apiServer *barbicanv1alpha1.APIServerSpec) []string {
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:  uwsgi,
-		Bind:   fmt.Sprintf(":%d", barbicanAPIPort),
-		Module: barbicanWSGIModule,
+		UWSGI:          uwsgi,
+		DefaultThreads: barbicanv1alpha1.DefaultUWSGIThreads,
+		Bind:           fmt.Sprintf(":%d", barbicanAPIPort),
+		Module:         barbicanWSGIModule,
 	})
 }
 

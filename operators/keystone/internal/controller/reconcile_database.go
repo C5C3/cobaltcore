@@ -62,7 +62,7 @@ const keystoneProcessExtraConnections int32 = 1
 // 10 applies, which the default topology (3 replicas × 2 processes × 1 thread)
 // can exceed: its six processes hold up to 12 connections.
 func keystoneMaxUserConnections(keystone *keystonev1alpha1.Keystone) int32 {
-	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI, keystonev1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&keystone.Spec.Deployment, keystone.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(threads+keystoneProcessExtraConnections) + 2
 }
 

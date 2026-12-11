@@ -107,7 +107,7 @@ func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleMetadata)
-	processes, threads := deployment.EffectiveUWSGIConcurrency(nova.Spec.Metadata.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(nova.Spec.Metadata.UWSGI, novav1alpha1.DefaultMetadataUWSGIThreads)
 	return deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           metadataName(nova),
@@ -122,7 +122,7 @@ func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 			Name:            "nova-metadata",
 			Image:           nova.Spec.Image.Reference(),
 			ImagePullPolicy: nova.Spec.Image.EffectivePullPolicy(),
-			Command:         novaUWSGICommand(nova.Spec.Metadata.UWSGI, novaMetadataPort, novaMetadataWSGIModule),
+			Command:         novaUWSGICommand(nova.Spec.Metadata.UWSGI, novaMetadataPort, novaMetadataWSGIModule, novav1alpha1.DefaultMetadataUWSGIThreads),
 			Env:             novaWorkloadEnv(nova, roleMetadata),
 			Ports: []corev1.ContainerPort{{
 				Name:          "nova-metadata",

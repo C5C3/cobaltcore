@@ -49,6 +49,13 @@ const (
 	// replica count.
 	DefaultReplicas = commonv1.DefaultReplicas
 
+	// DefaultUWSGIThreads is the thread count of each uWSGI worker process of
+	// the Keystone API when spec.uwsgi leaves threads unset. The defaulting
+	// webhook does not write it into the resource: the reconciler resolves it
+	// at render time, for the command, the memory default and the database
+	// user's connection cap, so a stored threads value keeps its meaning.
+	DefaultUWSGIThreads int32 = 1
+
 	// DefaultTrustFlushSchedule is the cron expression materialized by the
 	// defaulting webhook when KeystoneSpec.TrustFlush is nil.
 	// It is the single source of truth used by the webhook (Default + validate

@@ -39,6 +39,13 @@ import (
 // an edit that leaves the window alone.
 const DefaultDBCleanRetentionDays int32 = 90
 
+// DefaultUWSGIThreads is the thread count of each uWSGI worker process of the
+// Barbican API when spec.apiServer.uwsgi leaves threads unset. The defaulting webhook
+// does not write it into the resource: the reconciler resolves it at render
+// time, for the command, the memory default and the database user's connection
+// cap, so a stored threads value keeps its meaning.
+const DefaultUWSGIThreads int32 = 1
+
 // Name-length bounds enforced on metadata.name, driven by the db-clean CronJob —
 // the child object with the tightest name budget.
 const (

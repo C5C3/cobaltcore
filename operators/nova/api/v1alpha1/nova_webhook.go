@@ -119,6 +119,16 @@ const (
 	// blocking the next inside a pod without multiplying the database and bus
 	// connections the pod holds.
 	DefaultWorkers int32 = 2
+	// DefaultAPIUWSGIThreads is the thread count of each uWSGI worker process of
+	// the Nova API when spec.api.uwsgi leaves threads unset. The defaulting
+	// webhook does not write it into the resource: the reconciler resolves it at
+	// render time, for the command, the memory default and the connection caps
+	// of the API and cell database users, so a stored threads value keeps its
+	// meaning.
+	DefaultAPIUWSGIThreads int32 = 1
+	// DefaultMetadataUWSGIThreads is the same for the metadata API and
+	// spec.metadata.uwsgi.
+	DefaultMetadataUWSGIThreads int32 = 1
 	// DefaultRPCTerminationGracePeriodSeconds is the graceful-termination window
 	// the scheduler and the conductor get instead of the shared default. Both
 	// shut down by draining their RPC server, which 33.0.0 completes in 165 to

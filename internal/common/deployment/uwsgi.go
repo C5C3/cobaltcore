@@ -19,10 +19,15 @@ const UWSGILogFormat = "%(method) %(uri) => generated %(rsize) bytes in %(msecs)
 // documented on BuildUWSGICommand, which also documents the flags the builder
 // owns on its own.
 type UWSGICommandParams struct {
-	// UWSGI is the CR's uWSGI knob block. Nil falls back to the shared defaults
-	// in the commonv1 package, the same values the defaulting webhooks apply, so
-	// a CR without the block renders the documented command.
+	// UWSGI is the CR's uWSGI knob block. Nil falls back to the defaults: the
+	// shared process count and keep-alive in the commonv1 package and
+	// DefaultThreads, so a CR without the block renders the documented command.
 	UWSGI *commonv1.UWSGISpec
+
+	// DefaultThreads is the thread count a spec without one renders: the
+	// front end's own constant from its API package. A value below 1 counts as
+	// 1.
+	DefaultThreads int32
 
 	// Bind is the --http bind, ":5000" for an API every in-cluster client may
 	// reach or "127.0.0.1:5000" for one only a sidecar may reach.
@@ -51,20 +56,26 @@ type UWSGICommandParams struct {
 
 // EffectiveUWSGIConcurrency resolves the worker topology of the rendered uWSGI
 // command: the process and thread counts after the same default resolution
-// BuildUWSGICommand applies. A nil spec yields the commonv1 defaults; a
-// non-positive count in a non-nil spec falls back to the same defaults, as
-// defense in depth for a spec that reached the builder without the CRD
-// defaults — an adopting operator whose spec omits the +kubebuilder:default
-// markers, or an in-process caller that never round-trips the API server. (In
+// BuildUWSGICommand applies. A count the spec sets to 1 or more is kept. An
+// unset or non-positive count resolves to its default: processes to
+// commonv1.DefaultUWSGIProcesses and threads to defaultThreads, the front
+// end's own constant, which counts as 1 when it is below 1. A nil spec yields
+// both defaults. The thread count is stored only when the spec's owner set it,
+// so the front end's constant applies at render time to every spec that leaves
+// it unset. For the process count, the fallback for a non-positive value is
+// also defense in depth for a spec that reached the builder without the CRD
+// default: an adopting operator whose spec omits the +kubebuilder:default
+// marker, or an in-process caller that never round-trips the API server. (In
 // the command, a zero count would render "--processes 0", a master that binds
 // the socket, forks no worker, and serves nothing.)
 //
 // Callers sizing resources that scale with request concurrency — a database
-// user's connection cap, most prominently — resolve the counts here so their
-// arithmetic cannot drift from the command the container actually runs.
-func EffectiveUWSGIConcurrency(spec *commonv1.UWSGISpec) (processes, threads int32) {
+// user's connection cap, most prominently — resolve the counts here with the
+// same defaultThreads they pass to BuildUWSGICommand, so their arithmetic
+// cannot drift from the command the container actually runs.
+func EffectiveUWSGIConcurrency(spec *commonv1.UWSGISpec, defaultThreads int32) (processes, threads int32) {
 	processes = commonv1.DefaultUWSGIProcesses
-	threads = commonv1.DefaultUWSGIThreads
+	threads = max(defaultThreads, 1)
 	if spec != nil {
 		if spec.Processes >= 1 {
 			processes = spec.Processes
@@ -167,7 +178,7 @@ func UWSGIBufferSizeArgs() []string {
 // otherwise each repeat:
 //
 //   - default resolution: a nil p.UWSGI yields DefaultUWSGIProcesses,
-//     DefaultUWSGIThreads, and DefaultUWSGIHTTPKeepAlive, while a non-nil spec
+//     p.DefaultThreads, and DefaultUWSGIHTTPKeepAlive, while a non-nil spec
 //     supplies Processes and Threads verbatim — falling back to the same two
 //     defaults for a count left at or below zero — and keeps the keep-alive
 //     default only while its nil-preserving HTTPKeepAlive pointer is unset;
@@ -207,7 +218,7 @@ func UWSGIBufferSizeArgs() []string {
 // BuildUWSGICommand is a total function over valid params: it performs no I/O
 // and has no error paths.
 func BuildUWSGICommand(p UWSGICommandParams) []string {
-	processes, threads := EffectiveUWSGIConcurrency(p.UWSGI)
+	processes, threads := EffectiveUWSGIConcurrency(p.UWSGI, p.DefaultThreads)
 	httpKeepAlive := commonv1.DefaultUWSGIHTTPKeepAlive
 
 	if p.UWSGI != nil {

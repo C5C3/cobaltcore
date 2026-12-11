@@ -60,7 +60,7 @@ func placementMaxUserConnections(placement *placementv1alpha1.Placement) int32 {
 	if placement.Spec.APIServer != nil {
 		uwsgi = placement.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, placementv1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&placement.Spec.Deployment, placement.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*threads*placementThreadConnections + 2
 }
 
