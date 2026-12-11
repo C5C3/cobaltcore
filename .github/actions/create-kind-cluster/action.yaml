@@ -16,6 +16,13 @@
 # runner first and retries a creation that fails, so a job no longer inherits
 # the previous job's leftovers.
 #
+# Before the first reset the script also sweeps the brownfield Kolla test bed
+# off the runner with hack/ci-kolla-sweep.sh, once, with KOLLA_OUT and
+# KOLLA_AUDIT_FILE unset. A Kolla job the runner lost leaves its target
+# container, its volume and several GiB of images behind, and the next e2e job
+# on that runner removes them, whichever job it is. A sweep that fails warns,
+# and the creation goes on.
+#
 # The deletion moves out of its post step too, into the
 # hack/ci-delete-kind-cluster.sh step every e2e job ends with. That post step
 # stays as the net under a cancelled job, which never reaches a step of its own,
@@ -52,9 +59,10 @@
 
 name: Create kind cluster
 description: >
-  Install the pinned kind and kubectl binaries, clear any kind cluster a
-  cancelled job left behind on the runner, then create this job's cluster,
-  retrying the creation once if it fails.
+  Install the pinned kind and kubectl binaries, sweep the brownfield Kolla
+  test bed off the runner, clear any kind cluster a cancelled job left behind
+  on the runner, then create this job's cluster, retrying the creation once if
+  it fails.
 
 inputs:
   version:

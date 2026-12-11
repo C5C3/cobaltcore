@@ -25,6 +25,10 @@
 # `kolla-ansible destroy` is not used: removing the target takes everything
 # Kolla-Ansible made with it.
 #
+# hack/ci-create-kind-cluster.sh runs the sweep in front of every e2e job's kind
+# cluster, with KOLLA_OUT and KOLLA_AUDIT_FILE unset, so the next job on a
+# runner removes what a lost Kolla job left there.
+#
 # Docker is the runner user's own daemon, so the sweep needs no sudo. A
 # removal that fails is logged and left to the audit, which runs after the
 # sweep and gives the exit status. A docker command that cannot list what is
@@ -43,8 +47,8 @@
 #   KOLLA_OUT         — measurement directory. When set, every sweep appends
 #                       `sweep<TAB><seconds>` to timings.tsv and an
 #                       `after-sweep<TAB><used KiB><TAB><free KiB>` row to
-#                       disk.tsv; a job sweeps three times, and
-#                       hack/ci-kolla-record.sh reads the last row of each name
+#                       disk.tsv; hack/ci-kolla-record.sh reads the last
+#                       row of each name
 #   KOLLA_AUDIT_FILE  — file the audit writes its output to as well
 #   KOLLA_HOST_ROOT   — prefix of every host path the script reads or removes
 #                       (default: empty), for tests/unit/hack/ci_kolla_sweep.bats
