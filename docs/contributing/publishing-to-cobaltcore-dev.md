@@ -17,7 +17,7 @@ repository does not yet contain `docs/.vitepress/overlay.ts`, so the
 `docs-overlay` pull-request job in this repository currently skips its build.
 The consumer repository deploys its site on pushes to `main`; its Pages
 workflow has no nightly schedule. Meanwhile,
-[c5c3.github.io/cobaltcore](https://c5c3.github.io/cobaltcore/) continues to
+[c5c3.github.io/c5c3](https://c5c3.github.io/c5c3/) continues to
 render all pages in this repository.
 
 The planned publishing integration uses two files in `docs/.vitepress/`:

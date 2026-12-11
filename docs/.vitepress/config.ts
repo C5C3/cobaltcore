@@ -7,7 +7,7 @@ import sidebar from './sidebar'
 export default defineConfig({
   title: 'CobaltCore OpenStack',
   description: 'A Kubernetes-native OpenStack distribution — reference documentation',
-  base: '/cobaltcore/',
+  base: '/c5c3/',
   // Port-forward URLs (e.g. http://localhost:9080 for Flux Web UI) are
   // documented for reader use and never resolve during the build.
   ignoreDeadLinks: [/^https?:\/\/localhost(:\d+)?/],
