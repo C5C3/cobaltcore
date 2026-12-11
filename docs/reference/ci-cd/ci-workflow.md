@@ -2869,11 +2869,10 @@ above, and runs `kolla-ansible prechecks --use-test-images`, `pull`, `deploy` an
 | --- | --- | --- |
 | `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
 | `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Working directory (mode 700), never uploaded. Holds `target.env` (mode 600) with the API address, the VIP and the admin password for the probes |
-| `KOLLA_INTERRUPT_AT_CONTAINER` | (empty) | Runs the sequence after the target in a process group of its own and kills the group with `KILL` once the target's Docker holds a container of this name. Writes `interrupt.txt` alone and exits 0. When preparing the target fails or the sequence ends first, `interrupt.txt` says so and the script exits 1 |
 | `KIND_CLUSTER` | `cobaltcore` | kind cluster whose node joins `brownfield-kolla` |
 
-Exit 0 means deployed, or interrupted as asked. A failed phase records `failed` in
-`timings.tsv` and exits 1. The admin password is masked in the log, never on a
+Exit 0 means deployed. A failed phase records `failed` in `timings.tsv` and exits
+1. The admin password is masked in the log, never on a
 command line and never in `KOLLA_OUT`.
 
 #### hack/ci-kolla-sweep.sh
@@ -2938,12 +2937,11 @@ default as above.
 
 | File | Written by | Content |
 | --- | --- | --- |
-| `env.txt` | deploy | `key=value` facts: runner, OS, kernel, `/dev/kvm`, CPU virtualisation flags, Kolla-Ansible commit, base image, archive snapshot, Docker and Python versions of the target; a fact whose command fails reads `unknown` |
+| `env.txt` | deploy | `key=value` facts: runner, OS, kernel, Kolla-Ansible commit, base image, archive snapshot, Docker and Python versions of the target; a fact whose command fails reads `unknown` |
 | `timings.tsv` | deploy, sweep | `<phase><TAB><seconds>`, or `failed`, per phase, and a `sweep` row per sweep |
 | `disk.tsv` | deploy, sweep | `<point><TAB><used KiB><TAB><free KiB>` at `start`, `after-pull`, `after-deploy` and `after-sweep` |
 | `images.tsv`, `volumes.tsv` | deploy | Kolla's images with digest and size, and its volumes with size |
 | `memory.tsv`, `containers.txt` | deploy | `docker stats` per Kolla container, and their names |
-| `interrupt.txt` | deploy, interrupt mode | `interrupted at <name> after <seconds>s`, `prepare-target failed (exit <n>) before <name>` or `sequence ended (exit <n>) before <name> after <seconds>s` |
 | `audit-interrupted.txt`, `audit-final.txt` | sweep `--audit` | the audit after the interruption and at the end |
 | `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>` |
 | `rabbitmq.txt` | probe `rabbitmq` | `key=value` lines ending in `rabbitmq_left_out=<yes or no>` |
