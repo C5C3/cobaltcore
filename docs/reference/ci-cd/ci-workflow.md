@@ -2929,9 +2929,9 @@ probe fails on any row that is not `ok`.
 #### hack/ci-kolla-record.sh
 
 `hack/ci-kolla-record.sh` takes no argument and writes `KOLLA_OUT/record.md` from
-the files below, with the headings Environment, Answers, Timings, Disk, Images and
-volumes, Memory, Reachability, RabbitMQ, K-ORC and Residue. Answers holds one line
-per question of the spike with its verdict and the files behind it. A missing
+the files below, with the headings Environment, Timings, Disk, Images and
+volumes, Memory, Reachability, Load and Residue. Load renders `load.tsv` as a
+table `Stream | ok | failed`, and Residue renders `audit-final.txt`. A missing
 file renders as `not measured`, and the script exits 0 with whatever it finds, so
 a red run still uploads a record. Its one variable is `KOLLA_OUT`, with the same
 default as above.
@@ -2939,18 +2939,16 @@ default as above.
 | File | Written by | Content |
 | --- | --- | --- |
 | `env.txt` | deploy | `key=value` facts: runner, OS, kernel, Kolla-Ansible commit, base image, archive snapshot, Docker and Python versions of the target; a fact whose command fails reads `unknown` |
-| `timings.tsv` | deploy, sweep | `<phase><TAB><seconds>`, or `failed`, per phase, and a `sweep` row per sweep |
+| `timings.tsv` | deploy, sweep, the job | `<phase><TAB><seconds>`, or `failed`, per phase, a `sweep` row per sweep, and the `suite` row of the job's suite step |
 | `disk.tsv` | deploy, sweep | `<point><TAB><used KiB><TAB><free KiB>` at `start`, `after-pull`, `after-deploy` and `after-sweep` |
 | `images.tsv`, `volumes.tsv` | deploy | Kolla's images with digest and size, and its volumes with size |
 | `memory.tsv`, `containers.txt` | deploy | `docker stats` per Kolla container, and their names |
-| `audit-interrupted.txt`, `audit-final.txt` | sweep `--audit` | the audit after the interruption and at the end |
+| `audit-final.txt` | sweep `--audit` | the audit after the last sweep |
 | `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>` |
-| `rabbitmq.txt` | probe `rabbitmq` | `key=value` lines ending in `rabbitmq_left_out=<yes or no>` |
-| `korc.tsv` | probe `korc` | the K-ORC commit, then `<kind><TAB><case><TAB><adopted><TAB><row after delete><TAB><expected><TAB><match or differ>` |
+| `load.tsv` | `load.py evaluate` | `<stream><TAB><ok><TAB><failed>` per stream of the load |
 
-The record counts the last row of each name in `timings.tsv` and `disk.tsv`,
-since a job sweeps three times. A K-ORC row of `timeout`, `unknown` or
-`no-region` makes the K-ORC answer `unclear`.
+The record counts the last row of each name in `timings.tsv` and `disk.tsv`, so
+a repeated phase shows once.
 
 ### What stays on a runner
 
