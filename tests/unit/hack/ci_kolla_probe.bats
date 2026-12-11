@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify hack/ci-kolla-probe.sh, the three probes of the Kolla-Ansible spike
-# (#1944):
+# Verify hack/ci-kolla-probe.sh, the three probes of the brownfield Kolla
+# leg (#1951):
 #   - a missing or unknown probe, or a second argument, exits 2, a missing
 #     target.env exits 1 and names the file;
 #   - reach writes six rows plus the ClusterIP row, keeps writing after a
@@ -33,7 +33,7 @@ load '../../lib/bats/stubs'
 PROBE_SH="$PROJECT_ROOT/hack/ci-kolla-probe.sh"
 PASSWORD="Zq8sPw0rdFromGenpwd"
 TAB="$(printf '\t')"
-POD_EXEC='exec -i -n kolla-spike kolla-probe -- python3 -'
+POD_EXEC='exec -i -n kolla-probe kolla-probe -- python3 -'
 TOOLBOX='*exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 -'
 
 # ---------------------------------------------------------------------------
@@ -47,14 +47,14 @@ TOOLBOX='*exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 -'
 kubectl_rules() {
   stub_on kubectl '*'
   stub_on kubectl 'apply -f -' --exec 'cat >>"$STUB_DIR/state/applied"'
-  stub_on kubectl 'get svc kolla-http -n kolla-spike -o jsonpath={.spec.ports\[0\].nodePort}' --out 31234
-  stub_on kubectl 'get svc kolla-http -n kolla-spike -o jsonpath={.spec.clusterIP}' --out 10.96.12.34
+  stub_on kubectl 'get svc kolla-http -n kolla-probe -o jsonpath={.spec.ports\[0\].nodePort}' --out 31234
+  stub_on kubectl 'get svc kolla-http -n kolla-probe -o jsonpath={.spec.clusterIP}' --out 10.96.12.34
   stub_on kubectl "$POD_EXEC http-get *" --out "ok${TAB}HTTP 200"
   stub_on kubectl "$POD_EXEC token *" --out "ok${TAB}HTTP 201"
   stub_on kubectl "$POD_EXEC greeting 198.18.0.250 3306" --out "ok${TAB}server 8.0.11"
   stub_on kubectl "$POD_EXEC greeting 198.18.0.10 3306" --out "ok${TAB}server 5.5.5-10.11.10-MariaDB"
   stub_on kubectl "$POD_EXEC memcached *" --out "ok${TAB}VERSION 1.6.24"
-  # Arguments: exec -i -n kolla-spike kolla-probe -- python3 - <mode> <auth url> …
+  # Arguments: exec -i -n kolla-probe kolla-probe -- python3 - <mode> <auth url> …
   stub_on kubectl "$POD_EXEC service-create *" --exec 'printf "ok\tsvc-%s\n" "${11}"'
   stub_on kubectl "$POD_EXEC endpoint-create *" --exec 'printf "ok\tep-%s\n" "${12##*/}"'
   stub_on kubectl "$POD_EXEC exists *" --exec '
@@ -62,8 +62,8 @@ case "${12}" in
   *-managed-delete) printf "ok\tabsent\n" ;;
   *) printf "ok\tpresent\n" ;;
 esac'
-  # Arguments: get -n kolla-spike <plural>.openstack.k-orc.cloud/<name> -o …
-  stub_on kubectl 'get -n kolla-spike *.openstack.k-orc.cloud/* -o jsonpath={.status.id}' --exec '
+  # Arguments: get -n kolla-probe <plural>.openstack.k-orc.cloud/<name> -o …
+  stub_on kubectl 'get -n kolla-probe *.openstack.k-orc.cloud/* -o jsonpath={.status.id}' --exec '
 name="${4##*/}"
 case "$name" in
   kolla-itp-*) c=import-then-promote ;;
@@ -183,10 +183,10 @@ pod${TAB}memcached${TAB}198.18.0.10:11211${TAB}ok${TAB}VERSION 1.6.24
 target${TAB}nodeport${TAB}http://198.18.0.3:31234/${TAB}ok${TAB}HTTP 200
 target${TAB}clusterip${TAB}http://10.96.12.34:8080/${TAB}fail${TAB}TimeoutError: timed out" \
     "$(cat "$KOLLA_OUT/reach.tsv")"
-  assert_contains "the node address is read on kolla-spike" "$(stub_calls docker)" \
-    'inspect --format {{with index .NetworkSettings.Networks "kolla-spike"}}{{.IPAddress}}{{end}} cobaltcore-control-plane'
+  assert_contains "the node address is read on brownfield-kolla" "$(stub_calls docker)" \
+    'inspect --format {{with index .NetworkSettings.Networks "brownfield-kolla"}}{{.IPAddress}}{{end}} cobaltcore-control-plane'
   assert_contains "the toolbox is reached through the container" "$(stub_calls docker)" \
-    "exec -i -e KOLLA_ADMIN_PASSWORD kolla-spike-host docker exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 - http-get http://198.18.0.3:31234/"
+    "exec -i -e KOLLA_ADMIN_PASSWORD brownfield-kolla-host docker exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 - http-get http://198.18.0.3:31234/"
 }
 
 @test "reach with MariaDB refusing fails that row, writes the others and exits 1" {
@@ -226,7 +226,7 @@ target${TAB}clusterip${TAB}http://10.96.12.34:8080/${TAB}fail${TAB}TimeoutError:
   assert_contains "the probe pod runs the keystone image" "$applied" "image: ghcr.io/c5c3/keystone:2026.1"
   assert_contains "as the keystone user" "$applied" "runAsUser: 42424"
   assert_contains "without privilege escalation" "$applied" "allowPrivilegeEscalation: false"
-  assert_contains "the password comes from the Secret" "$applied" "name: kolla-spike-admin"
+  assert_contains "the password comes from the Secret" "$applied" "name: kolla-probe-admin"
   assert_contains "the Service is a NodePort" "$applied" "type: NodePort"
   assert_contains "whose pod serves an empty directory" "$applied" \
     'command: ["python3", "-m", "http.server", "8080", "--directory", "/srv"]'
@@ -234,7 +234,7 @@ target${TAB}clusterip${TAB}http://10.96.12.34:8080/${TAB}fail${TAB}TimeoutError:
     - name: empty
       emptyDir: {}"
   assert_contains "the admin Secret comes from a file" "$(stub_calls kubectl)" \
-    "create secret generic kolla-spike-admin -n kolla-spike --from-file=password=$KOLLA_WORK/secret-kolla-spike-admin"
+    "create secret generic kolla-probe-admin -n kolla-probe --from-file=password=$KOLLA_WORK/secret-kolla-probe-admin"
 }
 
 @test "rabbitmq with Keystone running alone says rabbitmq_left_out=yes" {
@@ -328,7 +328,7 @@ Endpoint${TAB}import-then-promote${TAB}yes${TAB}present${TAB}present${TAB}match"
   assert_contains "the Region import of RegionOne" "$applied" "kind: Region
 metadata:
   name: kolla-region
-  namespace: kolla-spike
+  namespace: kolla-probe
 spec:
   cloudCredentialsRef:
     secretName: kolla-clouds-yaml
@@ -338,7 +338,7 @@ spec:
     filter:
       name: RegionOne"
   assert_contains "managed-delete manages the seeded service" "$applied" "  name: kolla-managed-delete
-  namespace: kolla-spike
+  namespace: kolla-probe
 spec:
   cloudCredentialsRef:
     secretName: kolla-clouds-yaml
@@ -346,9 +346,9 @@ spec:
   managementPolicy: managed
   resource:
     name: managed-delete
-    type: kolla-spike-managed-delete"
+    type: brownfield-kolla-managed-delete"
   assert_contains "managed-detach detaches on delete" "$applied" "  name: kolla-managed-detach
-  namespace: kolla-spike
+  namespace: kolla-probe
 spec:
   cloudCredentialsRef:
     secretName: kolla-clouds-yaml
@@ -359,12 +359,12 @@ spec:
   assert_contains "the endpoint import filters on its service and region" "$applied" "  import:
     filter:
       interface: internal
-      url: http://kolla-spike.invalid/import-then-promote
+      url: http://brownfield-kolla.invalid/import-then-promote
       serviceRef: kolla-itp-import
       regionRef: kolla-region"
   assert_before "the endpoint CR is deleted before its service" \
-    "$(grep -n 'delete --timeout=180s -n kolla-spike endpoints.openstack.k-orc.cloud/kolla-managed-delete' "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')" \
-    "$(grep -n 'delete --timeout=180s -n kolla-spike services.openstack.k-orc.cloud/kolla-managed-delete' "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')"
+    "$(grep -n 'delete --timeout=180s -n kolla-probe endpoints.openstack.k-orc.cloud/kolla-managed-delete' "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')" \
+    "$(grep -n 'delete --timeout=180s -n kolla-probe services.openstack.k-orc.cloud/kolla-managed-delete' "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')"
 }
 
 @test "korc with the managed-delete row still in Keystone writes differ and exits 1" {
@@ -377,18 +377,18 @@ spec:
 }
 
 @test "korc with a CR that never becomes Available writes timeout and exits 1" {
-  stub_on kubectl 'wait --for=condition=Available --timeout=180s -n kolla-spike endpoints.openstack.k-orc.cloud/kolla-managed-detach' \
+  stub_on kubectl 'wait --for=condition=Available --timeout=180s -n kolla-probe endpoints.openstack.k-orc.cloud/kolla-managed-detach' \
     --rc 1 --err 'error: timed out waiting for the condition on endpoints/kolla-managed-detach'
   run_probe korc
   assert_eq "exits 1" "1" "$status"
   assert_eq "the Endpoint row says timeout" "Endpoint${TAB}managed-detach${TAB}no${TAB}timeout${TAB}present${TAB}differ" \
     "$(korc_rows | sed -n 4p)"
   assert_contains "the CR is deleted without waiting" "$(stub_calls kubectl)" \
-    "delete --wait=false -n kolla-spike endpoints.openstack.k-orc.cloud/kolla-managed-detach"
+    "delete --wait=false -n kolla-probe endpoints.openstack.k-orc.cloud/kolla-managed-detach"
 }
 
 @test "korc with a delete that does not finish writes timeout for an adopted row" {
-  stub_on kubectl 'delete --timeout=180s -n kolla-spike services.openstack.k-orc.cloud/kolla-managed-delete' \
+  stub_on kubectl 'delete --timeout=180s -n kolla-probe services.openstack.k-orc.cloud/kolla-managed-delete' \
     --rc 1 --err 'error: timed out waiting for the condition on services/kolla-managed-delete'
   run_probe korc
   assert_eq "exits 1" "1" "$status"
@@ -407,7 +407,7 @@ spec:
 }
 
 @test "korc with a Region import that is not Available applies no Endpoint CR and waits for none" {
-  stub_on kubectl 'wait --for=condition=Available --timeout=180s -n kolla-spike regions.openstack.k-orc.cloud/kolla-region' \
+  stub_on kubectl 'wait --for=condition=Available --timeout=180s -n kolla-probe regions.openstack.k-orc.cloud/kolla-region' \
     --rc 1 --err 'error: timed out waiting for the condition on regions/kolla-region'
   run_probe korc
   assert_eq "exits 1" "1" "$status"
@@ -428,12 +428,12 @@ Endpoint${TAB}import-then-promote${TAB}no${TAB}no-region${TAB}present${TAB}diffe
   run_probe reach
   assert_eq "exits 1" "1" "$status"
   assert_eq "the row names the network" \
-    "target${TAB}nodeport${TAB}http://:31234/${TAB}fail${TAB}the kind node has no address on the network kolla-spike" \
+    "target${TAB}nodeport${TAB}http://:31234/${TAB}fail${TAB}the kind node has no address on the network brownfield-kolla" \
     "$(grep "${TAB}nodeport${TAB}" "$KOLLA_OUT/reach.tsv")"
 }
 
 @test "korc with a service K-ORC created instead of adopting reports adopted no" {
-  stub_on kubectl 'get -n kolla-spike services.openstack.k-orc.cloud/kolla-managed-detach -o jsonpath={.status.id}' --out 'svc-new'
+  stub_on kubectl 'get -n kolla-probe services.openstack.k-orc.cloud/kolla-managed-detach -o jsonpath={.status.id}' --out 'svc-new'
   run_probe korc
   assert_eq "exits 0: the seeded row stays" "0" "$status"
   assert_eq "adopted is no" "Service${TAB}managed-detach${TAB}no${TAB}present${TAB}present${TAB}match" \
@@ -441,7 +441,7 @@ Endpoint${TAB}import-then-promote${TAB}no${TAB}no-region${TAB}present${TAB}diffe
 }
 
 @test "korc with a promoted CR that reports another id than the import differs" {
-  stub_on kubectl 'get -n kolla-spike services.openstack.k-orc.cloud/kolla-itp-managed -o jsonpath={.status.id}' --out 'svc-new'
+  stub_on kubectl 'get -n kolla-probe services.openstack.k-orc.cloud/kolla-itp-managed -o jsonpath={.status.id}' --out 'svc-new'
   run_probe korc
   assert_eq "exits 1" "1" "$status"
   assert_eq "the Service row differs" "Service${TAB}import-then-promote${TAB}no${TAB}present${TAB}present${TAB}differ" \
@@ -456,7 +456,7 @@ Endpoint${TAB}import-then-promote${TAB}no${TAB}no-region${TAB}present${TAB}diffe
   assert_contains "the log masks it" "$output" "::add-mask::$PASSWORD"
   assert_eq "no measurement file holds it" "" "$(grep -rlF "$PASSWORD" "$KOLLA_OUT" || true)"
   local f
-  for f in secret-kolla-spike-admin secret-kolla-clouds-yaml; do
+  for f in secret-kolla-probe-admin secret-kolla-clouds-yaml; do
     assert_file_exists "$KOLLA_WORK/$f"
     assert_eq "$f, which holds it, is mode 600" "600" \
       "$(stat -c %a "$KOLLA_WORK/$f" 2>/dev/null || stat -f %Lp "$KOLLA_WORK/$f")"
@@ -527,7 +527,7 @@ class Keystone(http.server.BaseHTTPRequestHandler):
             return self.reply(201, {"token": {}}, [("X-Subject-Token", "t")])
         if self.headers.get("X-Auth-Token") != "t":
             return self.reply(401)
-        if self.path == "/v3/services" and body["service"] == {"name": "x", "type": "kolla-spike-x", "enabled": True}:
+        if self.path == "/v3/services" and body["service"] == {"name": "x", "type": "brownfield-kolla-x", "enabled": True}:
             return self.reply(201, {"service": {"id": "s1"}})
         if self.path == "/v3/endpoints" and body["endpoint"] == {
             "service_id": "s1", "interface": "internal", "url": "http://x.invalid/", "region_id": "RegionOne"
@@ -570,7 +570,7 @@ closed.close()
 check("version", "http-get", auth)
 check("not-200", "http-get", auth + "/nowhere")
 check("token", "token", auth)
-check("service-create", "service-create", auth, "x", "kolla-spike-x")
+check("service-create", "service-create", auth, "x", "brownfield-kolla-x")
 check("endpoint-create", "endpoint-create", auth, "s1", "http://x.invalid/", "RegionOne")
 check("present", "exists", auth, "services", "here")
 check("absent", "exists", auth, "services", "gone")

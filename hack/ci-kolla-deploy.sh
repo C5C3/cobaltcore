@@ -4,19 +4,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # hack/ci-kolla-deploy.sh — Deploy a Kolla-Ansible Keystone at release 2026.1
-# beside the kind cluster for the spike of #1944, and measure the deployment.
+# beside the kind cluster for the brownfield Kolla leg (#1951), and measure
+# the deployment.
 #
-# The target is the privileged systemd container kolla-spike-host
+# The target is the privileged systemd container brownfield-kolla-host
 # (198.18.0.10) with a Docker daemon of its own, on the Docker network
-# kolla-spike (198.18.0.0/24) that the kind node joins. The VIP is
+# brownfield-kolla (198.18.0.0/24) that the kind node joins. The VIP is
 # 198.18.0.250, in the half of the subnet Docker never hands out. The
 # container runs privileged because systemd is its PID 1, its dockerd mounts
 # overlays and writes iptables rules, keepalived needs NET_ADMIN for VRRP, and
 # Kolla-Ansible's `modprobe ip_vs` loads the module into the runner's kernel.
-# Its image cobaltcore/kolla-spike-host:local is a test fixture built from the
-# Dockerfile below on the pinned BASE_IMAGE, with its packages from the
-# pinned APT_SNAPSHOT, and never pushed. The script makes
-# every mount in the container shared: kolla_toolbox binds /run with shared
+# Its image cobaltcore/brownfield-kolla-host:local is a test fixture built
+# from the Dockerfile below on the pinned BASE_IMAGE, with its packages from
+# the pinned APT_SNAPSHOT, and never pushed. The script makes every mount in
+# the container shared: kolla_toolbox binds /run with shared
 # propagation, and systemd does not make / shared inside a container.
 #
 # Inside the container the script installs Kolla-Ansible at KOLLA_ANSIBLE_REF
@@ -67,17 +68,17 @@
 # 0. When preparing the target fails, the line is `prepare-target failed
 # (exit <n>) before <name>` instead, and when the sequence ends before the
 # container appears, it is `sequence ended (exit <n>) before <name> after
-# <seconds>s`; both exit 1. The processes inside kolla-spike-host keep running
+# <seconds>s`; both exit 1. The processes inside brownfield-kolla-host keep running
 # until the sweep removes the container.
 #
 # Optional env vars:
 #   KOLLA_OUT                     — measurement directory (default:
-#                                   _output/kolla-spike)
+#                                   _output/brownfield-kolla)
 #   KOLLA_WORK                    — working directory, not uploaded (default:
-#                                   ${RUNNER_TEMP:-/tmp}/kolla-spike)
+#                                   ${RUNNER_TEMP:-/tmp}/brownfield-kolla)
 #   KOLLA_INTERRUPT_AT_CONTAINER  — interrupt at this container, see above
-#   KIND_CLUSTER                  — kind cluster whose node joins kolla-spike
-#                                   (default: cobaltcore)
+#   KIND_CLUSTER                  — kind cluster whose node joins the network
+#                                   brownfield-kolla (default: cobaltcore)
 #   KOLLA_HOST_ROOT               — prefix of the host files read (default:
 #                                   empty), for the tests
 #
@@ -101,7 +102,7 @@ source "${SCRIPT_DIR}/ci-kolla-common.sh"
 # 2026-12-10.
 KOLLA_ANSIBLE_REF="6b50dc55ab9667d0297f07b2f18c2a88a877f146"
 KOLLA_ANSIBLE_URL="https://opendev.org/openstack/kolla-ansible"
-# ubuntu:24.04 on 2026-12-11, the base spike run 48657120306 built from. Its
+# ubuntu:24.04 on 2026-12-11, the base Kolla run 48657120306 built from. Its
 # packages date from 2026-11-20.
 BASE_IMAGE="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 # The snapshot of the Ubuntu archive (snapshot.ubuntu.com) the target's
@@ -119,7 +120,7 @@ VIP=198.18.0.250
 INTERFACE=eth0
 VENV=/opt/kolla-venv
 CONFIG_DIR=/etc/kolla
-PIN_DIR=/opt/kolla-spike
+PIN_DIR=/opt/brownfield-kolla
 
 # Polls of the target's Docker: the wait for its daemon and the interrupt.
 POLL_SECONDS=2
@@ -152,10 +153,10 @@ measuring() {
 }
 
 # ---------------------------------------------------------------------------
-# target_exec <command…> — Run a command inside kolla-spike-host.
+# target_exec <command…> — Run a command inside brownfield-kolla-host.
 # ---------------------------------------------------------------------------
 target_exec() {
-  docker exec "${SPIKE_HOST}" "$@"
+  docker exec "${KOLLA_TARGET}" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -285,13 +286,14 @@ record_phase() {
 
 # ---------------------------------------------------------------------------
 # prepare_target — Create the network, the image, the volume and the
-# container kolla-spike-host, wait for its Docker, and connect the kind node.
+# container brownfield-kolla-host, wait for its Docker, and connect the kind
+# node.
 # ---------------------------------------------------------------------------
 prepare_target() {
   local tries=0
-  log "docker network create ${SPIKE_NETWORK} (198.18.0.0/24)"
-  docker network create --label "${SPIKE_LABEL}" --subnet 198.18.0.0/24 \
-    --ip-range 198.18.0.0/25 "${SPIKE_NETWORK}" >/dev/null
+  log "docker network create ${KOLLA_NETWORK} (198.18.0.0/24)"
+  docker network create --label "${KOLLA_LABEL}" --subnet 198.18.0.0/24 \
+    --ip-range 198.18.0.0/25 "${KOLLA_NETWORK}" >/dev/null
 
   # iputils-ping: Kolla-Ansible's loadbalancer precheck pings the VIP on the
   # target, and ubuntu:24.04 carries no ping. daemon.json turns off the
@@ -303,9 +305,9 @@ prepare_target() {
   # alone: the stage certs takes one from the current archive, and the image
   # replaces it with the ca-certificates of the snapshot. apt checks every
   # package against the archive's signature either way.
-  log "docker build ${SPIKE_IMAGE} from ${BASE_IMAGE}, packages of snapshot ${APT_SNAPSHOT}"
-  docker build --label "${SPIKE_LABEL}" --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
-    --build-arg "APT_SNAPSHOT=${APT_SNAPSHOT}" -t "${SPIKE_IMAGE}" - <<'DOCKERFILE'
+  log "docker build ${KOLLA_TARGET_IMAGE} from ${BASE_IMAGE}, packages of snapshot ${APT_SNAPSHOT}"
+  docker build --label "${KOLLA_LABEL}" --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+    --build-arg "APT_SNAPSHOT=${APT_SNAPSHOT}" -t "${KOLLA_TARGET_IMAGE}" - <<'DOCKERFILE'
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS certs
 RUN apt-get update \
@@ -327,19 +329,19 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKERFILE
 
-  docker volume create --label "${SPIKE_LABEL}" "${SPIKE_VOLUME}" >/dev/null
-  log "docker run ${SPIKE_HOST} (privileged, ${API_ADDRESS})"
-  docker run -d --name "${SPIKE_HOST}" --hostname "${SPIKE_HOST}" \
-    --label "${SPIKE_LABEL}" --privileged \
-    --network "${SPIKE_NETWORK}" --ip "${API_ADDRESS}" \
-    -v "${SPIKE_VOLUME}:/var/lib/docker" -v /lib/modules:/lib/modules:ro \
+  docker volume create --label "${KOLLA_LABEL}" "${KOLLA_VOLUME}" >/dev/null
+  log "docker run ${KOLLA_TARGET} (privileged, ${API_ADDRESS})"
+  docker run -d --name "${KOLLA_TARGET}" --hostname "${KOLLA_TARGET}" \
+    --label "${KOLLA_LABEL}" --privileged \
+    --network "${KOLLA_NETWORK}" --ip "${API_ADDRESS}" \
+    -v "${KOLLA_VOLUME}:/var/lib/docker" -v /lib/modules:/lib/modules:ro \
     --tmpfs /run --tmpfs /run/lock \
-    "${SPIKE_IMAGE}" /sbin/init >/dev/null
+    "${KOLLA_TARGET_IMAGE}" /sbin/init >/dev/null
 
-  until docker exec "${SPIKE_HOST}" docker info >/dev/null 2>&1; do
+  until docker exec "${KOLLA_TARGET}" docker info >/dev/null 2>&1; do
     tries=$((tries + 1))
     if ((tries >= TARGET_DOCKER_TRIES)); then
-      fail "the Docker daemon in ${SPIKE_HOST} did not answer within $((TARGET_DOCKER_TRIES * POLL_SECONDS)) seconds"
+      fail "the Docker daemon in ${KOLLA_TARGET} did not answer within $((TARGET_DOCKER_TRIES * POLL_SECONDS)) seconds"
     fi
     sleep "${POLL_SECONDS}"
   done
@@ -348,12 +350,12 @@ DOCKERFILE
   # is on a shared mount. systemd makes / shared only outside a container,
   # and bootstrap-servers, whose MountFlags=shared drop-in for docker.service
   # would cover it, never runs.
-  log "mount --make-rshared / in ${SPIKE_HOST}"
-  docker exec "${SPIKE_HOST}" mount --make-rshared /
+  log "mount --make-rshared / in ${KOLLA_TARGET}"
+  docker exec "${KOLLA_TARGET}" mount --make-rshared /
 
-  log "docker network connect ${SPIKE_NETWORK} ${KIND_CLUSTER}-control-plane"
-  docker network connect "${SPIKE_NETWORK}" "${KIND_CLUSTER}-control-plane" ||
-    fail "the kind node ${KIND_CLUSTER}-control-plane cannot join ${SPIKE_NETWORK}"
+  log "docker network connect ${KOLLA_NETWORK} ${KIND_CLUSTER}-control-plane"
+  docker network connect "${KOLLA_NETWORK}" "${KIND_CLUSTER}-control-plane" ||
+    fail "the kind node ${KIND_CLUSTER}-control-plane cannot join ${KOLLA_NETWORK}"
 }
 
 # ---------------------------------------------------------------------------
@@ -379,13 +381,13 @@ write_target_env() {
 install_kolla_ansible() {
   target_exec python3 -m venv --system-site-packages "${VENV}"
   target_exec mkdir -p "${PIN_DIR}" "${CONFIG_DIR}"
-  docker cp "${CONSTRAINTS_FILE}" "${SPIKE_HOST}:${PIN_DIR}/constraints.txt"
-  docker cp "${COLLECTIONS_FILE}" "${SPIKE_HOST}:${PIN_DIR}/collections.yml"
+  docker cp "${CONSTRAINTS_FILE}" "${KOLLA_TARGET}:${PIN_DIR}/constraints.txt"
+  docker cp "${COLLECTIONS_FILE}" "${KOLLA_TARGET}:${PIN_DIR}/collections.yml"
   target_exec "${VENV}/bin/pip" install --quiet --constraint "${PIN_DIR}/constraints.txt" \
     "kolla-ansible @ git+${KOLLA_ANSIBLE_URL}@${KOLLA_ANSIBLE_REF}" docker
   venv_run ansible-galaxy collection install --requirements-file "${PIN_DIR}/collections.yml"
   render_globals >"${KOLLA_WORK}/globals.yml"
-  docker cp "${KOLLA_WORK}/globals.yml" "${SPIKE_HOST}:${CONFIG_DIR}/globals.yml"
+  docker cp "${KOLLA_WORK}/globals.yml" "${KOLLA_TARGET}:${CONFIG_DIR}/globals.yml"
   target_exec cp "${VENV}/share/kolla-ansible/etc_examples/kolla/passwords.yml" "${CONFIG_DIR}/passwords.yml"
   target_exec "${VENV}/bin/kolla-genpwd" -p "${CONFIG_DIR}/passwords.yml"
   write_target_env

@@ -3,14 +3,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify hack/ci-kolla-sweep.sh, which removes what the Kolla-Ansible spike
-# (#1944) left on a runner without any state from the job that left it, and
-# whose --audit lists it:
+# Verify hack/ci-kolla-sweep.sh, which removes what the brownfield Kolla test
+# bed (#1951) left on a runner without any state from the job that left it,
+# and whose --audit lists it:
 #   - a clean runner gets no removing call;
 #   - the labelled container, volume and network go in that order, the kind
-#     node disconnected first, then the spike's image, and nothing the spike
-#     did not label;
-#   - the working directories go, once when KOLLA_WORK is /tmp/kolla-spike;
+#     node disconnected first, then the target's image, and nothing the test
+#     bed did not label;
+#   - the working directories go, once when KOLLA_WORK is /tmp/brownfield-kolla;
 #   - a container docker cannot remove, a docker that cannot list, in a sweep
 #     and in --audit, and a missing docker fail with an annotation;
 #   - --audit lists one residue line per leftover, changes nothing, and
@@ -161,13 +161,13 @@ removing_calls() {
   stub_calls_matching '^(docker (rm|volume rm|network rm|network disconnect|image rm)|rm )'
 }
 
-# spike_leftovers — One leftover of every kind the spike makes.
-spike_leftovers() {
-  state containers "kolla-spike-host cobaltcore.kolla-spike=true"
-  state volumes "kolla-spike-docker cobaltcore.kolla-spike=true"
-  state networks "kolla-spike cobaltcore.kolla-spike=true"
-  state images "cobaltcore/kolla-spike-host:local sha256:aaa"
-  mkdir -p "$KOLLA_WORK" "$ROOT/tmp/kolla-spike"
+# kolla_leftovers — One leftover of every kind the test bed makes.
+kolla_leftovers() {
+  state containers "brownfield-kolla-host cobaltcore.brownfield-kolla=true"
+  state volumes "brownfield-kolla-docker cobaltcore.brownfield-kolla=true"
+  state networks "brownfield-kolla cobaltcore.brownfield-kolla=true"
+  state images "cobaltcore/brownfield-kolla-host:local sha256:aaa"
+  mkdir -p "$KOLLA_WORK" "$ROOT/tmp/brownfield-kolla"
 }
 
 # ---------------------------------------------------------------------------
@@ -181,33 +181,33 @@ spike_leftovers() {
   assert_contains "the audit finds nothing" "$output" "audit: no residue"
 }
 
-@test "the spike's objects go in order, the kind node disconnected first" {
+@test "the test bed's objects go in order, the kind node disconnected first" {
   local disconnect rm vol net
-  state containers "kolla-spike-host cobaltcore.kolla-spike=true" \
+  state containers "brownfield-kolla-host cobaltcore.brownfield-kolla=true" \
     "cobaltcore-control-plane io.x-k8s.kind.cluster=cobaltcore"
-  state volumes "kolla-spike-docker cobaltcore.kolla-spike=true"
-  state networks "kolla-spike cobaltcore.kolla-spike=true" "kind"
-  state attached "kolla-spike kolla-spike-host" "kolla-spike cobaltcore-control-plane"
-  state images "cobaltcore/kolla-spike-host:local sha256:aaa" "ubuntu:24.04 sha256:ccc"
+  state volumes "brownfield-kolla-docker cobaltcore.brownfield-kolla=true"
+  state networks "brownfield-kolla cobaltcore.brownfield-kolla=true" "kind"
+  state attached "brownfield-kolla brownfield-kolla-host" "brownfield-kolla cobaltcore-control-plane"
+  state images "cobaltcore/brownfield-kolla-host:local sha256:aaa" "ubuntu:24.04 sha256:ccc"
 
   run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 0" "0" "$status"
-  disconnect="$(call_line '^docker network disconnect -f kolla-spike cobaltcore-control-plane$')"
-  rm="$(call_line '^docker rm -f -v kolla-spike-host$')"
-  vol="$(call_line '^docker volume rm kolla-spike-docker$')"
-  net="$(call_line '^docker network rm kolla-spike$')"
+  disconnect="$(call_line '^docker network disconnect -f brownfield-kolla cobaltcore-control-plane$')"
+  rm="$(call_line '^docker rm -f -v brownfield-kolla-host$')"
+  vol="$(call_line '^docker volume rm brownfield-kolla-docker$')"
+  net="$(call_line '^docker network rm brownfield-kolla$')"
   assert_before "the kind node is disconnected before the container goes" "$disconnect" "$rm"
   assert_before "the container goes before the volume" "$rm" "$vol"
   assert_before "the volume goes before the network" "$vol" "$net"
   assert_eq "the labelled container itself is not disconnected" "" \
-    "$(stub_calls_matching '^docker network disconnect .* kolla-spike-host$')"
-  assert_contains "the spike image goes" "$(stub_calls docker)" "image rm cobaltcore/kolla-spike-host:local"
+    "$(stub_calls_matching '^docker network disconnect .* brownfield-kolla-host$')"
+  assert_contains "the target image goes" "$(stub_calls docker)" "image rm cobaltcore/brownfield-kolla-host:local"
   assert_eq "the kind node stays" "cobaltcore-control-plane io.x-k8s.kind.cluster=cobaltcore" "$(state_of containers)"
   assert_eq "the base image stays" "ubuntu:24.04 sha256:ccc" "$(state_of images)"
   assert_contains "the audit finds nothing" "$output" "audit: no residue"
 }
 
-@test "what the spike did not label stays on the runner" {
+@test "what the test bed did not label stays on the runner" {
   state containers "mariadb kolla_version=2026.1"
   state volumes "mariadb kolla_managed=true"
   state images "quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble sha256:bbb"
@@ -221,12 +221,12 @@ spike_leftovers() {
 }
 
 @test "a container that docker rm leaves in place is a residue, after three attempts" {
-  state containers "kolla-spike-host cobaltcore.kolla-spike=true"
+  state containers "brownfield-kolla-host cobaltcore.brownfield-kolla=true"
   : >"$STUB_DIR/state/rm-sticky"
   run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 1" "1" "$status"
-  assert_contains "the audit names the container" "$output" "residue: container kolla-spike-host"
-  assert_eq "docker rm is tried three times" "3" "$(stub_calls_matching '^docker rm -f -v kolla-spike-host$' | grep -c .)"
+  assert_contains "the audit names the container" "$output" "residue: container brownfield-kolla-host"
+  assert_eq "docker rm is tried three times" "3" "$(stub_calls_matching '^docker rm -f -v brownfield-kolla-host$' | grep -c .)"
   assert_eq "five seconds apart" "5
 5" "$(stub_calls sleep)"
 }
@@ -256,20 +256,20 @@ STUB
   assert_file_not_exists "$KOLLA_AUDIT_FILE"
 }
 
-@test "the working directories go, once when KOLLA_WORK is /tmp/kolla-spike" {
-  mkdir -p "$KOLLA_WORK" "$ROOT/tmp/kolla-spike"
+@test "the working directories go, once when KOLLA_WORK is /tmp/brownfield-kolla" {
+  mkdir -p "$KOLLA_WORK" "$ROOT/tmp/brownfield-kolla"
   printf 'KOLLA_ADMIN_PASSWORD=x\n' >"$KOLLA_WORK/target.env"
   run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 0" "0" "$status"
   assert_file_not_exists "$KOLLA_WORK"
-  assert_file_not_exists "$ROOT/tmp/kolla-spike"
+  assert_file_not_exists "$ROOT/tmp/brownfield-kolla"
 
   stub_calls_clear
-  mkdir -p "$ROOT/tmp/kolla-spike"
-  KOLLA_WORK="$ROOT/tmp/kolla-spike" run with_stubs bash "$SWEEP_SH"
+  mkdir -p "$ROOT/tmp/brownfield-kolla"
+  KOLLA_WORK="$ROOT/tmp/brownfield-kolla" run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 0 again" "0" "$status"
-  assert_file_not_exists "$ROOT/tmp/kolla-spike"
-  assert_eq "one removal" "rm -rf $ROOT/tmp/kolla-spike" "$(stub_calls_matching '^rm -rf ')"
+  assert_file_not_exists "$ROOT/tmp/brownfield-kolla"
+  assert_eq "one removal" "rm -rf $ROOT/tmp/brownfield-kolla" "$(stub_calls_matching '^rm -rf ')"
 }
 
 @test "without docker on PATH it exits 2 with an annotation" {
@@ -287,21 +287,21 @@ STUB
 }
 
 @test "--audit lists one residue line per leftover, exits 1 and removes nothing" {
-  spike_leftovers
+  kolla_leftovers
   run with_stubs bash "$SWEEP_SH" --audit
   assert_eq "exits 1" "1" "$status"
-  assert_eq "one residue line per leftover" "residue: container kolla-spike-host
-residue: volume kolla-spike-docker
-residue: network kolla-spike
-residue: directory /tmp/kolla-spike
+  assert_eq "one residue line per leftover" "residue: container brownfield-kolla-host
+residue: volume brownfield-kolla-docker
+residue: network brownfield-kolla
+residue: directory /tmp/brownfield-kolla
 residue: directory $KOLLA_WORK
-residue: image cobaltcore/kolla-spike-host:local" "$(grep '^residue:' <<<"$output")"
+residue: image cobaltcore/brownfield-kolla-host:local" "$(grep '^residue:' <<<"$output")"
   assert_contains "and a count" "$output" "audit: 6 residue"
   assert_eq "nothing is removed" "" "$(removing_calls)"
 }
 
 @test "a sweep removes every leftover --audit lists" {
-  spike_leftovers
+  kolla_leftovers
   run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 0" "0" "$status"
   assert_contains "the audit after it finds nothing" "$output" "audit: no residue"
@@ -326,7 +326,7 @@ audit: no residue" "$output"
   export KOLLA_AUDIT_FILE="$KOLLA_OUT/audit-final.txt"
   mkdir -p "$KOLLA_OUT"
   printf 'sweep\t3\n' >"$KOLLA_OUT/timings.tsv"
-  state containers "kolla-spike-host cobaltcore.kolla-spike=true"
+  state containers "brownfield-kolla-host cobaltcore.brownfield-kolla=true"
   run with_stubs bash "$SWEEP_SH"
   assert_eq "exits 0" "0" "$status"
   assert_eq "the first sweep row stays and a second follows" "2" "$(grep -c '^sweep	[0-9][0-9]*$' "$KOLLA_OUT/timings.tsv")"

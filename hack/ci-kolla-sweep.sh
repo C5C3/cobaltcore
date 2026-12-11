@@ -3,24 +3,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# hack/ci-kolla-sweep.sh — Remove what the Kolla-Ansible spike (#1944) left on
-# a runner, or list it.
+# hack/ci-kolla-sweep.sh — Remove what the brownfield Kolla test bed (#1951)
+# left on a runner, or list it.
 #
 # The `self-hosted` runners are reused between jobs and keep whatever a job
-# leaves behind. A spike job that GitHub cancels, or that hits its wall, never
-# reaches its own cleanup and leaves the target container kolla-spike-host
+# leaves behind. A Kolla job that GitHub cancels, or that hits its wall, never
+# reaches its own cleanup and leaves the target container brownfield-kolla-host
 # running, with a MariaDB volume and several GiB of images inside. This script
 # therefore takes no state from the job that made the mess. It removes what
 # hack/ci-kolla-deploy.sh creates, in this order, and skips a step with
 # nothing to do:
 #
 #   1. Every container attached to a network labelled
-#      cobaltcore.kolla-spike=true without carrying the label itself (the kind
-#      node) is disconnected first. Then the containers, volumes and networks
-#      with the label go, then the image cobaltcore/kolla-spike-host:local.
+#      cobaltcore.brownfield-kolla=true without carrying the label itself (the
+#      kind node) is disconnected first. Then the containers, volumes and networks
+#      with the label go, then the image cobaltcore/brownfield-kolla-host:local.
 #      Kolla-Ansible's containers, volumes and images live in the target's
 #      Docker, on the labelled volume, and go with it.
-#   2. /tmp/kolla-spike and KOLLA_WORK, which holds target.env.
+#   2. /tmp/brownfield-kolla and KOLLA_WORK, which holds target.env.
 #
 # `kolla-ansible destroy` is not used: removing the target takes everything
 # Kolla-Ansible made with it.
@@ -39,7 +39,7 @@
 #
 # Optional env vars:
 #   KOLLA_WORK        — working directory of hack/ci-kolla-deploy.sh (default:
-#                       ${RUNNER_TEMP:-/tmp}/kolla-spike)
+#                       ${RUNNER_TEMP:-/tmp}/brownfield-kolla)
 #   KOLLA_OUT         — measurement directory. When set, every sweep appends
 #                       `sweep<TAB><seconds>` to timings.tsv and an
 #                       `after-sweep<TAB><used KiB><TAB><free KiB>` row to
@@ -53,7 +53,7 @@
 #   hack/ci-kolla-sweep.sh [--audit]
 #
 # Exit codes:
-#   0 — nothing of the spike is left on the runner
+#   0 — nothing of the test bed is left on the runner
 #   1 — a leftover is still there, or docker cannot list what is there
 #   2 — usage error, or docker is not on PATH
 
@@ -72,7 +72,7 @@ KOLLA_OUT="${KOLLA_OUT:-}"
 KOLLA_AUDIT_FILE="${KOLLA_AUDIT_FILE:-}"
 
 # The default KOLLA_WORK outside a job, before KOLLA_HOST_ROOT is put in front.
-TMP_WORK=/tmp/kolla-spike
+TMP_WORK=/tmp/brownfield-kolla
 
 # Attempts and spacing of `docker rm -f -v`, for the daemon's missing exit
 # event that hack/ci-reset-kind-cluster.sh describes.
@@ -112,15 +112,15 @@ docker_list() {
 }
 
 # The lists below print one name per line, nothing when there is none.
-spike_containers() { docker_list ps -a --filter "label=${SPIKE_LABEL}" --format '{{.Names}}'; }
-spike_volumes() { docker_list volume ls -q --filter "label=${SPIKE_LABEL}"; }
-spike_networks() { docker_list network ls --filter "label=${SPIKE_LABEL}" --format '{{.Name}}'; }
+kolla_containers() { docker_list ps -a --filter "label=${KOLLA_LABEL}" --format '{{.Names}}'; }
+kolla_volumes() { docker_list volume ls -q --filter "label=${KOLLA_LABEL}"; }
+kolla_networks() { docker_list network ls --filter "label=${KOLLA_LABEL}" --format '{{.Name}}'; }
 # Every image as "<repository>:<tag> <id>".
 all_images() { docker_list image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}'; }
 
 # ---------------------------------------------------------------------------
 # work_dirs — Print the working directories of the deploy script that exist:
-# /tmp/kolla-spike and KOLLA_WORK, once when they are the same.
+# /tmp/brownfield-kolla and KOLLA_WORK, once when they are the same.
 # ---------------------------------------------------------------------------
 work_dirs() {
   local tmp
@@ -162,9 +162,9 @@ unrooted() {
 run_audit() {
   local lines=() containers volumes networks images work line image report
 
-  containers="$(spike_containers)"
-  volumes="$(spike_volumes)"
-  networks="$(spike_networks)"
+  containers="$(kolla_containers)"
+  volumes="$(kolla_volumes)"
+  networks="$(kolla_networks)"
   images="$(all_images)"
   work="$(unrooted "$(work_dirs)")"
 
@@ -177,7 +177,7 @@ $(prefix_lines network "${networks}")
 $(prefix_lines directory "${work}")
 EOF
   while read -r image _; do
-    if [[ "${image}" == "${SPIKE_IMAGE}" ]]; then
+    if [[ "${image}" == "${KOLLA_TARGET_IMAGE}" ]]; then
       lines+=("residue: image ${image}")
     fi
   done <<<"${images}"
@@ -208,7 +208,7 @@ EOF
 remove_containers() {
   local names attempt=1
   while :; do
-    names="$(spike_containers)"
+    names="$(kolla_containers)"
     [[ -n "${names}" ]] || return 0
     if ((attempt > RM_ATTEMPTS)); then
       log "WARNING: ${names//$'\n'/ } still present after ${RM_ATTEMPTS} attempts."
@@ -226,12 +226,12 @@ remove_containers() {
 }
 
 # ---------------------------------------------------------------------------
-# sweep_spike_objects — Step 1.
+# sweep_kolla_objects — Step 1.
 # ---------------------------------------------------------------------------
-sweep_spike_objects() {
+sweep_kolla_objects() {
   local networks containers net attached name volumes images
-  networks="$(spike_networks)"
-  containers="$(spike_containers)"
+  networks="$(kolla_networks)"
+  containers="$(kolla_containers)"
   while IFS= read -r net; do
     [[ -n "${net}" ]] || continue
     attached="$(docker_list network inspect --format '{{range .Containers}}{{println .Name}}{{end}}' "${net}")"
@@ -247,7 +247,7 @@ sweep_spike_objects() {
 
   remove_containers
 
-  volumes="$(spike_volumes)"
+  volumes="$(kolla_volumes)"
   if [[ -n "${volumes}" ]]; then
     log "docker volume rm ${volumes//$'\n'/ }"
     # shellcheck disable=SC2086 # word splitting is how the names are passed
@@ -259,9 +259,9 @@ sweep_spike_objects() {
     docker network rm ${networks} >/dev/null || log "WARNING: docker network rm failed."
   fi
   images="$(all_images)"
-  if grep -q "^${SPIKE_IMAGE} " <<<"${images}"; then
-    log "docker image rm ${SPIKE_IMAGE}"
-    docker image rm "${SPIKE_IMAGE}" >/dev/null || log "WARNING: docker image rm ${SPIKE_IMAGE} failed."
+  if grep -q "^${KOLLA_TARGET_IMAGE} " <<<"${images}"; then
+    log "docker image rm ${KOLLA_TARGET_IMAGE}"
+    docker image rm "${KOLLA_TARGET_IMAGE}" >/dev/null || log "WARNING: docker image rm ${KOLLA_TARGET_IMAGE} failed."
   fi
 }
 
@@ -313,7 +313,7 @@ main() {
   fi
 
   start="$(date +%s)"
-  sweep_spike_objects
+  sweep_kolla_objects
   sweep_dirs
 
   log "Auditing the runner"
