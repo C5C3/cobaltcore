@@ -172,6 +172,29 @@ waits for `READY`, so no request has a warm-up exemption.
 Keystone on 127.0.0.1, and `tests/unit/ci/brownfield_kolla_suite.bats` checks
 the suite's manifests.
 
+## The job
+
+The job `e2e-brownfield-kolla` of `ci.yaml` runs the suite every night, on a
+pull request that changes a file of the class `tests_brownfield_kolla`, and
+under `ci:full`; [e2e-brownfield-kolla](../ci-cd/ci-workflow.md#e2e-brownfield-kolla)
+lists its steps. It creates the kind cluster, audits the runner, deploys K-ORC,
+the ControlPlane operators and Kolla-Ansible, probes reachability and runs the
+suite. Whatever the suite returns, the job then sweeps the test bed, audits the
+runner again and writes the record. It sets `continue-on-error: true`, so a red
+run does not fail the pull request, and a reviewer reads its result before the
+merge.
+
+The job uploads two artifacts, each kept for 14 days:
+
+| Artifact | Content |
+| --- | --- |
+| `e2e-brownfield-kolla-record` | The directory `KOLLA_OUT`: `record.md`, the files the record reads, `load.log` with every record of the load, `load.tsv`, and `inventory-before.txt` and `inventory-after.txt` |
+| `e2e-brownfield-kolla-junit-report` | Chainsaw's JUnit report from `_output/reports/` |
+
+`record.md` also goes into the step summary of the job. `target.env`, which
+holds the admin password, stays in `KOLLA_WORK` under `RUNNER_TEMP` and never
+reaches an artifact.
+
 ## Scripts
 
 The four scripts `hack/ci-kolla-*.sh` source `hack/ci-kolla-common.sh`, which

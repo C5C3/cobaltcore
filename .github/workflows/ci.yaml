@@ -1110,6 +1110,27 @@ jobs:
     with:
       image-map: ${{ needs.build-e2e-images.outputs.image-map }}
 
+  # An External ControlPlane adopting a Keystone that Kolla-Ansible deployed,
+  # under a continuous load (#1951, ci-e2e-brownfield-kolla.yaml): every night,
+  # on a change to its own files and under ci:full, gating like the random
+  # chaos run. The called job is non-blocking (continue-on-error: true).
+  e2e-brownfield-kolla:
+    needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]
+    if: |
+      always() &&
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.event.pull_request.head.repo.fork != true &&
+      needs.changes.outputs.e2e-brownfield-kolla == 'true' &&
+      needs.build-e2e-images.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ci-e2e-brownfield-kolla.yaml
+    with:
+      image-map: ${{ needs.build-e2e-images.outputs.image-map }}
+
   # Services placed on a target cluster through the target-cluster-access
   # chart (ci-e2e-multicluster.yaml).
   e2e-multicluster:
@@ -1242,7 +1263,7 @@ jobs:
   # that might pull them has finished; cleanup-images.yaml catches the tags of
   # a cancelled run.
   cleanup-e2e-tags:
-    needs: [changes, build-e2e-images, e2e-operator, e2e-operator-upgrade, e2e-chaos, e2e-chaos-random, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt, keystone-pressure, tempest]
+    needs: [changes, build-e2e-images, e2e-operator, e2e-operator-upgrade, e2e-chaos, e2e-chaos-random, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt, keystone-pressure, tempest]
     if: |
       always() &&
       needs.build-e2e-images.result == 'success'

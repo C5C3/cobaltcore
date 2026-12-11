@@ -195,7 +195,7 @@ confirm by hand:
 3. That the hard-coded `<svc>:<version>` tags of the `ci-<job>.yaml`
    workflows (the image-upgrade re-tag in e2e-operator, the kind preloads of e2e-chaos,
    e2e-controlplane, e2e-controlplane-sso, e2e-external-keystone,
-   e2e-prometheus, e2e-multicluster) still name the release the
+   e2e-brownfield-kolla, e2e-prometheus, e2e-multicluster) still name the release the
    fixtures actually use — the script verifies existence, not intent
    (L3 pairs only the e2e-multicluster side). `RELEASE` in
    `hack/ci-operator-upgrade-leg.sh` needs no check by hand:
