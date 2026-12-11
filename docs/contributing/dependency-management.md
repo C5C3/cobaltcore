@@ -448,7 +448,7 @@ to support contributors on an older local Go, add a `toolchain go1.X.Y` line to
 
 ### Worked example: 1.25.10 → 1.26.3
 
-An illustrative past minor upgrade. The workspace currently uses `go 1.27.4` in
+An illustrative past minor upgrade. The workspace currently uses `go 1.27.5` in
 `go.work` and every module. Substitute the current and target versions for your
 own bump; the mechanics below are unchanged.
 
