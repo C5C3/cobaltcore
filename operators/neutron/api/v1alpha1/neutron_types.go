@@ -424,7 +424,9 @@ func (n *NovaSpec) EffectiveServiceUser() NovaNotifierUserSpec {
 // uWSGI. The RPC worker counts live in [DEFAULT] and are derived from
 // spec.workers instead.
 type APIServerSpec struct {
-	// UWSGI configures the uWSGI application server parameters.
+	// UWSGI configures the uWSGI application server parameters. An unset
+	// threads resolves to DefaultUWSGIThreads at render time and is not
+	// stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 }

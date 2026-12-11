@@ -397,7 +397,8 @@ type NovaAPISpec struct {
 	Deployment DeploymentSpec `json:"deployment,omitempty"`
 
 	// UWSGI configures the uWSGI application server the API runs under. When nil
-	// the operator uses the shared uWSGI defaults.
+	// the operator uses the shared uWSGI defaults. An unset threads resolves to
+	// DefaultAPIUWSGIThreads at render time and is not stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 }
@@ -416,7 +417,9 @@ type NovaMetadataSpec struct {
 	Deployment DeploymentSpec `json:"deployment,omitempty"`
 
 	// UWSGI configures the uWSGI application server the metadata API runs
-	// under. When nil the operator uses the shared uWSGI defaults.
+	// under. When nil the operator uses the shared uWSGI defaults. An unset
+	// threads resolves to DefaultMetadataUWSGIThreads at render time and is not
+	// stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 

@@ -357,7 +357,8 @@ type CinderAPISpec struct {
 	Deployment DeploymentSpec `json:"deployment,omitempty"`
 
 	// UWSGI configures the uWSGI application server the API runs under. When nil
-	// the operator uses the shared uWSGI defaults.
+	// the operator uses the shared uWSGI defaults. An unset threads resolves to
+	// DefaultUWSGIThreads at render time and is not stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 }

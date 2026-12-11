@@ -343,7 +343,9 @@ func (s *GlanceSpec) EffectiveServiceUser() ServiceUserSpec {
 
 // APIServerSpec tunes the Glance API server process, which runs under uWSGI.
 type APIServerSpec struct {
-	// UWSGI configures the uWSGI application server parameters.
+	// UWSGI configures the uWSGI application server parameters. An unset
+	// threads resolves to DefaultUWSGIThreads at render time and is not
+	// stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 

@@ -592,11 +592,13 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 				"processes must be at least 1",
 			))
 		}
-		if k.Spec.UWSGI.Threads < 1 {
+		// A zero threads count is unset and resolves to DefaultUWSGIThreads at
+		// render time, so only a negative count is invalid.
+		if k.Spec.UWSGI.Threads < 0 {
 			allErrs = append(allErrs, field.Invalid(
 				uwsgiPath.Child("threads"),
 				k.Spec.UWSGI.Threads,
-				"threads must be at least 1",
+				"threads must be at least 1 when set",
 			))
 		}
 		// Defense-in-depth harakiri range check alongside the

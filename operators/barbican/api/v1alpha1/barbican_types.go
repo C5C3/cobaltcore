@@ -286,7 +286,9 @@ type ServiceUserSpec = commonv1.ServiceUserSpec
 // uWSGI. That is why the sibling glance operator's workers field has no
 // counterpart here.
 type APIServerSpec struct {
-	// UWSGI configures the uWSGI application server parameters.
+	// UWSGI configures the uWSGI application server parameters. An unset
+	// threads resolves to DefaultUWSGIThreads at render time and is not
+	// stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 }

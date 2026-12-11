@@ -156,7 +156,6 @@ func TestPlacementUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 	apiServer := &placementv1alpha1.APIServerSpec{
 		UWSGI: &placementv1alpha1.UWSGISpec{
 			Processes:            commonv1.DefaultUWSGIProcesses,
-			Threads:              commonv1.DefaultUWSGIThreads,
 			HTTPKeepAlive:        ptr.To(false),
 			HTTPKeepAliveTimeout: ptr.To(int32(30)),
 		},

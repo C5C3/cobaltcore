@@ -99,10 +99,13 @@ func TestCinderDefault_MaterializesAbsentDeploymentBlocks(t *testing.T) {
 	g.Expect(obj.Spec.Volume.Deployment.Resources).To(gomega.BeNil())
 	g.Expect(obj.Spec.Backup.Deployment.Resources).To(gomega.BeNil())
 
-	// The API always runs under uWSGI, so the block is materialized.
+	// The API always runs under uWSGI, so the block is materialized. It holds
+	// processes and keep-alive only: threads resolves to DefaultUWSGIThreads at
+	// render time and is not stored.
 	g.Expect(obj.Spec.API.UWSGI).NotTo(gomega.BeNil())
 	g.Expect(obj.Spec.API.UWSGI.Processes).To(gomega.Equal(commonv1.DefaultUWSGIProcesses))
-	g.Expect(obj.Spec.API.UWSGI.Threads).To(gomega.Equal(commonv1.DefaultUWSGIThreads))
+	g.Expect(obj.Spec.API.UWSGI.Threads).To(gomega.BeZero())
+	g.Expect(obj.Spec.API.UWSGI.HTTPKeepAlive).To(gomega.HaveValue(gomega.BeTrue()))
 
 	g.Expect(obj.Spec.Cache.Backend).To(gomega.Equal(commonv1.DefaultCacheBackend))
 	g.Expect(obj.Spec.Logging).NotTo(gomega.BeNil())

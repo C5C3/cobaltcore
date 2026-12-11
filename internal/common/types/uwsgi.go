@@ -19,9 +19,11 @@ type UWSGISpec struct {
 	// +kubebuilder:default=2
 	Processes int32 `json:"processes,omitempty"`
 
-	// Threads is the number of threads per uWSGI worker process.
+	// Threads is the number of threads per uWSGI worker process. When unset,
+	// the operator renders the thread default of its front end, which it
+	// resolves at render time and never stores, so a stored value keeps its
+	// meaning.
 	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:default=1
 	Threads int32 `json:"threads,omitempty"`
 
 	// HTTPKeepAlive enables the --http-keepalive flag on the uWSGI process.
@@ -62,13 +64,14 @@ type UWSGISpec struct {
 }
 
 // Default sets the shared-type defaults on a UWSGISpec in place: a zero-valued
-// Processes/Threads becomes DefaultUWSGIProcesses/DefaultUWSGIThreads, and a nil
-// HTTPKeepAlive is materialized as the documented default so "unset" stays
-// distinguishable from an explicit false, which is left untouched. A nil
-// receiver is a no-op: the owning operator's uwsgi block is optional and an
-// absent block must stay absent so the reconciler falls back to the same
-// constants. Operator webhooks call it so the leaf defaults cannot drift across
-// operators.
+// Processes becomes DefaultUWSGIProcesses, and a nil HTTPKeepAlive is
+// materialized as the documented default so "unset" stays distinguishable from
+// an explicit false, which is left untouched. Threads is left as it is: a zero
+// value means unset, and the reconciler resolves it to its front end's own
+// thread default at render time. A nil receiver is a no-op: the owning
+// operator's uwsgi block is optional and an absent block must stay absent so
+// the reconciler falls back to the same defaults. Operator webhooks call it so
+// the leaf defaults cannot drift across operators.
 func (u *UWSGISpec) Default() {
 	if u == nil {
 		return
@@ -76,28 +79,25 @@ func (u *UWSGISpec) Default() {
 	if u.Processes == 0 {
 		u.Processes = DefaultUWSGIProcesses
 	}
-	if u.Threads == 0 {
-		u.Threads = DefaultUWSGIThreads
-	}
 	if u.HTTPKeepAlive == nil {
 		u.HTTPKeepAlive = ptr.To(DefaultUWSGIHTTPKeepAlive)
 	}
 }
 
-// DefaultUWSGIProcesses / DefaultUWSGIThreads / DefaultUWSGIHTTPKeepAlive are
-// the uWSGI defaults applied by the keystone, glance, and placement defaulting
-// webhooks (Processes/Threads/HTTPKeepAlive) and by the shared command builder
-// when the uWSGI spec is nil. They live here as the single source of truth so
-// the webhooks and the builder cannot drift; the +kubebuilder:default markers
-// on UWSGISpec above keep the same literals in sync separately (kubebuilder
-// markers cannot reference Go constants).
+// DefaultUWSGIProcesses / DefaultUWSGIHTTPKeepAlive are the uWSGI defaults
+// applied by the operators' defaulting webhooks (Processes/HTTPKeepAlive) and by
+// the shared command builder when the uWSGI spec is nil. They live here as the
+// single source of truth so the webhooks and the builder cannot drift; the
+// +kubebuilder:default marker on UWSGISpec.Processes keeps the same literal in
+// sync separately (kubebuilder markers cannot reference Go constants).
+//
+// The thread default is not shared: each front end has its own constant in its
+// API package, which the reconciler resolves at render time and no webhook or
+// CRD default writes into the resource.
 const (
 	// DefaultUWSGIProcesses is the uWSGI worker-process count materialized when
 	// the owning operator's uwsgi spec leaves processes zero.
 	DefaultUWSGIProcesses int32 = 2
-	// DefaultUWSGIThreads is the per-worker thread count materialized when the
-	// owning operator's uwsgi spec leaves threads zero.
-	DefaultUWSGIThreads int32 = 1
 	// DefaultUWSGIHTTPKeepAlive is the --http-keepalive default restored when
 	// the owning operator's uwsgi spec leaves httpKeepAlive nil (unset).
 	DefaultUWSGIHTTPKeepAlive = true

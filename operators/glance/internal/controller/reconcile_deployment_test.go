@@ -160,7 +160,6 @@ func TestGlanceUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 		UWSGI: &glancev1alpha1.UWSGISpec{
 			// A webhook-defaulted spec that explicitly disables keep-alive.
 			Processes:            commonv1.DefaultUWSGIProcesses,
-			Threads:              commonv1.DefaultUWSGIThreads,
 			HTTPKeepAlive:        ptr.To(false),
 			HTTPKeepAliveTimeout: ptr.To(int32(30)),
 		},

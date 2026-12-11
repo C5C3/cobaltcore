@@ -2479,9 +2479,11 @@ spec:
                     minimum: 1
                     type: integer
                   threads:
-                    default: 1
-                    description: Threads is the number of threads per uWSGI worker
-                      process.
+                    description: |-
+                      Threads is the number of threads per uWSGI worker process. When unset,
+                      the operator renders the thread default of its front end, which it
+                      resolves at render time and never stores, so a stored value keeps its
+                      meaning.
                     format: int32
                     minimum: 1
                     type: integer

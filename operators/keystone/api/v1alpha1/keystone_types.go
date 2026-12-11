@@ -247,8 +247,10 @@ type KeystoneSpec struct {
 
 	// UWSGI configures the uWSGI application server parameters.
 	// When set, the operator uses these values for the uWSGI command in the
-	// Deployment. When nil, hardcoded defaults (processes=2, threads=1,
-	// httpKeepAlive=true) are used.
+	// Deployment. When nil, the defaults are used: processes=2,
+	// httpKeepAlive=true and the thread default DefaultUWSGIThreads. An unset
+	// threads resolves to DefaultUWSGIThreads at render time and is not
+	// stored.
 	// +optional
 	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
 

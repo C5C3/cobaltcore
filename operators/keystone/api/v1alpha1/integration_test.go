@@ -949,7 +949,7 @@ func TestIntegration_UWSGIDefaultsAppliedWhenEmpty(t *testing.T) {
 
 	g.Expect(got.Spec.UWSGI).NotTo(BeNil(), "spec.uwsgi should not be nil")
 	g.Expect(got.Spec.UWSGI.Processes).To(Equal(int32(2)), "processes should be defaulted to 2")
-	g.Expect(got.Spec.UWSGI.Threads).To(Equal(int32(1)), "threads should be defaulted to 1")
+	g.Expect(got.Spec.UWSGI.Threads).To(BeZero(), "threads should stay unset and resolve at render time")
 	g.Expect(got.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeTrue()), "httpKeepAlive should be defaulted to true")
 }
 
@@ -990,9 +990,11 @@ func TestIntegration_UWSGIPartialDefaulting(t *testing.T) {
 	g.Expect(c.Create(ctx, ns)).To(Succeed())
 
 	// Only set processes; threads and httpKeepAlive left unset.
-	// The webhook defaults threads to 1 and, because httpKeepAlive is now a
-	// nil-preserving *bool, restores its documented default (true) when the
-	// pointer is nil — regardless of the other sub-fields.
+	// Neither the webhook nor the CRD stores a thread count, so threads stays
+	// unset and the reconciler resolves DefaultUWSGIThreads. Because
+	// httpKeepAlive is a nil-preserving *bool, the webhook restores its
+	// documented default (true) when the pointer is nil — regardless of the
+	// other sub-fields.
 	k := validIntegrationKeystone("uwsgi-partial", ns.Name)
 	k.Spec.UWSGI = &UWSGISpec{
 		Processes: 4,
@@ -1005,7 +1007,7 @@ func TestIntegration_UWSGIPartialDefaulting(t *testing.T) {
 
 	g.Expect(got.Spec.UWSGI).NotTo(BeNil(), "spec.uwsgi should not be nil")
 	g.Expect(got.Spec.UWSGI.Processes).To(Equal(int32(4)), "explicit processes should be preserved")
-	g.Expect(got.Spec.UWSGI.Threads).To(Equal(int32(1)), "threads should be defaulted to 1")
+	g.Expect(got.Spec.UWSGI.Threads).To(BeZero(), "threads should stay unset and resolve at render time")
 	// httpKeepAlive is true because the defaulting webhook restores the nil
 	// pointer to the documented default (true).
 	g.Expect(got.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeTrue()), "httpKeepAlive should be defaulted to true by the webhook")
@@ -1049,7 +1051,7 @@ func TestIntegration_UWSGIThreadsBelowMinimumRejected(t *testing.T) {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-uwsgi-thr-min-"}}
 	g.Expect(c.Create(ctx, ns)).To(Succeed())
 
-	// Use -1 to bypass the defaulting webhook (which only defaults 0).
+	// A zero count is unset and admitted, so -1 is the value to reject.
 	// Both the CRD schema (+kubebuilder:validation:Minimum=1) and the
 	// validating webhook reject negative values.
 	k := validIntegrationKeystone("uwsgi-thr-neg", ns.Name)
