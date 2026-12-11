@@ -25,7 +25,10 @@
 #     the Service selector to app.kubernetes.io/component=api. Ready=True and
 #     observedGeneration are derived from Deployment status and stay green
 #     through a total endpoint outage, so the EndpointSlices are sampled
-#     directly.
+#     directly,
+#   - the API container runs four uWSGI threads per process: the fixture
+#     stores no spec.uwsgi, so the new operator resolves its thread default at
+#     render time and nothing the released operator stored keeps it at one.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -337,10 +340,11 @@ spec:
               reason: AllReady
     - script:
         shell: bash
-        # 3m poll for observedGeneration catch-up plus the bootstrap checks; the
-        # 30s default exec timeout is far too short. Stays under the suite's
-        # 300s assert budget.
-        timeout: 3m
+        # 290s: the 150 s poll for observedGeneration catch-up, the bootstrap
+        # checks and the 120 s wait for DeploymentReady of the thread check;
+        # the 30s default exec timeout is far too short. Stays under the
+        # suite's 300s assert budget.
+        timeout: 290s
         content: |
           set -euo pipefail
           # Poll until status.observedGeneration catches up to the (Step-7
@@ -384,6 +388,36 @@ spec:
             exit 1
           fi
           echo "OK: bootstrap Job unchanged (no re-bootstrap), exactly one bootstrap Job"
+          # The fixture stores no spec.uwsgi, so the thread count is the new
+          # operator's render-time default. The catch-up above does not show
+          # that the new operator wrote the API Deployment: a pass that stops
+          # at an earlier step stamps observedGeneration too, such as one that
+          # waits at the Database step for a db_sync Job the new operator
+          # re-created. reconcileDeployment applies the Deployment before it
+          # stamps DeploymentReady with the CR's generation, so the command
+          # is read once DeploymentReady carries the generation of the poke.
+          deadline=$(( $(date +%s) + 120 ))
+          while :; do
+            DR_GEN=$(kubectl get keystone keystone-op-upgrade -n openstack \
+              -o jsonpath='{.status.conditions[?(@.type=="DeploymentReady")].observedGeneration}')
+            if [ "${DR_GEN}" = "${GEN}" ]; then
+              echo "OK: DeploymentReady carries generation ${GEN}"
+              break
+            fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "FAIL: DeploymentReady carries generation ${DR_GEN:-none}, not ${GEN}: the new operator never reached the Deployment step"
+              exit 1
+            fi
+            sleep 2
+          done
+          CMD=$(kubectl get deployment keystone-op-upgrade -n openstack -o json \
+            | jq -r '.spec.template.spec.containers[] | select(.name == "keystone")
+              | .command | join(" ")')
+          echo "API command: ${CMD}"
+          case " ${CMD} " in
+            *" --threads 4 "*) echo "OK: the API container runs --threads 4" ;;
+            *) echo "FAIL: the API container does not run --threads 4"; exit 1 ;;
+          esac
     catch:
     - script:
         content: |

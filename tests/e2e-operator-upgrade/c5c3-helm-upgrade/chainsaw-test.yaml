@@ -14,6 +14,10 @@
 #   - MariaDB/cp-keystone-db, Memcached/cp-keystone-cache and
 #     Memcached/cp-horizon-cache keep their UIDs: the upgrade changes them in
 #     place and never deletes and re-creates them;
+#   - the new operator writes the max_connections=1000 of the Standard sizing
+#     into MariaDB/cp-keystone-db's spec.myCnf, and the instance rolls in
+#     place to Ready under the same UID, with the server running
+#     max_connections=1000;
 #   - InfrastructureReady holds after the new operator processed a new
 #     generation (spec.sizing.keystone.api.replicas 1 -> 2), once the
 #     dedicated MariaDB is Ready again, and the condition carries that
@@ -280,8 +284,9 @@ spec:
     try:
     - script:
         shell: bash
-        # 150s for observedGeneration, 600s for the dedicated MariaDB and 180s
-        # for InfrastructureReady.
+        # 150s for observedGeneration, 600s for the dedicated MariaDB (its
+        # max_connections and its Ready condition) and 180s for
+        # InfrastructureReady.
         timeout: 15m
         content: |
           set -euo pipefail
@@ -304,6 +309,23 @@ spec:
             fi
             sleep 2
           done
+          # The fixture sets no profile, so the Standard sizing gives the
+          # dedicated MariaDB max_connections=1000, which the released
+          # operator never wrote. The mariadb-operator rolls the instance for
+          # the changed config. The Ready condition was True before the roll,
+          # so the read of @@max_connections at the end of the 600 s below is
+          # what proves the roll.
+          MARIADB_DEADLINE=$(( $(date +%s) + 600 ))
+          until MYCNF="$(kubectl get mariadb cp-keystone-db -n "${NAMESPACE}" \
+              -o jsonpath='{.spec.myCnf}' 2>/dev/null)" \
+              && [[ "${MYCNF}" == *max_connections=1000* ]]; do
+            if [ "$(date +%s)" -ge "${MARIADB_DEADLINE}" ]; then
+              echo "FAIL: mariadb/cp-keystone-db spec.myCnf carries no max_connections=1000 within 600s after the upgrade"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: mariadb/cp-keystone-db spec.myCnf carries max_connections=1000"
           WORKLOADS="MariaDB/cp-keystone-db Memcached/cp-keystone-cache Memcached/cp-horizon-cache"
           for ref in ${WORKLOADS}; do
             kind="${ref%%/*}"
@@ -324,7 +346,6 @@ spec:
             echo "OK: ${ref} kept its UID ${CUR}"
           done
           # The readiness checks of step 1.
-          MARIADB_DEADLINE=$(( $(date +%s) + 600 ))
           while true; do
             DB_READY="$(kubectl get mariadb cp-keystone-db -n "${NAMESPACE}" \
               -o "jsonpath={.status.conditions[?(@.type=='Ready')].status}" 2>/dev/null || true)"
@@ -336,6 +357,21 @@ spec:
             sleep 5
           done
           echo "OK: mariadb/cp-keystone-db Ready=True"
+          # The server runs the new limit once the instance rolled. The read
+          # runs as root in the mariadb container, with the password from the
+          # container's own MARIADB_ROOT_PASSWORD; it fails while the member
+          # restarts, and the loop retries it.
+          # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD expands in the container
+          until MAX="$(kubectl exec -n "${NAMESPACE}" cp-keystone-db-0 -c mariadb -- sh -c \
+              'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N -e "SELECT @@max_connections"' \
+              2>/dev/null)" && [ "${MAX}" = 1000 ]; do
+            if [ "$(date +%s)" -ge "${MARIADB_DEADLINE}" ]; then
+              echo "FAIL: mariadb/cp-keystone-db runs max_connections ${MAX:-unknown} 600s after the upgrade, want 1000"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: mariadb/cp-keystone-db runs max_connections=1000"
           READY_DEADLINE=$(( $(date +%s) + 180 ))
           while true; do
             INFRA_READY="$(kubectl get controlplane cp -n "${NAMESPACE}" \
