@@ -270,15 +270,17 @@ value_matches_shape() {
   # Exact counts, not a lower bound: the only path that reaches `continue`
   # without a FAIL is the digest-only classifier, so a misfiring probe
   # would otherwise move entries from replayed to skipped in bulk while a
-  # single survivor kept the sweep green. The four digest-only entries are
+  # single survivor kept the sweep green. The six digest-only entries are
   # the K-ORC GitRepository commit, its image digest, and the "rev" pins of
   # images/openstack-hypervisor-operator/source.json and
   # images/kvm-node-agent/source.json, each a commit of an upstream main
-  # branch.
+  # branch, and KOLLA_ANSIBLE_REF of hack/ci-kolla-deploy.sh and the
+  # openstack.kolla commit of hack/ci-kolla-collections.yml, each a commit
+  # of a stable/2026.1 branch (#1951).
   local entry_count
   entry_count="$(jq '.customManagers | length' "$RENOVATE_FILE")"
-  assert_eq "exactly four digest-only customManagers entries are skipped" \
-    "4" "$digest_only"
+  assert_eq "exactly six digest-only customManagers entries are skipped" \
+    "6" "$digest_only"
   assert_eq "every other customManagers entry was replayed" \
-    "$((entry_count - 4))" "$replayed"
+    "$((entry_count - 6))" "$replayed"
 }

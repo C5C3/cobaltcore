@@ -45,16 +45,41 @@ daemon.
 
 Every input of a deployment is pinned but Kolla's images:
 
-| Input | Pin |
-| --- | --- |
-| Kolla-Ansible | the commit `KOLLA_ANSIBLE_REF` of `hack/ci-kolla-deploy.sh` |
-| Base image of `brownfield-kolla-host` | `BASE_IMAGE` of `hack/ci-kolla-deploy.sh`, `ubuntu:24.04` at a digest |
-| Ubuntu packages of `brownfield-kolla-host`, Docker among them | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it |
-| Python packages of the venv | `hack/ci-kolla-constraints.txt`, one `name==version` per package, passed to `pip install --constraint` |
-| Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float |
-| Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled |
+| Input | Pin | Moved by |
+| --- | --- | --- |
+| Kolla-Ansible | the commit `KOLLA_ANSIBLE_REF` of `hack/ci-kolla-deploy.sh` | Renovate, a digest of `stable/2026.1` |
+| Base image of `brownfield-kolla-host` | `BASE_IMAGE` of `hack/ci-kolla-deploy.sh`, `ubuntu:24.04` at a digest | Renovate, a digest of the tag `24.04` alone |
+| Ubuntu packages of `brownfield-kolla-host`, Docker among them | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it | hand, with a new base image |
+| Python packages of the venv | `hack/ci-kolla-constraints.txt`, one `name==version` per package, passed to `pip install --constraint` | hand, with a new Kolla-Ansible commit |
+| Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float | Renovate for the commit of `openstack.kolla`, a digest of `stable/2026.1`; hand for the others, with a new Kolla-Ansible commit |
+| Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled | nobody |
 
-No Renovate rule follows the pins; they move by hand.
+### Moving the pins
+
+Three entries of `customManagers` in `renovate.json` follow `KOLLA_ANSIBLE_REF`,
+the commit of `openstack.kolla` and `BASE_IMAGE`. A package rule groups their
+digest updates as `brownfield-kolla`, scheduled before 6am on Monday and never
+automerged. A second rule turns off every other update of `ubuntu` in
+`hack/ci-kolla-deploy.sh`, since Kolla's 2026.1 images are built on Ubuntu
+24.04. No rule follows `APT_SNAPSHOT`, the constraints or the Galaxy
+collections: they are the resolved set of one Kolla-Ansible commit and one base
+image.
+
+A pull request of the group changes a `hack/ci-kolla-*` file, so it runs the
+job `e2e-brownfield-kolla`. The job does not gate the pull request, so a
+reviewer reads its result and its record before the merge, and the pull request
+also carries the pins that move by hand:
+
+- A new `KOLLA_ANSIBLE_REF`: install `kolla-ansible` at the new commit without
+  constraints into a venv in the target's image, with the system site packages,
+  and write the `name==version` of every package pip installed into
+  `hack/ci-kolla-constraints.txt`. Run `kolla-ansible install-deps` once in that
+  venv and pin each collection of `hack/ci-kolla-collections.yml` at the version
+  `ansible-galaxy collection list` shows, keeping
+  `community.library_inventory_filtering_v1`, which `community.docker` pulls in.
+- A new `BASE_IMAGE`: move `APT_SNAPSHOT` to a snapshot that is not older than
+  the packages of the new image, such as the day of the pull request. An older
+  snapshot fails the target's image build with `held broken packages`.
 
 ## The suite
 

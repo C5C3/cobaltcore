@@ -576,6 +576,46 @@
     },
     {
       "customType": "regex",
+      "description": "Brownfield Kolla test bed (#1951): the Kolla-Ansible commit KOLLA_ANSIBLE_REF of hack/ci-kolla-deploy.sh, tracked as a digest of stable/2026.1. hack/ci-kolla-constraints.txt and hack/ci-kolla-collections.yml are resolved for that commit by hand",
+      "managerFilePatterns": [
+        "/hack/ci-kolla-deploy\\.sh$/"
+      ],
+      "matchStrings": [
+        "KOLLA_ANSIBLE_REF=\"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "currentValueTemplate": "stable/2026.1",
+      "depNameTemplate": "https://opendev.org/openstack/kolla-ansible",
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://opendev.org/openstack/kolla-ansible"
+    },
+    {
+      "customType": "regex",
+      "description": "Brownfield Kolla test bed (#1951): the commit of the openstack.kolla collection in hack/ci-kolla-collections.yml, tracked as a digest of stable/2026.1. The Galaxy collections of that file move by hand",
+      "managerFilePatterns": [
+        "/hack/ci-kolla-collections\\.yml$/"
+      ],
+      "matchStrings": [
+        "name: https://opendev\\.org/openstack/ansible-collection-kolla\\s+type: git\\s+version: (?<currentDigest>[a-f0-9]{40})"
+      ],
+      "currentValueTemplate": "stable/2026.1",
+      "depNameTemplate": "https://opendev.org/openstack/ansible-collection-kolla",
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://opendev.org/openstack/ansible-collection-kolla"
+    },
+    {
+      "customType": "regex",
+      "description": "Brownfield Kolla test bed (#1951): BASE_IMAGE of hack/ci-kolla-deploy.sh, the base of the target container. APT_SNAPSHOT moves by hand with it",
+      "managerFilePatterns": [
+        "/hack/ci-kolla-deploy\\.sh$/"
+      ],
+      "matchStrings": [
+        "BASE_IMAGE=\"(?<depName>ubuntu):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "/operators/ovn/internal/controller/image\\.go$/"
       ],
@@ -1268,6 +1308,28 @@
       "minimumReleaseAge": "3 days",
       "schedule": ["before 6am on monday"],
       "groupName": "kvm-node-agent"
+    },
+    {
+      "description": "The pins of the brownfield Kolla test bed (#1951) move together and never automerge: e2e-brownfield-kolla does not gate, so a reviewer reads its result on the pull request before the merge",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["hack/ci-kolla-deploy.sh", "hack/ci-kolla-collections.yml"],
+      "matchPackageNames": [
+        "https://opendev.org/openstack/kolla-ansible",
+        "https://opendev.org/openstack/ansible-collection-kolla",
+        "ubuntu"
+      ],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false,
+      "schedule": ["before 6am on monday"],
+      "groupName": "brownfield-kolla"
+    },
+    {
+      "description": "Kolla's 2026.1 images are built on Ubuntu 24.04, so the base image of the brownfield Kolla target follows the digest of its tag alone",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["hack/ci-kolla-deploy.sh"],
+      "matchPackageNames": ["ubuntu"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
     },
     {
       "matchManagers": ["custom.regex"],

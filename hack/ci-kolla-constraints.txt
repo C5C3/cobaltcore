@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # pip constraints of the Kolla-Ansible venv that hack/ci-kolla-deploy.sh
-# installs in the spike's target container (#1944): every package pip put
-# into the venv for kolla-ansible at KOLLA_ANSIBLE_REF, resolved on
-# 2026-12-11 in the target's image (Python 3.12.3, system site packages).
+# installs in the target container: every package pip put into the venv for
+# kolla-ansible at KOLLA_ANSIBLE_REF, resolved on 2026-12-11 in the target's
+# image (Python 3.12.3, system site packages) for the spike of #1944.
 # docker is the python3-docker of that image, which pip takes from the
-# system site packages and does not install. No Renovate rule: the e2e leg
-# that keeps the deployment owns its pins (#1951).
+# system site packages and does not install. No Renovate rule: the file is
+# the resolved set of one Kolla-Ansible commit and moves by hand with
+# KOLLA_ANSIBLE_REF (docs/reference/testing/brownfield-kolla-e2e-tests.md).
 ansible-core==2.20.12
 autopage==0.6.0
 bcrypt==5.1.0
