@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The External-mode ControlPlane that adopts the Kolla-Ansible Keystone, phase
+# 1 of #1943. The shape is the one of
+# tests/e2e/c5c3/external-keystone/02-controlplane-external.yaml, against a
+# deployment CobaltCore did not build:
+#
+#   - authURL is the VIP of hack/ci-kolla-deploy.sh, the address clients use.
+#   - The admin credential is Kolla-Ansible's admin in project admin, domain
+#     Default. The suite's seed step writes its password into the Secret
+#     kolla-admin-password from the target.env of hack/ci-kolla-deploy.sh.
+#   - catalog.identityServiceName names the identity service Kolla-Ansible
+#     registers. Kolla-Ansible registers the public and internal interfaces of
+#     it and no admin interface, so the admin Endpoint import stays unresolved.
+#   - endpointType is omitted, so it defaults to public.
+---
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-kolla
+  namespace: brownfield-kolla
+spec:
+  openStackRelease: "2026.1"
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: http://198.18.0.250:5000/v3
+        catalog:
+          identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: kolla-admin-password
+        key: password
+      userName: admin
+      projectName: admin
+      domainName: Default
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven

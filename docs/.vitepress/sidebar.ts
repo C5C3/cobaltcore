@@ -305,6 +305,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'Cinder E2E Tests', link: '/reference/testing/cinder-e2e-tests' },
           { text: 'Nova E2E Tests', link: '/reference/testing/nova-e2e-tests' },
           { text: 'ControlPlane E2E Tests', link: '/reference/testing/controlplane-e2e-tests' },
+          { text: 'Brownfield Kolla E2E Tests', link: '/reference/testing/brownfield-kolla-e2e-tests' },
           { text: 'Operator Upgrade E2E Tests', link: '/reference/testing/operator-upgrade-e2e-tests' },
           { text: 'Chaos E2E Tests', link: '/reference/testing/chaos-e2e-tests' },
           { text: 'dizzy Chaos Testing', link: '/reference/testing/dizzy-chaos-testing' },

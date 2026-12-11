@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The pod that runs load.py against the address clients use, the VIP of the
+# Kolla-Ansible deployment, from before the adoption until the suite's last
+# step. The suite creates the ConfigMap brownfield-load from load.py, waits
+# for the three READY lines after this pod starts, and creates /tmp/load.stop
+# in it at the end. The password of brownfield-user and the secret of its
+# application credential come from the Secret kolla-seed.
+#
+# The security context is the one of the probe pods of
+# hack/ci-kolla-probe.sh. The root filesystem is read-only, so /tmp, where the
+# stop file goes, is an emptyDir.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: brownfield-load
+  namespace: brownfield-kolla
+  labels:
+    app.kubernetes.io/name: brownfield-load
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 42424
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: load
+      image: ghcr.io/c5c3/tempest:2026.1
+      imagePullPolicy: IfNotPresent
+      command:
+        - python3
+        - /load/load.py
+        - run
+        - --keystone
+        - http://198.18.0.250:5000/v3
+        - --user
+        - brownfield-user
+        - --user-domain
+        - brownfield
+        - --project
+        - brownfield-app
+        - --project-domain
+        - brownfield
+        - --app-credential
+        - brownfield-load
+        - --stop-file
+        - /tmp/load.stop
+      env:
+        - name: LOAD_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kolla-seed
+              key: user-password
+        - name: LOAD_APP_CREDENTIAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: kolla-seed
+              key: app-credential-secret
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: load
+          mountPath: /load
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: load
+      configMap:
+        name: brownfield-load
+    - name: tmp
+      emptyDir: {}
