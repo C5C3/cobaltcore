@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # hack/ci-kolla-probe.sh — Probe the Kolla-Ansible Keystone that
-# hack/ci-kolla-deploy.sh deployed for the spike of #1944.
+# hack/ci-kolla-deploy.sh deployed for the brownfield Kolla leg (#1951).
 #
 # Three probes answer the questions of #1943 that a deployment alone does not:
 #
@@ -18,7 +18,7 @@
 #             Memcached's `version` at <API address>:11211; from
 #             kolla_toolbox, which shares the target's network namespace, a
 #             GET of the NodePort Service kolla-http at the kind node's
-#             address on the network kolla-spike, and of its ClusterIP. The
+#             address on the network brownfield-kolla, and of its ClusterIP. The
 #             ClusterIP row shows whether a route would be needed and does not
 #             fail the probe; any other failed row does.
 #   rabbitmq  Whether Keystone runs without RabbitMQ. Writes rabbitmq.txt with
@@ -51,17 +51,17 @@
 #             any row but a match.
 #
 # The probes read $KOLLA_WORK/target.env as data and reach the target's Docker
-# as `docker exec kolla-spike-host docker`. Every check runs one Python
+# as `docker exec brownfield-kolla-host docker`. Every check runs one Python
 # program, PROBE_PY below, on its stdin, in the pod or in kolla_toolbox; it
 # takes the admin password from its environment, so the password never
 # appears on a command line. The Secrets that carry it are created from
-# mode-600 files. All Kubernetes objects live in the namespace kolla-spike,
+# mode-600 files. All Kubernetes objects live in the namespace brownfield-kolla,
 # which goes with the kind cluster.
 #
 # Optional env vars:
-#   KOLLA_OUT     — measurement directory (default: _output/kolla-spike)
+#   KOLLA_OUT     — measurement directory (default: _output/brownfield-kolla)
 #   KOLLA_WORK    — working directory holding target.env (default:
-#                   ${RUNNER_TEMP:-/tmp}/kolla-spike)
+#                   ${RUNNER_TEMP:-/tmp}/brownfield-kolla)
 #   KIND_CLUSTER  — kind cluster (default: cobaltcore)
 #   KORC_SOURCE   — Flux GitRepository manifest holding the K-ORC commit
 #                   (default: deploy/bases/operators/sources/k-orc.yaml)
@@ -82,7 +82,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=hack/ci-kolla-common.sh
 source "${SCRIPT_DIR}/ci-kolla-common.sh"
 
-NAMESPACE="kolla-spike"
+NAMESPACE="kolla-probe"
 PROBE_IMAGE="ghcr.io/c5c3/keystone:2026.1"
 ORC_GROUP="openstack.k-orc.cloud"
 REGION_CR="kolla-region"
@@ -315,7 +315,7 @@ read_target_env() {
 # passes stdin and the password on.
 # ---------------------------------------------------------------------------
 target_docker() {
-  docker exec -i -e KOLLA_ADMIN_PASSWORD "${SPIKE_HOST}" docker "$@"
+  docker exec -i -e KOLLA_ADMIN_PASSWORD "${KOLLA_TARGET}" docker "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -374,7 +374,7 @@ secret_from_file() {
 ensure_probe_pods() {
   log "Creating the probe pods in ${NAMESPACE}"
   kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  secret_from_file kolla-spike-admin password "${KOLLA_ADMIN_PASSWORD}"
+  secret_from_file kolla-probe-admin password "${KOLLA_ADMIN_PASSWORD}"
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -396,7 +396,7 @@ spec:
         - name: KOLLA_ADMIN_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: kolla-spike-admin
+              name: kolla-probe-admin
               key: password
       resources:
         requests:
@@ -478,7 +478,7 @@ reach_row() {
 }
 
 probe_reach() {
-  local network="${SPIKE_NETWORK}" node_ip node_port cluster_ip url
+  local network="${KOLLA_NETWORK}" node_ip node_port cluster_ip url
   ensure_probe_pods
   node_ip="$(docker inspect --format "{{with index .NetworkSettings.Networks \"${network}\"}}{{.IPAddress}}{{end}}" \
     "${KIND_CLUSTER}-control-plane")" || fail "the kind node ${KIND_CLUSTER}-control-plane cannot be inspected"
@@ -593,13 +593,13 @@ apply_service() {
   if [[ "$2" == managed ]]; then
     apply_cr Service "$1" managed "$3" "  resource:
     name: $4
-    type: kolla-spike-$4
+    type: brownfield-kolla-$4
     enabled: true"
   else
     apply_cr Service "$1" unmanaged "" "  import:
     filter:
       name: $4
-      type: kolla-spike-$4"
+      type: brownfield-kolla-$4"
   fi
 }
 
@@ -609,14 +609,14 @@ apply_endpoint() {
   if [[ "$2" == managed ]]; then
     apply_cr Endpoint "$1" managed "$3" "  resource:
     interface: internal
-    url: http://kolla-spike.invalid/$4
+    url: http://brownfield-kolla.invalid/$4
     serviceRef: $5
     regionRef: ${REGION_CR}"
   else
     apply_cr Endpoint "$1" unmanaged "" "  import:
     filter:
       interface: internal
-      url: http://kolla-spike.invalid/$4
+      url: http://brownfield-kolla.invalid/$4
       serviceRef: $5
       regionRef: ${REGION_CR}"
   fi
@@ -658,10 +658,10 @@ cr_lifecycle() {
 # ---------------------------------------------------------------------------
 seed() {
   local out
-  out="$(check pod_check service-create "${AUTH_URL}" "$1" "kolla-spike-$1")"
+  out="$(check pod_check service-create "${AUTH_URL}" "$1" "brownfield-kolla-$1")"
   [[ "${out}" == "ok${TAB}"* ]] || fail "seeding the service of $1 failed: ${out#*"${TAB}"}"
   SEED_SERVICE="${out#*"${TAB}"}"
-  out="$(check pod_check endpoint-create "${AUTH_URL}" "${SEED_SERVICE}" "http://kolla-spike.invalid/$1" RegionOne)"
+  out="$(check pod_check endpoint-create "${AUTH_URL}" "${SEED_SERVICE}" "http://brownfield-kolla.invalid/$1" RegionOne)"
   [[ "${out}" == "ok${TAB}"* ]] || fail "seeding the endpoint of $1 failed: ${out#*"${TAB}"}"
   SEED_ENDPOINT="${out#*"${TAB}"}"
   log "Seeded $1: service ${SEED_SERVICE}, endpoint ${SEED_ENDPOINT}"

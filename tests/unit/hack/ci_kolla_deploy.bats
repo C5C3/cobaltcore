@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify hack/ci-kolla-deploy.sh, which deploys a Kolla-Ansible Keystone into
-# the target container of the spike (#1944) and measures it:
+# the target container of the brownfield Kolla leg (#1951) and measures it:
 #   - an argument exits 2 before any docker call;
 #   - the target is built from the pinned base image with the packages of
 #     the pinned archive snapshot, its mounts turn shared before
@@ -29,7 +29,7 @@
 #
 # No test reaches a Docker daemon, a network or the host's /etc: docker is a
 # fake that answers for the runner's daemon and, behind
-# `exec kolla-spike-host`, for the target, every host path sits under
+# `exec brownfield-kolla-host`, for the target, every host path sits under
 # KOLLA_HOST_ROOT, and sudo, ip, sysctl, apt-get and python3 are tripwires.
 #
 # Usage: bin/bats tests/unit/hack/ci_kolla_deploy.bats
@@ -53,12 +53,12 @@ VENV_RUN='sh -c venv="$1"; cmd="$2"; shift 2; export PATH="${venv}/bin:${PATH}";
 
 # docker_rules
 # The answers of docker, for the runner's daemon and, behind
-# `exec kolla-spike-host docker`, for the target's.
+# `exec brownfield-kolla-host docker`, for the target's.
 docker_rules() {
   stub_on docker '*'
   stub_on docker 'info --format *' --out /var/lib/docker
-  stub_on docker 'exec kolla-spike-host sed -n *' --out "$PASSWORD"
-  stub_on docker 'exec kolla-spike-host python3 --version' --out 'Python 3.12.3'
+  stub_on docker 'exec brownfield-kolla-host sed -n *' --out "$PASSWORD"
+  stub_on docker 'exec brownfield-kolla-host python3 --version' --out 'Python 3.12.3'
   stub_on docker '*version --format *' --out '27.5.1'
   stub_on docker '*image ls --digests *' --out "quay.io/openstack.kolla/keystone${TAB}2026.1-ubuntu-noble${TAB}sha256:aaa${TAB}1.1GB
 quay.io/openstack.kolla/mariadb-server${TAB}2026.1-ubuntu-noble${TAB}sha256:bbb${TAB}600MB
@@ -119,7 +119,7 @@ call_line() {
 # kolla_subcommands — The kolla-ansible subcommands run in the target, in
 # order.
 kolla_subcommands() {
-  stub_calls docker | sed -n 's|^exec kolla-spike-host sh -c .* venv-run /opt/kolla-venv kolla-ansible \([a-z-]*\).*|\1|p'
+  stub_calls docker | sed -n 's|^exec brownfield-kolla-host sh -c .* venv-run /opt/kolla-venv kolla-ansible \([a-z-]*\).*|\1|p'
 }
 
 # ---------------------------------------------------------------------------
@@ -150,22 +150,22 @@ kolla_subcommands() {
   assert_eq "exits 0" "0" "$status"
   calls="$(stub_calls docker)"
   assert_contains "the network leaves the upper half to the VIP" "$calls" \
-    "network create --label cobaltcore.kolla-spike=true --subnet 198.18.0.0/24 --ip-range 198.18.0.0/25 kolla-spike"
+    "network create --label cobaltcore.brownfield-kolla=true --subnet 198.18.0.0/24 --ip-range 198.18.0.0/25 brownfield-kolla"
   assert_contains "the image is built with the label from the pinned base image and snapshot" "$calls" \
-    "build --label cobaltcore.kolla-spike=true --build-arg BASE_IMAGE=$BASE_IMAGE --build-arg APT_SNAPSHOT=$APT_SNAPSHOT -t cobaltcore/kolla-spike-host:local -"
+    "build --label cobaltcore.brownfield-kolla=true --build-arg BASE_IMAGE=$BASE_IMAGE --build-arg APT_SNAPSHOT=$APT_SNAPSHOT -t cobaltcore/brownfield-kolla-host:local -"
   assert_contains "the container runs systemd, privileged, at 198.18.0.10" "$calls" \
-    "run -d --name kolla-spike-host --hostname kolla-spike-host --label cobaltcore.kolla-spike=true --privileged --network kolla-spike --ip 198.18.0.10 -v kolla-spike-docker:/var/lib/docker -v /lib/modules:/lib/modules:ro --tmpfs /run --tmpfs /run/lock cobaltcore/kolla-spike-host:local /sbin/init"
+    "run -d --name brownfield-kolla-host --hostname brownfield-kolla-host --label cobaltcore.brownfield-kolla=true --privileged --network brownfield-kolla --ip 198.18.0.10 -v brownfield-kolla-docker:/var/lib/docker -v /lib/modules:/lib/modules:ro --tmpfs /run --tmpfs /run/lock cobaltcore/brownfield-kolla-host:local /sbin/init"
   assert_before "the kind node joins after the container's Docker answers" \
-    "$(call_line '^docker exec kolla-spike-host docker info$')" \
-    "$(call_line '^docker network connect kolla-spike cobaltcore-control-plane$')"
+    "$(call_line '^docker exec brownfield-kolla-host docker info$')" \
+    "$(call_line '^docker network connect brownfield-kolla cobaltcore-control-plane$')"
   # kolla_toolbox binds /run/:/run/:shared, which Docker refuses on a mount
   # that is not shared.
   assert_before "the container's mounts turn shared after its Docker answers" \
-    "$(call_line '^docker exec kolla-spike-host docker info$')" \
-    "$(call_line '^docker exec kolla-spike-host mount --make-rshared /$')"
+    "$(call_line '^docker exec brownfield-kolla-host docker info$')" \
+    "$(call_line '^docker exec brownfield-kolla-host mount --make-rshared /$')"
   assert_before "and before Kolla-Ansible runs" \
-    "$(call_line '^docker exec kolla-spike-host mount --make-rshared /$')" \
-    "$(call_line '^docker exec kolla-spike-host sh -c ')"
+    "$(call_line '^docker exec brownfield-kolla-host mount --make-rshared /$')" \
+    "$(call_line '^docker exec brownfield-kolla-host sh -c ')"
 }
 
 @test "the four subcommands run in order in the target, never bootstrap-servers or destroy" {
@@ -178,7 +178,7 @@ deploy
 post-deploy" "$(kolla_subcommands)"
   calls="$(stub_calls docker)"
   assert_contains "prechecks accepts the test images, with the inventory and the venv's Python" "$calls" \
-    "exec kolla-spike-host $VENV_RUN kolla-ansible prechecks --use-test-images -i /opt/kolla-venv/share/kolla-ansible/ansible/inventory/all-in-one -e ansible_python_interpreter=/opt/kolla-venv/bin/python3"
+    "exec brownfield-kolla-host $VENV_RUN kolla-ansible prechecks --use-test-images -i /opt/kolla-venv/share/kolla-ansible/ansible/inventory/all-in-one -e ansible_python_interpreter=/opt/kolla-venv/bin/python3"
   assert_not_contains "no configdir: /etc/kolla is the default" "$calls" "--configdir"
   assert_not_contains "no bootstrap-servers" "$calls" "bootstrap-servers"
   assert_not_contains "no destroy" "$calls" "destroy"
@@ -197,15 +197,15 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   assert_eq "exits 0" "0" "$status"
   calls="$(stub_calls docker)"
   assert_contains "the constraints go into the target" "$calls" \
-    "cp $CONSTRAINTS kolla-spike-host:/opt/kolla-spike/constraints.txt"
+    "cp $CONSTRAINTS brownfield-kolla-host:/opt/brownfield-kolla/constraints.txt"
   assert_contains "and so do the collections" "$calls" \
-    "cp $COLLECTIONS kolla-spike-host:/opt/kolla-spike/collections.yml"
+    "cp $COLLECTIONS brownfield-kolla-host:/opt/brownfield-kolla/collections.yml"
   assert_contains "pip installs Kolla-Ansible at the pinned commit under the constraints" "$calls" \
-    "exec kolla-spike-host /opt/kolla-venv/bin/pip install --quiet --constraint /opt/kolla-spike/constraints.txt kolla-ansible @ git+https://opendev.org/openstack/kolla-ansible@6b50dc55ab9667d0297f07b2f18c2a88a877f146 docker"
+    "exec brownfield-kolla-host /opt/kolla-venv/bin/pip install --quiet --constraint /opt/brownfield-kolla/constraints.txt kolla-ansible @ git+https://opendev.org/openstack/kolla-ansible@6b50dc55ab9667d0297f07b2f18c2a88a877f146 docker"
   assert_contains "ansible-galaxy installs the pinned collections" "$calls" \
-    "exec kolla-spike-host $VENV_RUN ansible-galaxy collection install --requirements-file /opt/kolla-spike/collections.yml"
+    "exec brownfield-kolla-host $VENV_RUN ansible-galaxy collection install --requirements-file /opt/brownfield-kolla/collections.yml"
   assert_before "the constraints are in place before pip runs" \
-    "$(call_line '^docker cp .*/ci-kolla-constraints.txt ')" "$(call_line '^docker exec kolla-spike-host /opt/kolla-venv/bin/pip install ')"
+    "$(call_line '^docker cp .*/ci-kolla-constraints.txt ')" "$(call_line '^docker exec brownfield-kolla-host /opt/kolla-venv/bin/pip install ')"
   assert_before "the collections are in place before ansible-galaxy runs" \
     "$(call_line '^docker cp .*/ci-kolla-collections.yml ')" "$(call_line ' ansible-galaxy collection install ')"
   assert_not_contains "install-deps never runs" "$calls" "install-deps"
@@ -236,7 +236,7 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   printf '#!/bin/sh\nexit 0\n' >"$venv/bin/ansible-playbook"
   for tool in kolla-ansible ansible-galaxy ansible-playbook; do chmod +x "$venv/bin/$tool"; done
   # The fake target runs the sh -c of the script here, against this venv.
-  stub_on docker 'exec kolla-spike-host sh -c *' --exec "run=\"\$5\"; shift 7; sh -c \"\$run\" venv-run '$venv' \"\$@\""
+  stub_on docker 'exec brownfield-kolla-host sh -c *' --exec "run=\"\$5\"; shift 7; sh -c \"\$run\" venv-run '$venv' \"\$@\""
   run_deploy
   assert_eq "exits 0" "0" "$status"
   assert_eq "ansible-galaxy runs from the venv, and each subcommand finds ansible-playbook there" \
@@ -261,7 +261,7 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
     'enable_fluentd: "no"' \
     'prechecks_enable_host_ntp_checks: "no"')" "$(cat "$KOLLA_WORK/globals.yml")"
   assert_contains "it is copied into the container" "$(stub_calls docker)" \
-    "cp $KOLLA_WORK/globals.yml kolla-spike-host:/etc/kolla/globals.yml"
+    "cp $KOLLA_WORK/globals.yml brownfield-kolla-host:/etc/kolla/globals.yml"
 }
 
 @test "the target's packages come from the pinned archive snapshot" {
@@ -311,15 +311,15 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
     "$(cat "$STUB_DIR/state/Dockerfile")" \
     "echo '{\"features\": {\"containerd-snapshotter\": false}}' >/etc/docker/daemon.json"
   assert_contains "the volume holds /var/lib/docker" "$(stub_calls docker)" \
-    "-v kolla-spike-docker:/var/lib/docker "
+    "-v brownfield-kolla-docker:/var/lib/docker "
 }
 
 @test "a target whose Docker never answers fails prepare-target after 60 tries" {
-  stub_on docker 'exec kolla-spike-host docker info' --rc 1
+  stub_on docker 'exec brownfield-kolla-host docker info' --rc 1
   run_deploy
   assert_eq "exits 1" "1" "$status"
   assert_contains "an annotation says so" "$output" "did not answer within 120 seconds"
-  assert_eq "60 tries" "60" "$(stub_calls_matching '^docker exec kolla-spike-host docker info$' | grep -c .)"
+  assert_eq "60 tries" "60" "$(stub_calls_matching '^docker exec brownfield-kolla-host docker info$' | grep -c .)"
   assert_eq "the phase failed" "prepare-target${TAB}failed" "$(tail -n 1 "$KOLLA_OUT/timings.tsv")"
 }
 
@@ -334,7 +334,7 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
 }
 
 @test "a failed deploy is the last line of timings.tsv, and post-deploy never runs" {
-  stub_on docker 'exec kolla-spike-host sh -c * kolla-ansible deploy *' --rc 2 \
+  stub_on docker 'exec brownfield-kolla-host sh -c * kolla-ansible deploy *' --rc 2 \
     --err 'TASK [mariadb : Check MariaDB service port liveness] failed'
   run_deploy
   assert_eq "exits 1" "1" "$status"
@@ -348,8 +348,8 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
 # a KILL ends it first, and a poll that finds mariadb once deploy runs. The
 # first poll fails, as one before the target's Docker answers does.
 deploy_until_killed() {
-  local poll='exec kolla-spike-host docker ps -a --filter name=^mariadb$ *'
-  stub_on docker 'exec kolla-spike-host sh -c * kolla-ansible deploy *' \
+  local poll='exec brownfield-kolla-host docker ps -a --filter name=^mariadb$ *'
+  stub_on docker 'exec brownfield-kolla-host sh -c * kolla-ansible deploy *' \
     --exec ': >"$STUB_DIR/state/deploying"; /bin/sleep 5; : >"$STUB_DIR/state/survived"'
   stub_on docker "$poll" --exec '[ ! -f "$STUB_DIR/state/deploying" ] || echo mariadb'
   stub_on docker "$poll" --rc 1 --err 'Cannot connect to the Docker daemon' --times 1
@@ -368,7 +368,7 @@ deploy_until_killed() {
   assert_eq "interrupt.txt is the only file" "interrupt.txt" "$(ls "$KOLLA_OUT")"
   assert_eq "post-deploy never runs" "" "$(stub_calls_matching 'post-deploy')"
   assert_gte "the failed poll did not end the wait, which goes through the target's Docker" \
-    "$(stub_calls_matching '^docker exec kolla-spike-host docker ps -a --filter name=\^mariadb\$' | grep -c .)" 2
+    "$(stub_calls_matching '^docker exec brownfield-kolla-host docker ps -a --filter name=\^mariadb\$' | grep -c .)" 2
 }
 
 @test "the interrupt fails when the sequence ends before the container appears" {
@@ -381,7 +381,7 @@ deploy_until_killed() {
 }
 
 @test "a phase that fails before the interrupt leaves its exit in interrupt.txt" {
-  stub_on docker 'exec kolla-spike-host sh -c * kolla-ansible prechecks *' --rc 2 \
+  stub_on docker 'exec brownfield-kolla-host sh -c * kolla-ansible prechecks *' --rc 2 \
     --err 'TASK [prechecks : Checking free port for MariaDB] failed'
   KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
   assert_eq "exits 1" "1" "$status"
@@ -391,7 +391,7 @@ deploy_until_killed() {
 }
 
 @test "a prepare-target that fails before the interrupt leaves its exit in interrupt.txt" {
-  stub_on docker 'network create *' --rc 1 --err 'Error response from daemon: network with name kolla-spike already exists'
+  stub_on docker 'network create *' --rc 1 --err 'Error response from daemon: network with name brownfield-kolla already exists'
   KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
   assert_eq "exits 1" "1" "$status"
   assert_contains "an annotation names the phase" "$output" \
@@ -399,7 +399,7 @@ deploy_until_killed() {
   assert_eq "interrupt.txt names the phase and the exit" "prepare-target failed (exit 1) before mariadb" \
     "$(cat "$KOLLA_OUT/interrupt.txt")"
   assert_eq "interrupt.txt is the only file" "interrupt.txt" "$(ls "$KOLLA_OUT")"
-  assert_eq "the sequence never starts" "" "$(stub_calls_matching '^docker exec kolla-spike-host sh -c ')"
+  assert_eq "the sequence never starts" "" "$(stub_calls_matching '^docker exec brownfield-kolla-host sh -c ')"
 }
 
 @test "the admin password reaches target.env alone, masked in the log" {
@@ -412,7 +412,7 @@ KOLLA_ADMIN_PASSWORD=$PASSWORD" "$(cat "$KOLLA_WORK/target.env")"
   assert_eq "KOLLA_WORK is mode 700" "700" \
     "$(stat -c %a "$KOLLA_WORK" 2>/dev/null || stat -f %Lp "$KOLLA_WORK")"
   assert_contains "the password is read inside the container" "$(stub_calls docker)" \
-    "exec kolla-spike-host sed -n s/^keystone_admin_password:[[:space:]]*//p /etc/kolla/passwords.yml"
+    "exec brownfield-kolla-host sed -n s/^keystone_admin_password:[[:space:]]*//p /etc/kolla/passwords.yml"
   assert_contains "the log masks it" "$output" "::add-mask::$PASSWORD"
   assert_eq "no faked call carries it" "" "$(grep -rlF "$PASSWORD" "$STUB_DIR/calls" "$STUB_DIR/calls.log" || true)"
   assert_eq "KOLLA_OUT carries no secret file" "" \
@@ -421,7 +421,7 @@ KOLLA_ADMIN_PASSWORD=$PASSWORD" "$(cat "$KOLLA_WORK/target.env")"
 }
 
 @test "a passwords.yml without keystone_admin_password fails install-kolla-ansible" {
-  stub_on docker 'exec kolla-spike-host sed -n *' --out ''
+  stub_on docker 'exec brownfield-kolla-host sed -n *' --out ''
   run_deploy
   assert_eq "exits 1" "1" "$status"
   assert_contains "an annotation says so" "$output" "passwords.yml holds no keystone_admin_password"
@@ -468,7 +468,7 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
   stub_on docker '*version --format *' --out-raw $'\n' --rc 1
   # docker version prints this for the server of a daemon that does not
   # answer, and fails: the output of a failed command is no fact.
-  stub_on docker 'exec kolla-spike-host python3 --version' --out '<no value>' --rc 1
+  stub_on docker 'exec brownfield-kolla-host python3 --version' --out '<no value>' --rc 1
   run_deploy
   assert_eq "exits 0" "0" "$status"
   assert_contains "the Docker version is unknown" "$(cat "$KOLLA_OUT/env.txt")" "docker_version=unknown"
@@ -477,7 +477,7 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
 }
 
 @test "a target fact printed on two lines keeps its first line" {
-  stub_on docker 'exec kolla-spike-host python3 --version' --out 'Python 3.12.3
+  stub_on docker 'exec brownfield-kolla-host python3 --version' --out 'Python 3.12.3
 Python 2.7.18'
   run_deploy
   assert_eq "exits 0" "0" "$status"

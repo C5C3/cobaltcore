@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify hack/ci-kolla-record.sh, which renders the record of the
-# Kolla-Ansible spike (#1944) from the measurement files in KOLLA_OUT:
+# brownfield Kolla leg (#1951) from the measurement files in KOLLA_OUT:
 #   - the headings come in their order, with one Answers line per question
 #     of the spike, each naming its verdict and its files;
 #   - timings.tsv and disk.tsv count the last row of each name, and the
@@ -63,7 +63,7 @@ write_full_fixture() {
     amqp_error_lines=0 token_issue=ok rabbitmq_left_out=yes >"$KOLLA_OUT/rabbitmq.txt"
   printf '# k-orc commit bce09a0 (deploy/bases/operators/sources/k-orc.yaml)\nService\tmanaged-delete\tyes\tabsent\tabsent\tmatch\nEndpoint\tmanaged-delete\tyes\tabsent\tabsent\tmatch\nService\tmanaged-detach\tyes\tpresent\tpresent\tmatch\n' \
     >"$KOLLA_OUT/korc.tsv"
-  printf 'residue: container kolla-spike-host\naudit: 1 residue\n' >"$KOLLA_OUT/audit-interrupted.txt"
+  printf 'residue: container brownfield-kolla-host\naudit: 1 residue\n' >"$KOLLA_OUT/audit-interrupted.txt"
   printf 'note: module ip_vs is loaded\naudit: no residue\n' >"$KOLLA_OUT/audit-final.txt"
 }
 
@@ -95,7 +95,7 @@ setup() {
   run "$RECORD_SH"
   assert_eq "exit status" 0 "$status"
   assert_not_contains "no warning" "$output" "::warning::"
-  assert_eq "the title" "# Kolla-Ansible spike record" "$(head -n 1 "$KOLLA_OUT/record.md")"
+  assert_eq "the title" "# Brownfield Kolla record" "$(head -n 1 "$KOLLA_OUT/record.md")"
   assert_eq "the headings" "$HEADINGS" "$(grep '^## ' "$KOLLA_OUT/record.md")"
   assert_eq "the Answers lines" 6 "$(record_section Answers | grep -c '^- ')"
   assert_not_contains "no section is unmeasured" "$(cat "$KOLLA_OUT/record.md")" "not measured"
@@ -320,14 +320,14 @@ setup() {
   soft assert_contains "env.txt" "$(record_section Environment)" '| note | a\|b |'
 }
 
-@test "KOLLA_OUT defaults to _output/kolla-spike" {
+@test "KOLLA_OUT defaults to _output/brownfield-kolla" {
   unset KOLLA_OUT
   mkdir -p "$BATS_TEST_TMPDIR/cwd"
   cd "$BATS_TEST_TMPDIR/cwd"
   run "$RECORD_SH"
   assert_eq "exit status" 0 "$status"
-  assert_eq "the record" "# Kolla-Ansible spike record" \
-    "$(head -n 1 "$BATS_TEST_TMPDIR/cwd/_output/kolla-spike/record.md")"
+  assert_eq "the record" "# Brownfield Kolla record" \
+    "$(head -n 1 "$BATS_TEST_TMPDIR/cwd/_output/brownfield-kolla/record.md")"
 }
 
 @test "an argument exits 2 without a record" {

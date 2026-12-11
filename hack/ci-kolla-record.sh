@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# hack/ci-kolla-record.sh — Render the record of the Kolla-Ansible spike
-# (#1944) from the measurement files in KOLLA_OUT.
+# hack/ci-kolla-record.sh — Render the record of the brownfield Kolla leg
+# (#1951) from the measurement files in KOLLA_OUT.
 #
 # hack/ci-kolla-deploy.sh, hack/ci-kolla-sweep.sh and hack/ci-kolla-probe.sh
 # write their measurements into KOLLA_OUT. This script reads them and writes
@@ -20,7 +20,7 @@
 # spike's issue comment is written by hand from the record.
 #
 # Optional env vars:
-#   KOLLA_OUT — measurement directory (default: _output/kolla-spike)
+#   KOLLA_OUT — measurement directory (default: _output/brownfield-kolla)
 #
 # Usage:
 #   hack/ci-kolla-record.sh
@@ -364,7 +364,7 @@ main() {
   mkdir -p "${KOLLA_OUT}"
 
   {
-    echo "# Kolla-Ansible spike record"
+    echo "# Brownfield Kolla record"
     section Environment section_environment
     section Answers section_answers
     section Timings section_timings
