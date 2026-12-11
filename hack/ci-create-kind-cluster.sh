@@ -5,13 +5,20 @@
 
 # hack/ci-create-kind-cluster.sh — Create the e2e kind cluster on a CI runner.
 #
-# Wraps `kind create cluster` in the two things helm/kind-action does not do,
+# Wraps `kind create cluster` in the three things helm/kind-action does not do,
 # and which every e2e job on the reused `self-hosted` runners needs:
 #
-#   1. Reset the runner first (hack/ci-reset-kind-cluster.sh). A cancelled job
+#   1. Sweep the brownfield Kolla test bed off the runner, once
+#      (hack/ci-kolla-sweep.sh). A Kolla job the runner lost never reached its
+#      own sweep and left its target container, its volume and several GiB of
+#      images behind; the next e2e job on that runner removes them, whichever
+#      job it is. The sweep runs without KOLLA_OUT and KOLLA_AUDIT_FILE, so it
+#      adds no row to the measurements of the Kolla leg, whose job sets them. A
+#      sweep that fails warns and the creation goes on.
+#   2. Reset the runner (hack/ci-reset-kind-cluster.sh). A cancelled job
 #      leaves its node containers behind, and the next job's creation then fails
 #      with `node(s) already exist for a cluster with the name "cobaltcore"`.
-#   2. Retry the creation. A creation that fails leaves a partial cluster, so the
+#   3. Retry the creation. A creation that fails leaves a partial cluster, so the
 #      reset in front of the next attempt is what makes the retry a clean one.
 #
 # The binary comes from helm/kind-action's tool cache, which the composite action
@@ -39,6 +46,7 @@
 #   KIND_CREATE_ATTEMPTS     — creation attempts, reset in front of each (default: 2)
 #   KIND_CREATE_RETRY_DELAY  — seconds between attempts (default: 10)
 #   KIND_RESET_SCRIPT        — reset script path (default: hack/ci-reset-kind-cluster.sh)
+#   KOLLA_SWEEP_SCRIPT       — Kolla sweep script path (default: hack/ci-kolla-sweep.sh)
 #   WITH_REGISTRY_CACHE      — `true` adds the registry-mirror patch to KIND_CONFIG,
 #                              which must then be set (default: false)
 #
@@ -56,6 +64,7 @@ KIND_WAIT="${KIND_WAIT:-60s}"
 KIND_CREATE_ATTEMPTS="${KIND_CREATE_ATTEMPTS:-2}"
 KIND_CREATE_RETRY_DELAY="${KIND_CREATE_RETRY_DELAY:-10}"
 KIND_RESET_SCRIPT="${KIND_RESET_SCRIPT:-${SCRIPT_DIR}/ci-reset-kind-cluster.sh}"
+KOLLA_SWEEP_SCRIPT="${KOLLA_SWEEP_SCRIPT:-${SCRIPT_DIR}/ci-kolla-sweep.sh}"
 WITH_REGISTRY_CACHE="${WITH_REGISTRY_CACHE:-false}"
 KIND_CLUSTER_LABEL="io.x-k8s.kind.cluster"
 
@@ -181,6 +190,22 @@ render_registry_cache_config() {
   log "Kind config with the registry-mirror patch: ${CREATE_CONFIG}"
 }
 
+# ---------------------------------------------------------------------------
+# sweep_kolla — Remove what a lost brownfield Kolla job left on the runner.
+# KOLLA_OUT and KOLLA_AUDIT_FILE are unset for the call, so the sweep writes no
+# measurement into the Kolla leg's record. A sweep that fails warns: the
+# residue it leaves costs disk, and the creation of this job's cluster does not
+# depend on it.
+# ---------------------------------------------------------------------------
+sweep_kolla() {
+  log "=== Sweep the brownfield Kolla test bed off the runner ==="
+  local rc=0
+  env -u KOLLA_OUT -u KOLLA_AUDIT_FILE bash "${KOLLA_SWEEP_SCRIPT}" || rc=$?
+  if ((rc != 0)); then
+    echo "::warning::hack/ci-create-kind-cluster.sh: the Kolla-Ansible sweep exited ${rc}; residue may be left on this runner" >&2
+  fi
+}
+
 main() {
   if [[ -z "${CLUSTER_NAME}" ]]; then
     echo "::error::hack/ci-create-kind-cluster.sh needs CLUSTER_NAME (or KIND_CLUSTER)." >&2
@@ -209,6 +234,11 @@ main() {
     exit 2
   fi
 
+  if [[ ! -f "${KOLLA_SWEEP_SCRIPT}" ]]; then
+    echo "::error::sweep script '${KOLLA_SWEEP_SCRIPT}' does not exist." >&2
+    exit 2
+  fi
+
   if ! KIND_BIN="$(resolve_kind)"; then
     echo "::error::kind is not on PATH and no binary was found in the runner tool cache." >&2
     exit 2
@@ -224,6 +254,8 @@ main() {
   if [[ "${WITH_REGISTRY_CACHE}" == "true" ]]; then
     render_registry_cache_config
   fi
+
+  sweep_kolla
 
   local attempt=1
   while ((attempt <= KIND_CREATE_ATTEMPTS)); do

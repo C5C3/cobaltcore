@@ -22,6 +22,12 @@
 # read what kind received after the script removed its file. The cases that
 # render for real skip without mikefarah yq.
 #
+# Before the first reset the script sweeps the brownfield Kolla test bed off
+# the runner with hack/ci-kolla-sweep.sh, once, with KOLLA_OUT and
+# KOLLA_AUDIT_FILE unset. A sweep stub logs the two variables it sees; a sweep
+# that fails warns and the cluster is still created, a missing sweep script is
+# a usage error before anything is reset, and no usage error runs the sweep.
+#
 # Usage: bin/bats tests/unit/hack/ci_create_kind_cluster.bats
 
 load '../../lib/bats/common'
@@ -52,6 +58,7 @@ tool_cache_arch() {
 #   STUB_KIND_CREATE_FAILS  — how many leading create attempts fail (default 0)
 #   STUB_KIND_CREATE_SILENT — `true` exits 0 without registering the cluster
 #   STUB_RESET_EXIT         — exit code of the reset stub (default 0)
+#   STUB_SWEEP_EXIT         — exit code of the Kolla sweep stub (default 0)
 write_stubs() {
   local dir="$1" state="$2"
   mkdir -p "$dir"
@@ -145,6 +152,16 @@ mv "\$STATE.next" "\$STATE"
 exit 0
 STUB
   chmod +x "$dir/reset.sh"
+
+  cat >"$dir/sweep.sh" <<STUB
+#!/bin/bash
+# Test stub Kolla sweep — logs the two variables the create script must unset
+# for it. The real script's own behaviour is pinned in
+# tests/unit/hack/ci_kolla_sweep.bats.
+echo "sweep \$* KOLLA_OUT=\${KOLLA_OUT-<unset>} KOLLA_AUDIT_FILE=\${KOLLA_AUDIT_FILE-<unset>}" >>"$STUB_DIR/calls.log"
+exit "\${STUB_SWEEP_EXIT:-0}"
+STUB
+  chmod +x "$dir/sweep.sh"
 }
 
 # new_case <state lines…> — Fresh temp dir with the given node inventory. Sets
@@ -173,6 +190,7 @@ run_create() {
     export PATH="$STUB_DIR/bin:/usr/bin:/bin"
     env -u CLUSTER_NAME -u KIND_CLUSTER -u KIND_CONFIG -u WITH_REGISTRY_CACHE \
       KIND_RESET_SCRIPT="$tmp/bin/reset.sh" \
+      KOLLA_SWEEP_SCRIPT="$tmp/bin/sweep.sh" \
       KIND_CREATE_RETRY_DELAY=0 \
       TMPDIR="$tmp/tmpdir" \
       "$@" bash "$CREATE_SH"
@@ -328,6 +346,63 @@ assert_mirror_patch() {
   assert_nonzero_exit "exits non-zero" "$status"
   assert_contains "annotates the mismatch" \
     "$output" "::error::'kind create cluster' reported success but kind does not list a cluster named 'cobaltcore'."
+}
+
+# ---------------------------------------------------------------------------
+# The brownfield Kolla sweep in front of the creation
+# ---------------------------------------------------------------------------
+@test "sweeps the Kolla test bed once, before the first reset, without KOLLA_OUT and KOLLA_AUDIT_FILE" {
+  local tmp
+  new_case
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_KIND_CREATE_FAILS=1 \
+    KOLLA_OUT="$tmp/out" KOLLA_AUDIT_FILE="$tmp/out/audit-final.txt"
+
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "sweeps once for two attempts" "1" "$(count_in_log "^sweep ")"
+  assert_eq "resets in front of each attempt" "2" "$(count_in_log "reset cobaltcore")"
+  assert_eq "the sweep comes first, without arguments and both variables" \
+    "sweep  KOLLA_OUT=<unset> KOLLA_AUDIT_FILE=<unset>" "$(head -n 1 "$STUB_DIR/calls.log")"
+  assert_file_not_exists "$tmp/out"
+}
+
+@test "a sweep that fails warns and the cluster is still created" {
+  local tmp
+  new_case
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore STUB_SWEEP_EXIT=1
+
+  assert_eq "exits 0" "0" "$status"
+  assert_contains "warns about the residue" "$output" \
+    "::warning::hack/ci-create-kind-cluster.sh: the Kolla-Ansible sweep exited 1; residue may be left on this runner"
+  assert_eq "creates the cluster once" "1" "$(count_in_log "kind create cluster")"
+  assert_eq "the cluster is there" "node-1 cobaltcore" "$(cat "$tmp/state")"
+}
+
+@test "a missing sweep script is a usage error before any reset" {
+  local tmp
+  new_case "stale1 cobaltcore"
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KOLLA_SWEEP_SCRIPT="$tmp/does-not-exist.sh"
+
+  assert_eq "exits 2" "2" "$status"
+  assert_contains "names the missing file" "$output" \
+    "::error::sweep script '$tmp/does-not-exist.sh' does not exist."
+  assert_eq "resets nothing" "0" "$(count_in_log "reset ")"
+  assert_eq "creates nothing" "0" "$(count_in_log "kind create cluster")"
+  assert_eq "the leftover is untouched" "stale1 cobaltcore" "$(cat "$tmp/state")"
+}
+
+@test "a usage error exits 2 without running the sweep" {
+  local tmp
+  new_case
+
+  run run_create "$tmp" CLUSTER_NAME=cobaltcore KIND_CONFIG="$tmp/does-not-exist.yaml"
+
+  assert_eq "exits 2" "2" "$status"
+  assert_contains "names the missing config" "$output" \
+    "::error::kind config '$tmp/does-not-exist.yaml' does not exist."
+  assert_eq "never sweeps" "0" "$(count_in_log "^sweep ")"
 }
 
 # ---------------------------------------------------------------------------

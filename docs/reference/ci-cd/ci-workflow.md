@@ -3215,7 +3215,7 @@ runner.
 | --- | --- |
 | 0 | Resolves the kind version: the `version` input, else the `KIND_VERSION="v<x.y.z>"` line of `hack/install-test-deps.sh`; a file without one fails the step |
 | 1 | `helm/kind-action` with `install_only: true` and `ignore_failed_clean: true`: installs the pinned kind and kubectl binaries and registers the post-job `kind delete cluster` as a best-effort net, without creating anything |
-| 2 | `hack/ci-create-kind-cluster.sh`: resets the runner through `hack/ci-reset-kind-cluster.sh`, creates the cluster, and retries a failed creation. Under `WITH_REGISTRY_CACHE=true` every attempt uses one rendered copy of `config` |
+| 2 | `hack/ci-create-kind-cluster.sh`: sweeps the brownfield Kolla test bed off the runner once through `hack/ci-kolla-sweep.sh`, resets the runner through `hack/ci-reset-kind-cluster.sh`, creates the cluster, and retries a failed creation. Under `WITH_REGISTRY_CACHE=true` every attempt uses one rendered copy of `config` |
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -3250,6 +3250,17 @@ clears a stale `cobaltcore-mgmt` that `hack/deploy-mgmt-cluster.sh` would
 otherwise adopt as an existing cluster. A job that creates a second cluster of
 its own keeps it: the first reset in a job leaves a marker in `RUNNER_TEMP`, and
 later resets remove only the cluster they are about to create.
+
+**The Kolla sweep.** Before the first reset the script runs
+`hack/ci-kolla-sweep.sh` once, with `KOLLA_OUT` and `KOLLA_AUDIT_FILE` unset. A
+run of the job `e2e-brownfield-kolla` that the runner lost never reaches its own
+sweep and leaves its target container, its volume and several GiB of images
+behind. The next e2e job on that runner removes them, whichever job it is. The
+two unset variables keep this sweep out of the record of
+`e2e-brownfield-kolla`, whose job sets them. A sweep that fails prints
+`::warning::hack/ci-create-kind-cluster.sh: the Kolla-Ansible sweep exited <n>; residue may be left on this runner`
+and the creation goes on. `KOLLA_SWEEP_SCRIPT` names the script; a path that
+does not exist exits 2 before anything is reset.
 
 **The retry.** A failed creation leaves its partial cluster on the host, so the
 reset before the next attempt removes the partial cluster. Two attempts is the
@@ -3307,7 +3318,7 @@ Pinned by four shell suites:
 cluster on its own and that every job that creates one ends with the teardown,
 `tests/unit/hack/ci_reset_kind_cluster.bats` covers the sweep,
 `tests/unit/hack/ci_create_kind_cluster.bats` covers the creation, its
-retry and the registry-cache render, and
+retry, the Kolla sweep and the registry-cache render, and
 `tests/unit/hack/ci_delete_kind_cluster.bats` covers the teardown.
 
 ## Composite Action: setup-test-deps
