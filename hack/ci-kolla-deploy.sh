@@ -83,14 +83,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=hack/ci-kolla-common.sh
 source "${SCRIPT_DIR}/ci-kolla-common.sh"
 
-# No Renovate rule for the pins of this script and its two pin files: the e2e
-# leg that keeps the deployment owns them (#1951).
-# stable/2026.1 of https://opendev.org/openstack/kolla-ansible, read on
-# 2026-12-10.
+# Renovate follows KOLLA_ANSIBLE_REF as a digest of stable/2026.1 and
+# BASE_IMAGE as a digest of its tag, in the group brownfield-kolla, which never
+# automerges. APT_SNAPSHOT, hack/ci-kolla-constraints.txt and the Galaxy
+# collections of hack/ci-kolla-collections.yml move by hand
+# (docs/reference/testing/brownfield-kolla-e2e-tests.md, Pinned inputs).
+# KOLLA_ANSIBLE_REF is a commit of stable/2026.1 of
+# https://opendev.org/openstack/kolla-ansible.
 KOLLA_ANSIBLE_REF="6b50dc55ab9667d0297f07b2f18c2a88a877f146"
 KOLLA_ANSIBLE_URL="https://opendev.org/openstack/kolla-ansible"
-# ubuntu:24.04 on 2026-12-11, the base Kolla run 48657120306 built from. Its
-# packages date from 2026-11-20.
+# BASE_IMAGE is ubuntu:24.04 at a digest. When the digest moves, check the date
+# of the new image's packages: APT_SNAPSHOT below must not be older.
 BASE_IMAGE="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 # The snapshot of the Ubuntu archive (snapshot.ubuntu.com) the target's
 # packages come from. It must not be older than BASE_IMAGE's packages: an

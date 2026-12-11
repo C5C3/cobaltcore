@@ -2,14 +2,16 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Ansible collections that hack/ci-kolla-deploy.sh installs for the
-# spike (#1944) in place of `kolla-ansible install-deps`: the collections of
-# requirements.yml and requirements-core.yml of Kolla-Ansible at
-# KOLLA_ANSIBLE_REF, at the versions spike run 48657120306 installed within
-# their ranges, and community.library_inventory_filtering_v1, which
-# community.docker pulls in. openstack.kolla is the head of its
-# stable/2026.1 branch on 2026-12-06. No Renovate rule: the e2e leg that
-# keeps the deployment owns its pins (#1951).
+# The Ansible collections that hack/ci-kolla-deploy.sh installs in place of
+# `kolla-ansible install-deps`: the collections of requirements.yml and
+# requirements-core.yml of Kolla-Ansible at KOLLA_ANSIBLE_REF, at the
+# versions run 48657120306 of the spike of #1944 installed within their
+# ranges, and community.library_inventory_filtering_v1, which
+# community.docker pulls in. openstack.kolla is a commit of its
+# stable/2026.1 branch. Renovate follows that commit as a digest of
+# stable/2026.1 in the group brownfield-kolla; the Galaxy
+# collections move by hand with KOLLA_ANSIBLE_REF
+# (docs/reference/testing/brownfield-kolla-e2e-tests.md).
 ---
 collections:
   - name: https://opendev.org/openstack/ansible-collection-kolla
