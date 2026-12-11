@@ -1661,7 +1661,10 @@ set 780 for the `multinode` entry: the scheduled nights of 2026-11-01 and
 the seven entries sum to 845 minutes, `e2e-chaos-random` adds 120 and
 `build-e2e-images` a wall of 120, so the walls allow 1085 minutes. The job name of
 the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
-`e2e-chaos-junit-report-multinode` reach the report like every entry's.
+`e2e-chaos-junit-report-multinode` reach the report like every entry's. The job
+`e2e-brownfield-kolla` runs on the night as well, and the script leaves every job
+named `e2e-brownfield-kolla / <job>` out of the total and the table
+(`BUDGET_EXEMPT_RE`), so its minutes count against no budget.
 
 ### e2e-ovn-overlay
 

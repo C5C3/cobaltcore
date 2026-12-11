@@ -453,7 +453,7 @@ on the open issue of the title that `github-actions[bot]` opened, or opens one:
 | `Nightly chaos suite <suite> is red` | A suite of an entry that is not green failed; one issue per suite, read from the entry's JUnit report |
 | `Nightly chaos leg <leg> is red` | An entry is not green and names no failed suite: it hit its wall, a step outside the suites failed, or its report is missing or unreadable |
 | `Nightly chaos run is red` | No entry ran, because `changes` or `build-e2e-images` did not succeed |
-| `Nightly chaos run is over its runner budget` | The completed self-hosted jobs of the night took more than 780 minutes together |
+| `Nightly chaos run is over its runner budget` | The completed self-hosted jobs of the night, `e2e-brownfield-kolla` left out, took more than 780 minutes together |
 
 A suite or entry issue names the entry, the suite and the job, and quotes the
 failure message inside a fence. Every night writes a table of the entries, their
@@ -467,7 +467,8 @@ measured self-hosted minutes. #1395 raised the budget to 720 minutes for the
 random run, and #1392 to 780 for the `multinode` entry. The seven job timeouts sum
 to 845 minutes and `build-e2e-images` adds a wall of 120. The scheduled nights of
 2026-11-01 and 2026-11-02 measured 574 and 591 minutes, and the `multinode` entry
-adds about 130. A night over 780 minutes files the budget issue above.
+adds about 130. A night over 780 minutes files the budget issue above. The
+night also runs `e2e-brownfield-kolla`, whose minutes stay out of the budget.
 
 **Matrix entries and what they carry:** the `pod` entry runs the PodChaos suites
 of the keystone stack, the Keystone outage suites of Glance, Placement and
