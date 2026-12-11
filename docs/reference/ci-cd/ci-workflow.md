@@ -2905,25 +2905,26 @@ would read as a runner with nothing left. Exit 2 covers a missing `docker`.
 
 #### hack/ci-kolla-probe.sh
 
-`hack/ci-kolla-probe.sh <reach|rabbitmq|korc>` reads `KOLLA_WORK/target.env` as
-data. Each check runs one embedded Python program in the pod `kolla-probe` or in
-`kolla_toolbox`, which takes the admin password from its environment. The pods,
-the Secrets and the NodePort Service `kolla-http` live in the namespace
-`kolla-probe`.
+`hack/ci-kolla-probe.sh reach` reads `KOLLA_WORK/target.env` as data. Each check
+runs one embedded Python program in the pod `kolla-probe` or in `kolla_toolbox`,
+which takes the admin password from its environment. The pods, the Secret and
+the NodePort Service `kolla-http` live in the namespace `kolla-probe`. Any other
+probe name exits 2.
 
-| Probe | Checks | Fails on |
-| --- | --- | --- |
-| `reach` | From the pod: Keystone's `/v3` on the VIP, a password login of `admin`, the server greeting of ProxySQL on the VIP and of MariaDB on the API address, and Memcached's `version`. From `kolla_toolbox`: the NodePort Service at the kind node's address on `brownfield-kolla`, and its ClusterIP | any row but the ClusterIP row, which shows whether a route would be needed |
-| `rabbitmq` | The `rabbitmq` container, the notification driver of the rendered `keystone.conf`, Keystone's health, AMQP errors in its logs, and a token issue | `rabbitmq_left_out=no` |
-| `korc` | Per case, a seeded service and endpoint: `managed-delete` expects the row gone after the CR's delete, `managed-detach` and `import-then-promote` expect it kept. Every Endpoint CR names the import of the Region `RegionOne`; when that import is not `Available`, no Endpoint CR is applied and the Endpoint rows read `no-region` at once | a row that differs from K-ORC's source, a CR not `Available` in time, or a Region import that is not `Available` |
+`reach` writes six rows to `reach.tsv`. From the pod: Keystone's `/v3` on the VIP
+(`keystone-version`), a password login of `admin` (`keystone-token`), the server
+greeting of ProxySQL on the VIP (`proxysql`) and of MariaDB on the API address
+(`mariadb`), and Memcached's `version` (`memcached`). From `kolla_toolbox`: the
+NodePort Service at the kind node's address on `brownfield-kolla` (`nodeport`).
+The target reaches kind through a NodePort only, so no row reads a ClusterIP. The
+probe fails on any row that is not `ok`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
 | `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Directory that holds `target.env` |
 | `KIND_CLUSTER` | `cobaltcore` | kind cluster |
-| `KORC_SOURCE` | `deploy/bases/operators/sources/k-orc.yaml` | Flux source that names the K-ORC commit recorded in `korc.tsv` |
-| `WAIT_TIMEOUT` | `180s` | Wait for a pod or a K-ORC CR |
+| `WAIT_TIMEOUT` | `180s` | Wait for the probe pods |
 
 #### hack/ci-kolla-record.sh
 
