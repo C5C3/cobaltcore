@@ -1040,7 +1040,8 @@ func TestReconcileBarbican_ProjectedChildFields(t *testing.T) {
 	g.Expect(b.Spec.Gateway).NotTo(BeIdenticalTo(cp.Spec.Services.Barbican.Gateway))
 
 	g.Expect(b.Spec.Deployment.Replicas).To(Equal(commonv1.DefaultReplicas))
-	g.Expect(b.Spec.APIServer).To(BeNil(), "the child-side uWSGI defaults stay authoritative")
+	g.Expect(b.Spec.APIServer).To(Equal(&barbicanv1alpha1.APIServerSpec{UWSGI: &commonv1.UWSGISpec{Threads: 4}}),
+		"the thread default is written, the process count stays with the child-side default")
 	g.Expect(b.Spec.DBClean).To(BeNil(), "spec.dbClean stays nil while services.barbican.dbClean is unset")
 	g.Expect(metav1.IsControlledBy(b, cp)).To(BeTrue(),
 		"the projected Barbican must carry the ControlPlane controller owner reference")
@@ -2438,7 +2439,8 @@ func TestReconcileBarbican_MirrorStoreLookupFailurePropagates(t *testing.T) {
 }
 
 // TestReconcileBarbican_NoSizingProjectsTodaysChild pins the no-roll
-// guarantee.
+// guarantee: the replica count and the uWSGI thread default, which the
+// barbican-operator renders for an unset field too.
 func TestReconcileBarbican_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := barbicanControlPlane()
@@ -2448,7 +2450,9 @@ func TestReconcileBarbican_NoSizingProjectsTodaysChild(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	b := getProjectedBarbican(t, r.Client, cp)
 	expectUnsized(g, b.Spec.Deployment, commonv1.DefaultReplicas)
-	g.Expect(b.Spec.APIServer).To(BeNil())
+	g.Expect(b.Spec.APIServer).To(Equal(&barbicanv1alpha1.APIServerSpec{
+		UWSGI: &commonv1.UWSGISpec{Threads: barbicanv1alpha1.DefaultUWSGIThreads},
+	}))
 	g.Expect(b.Spec.Autoscaling).To(BeNil())
 	g.Expect(b.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(b.Spec.Jobs).To(BeNil())

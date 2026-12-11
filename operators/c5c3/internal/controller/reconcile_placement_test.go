@@ -824,7 +824,8 @@ func TestReconcilePlacement_ProjectedChildFields(t *testing.T) {
 	g.Expect(pl.Spec.SecretStoreRef.Name).To(Equal("openbao-tenant-store"))
 
 	g.Expect(pl.Spec.Deployment.Replicas).To(Equal(commonv1.DefaultReplicas))
-	g.Expect(pl.Spec.APIServer).To(BeNil(), "the child-side uWSGI defaults stay authoritative")
+	g.Expect(pl.Spec.APIServer).To(Equal(&placementv1alpha1.APIServerSpec{UWSGI: &commonv1.UWSGISpec{Threads: 4}}),
+		"the thread default is written, the process count stays with the child-side default")
 	g.Expect(metav1.IsControlledBy(pl, cp)).To(BeTrue(),
 		"the projected Placement must carry the ControlPlane controller owner reference")
 }
@@ -1527,7 +1528,8 @@ func TestReconcilePlacement_MirrorStoreLookupFailurePropagates(t *testing.T) {
 }
 
 // TestReconcilePlacement_NoSizingProjectsTodaysChild pins the no-roll
-// guarantee.
+// guarantee: the replica count and the uWSGI thread default, which the
+// placement-operator renders for an unset field too.
 func TestReconcilePlacement_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := placementControlPlane()
@@ -1537,7 +1539,9 @@ func TestReconcilePlacement_NoSizingProjectsTodaysChild(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	pl := getProjectedPlacement(t, r.Client, cp)
 	expectUnsized(g, pl.Spec.Deployment, commonv1.DefaultReplicas)
-	g.Expect(pl.Spec.APIServer).To(BeNil())
+	g.Expect(pl.Spec.APIServer).To(Equal(&placementv1alpha1.APIServerSpec{
+		UWSGI: &commonv1.UWSGISpec{Threads: placementv1alpha1.DefaultUWSGIThreads},
+	}))
 	g.Expect(pl.Spec.Autoscaling).To(BeNil())
 	g.Expect(pl.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(pl.Spec.Jobs).To(BeNil())
@@ -1545,7 +1549,7 @@ func TestReconcilePlacement_NoSizingProjectsTodaysChild(t *testing.T) {
 
 // TestReconcilePlacement_SizingProjectsAndClears projects Minimal plus
 // overrides onto the child, then clears spec.sizing and finds every value
-// reverted.
+// reverted, the uWSGI block to the Placement thread default.
 func TestReconcilePlacement_SizingProjectsAndClears(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := placementControlPlane()
@@ -1575,7 +1579,9 @@ func TestReconcilePlacement_SizingProjectsAndClears(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	pl = getProjectedPlacement(t, r.Client, cp)
 	expectUnsized(g, pl.Spec.Deployment, commonv1.DefaultReplicas)
-	g.Expect(pl.Spec.APIServer).To(BeNil())
+	g.Expect(pl.Spec.APIServer).To(Equal(&placementv1alpha1.APIServerSpec{
+		UWSGI: &commonv1.UWSGISpec{Threads: placementv1alpha1.DefaultUWSGIThreads},
+	}), "clearing the sizing writes the thread default over the Minimal threads: 1")
 	g.Expect(pl.Spec.Autoscaling).To(BeNil())
 	g.Expect(pl.Spec.Jobs).To(BeNil())
 }

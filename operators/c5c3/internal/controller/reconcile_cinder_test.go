@@ -1075,15 +1075,16 @@ func TestReconcileCinder_ProjectedChildFields(t *testing.T) {
 		"the projected Cinder must carry the ControlPlane controller owner reference")
 }
 
-// TestReconcileCinder_LeavesTuningBlocksUnset pins the Placement posture on the
-// blocks the ControlPlane deliberately does not drive, and the one replica it does
-// write on the scheduler, volume and backup Deployments. Those three blocks are
+// TestReconcileCinder_ProjectsThreadDefaultLeavesTuningBlocksUnset pins the
+// Placement posture on the blocks the ControlPlane deliberately does not drive,
+// the uWSGI thread default it does write on the API, and the one replica it
+// does write on the scheduler, volume and backup Deployments. Those three blocks are
 // struct values, so the apply carries them either way and the API server defaults
 // their replicas to three. Volume and backup take the one replica the Cinder CRD's
 // CEL rules admit, because a second cinder-volume process under the same host
 // identity is what the NFS drivers refuse; the scheduler takes the one the cinder
 // operator's defaulting webhook gives a standalone CR.
-func TestReconcileCinder_LeavesTuningBlocksUnset(t *testing.T) {
+func TestReconcileCinder_ProjectsThreadDefaultLeavesTuningBlocksUnset(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := cinderControlPlane()
 	r := newCinderTestReconciler(t, cp)
@@ -1101,7 +1102,8 @@ func TestReconcileCinder_LeavesTuningBlocksUnset(t *testing.T) {
 	g.Expect(cn.Spec.Backup).To(Equal(cinderv1alpha1.CinderBackupSpec{
 		Deployment: commonv1.DeploymentSpec{Replicas: 1},
 	}), "the backup block carries the pinned replica count and nothing else")
-	g.Expect(cn.Spec.API.UWSGI).To(BeNil(), "the child-side uWSGI defaults stay authoritative")
+	g.Expect(cn.Spec.API.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: 4}),
+		"the thread default is written, the process count stays with the child-side default")
 	g.Expect(cn.Spec.DBPurge).To(BeNil(), "scheduling the database purge stays a standalone-CR decision")
 	g.Expect(cn.Spec.NetworkPolicy).To(BeNil())
 	g.Expect(cn.Spec.Autoscaling).To(BeNil())
@@ -2902,7 +2904,9 @@ func TestReconcileCinder_MirrorStoreLookupFailurePropagates(t *testing.T) {
 }
 
 // TestReconcileCinder_NoSizingProjectsTodaysChild pins the no-roll guarantee:
-// the API at three, the scheduler, volume and backup at one, and nothing else.
+// the API at three with the uWSGI thread default, which the cinder-operator
+// renders for an unset field too, the scheduler, volume and backup at one, and
+// nothing else.
 func TestReconcileCinder_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := cinderControlPlane()
@@ -2915,7 +2919,7 @@ func TestReconcileCinder_NoSizingProjectsTodaysChild(t *testing.T) {
 	expectUnsized(g, cn.Spec.Scheduler.Deployment, 1)
 	expectUnsized(g, cn.Spec.Volume.Deployment, 1)
 	expectUnsized(g, cn.Spec.Backup.Deployment, 1)
-	g.Expect(cn.Spec.API.UWSGI).To(BeNil())
+	g.Expect(cn.Spec.API.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: cinderv1alpha1.DefaultUWSGIThreads}))
 	g.Expect(cn.Spec.Autoscaling).To(BeNil())
 	g.Expect(cn.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(cn.Spec.Jobs).To(BeNil())

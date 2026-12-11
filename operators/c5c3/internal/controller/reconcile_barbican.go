@@ -475,9 +475,10 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	barbican.Spec.Gateway = cp.Spec.Services.Barbican.Gateway.DeepCopy()
 
 	// Project the resolved spec.sizing.barbican onto the API Deployment, the
-	// uWSGI and autoscaling blocks and the Job pods. spec.apiServer is set only
-	// when the sizing names a process or thread count, so the child-side uWSGI
-	// defaults apply otherwise.
+	// uWSGI and autoscaling blocks and the Job pods. spec.apiServer always
+	// carries the thread count, the sizing's or the front end's default, so a
+	// thread count the child stored before is replaced (projectUWSGI). An unset
+	// process count stays with the child-side uWSGI default.
 	sizing, err := r.effectiveSizing(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving sizing: %w", err)
@@ -487,10 +488,8 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 		bnSizing = *sizing.Barbican
 	}
 	uwsgi, autoscaling, budget := projectAPI(&barbican.Spec.Deployment, sizing.PodPlacementSpec, bnSizing.API,
-		barbicanv1alpha1.APIPodSelector(barbican.Name))
-	if uwsgi != nil {
-		barbican.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{UWSGI: uwsgi}
-	}
+		barbicanv1alpha1.APIPodSelector(barbican.Name), barbicanv1alpha1.DefaultUWSGIThreads)
+	barbican.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{UWSGI: uwsgi}
 	barbican.Spec.Autoscaling = autoscaling
 	barbican.Spec.PodDisruptionBudget = budget
 	barbican.Spec.Jobs = projectJobs(bnSizing.Jobs)

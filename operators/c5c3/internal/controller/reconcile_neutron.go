@@ -373,10 +373,10 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 
 	// Project the resolved spec.sizing.neutron onto the API Deployment, the
 	// uWSGI and autoscaling blocks, the RPC worker Deployments and the Job pods.
-	// spec.apiServer is set only when the sizing names a process or thread
-	// count. The worker block sizes the periodic workers and the OVN maintenance
-	// worker alike, and it carries no spread: no single pod selector covers both
-	// Deployments, so the child forbids one there.
+	// spec.apiServer always carries the thread count, the sizing's or the front
+	// end's default (projectUWSGI). The worker block sizes the periodic workers
+	// and the OVN maintenance worker alike, and it carries no spread: no single
+	// pod selector covers both Deployments, so the child forbids one there.
 	sizing, err := r.effectiveSizing(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving sizing: %w", err)
@@ -386,10 +386,8 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		nnSizing = *sizing.Neutron
 	}
 	uwsgi, autoscaling, budget := projectAPI(&nn.Spec.Deployment, sizing.PodPlacementSpec, nnSizing.API,
-		neutronv1alpha1.APIPodSelector(nn.Name))
-	if uwsgi != nil {
-		nn.Spec.APIServer = &neutronv1alpha1.APIServerSpec{UWSGI: uwsgi}
-	}
+		neutronv1alpha1.APIPodSelector(nn.Name), neutronv1alpha1.DefaultUWSGIThreads)
+	nn.Spec.APIServer = &neutronv1alpha1.APIServerSpec{UWSGI: uwsgi}
 	nn.Spec.Autoscaling = autoscaling
 	nn.Spec.PodDisruptionBudget = budget
 	projectWorkers(&nn.Spec.Workers.Deployment, sizing.PodPlacementSpec, nnSizing.Workers, commonv1.DefaultReplicas)

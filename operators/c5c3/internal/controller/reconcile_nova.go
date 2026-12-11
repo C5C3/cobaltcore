@@ -652,7 +652,7 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	top := sizing.PodPlacementSpec
 
 	nv.Spec.API.UWSGI, nv.Spec.Autoscaling, nv.Spec.PodDisruptionBudget = projectAPI(&nv.Spec.API.Deployment, top, nvSizing.API,
-		novav1alpha1.APIPodSelector(nv.Name))
+		novav1alpha1.APIPodSelector(nv.Name), novav1alpha1.DefaultAPIUWSGIThreads)
 
 	// The metadata API, with the shared secret its caller signs requests with. The
 	// reference is resolved rather than materialised, so a ControlPlane that stops
@@ -669,7 +669,7 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	}
 	projectDeployment(&nv.Spec.Metadata.Deployment, top, metadata, novav1alpha1.DefaultComponentReplicas,
 		novav1alpha1.MetadataPodSelector(nv.Name))
-	nv.Spec.Metadata.UWSGI = projectUWSGI(metadataProcesses)
+	nv.Spec.Metadata.UWSGI = projectUWSGI(metadataProcesses, novav1alpha1.DefaultMetadataUWSGIThreads)
 
 	nv.Spec.Scheduler.Workers = projectWorker(&nv.Spec.Scheduler.Deployment, top, nvSizing.Scheduler,
 		novav1alpha1.DefaultComponentReplicas, novav1alpha1.SchedulerPodSelector(nv.Name))

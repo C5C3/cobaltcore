@@ -2001,8 +2001,11 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 
 	g.Expect(projectedPlacement.Spec.Deployment.Replicas).To(Equal(commonv1.DefaultReplicas),
 		"replicas fall back to the shared operator default when services.placement sets none")
-	g.Expect(projectedPlacement.Spec.APIServer).To(BeNil(),
-		"spec.apiServer is deliberately unset — the child-side uWSGI defaults stay authoritative")
+	// spec.apiServer carries the uWSGI thread default. The process count stays
+	// with the child: the placement defaulting webhook fills it.
+	g.Expect(projectedPlacement.Spec.APIServer).NotTo(BeNil(), "spec.apiServer carries the uWSGI thread default")
+	g.Expect(projectedPlacement.Spec.APIServer.UWSGI).NotTo(BeNil())
+	g.Expect(projectedPlacement.Spec.APIServer.UWSGI.Threads).To(Equal(placementv1alpha1.DefaultUWSGIThreads))
 
 	// The child is co-located with the ControlPlane, so ownership is a controller
 	// owner reference rather than the labels a cross-namespace child carries.
@@ -2553,8 +2556,11 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(projectedNeutron.Spec.OVN.CentralRef.Namespace).To(Equal(ns.Name),
 		"an empty ref namespace resolves to the ControlPlane's own namespace")
 
-	g.Expect(projectedNeutron.Spec.APIServer).To(BeNil(),
-		"spec.apiServer is deliberately unset: the child-side uWSGI defaults stay authoritative")
+	// spec.apiServer carries the uWSGI thread default. The process count stays
+	// with the child: the neutron defaulting webhook fills it.
+	g.Expect(projectedNeutron.Spec.APIServer).NotTo(BeNil(), "spec.apiServer carries the uWSGI thread default")
+	g.Expect(projectedNeutron.Spec.APIServer.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNeutron.Spec.APIServer.UWSGI.Threads).To(Equal(neutronv1alpha1.DefaultUWSGIThreads))
 	g.Expect(projectedNeutron.Spec.OVNDBSync).To(BeNil(),
 		"spec.ovnDBSync is deliberately unset: the child-side schedule stays authoritative")
 
@@ -2702,6 +2708,21 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(cinderOwner).NotTo(BeNil(), "Cinder child must be controller-owned by the ControlPlane")
 	g.Expect(cinderOwner.Kind).To(Equal("ControlPlane"))
 	g.Expect(cinderOwner.Name).To(Equal(cp.Name))
+
+	// A Cinder child that holds threads: 1 in its API's uWSGI block from before
+	// the upgrade, which the cinder defaulting webhook stored while the shared
+	// CRD default was still one, gives way to the thread default on the
+	// ControlPlane's next apply, like the Nova child below.
+	g.Expect(c.Patch(ctx, projectedCinder, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"api":{"uwsgi":{"threads":1}}}}`)),
+		client.FieldOwner("cinder-webhook-stand-in"))).To(Succeed(), "store threads: 1 on the Cinder child")
+	g.Expect(projectedCinder.Spec.API.UWSGI.Threads).To(Equal(int32(1)), "the patch response carries the stored value")
+	g.Eventually(func(g Gomega) {
+		live := &cinderv1alpha1.Cinder{}
+		g.Expect(c.Get(ctx, cinderKey, live)).To(Succeed())
+		g.Expect(live.Spec.API.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.API.UWSGI.Threads).To(Equal(cinderv1alpha1.DefaultUWSGIThreads),
+			"the ControlPlane's apply must replace the stored threads: 1 with the thread default")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 
 	// The satellites: one CinderBackend per declared volume backend and the one
 	// CinderBackupBackend. Each carries the entry's BARE name (a rename would strand
@@ -3066,6 +3087,36 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(novaOwner).NotTo(BeNil(), "Nova child must be controller-owned by the ControlPlane")
 	g.Expect(novaOwner.Kind).To(Equal("ControlPlane"))
 	g.Expect(novaOwner.Name).To(Equal(cp.Name))
+
+	// Both uWSGI blocks carry the thread default of their front end, so the
+	// child renders the same --threads with or without the ControlPlane. The
+	// process counts stay with the child: the nova defaulting webhook fills them.
+	g.Expect(projectedNova.Spec.API.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNova.Spec.API.UWSGI.Threads).To(Equal(novav1alpha1.DefaultAPIUWSGIThreads))
+	g.Expect(projectedNova.Spec.Metadata.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNova.Spec.Metadata.UWSGI.Threads).To(Equal(novav1alpha1.DefaultMetadataUWSGIThreads))
+
+	// A Nova child that holds threads: 1 in both uWSGI blocks from before the
+	// upgrade, which the nova defaulting webhook stored while the shared CRD
+	// default was still one, gives way to the thread defaults on the
+	// ControlPlane's next apply. The merge patch stands in for those
+	// webhook-written values under a field manager of its own; the Owns watch
+	// triggers the pass and the forced apply takes the fields back.
+	g.Expect(c.Patch(ctx, projectedNova, client.RawPatch(types.MergePatchType,
+		[]byte(`{"spec":{"api":{"uwsgi":{"threads":1}},"metadata":{"uwsgi":{"threads":1}}}}`)),
+		client.FieldOwner("nova-webhook-stand-in"))).To(Succeed(), "store threads: 1 on the Nova child")
+	g.Expect(projectedNova.Spec.API.UWSGI.Threads).To(Equal(int32(1)), "the patch response carries the stored value")
+	g.Expect(projectedNova.Spec.Metadata.UWSGI.Threads).To(Equal(int32(1)))
+	g.Eventually(func(g Gomega) {
+		live := &novav1alpha1.Nova{}
+		g.Expect(c.Get(ctx, novaKey, live)).To(Succeed())
+		g.Expect(live.Spec.API.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.API.UWSGI.Threads).To(Equal(novav1alpha1.DefaultAPIUWSGIThreads),
+			"the ControlPlane's apply must replace the stored threads: 1 with the thread default")
+		g.Expect(live.Spec.Metadata.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.Metadata.UWSGI.Threads).To(Equal(novav1alpha1.DefaultMetadataUWSGIThreads),
+			"the ControlPlane's apply must replace the stored metadata threads: 1 with the thread default")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 
 	// The network service's side of the same wire: reconcileNeutron projects
 	// spec.nova onto the Neutron child from the notifier registration, so the

@@ -22,7 +22,6 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
-	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
@@ -261,7 +260,7 @@ func TestProjectAPI_CarriesAutoscalingBehavior(t *testing.T) {
 		g := NewGomegaWithT(t)
 		api := withBehavior()
 		var d commonv1.DeploymentSpec
-		_, autoscaling, _ := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, api, selector)
+		_, autoscaling, _ := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, api, selector, keystonev1alpha1.DefaultUWSGIThreads)
 		g.Expect(autoscaling).To(Equal(api.Autoscaling))
 		*autoscaling.Behavior.ScaleDown.StabilizationWindowSeconds = 300
 		g.Expect(api.Autoscaling.Behavior.ScaleDown.StabilizationWindowSeconds).To(HaveValue(Equal(int32(15))),
@@ -271,9 +270,9 @@ func TestProjectAPI_CarriesAutoscalingBehavior(t *testing.T) {
 	t.Run("an unset autoscaling projects nil", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		var d commonv1.DeploymentSpec
-		_, autoscaling, _ := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, apiReplicas(1), selector)
+		_, autoscaling, _ := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, apiReplicas(1), selector, keystonev1alpha1.DefaultUWSGIThreads)
 		g.Expect(autoscaling).To(BeNil())
-		_, autoscaling, _ = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, nil, selector)
+		_, autoscaling, _ = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, nil, selector, keystonev1alpha1.DefaultUWSGIThreads)
 		g.Expect(autoscaling).To(BeNil())
 	})
 
@@ -302,27 +301,33 @@ func TestProjectAPI_ProjectsPodDisruptionBudget(t *testing.T) {
 	selector := keystonev1alpha1.APIPodSelector("cp-keystone")
 	var d commonv1.DeploymentSpec
 
-	_, _, budget := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, nil, selector)
+	_, _, budget := projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, nil, selector, keystonev1alpha1.DefaultUWSGIThreads)
 	g.Expect(budget).To(BeNil())
-	_, _, budget = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, apiReplicas(3), selector)
+	_, _, budget = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, apiReplicas(3), selector, keystonev1alpha1.DefaultUWSGIThreads)
 	g.Expect(budget).To(BeNil())
 
 	api := apiReplicas(3)
 	api.PodDisruptionBudget = &commonv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr.To(intstr.FromInt32(1))}
-	_, _, budget = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, api, selector)
+	_, _, budget = projectAPI(&d, c5c3v1alpha1.PodPlacementSpec{}, api, selector, keystonev1alpha1.DefaultUWSGIThreads)
 	g.Expect(budget).To(Equal(api.PodDisruptionBudget))
 	*budget.MaxUnavailable = intstr.FromString("50%")
 	g.Expect(api.PodDisruptionBudget.MaxUnavailable).To(HaveValue(Equal(intstr.FromInt32(1))),
 		"changing the child's copy must leave the ControlPlane's block unchanged")
 }
 
+// TestProjectUWSGIAndJobs pins the uWSGI block projectUWSGI returns: never
+// nil, an unset thread count taking the default it is handed, a set one kept,
+// and an unset process count left zero for the child to default.
 func TestProjectUWSGIAndJobs(t *testing.T) {
 	g := NewGomegaWithT(t)
-	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{})).To(BeNil())
-	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{Processes: ptr.To[int32](4)})).To(
-		Equal(&commonv1.UWSGISpec{Processes: 4}), "an unset thread count stays zero for the child to default")
-	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{Threads: ptr.To[int32](2)})).To(
-		Equal(&commonv1.UWSGISpec{Threads: 2}))
+	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{}, 4)).To(
+		Equal(&commonv1.UWSGISpec{Threads: 4}), "an empty sizing still carries the front end's thread default")
+	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{Processes: ptr.To[int32](4)}, 4)).To(
+		Equal(&commonv1.UWSGISpec{Processes: 4, Threads: 4}), "an unset thread count takes the front end's default")
+	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{Threads: ptr.To[int32](2)}, 4)).To(
+		Equal(&commonv1.UWSGISpec{Threads: 2}), "a set thread count wins over the default")
+	g.Expect(projectUWSGI(c5c3v1alpha1.ProcessSizingSpec{Processes: ptr.To[int32](2), Threads: ptr.To[int32](1)}, 4)).To(
+		Equal(&commonv1.UWSGISpec{Processes: 2, Threads: 1}), "a set threads: 1 stays one")
 
 	g.Expect(projectJobs(nil)).To(BeNil())
 	g.Expect(projectJobs(&c5c3v1alpha1.JobSizingSpec{})).To(BeNil())
@@ -336,21 +341,6 @@ func TestProjectUWSGIAndJobs(t *testing.T) {
 	g.Expect(jobs.Resources.Requests.Cpu().String()).To(Equal("50m"))
 	g.Expect(jobs.PriorityClassName).To(BeNil())
 	g.Expect(jobs.NodeSelector).To(BeNil(), "the Jobs keep falling back to the API Deployment's placement")
-}
-
-func TestGlanceAPIServer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	both := c5c3v1alpha1.ProcessSizingSpec{Processes: ptr.To[int32](2), Threads: ptr.To[int32](3)}
-
-	// Both counts land in the uwsgi block and nothing else is projected, so the
-	// deprecated workers field stays unset.
-	g.Expect(glanceAPIServer(both)).To(Equal(&glancev1alpha1.APIServerSpec{
-		UWSGI: &commonv1.UWSGISpec{Processes: 2, Threads: 3},
-	}))
-	g.Expect(glanceAPIServer(c5c3v1alpha1.ProcessSizingSpec{Threads: ptr.To[int32](3)})).To(Equal(&glancev1alpha1.APIServerSpec{
-		UWSGI: &commonv1.UWSGISpec{Threads: 3},
-	}))
-	g.Expect(glanceAPIServer(c5c3v1alpha1.ProcessSizingSpec{})).To(BeNil())
 }
 
 // TestReconcileServices_SizingProjectsVerticalAutoscaling follows the

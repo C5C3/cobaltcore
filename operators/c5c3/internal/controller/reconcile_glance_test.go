@@ -1509,10 +1509,11 @@ func TestReconcileGlance_ImportPluginsClearedProjectsNil(t *testing.T) {
 		"clearing the ControlPlane selection must run no import plugin on the child again")
 }
 
-// TestReconcileGlance_DoesNotSetAPIServer pins the child-side defaults contract:
-// the projection must leave spec.apiServer unset so the release-conditional
-// glance defaults stay authoritative.
-func TestReconcileGlance_DoesNotSetAPIServer(t *testing.T) {
+// TestReconcileGlance_ProjectsAPIServerThreadDefault pins the spec.apiServer
+// a ControlPlane without sizing writes: the uWSGI block with the Glance thread
+// default and nothing else, so the process count and the deprecated workers
+// field stay with the child-side defaults.
+func TestReconcileGlance_ProjectsAPIServerThreadDefault(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := glanceControlPlane()
 	r := newGlanceTestReconciler(t, cp)
@@ -1521,7 +1522,7 @@ func TestReconcileGlance_DoesNotSetAPIServer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 
 	gl := getProjectedGlance(t, r.Client, cp)
-	g.Expect(gl.Spec.APIServer).To(BeNil())
+	g.Expect(gl.Spec.APIServer).To(Equal(&glancev1alpha1.APIServerSpec{UWSGI: &commonv1.UWSGISpec{Threads: 4}}))
 }
 
 // TestReconcileGlance_DBCredentialExternalSecretShape verifies the Static opt-out
@@ -2319,7 +2320,9 @@ func TestReconcileGlance_MirrorStoreLookupFailurePropagates(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal(reasonServiceRegistrationError))
 }
 
-// TestReconcileGlance_NoSizingProjectsTodaysChild pins the no-roll guarantee.
+// TestReconcileGlance_NoSizingProjectsTodaysChild pins the no-roll guarantee:
+// the replica count and the uWSGI thread default, which the glance-operator
+// renders for an unset field too.
 func TestReconcileGlance_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := glanceControlPlane()
@@ -2329,7 +2332,9 @@ func TestReconcileGlance_NoSizingProjectsTodaysChild(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	gl := getProjectedGlance(t, r.Client, cp)
 	expectUnsized(g, gl.Spec.Deployment, commonv1.DefaultReplicas)
-	g.Expect(gl.Spec.APIServer).To(BeNil())
+	g.Expect(gl.Spec.APIServer).To(Equal(&glancev1alpha1.APIServerSpec{
+		UWSGI: &commonv1.UWSGISpec{Threads: glancev1alpha1.DefaultUWSGIThreads},
+	}))
 	g.Expect(gl.Spec.Autoscaling).To(BeNil())
 	g.Expect(gl.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(gl.Spec.Jobs).To(BeNil())
