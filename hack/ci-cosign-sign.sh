@@ -32,6 +32,7 @@
 #                         the runner; names the certificate identity
 #
 # Optional env vars:
+#   COSIGN_WORKFLOW_REF — signing job workflow ref when called by another workflow
 #   COSIGN_ATTEMPTS — attempts per command (default: 3)
 #   COSIGN_DELAY    — seconds before the first retry, tripled for each
 #                     further one (default: 5, as in hack/ci-helm-push.sh)
@@ -44,12 +45,13 @@ if [[ $# -ne 1 ]] || [[ ! "$1" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
 fi
 ref="$1"
 
-if [[ -z "${GITHUB_WORKFLOW_REF:-}" ]]; then
+workflow_ref=${COSIGN_WORKFLOW_REF:-${GITHUB_WORKFLOW_REF:-}}
+if [[ -z "${workflow_ref}" ]]; then
   echo "::error::GITHUB_WORKFLOW_REF is not set; it names the certificate identity the signature is verified against" >&2
   exit 2
 fi
 issuer="https://token.actions.githubusercontent.com"
-identity="https://github.com/${GITHUB_WORKFLOW_REF}"
+identity="https://github.com/${workflow_ref}"
 
 attempts="${COSIGN_ATTEMPTS:-3}"
 delay="${COSIGN_DELAY:-5}"

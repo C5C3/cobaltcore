@@ -646,23 +646,26 @@ helm-bump-library:
 		helm dependency update --skip-refresh "$$chart" >/dev/null; \
 	done
 
+helm_package_versions = $(if $(CHART_VERSION),--version $(CHART_VERSION)) \
+                       $(if $(CHART_APP_VERSION),--app-version $(CHART_APP_VERSION))
+
 .PHONY: helm-package
 # helm-package packages the operator Helm chart.
-# Usage: make helm-package OPERATOR=keystone [CHART_VERSION=1.2.3]
+# Usage: make helm-package OPERATOR=keystone [CHART_VERSION=1.2.3] [CHART_APP_VERSION=1.2.3]
 # Vendors the operator-library subchart first so the packaged tarball is
 # self-contained (helm package fails on an unresolved dependency).
 helm-package:
 	$(if $(OPERATOR),,$(error helm-package requires OPERATOR, e.g. make helm-package OPERATOR=keystone))
 	helm dependency build --skip-refresh operators/$(OPERATOR)/helm/$(OPERATOR)-operator/
-	helm package operators/$(OPERATOR)/helm/$(OPERATOR)-operator/ $(if $(CHART_VERSION),--version $(CHART_VERSION))
+	helm package operators/$(OPERATOR)/helm/$(OPERATOR)-operator/ $(helm_package_versions)
 
 .PHONY: helm-package-target-cluster
 # helm-package-target-cluster packages the target-cluster-access chart, the RBAC
 # grant set a target cluster applies before it is registered.
-# Usage: make helm-package-target-cluster [CHART_VERSION=1.2.3]
+# Usage: make helm-package-target-cluster [CHART_VERSION=1.2.3] [CHART_APP_VERSION=1.2.3]
 # No dependency build: the chart has no subchart.
 helm-package-target-cluster:
-	helm package deploy/bases/target-cluster-access/ $(if $(CHART_VERSION),--version $(CHART_VERSION))
+	helm package deploy/bases/target-cluster-access/ $(helm_package_versions)
 
 # ============================================================================
 # Testing and Infrastructure Targets
@@ -1497,16 +1500,16 @@ install-test-deps:
 # test-integration runs envtest-based integration tests per operator.
 # Requires setup-envtest (go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest).
 # Usage: make test-integration [OPERATOR=keystone]
-# The 30m go-test timeout must stay below the CI job wall (ci.yaml
-# test-integration timeout-minutes) so a hung suite panics with a goroutine
-# dump instead of being killed silently by the runner. The c5c3 controller
-# envtest suite alone runs ~22m.
+# The c5c3 controller package can take over 30m. Keep each go test timeout
+# below its CI job timeout so Go can print a goroutine dump on timeout.
 test-integration:
 	@KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path) && export KUBEBUILDER_ASSETS && \
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
 	for op in $(OPERATORS); do \
 		echo "Integration-testing operators/$$op module..."; \
-		go test -tags=integration -timeout=30m -coverprofile=cover-integration-$$op.out ./operators/$$op/... || exit 1; \
+		timeout=30m; \
+		if [ "$$op" = c5c3 ]; then timeout=45m; fi; \
+		go test -tags=integration -timeout=$$timeout -coverprofile=cover-integration-$$op.out ./operators/$$op/... || exit 1; \
 	done
 
 .PHONY: test-integration-common

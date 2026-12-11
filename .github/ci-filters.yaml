@@ -443,6 +443,8 @@ docs:
 # waiver list, or the Makefile targets behind them must re-run Helm
 # validation.
 helm:
+  # The candidate workflow packages and renders the charts from these sources.
+  - '.github/workflows/component-release.yaml'
   - 'operators/*/helm/**'
   - 'deploy/bases/target-cluster-access/**'
   - 'hack/gen-helm-values-schema.py'
@@ -450,12 +452,8 @@ helm:
   - 'hack/verify-helm-released-values.sh'
   - 'hack/helm-removed-values.yaml'
   - 'Makefile'
-# The target-cluster-access chart is published outside the
-# per-operator helm-push matrix, so it needs its own gate. The two
-# scripts push and sign the chart, so a change to either publishes
-# and signs it again. ci.yaml stays out: it changes in most pull
-# requests, and each match pushes the same chart version again
-# under a new digest.
+# The resolver reports edits to the access chart and its publishing tools
+# separately. Candidate publication selects this chart from the release catalog.
 target_cluster_chart:
   - 'deploy/bases/target-cluster-access/**'
   - 'hack/ci-helm-push.sh'

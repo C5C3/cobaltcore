@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify the target-cluster-chart change signal reaches the
-# helm-push-target-cluster job in .github/workflows/ci.yaml.
+# changes job in .github/workflows/ci.yaml.
 #
 # The signal crosses four places, and a mismatch in any of them is silent:
 # GitHub Actions resolves an unknown `needs.<job>.outputs.<name>` to the empty
@@ -61,15 +61,14 @@ run_resolve() {
     "$(resolve_output target-cluster-chart refs/heads/main "$ALL_OPERATORS_FIXTURE")"
 }
 
-@test "a v* tag publishes the chart whatever the filter says" {
+@test "a v* tag selects the chart whatever the filter says" {
   assert_eq "the release pipeline forces the chart on" \
     "target-cluster-chart=true" "$(run_resolve refs/tags/v1.2.3 false)"
 }
 
 @test "ci.yaml passes the filter in and reads the output back out" {
   assert_filter_is_wired target_cluster_chart target-cluster-chart
-  assert_file_matches "the push job gates on it" "$CI_YAML" \
-    "needs.changes.outputs.target-cluster-chart == 'true'"
+
 }
 
 @test "a chart change also re-runs helm-validate" {
