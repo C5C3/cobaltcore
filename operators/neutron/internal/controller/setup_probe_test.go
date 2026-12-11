@@ -5,10 +5,8 @@
 package controller
 
 import (
-	"errors"
 	"testing"
 
-	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 
@@ -38,15 +36,9 @@ func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
 		},
 	}
 	for _, c := range controllers {
-		for _, probed := range c.probed {
-			t.Run(c.name+"/"+probed.Kind, func(t *testing.T) {
-				t.Parallel()
-				g := NewGomegaWithT(t)
-				noAnswer := errors.New("connection refused")
-				mgr := mctestutil.UnprobeableManager(t, testScheme(), probed.GroupKind(), noAnswer)
-
-				g.Expect(c.setup(mgr)).To(MatchError(noAnswer))
-			})
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			mctestutil.AssertSetupFailsOnUnprobeableKinds(t, testScheme(), c.setup, c.probed...)
+		})
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -22,13 +21,9 @@ import (
 // labels its API pods, since an enforcing CNI judges the probe after the Service
 // DNAT.
 func TestChartNetworkPolicy_AdmitsAPIHealthCheck(t *testing.T) {
-	g := NewGomegaWithT(t)
 	barbican := &barbicanv1alpha1.Barbican{ObjectMeta: metav1.ObjectMeta{Name: "barbican", Namespace: "openstack"}}
 	apiPod := componentLabels(barbican, naming.ComponentAPI)
 	svc := buildBarbicanService(barbican, true)
-	g.Expect(svc.Spec.Ports).To(HaveLen(1))
-	port := svc.Spec.Ports[0].TargetPort.IntVal
 
-	g.Expect(testutil.ChartEgressAdmits(t, filepath.Join("..", "..", "helm", "barbican-operator"), apiPod, port)).To(BeTrue(),
-		"the chart NetworkPolicy must admit TCP %d to the pods labelled %v", port, apiPod)
+	testutil.AssertChartAdmitsServiceTargetPort(t, filepath.Join("..", "..", "helm", "barbican-operator"), apiPod, svc)
 }

@@ -5,11 +5,9 @@
 package controller
 
 import (
-	"errors"
 	"testing"
 
-	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
@@ -20,14 +18,7 @@ import (
 // to fail its start on that probe's error instead of running without the watch
 // for a kind the cluster may serve.
 func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
-	for _, probed := range []schema.GroupVersionKind{httpRouteGVK, deployment.VPAGVK} {
-		t.Run(probed.Kind, func(t *testing.T) {
-			t.Parallel()
-			g := NewGomegaWithT(t)
-			noAnswer := errors.New("connection refused")
-			mgr := mctestutil.UnprobeableManager(t, testScheme(), probed.GroupKind(), noAnswer)
-
-			g.Expect((&PlacementReconciler{}).SetupWithManager(mgr)).To(MatchError(noAnswer))
-		})
-	}
+	mctestutil.AssertSetupFailsOnUnprobeableKinds(t, testScheme(), func(mgr mcmanager.Manager) error {
+		return (&PlacementReconciler{}).SetupWithManager(mgr)
+	}, httpRouteGVK, deployment.VPAGVK)
 }

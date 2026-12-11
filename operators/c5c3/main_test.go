@@ -21,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/yaml"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 )
 
 // TestSchemeRegistersAllExpectedGVKs asserts the package-level scheme — built by
@@ -29,8 +31,6 @@ import (
 // missing AddToScheme would otherwise only surface at runtime as a "no kind is
 // registered for the type ..." crash on the first reconcile.
 func TestSchemeRegistersAllExpectedGVKs(t *testing.T) {
-	g := NewGomegaWithT(t)
-
 	expected := []schema.GroupVersionKind{
 		// c5c3 own types.
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "ControlPlane"},
@@ -75,10 +75,7 @@ func TestSchemeRegistersAllExpectedGVKs(t *testing.T) {
 		{Group: "", Version: "v1", Kind: "Secret"},
 	}
 
-	for _, gvk := range expected {
-		g.Expect(scheme.Recognizes(gvk)).To(BeTrue(),
-			"scheme must recognise %s (a reconciler creates/owns/watches it)", gvk)
-	}
+	testutil.AssertSchemeRecognizes(t, scheme, expected...)
 }
 
 // TestSchemeDoesNotRegisterMemcached documents the DECISION that the Memcached CR

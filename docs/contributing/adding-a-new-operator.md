@@ -50,7 +50,8 @@ The keystone operator is the reference consumer for most packages listed (for
 | `internal/common/policy` | oslo policy handling: `LoadPolicyFromConfigMap`, `RenderPolicyYAML`, `MergePolicies`, `ValidatePolicyRules` |
 | `internal/common/plugins` | Paste-pipeline and middleware/plugin config rendering for services with a paste-deploy stack |
 | `internal/common/pysettings` | Python-settings rendering for non-INI services (Django `local_settings.py`); see the design decisions below |
-| `internal/common/testutil/envtest` | envtest bootstrap, `BuildScheme`, `CommonExternalSchemes`, `CommonFakeCRDDirs`, `StartManagedEnvTest`, `SetupEnvTestWithCRDs` (webhook-less), `SetupUnstartedManager` |
+| `internal/common/testutil/envtest` | envtest bootstrap, `BuildScheme`, `CommonExternalSchemes`, `CommonFakeCRDDirs`, `StartManagedEnvTest`, `SetupEnvTestWithCRDs` (webhook-less), `SetupUnstartedManager`, and `Operator` (an operator's CRD and webhook paths, sibling CRDs and controller schemes, with the `Setup`, `SetupNoWebhook`, `SetupWithController` and `SetupMinimal` setups) |
+| `internal/common/testutil` | Contract checks every operator runs: `AssertOperatorDashboard` (the Grafana dashboard against the registered metrics), `AssertRemoteChildKindsRegistered` (the remote child kinds against the binary's scheme), `AssertChartAdmitsServiceTargetPort` (the chart's NetworkPolicy egress hook against a Service target port); `testutil/multicluster` adds `AssertSetupFailsOnUnprobeableKinds` for the optional-kind probes |
 
 A second database block on one CR passes a derived instance name (`<cr>-api`)
 to `ReconcileProvision`, `ReconcileConnectionSecret` and `FinalizeOwnedInstance`, so
@@ -156,14 +157,19 @@ bottom when scaffolding `operators/<op>/`:
   patch statuses. The `e2e-`, `chaos-` and `tempest-` flags only report; the
   components section auto-scales via `operators/*` globs.
 - **Dashboards:** ship `operators/<op>/dashboards/<op>-operator.json` with a
-  `dashboard_test.go` asserting the JSON parses and every metric a panel
-  references is registered by the operator. Only the keystone dashboard is
-  staged into the kind Prometheus stack; no deploy change is needed.
-- **Tests:** `operators/<op>/internal/testutil/` wraps
-  `internal/common/testutil/envtest` with the op-local CRD/webhook paths and
-  scheme list; E2E suites live under `tests/e2e/<op>/` (one directory per
-  feature, mirroring `tests/e2e/keystone/`), plus at least one chaos suite
-  under `tests/e2e-chaos/`.
+  `dashboard_test.go` that calls `testutil.AssertOperatorDashboard`. It checks
+  that the JSON parses, carries the panel set, and references only metrics the
+  operator registers. Only the keystone dashboard is staged into the kind
+  Prometheus stack; no deploy change is needed.
+- **Tests:** `operators/<op>/internal/testutil/envtest_setup.go` declares a
+  `commonenvtest.Operator` with the module directory, any sibling CRDs, and the
+  external schemes the reconciler registers. It re-exports the operator's
+  setups as `Setup<Op>EnvTest`, `Setup<Op>EnvTestNoWebhook` and
+  `Setup<Op>EnvTestWithController`. `main_test.go`, `setup_probe_test.go` and
+  `chart_networkpolicy_test.go` call the shared contract checks listed above.
+  E2E suites live under `tests/e2e/<op>/` (one directory per feature,
+  mirroring `tests/e2e/keystone/`), plus at least one chaos suite under
+  `tests/e2e-chaos/`.
 - **Deploy stack:** a flux HelmRelease under `deploy/bases/operators/releases/`
   with the matching kind-overlay suspend patch, plus the literal lists in
   `hack/deploy-infra.sh` (the un-suspend step and the ServiceMonitor toggle)
