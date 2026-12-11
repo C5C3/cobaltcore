@@ -441,7 +441,8 @@ an alias for it.
 **Nightly run:** a `schedule` event at 22:00 UTC runs every entry against
 `main`, and `workflow_dispatch` runs the same on demand
 (`gh workflow run ci.yaml --ref main`). The resolver switches on
-`build-e2e-images` and this job alone. A night passes `--fail-fast=false` to
+`build-e2e-images`, this job and the two other jobs of the night,
+`e2e-chaos-random` and `e2e-brownfield-kolla`. A night passes `--fail-fast=false` to
 chainsaw, which overrides `failFast: true` of the config, so a red suite skips
 none of the entry's later suites; a pull request keeps `failFast`. After a
 scheduled night the GitHub-hosted job `report-nightly-chaos` lists the run's jobs

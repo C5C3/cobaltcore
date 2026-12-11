@@ -63,7 +63,7 @@ expect_all() {
 }
 
 # The jobs a cheap change must never schedule.
-EXPENSIVE="e2e-chaos e2e-chaos-random e2e-prometheus e2e-controlplane e2e-controlplane-sso e2e-external-keystone e2e-autoscaling e2e-multicluster e2e-orders-multicluster keystone-pressure tempest"
+EXPENSIVE="e2e-chaos e2e-chaos-random e2e-brownfield-kolla e2e-prometheus e2e-controlplane e2e-controlplane-sso e2e-external-keystone e2e-autoscaling e2e-multicluster e2e-orders-multicluster keystone-pressure tempest"
 
 SENTINEL_TARGETS='{"target":["__none__"]}'
 SENTINEL_OPERATORS='{"operator":["__none__"]}'
@@ -627,9 +627,10 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
 # ---------------------------------------------------------------------------
 
 # expect_night — the outputs of a scheduled or dispatched run: the chaos legs,
-# the random chaos run and the image build they load, nothing else.
+# the random chaos run, the brownfield Kolla job and the image build they
+# load, nothing else.
 expect_night() {
-  expect_all true e2e-chaos e2e-chaos-random build-e2e-images
+  expect_all true e2e-chaos e2e-chaos-random e2e-brownfield-kolla build-e2e-images
   expect noop false
   expect_all false go docs helm target-cluster-chart e2e-infra e2e-prometheus \
     e2e-controlplane e2e-controlplane-sso e2e-external-keystone \
@@ -642,7 +643,7 @@ expect_night() {
   expect_all "$SENTINEL_OPERATORS" e2e-operators e2e-operator-upgrade-operators
 }
 
-@test "schedule runs only the chaos legs" {
+@test "schedule runs only the night's jobs" {
   scenario "a scheduled run with no filter and no labels" refs/heads/main \
     EVENT_NAME=schedule
   expect_night
@@ -718,6 +719,7 @@ expect_night() {
   scenario "the emitted output set" refs/heads/main FILTER_glance=true
   local expected key
   expected="noop go docs helm target-cluster-chart e2e-infra e2e-chaos e2e-chaos-random
+    e2e-brownfield-kolla
     e2e-prometheus e2e-controlplane e2e-controlplane-sso e2e-external-keystone
     e2e-autoscaling e2e-multicluster e2e-orders-multicluster e2e-ovn-overlay e2e-nova-libvirt
     e2e-bgp-fabric e2e-operator-upgrade tempest measure-sizing

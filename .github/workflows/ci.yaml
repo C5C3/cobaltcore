@@ -11,10 +11,12 @@ name: CI
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
-  # The nightly chaos run (#1388): every e2e-chaos leg and e2e-chaos-random
-  # (#1395) against main, and nothing else; it ends before Performance (01:30)
+  # The night: the nightly chaos run (#1388), every e2e-chaos leg and
+  # e2e-chaos-random (#1395), and the brownfield Kolla job e2e-brownfield-kolla
+  # (#1951) against main, and nothing else; it ends before Performance (01:30)
   # and the Flux path (02:45). report-nightly-chaos files a red scheduled
-  # night; a dispatch (gh workflow run ci.yaml --ref main) files nothing.
+  # chaos night; a dispatch (gh workflow run ci.yaml --ref main) files
+  # nothing.
   schedule:
     - cron: "0 22 * * *"
   workflow_dispatch:
@@ -57,7 +59,8 @@ jobs:
   # shared e2e substrate or the workflow plumbing runs a canary, e2e-infra and
   # the keystone leg. A triage label resolves to nothing (noop). A tag push
   # forces every area and operator, a push to main keeps the publish matrix,
-  # and a scheduled or dispatched run is the nightly chaos run alone.
+  # and a scheduled or dispatched run is the night: the chaos run and
+  # e2e-brownfield-kolla.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -70,6 +73,7 @@ jobs:
       e2e-infra: ${{ steps.result.outputs.e2e-infra }}
       e2e-chaos: ${{ steps.result.outputs.e2e-chaos }}
       e2e-chaos-random: ${{ steps.result.outputs.e2e-chaos-random }}
+      e2e-brownfield-kolla: ${{ steps.result.outputs.e2e-brownfield-kolla }}
       e2e-prometheus: ${{ steps.result.outputs.e2e-prometheus }}
       e2e-controlplane: ${{ steps.result.outputs.e2e-controlplane }}
       e2e-controlplane-sso: ${{ steps.result.outputs.e2e-controlplane-sso }}

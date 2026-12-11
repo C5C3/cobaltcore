@@ -297,6 +297,14 @@ tests_chaos_random:
   - 'deploy/overlays/metal-stack/dizzy-soak/**'
   - 'tests/e2e-chaos/lib/consistency.sh'
   - '.github/workflows/ci-e2e-chaos-random.yaml'
+# The brownfield Kolla job's own files: its suite and workflow, the
+# hack/ci-kolla-* scripts and pin files that build the test bed, and
+# the operator deployment it shares with the External-mode job.
+tests_brownfield_kolla:
+  - 'tests/e2e-brownfield-kolla/**'
+  - '.github/workflows/ci-e2e-brownfield-kolla.yaml'
+  - 'hack/ci-kolla-*'
+  - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
 tests_multicluster:
   - 'tests/e2e-multicluster/**'
   - 'deploy/bases/target-cluster-access/**'
