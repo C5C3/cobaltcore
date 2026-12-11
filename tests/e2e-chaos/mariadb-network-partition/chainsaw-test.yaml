@@ -32,7 +32,8 @@ spec:
   namespace: openstack
   timeouts:
     # Detecting a keystone-side partition is slow end to end: the database-aware
-    # readiness probe must accumulate three failures (3 x 30s) before the pod is
+    # readiness probe must accumulate six failures, each running its full 20 s
+    # connect timeout one after another (about 120-130 s), before the pod is
     # depooled, then the operator must observe the Deployment drop below its
     # ready replicas before it reports DeploymentReady=False. Observed detection
     # latency is ~5m, so the default 5m window left no margin and the assert

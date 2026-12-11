@@ -124,9 +124,9 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
@@ -292,9 +292,9 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
@@ -458,9 +458,9 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
@@ -654,9 +654,9 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
@@ -906,9 +906,9 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:

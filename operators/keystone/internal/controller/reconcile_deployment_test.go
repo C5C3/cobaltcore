@@ -282,11 +282,12 @@ func TestReconcileDeployment_DeploymentSpec(t *testing.T) {
 	g.Expect(container.ReadinessProbe.Exec.Command[2]).To(ContainSubstring("OS_DATABASE__CONNECTION"))
 	g.Expect(container.ReadinessProbe.Exec.Command[2]).To(ContainSubstring("create_connection"))
 	// Timings tolerate a slow-but-reachable DB (chaos latency ~10s + 2s jitter):
-	// period > probe timeout > connect timeout, with 3 failures before depooling.
+	// probe timeout > connect timeout, with 6 failures before depooling, and a
+	// 10 s period that returns the Pod about 10 s after the DB answers.
 	g.Expect(container.ReadinessProbe.InitialDelaySeconds).To(Equal(int32(10)))
-	g.Expect(container.ReadinessProbe.PeriodSeconds).To(Equal(int32(30)))
+	g.Expect(container.ReadinessProbe.PeriodSeconds).To(Equal(int32(10)))
 	g.Expect(container.ReadinessProbe.TimeoutSeconds).To(Equal(int32(25)))
-	g.Expect(container.ReadinessProbe.FailureThreshold).To(Equal(int32(3)))
+	g.Expect(container.ReadinessProbe.FailureThreshold).To(Equal(int32(6)))
 
 	// Verify startup probe httpGet /v3 port 5000 with generous
 	// failure threshold to survive slow cold starts (large DB, cold caches).
