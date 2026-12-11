@@ -177,7 +177,9 @@ under the bare `{name}`. Each pass gates on its MariaDB cluster, ensures the
 `max_user_connections` for the CR's own topology, because the mariadb-operator
 default of 10 is exceeded by the default topology before a single request is
 served. Every rolling fleet term counts its replicas plus the surge pod a
-rollout adds and one old pod that is still Terminating.
+rollout adds and one old pod that is still Terminating. The default topology,
+with four threads in both uWSGI front ends, sizes the `{name}-api` user to 156
+and the cell user to 162.
 
 The cap rises in the pass that sizes it. It is lowered only once every counted
 Deployment (the API, the metadata API, the scheduler, the conductor, and the

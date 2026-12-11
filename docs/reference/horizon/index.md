@@ -79,7 +79,7 @@ The v1 operator resolves the onboarding decisions as follows:
   new operator with an image without horizon patch 0004 leaves two Memcached
   calls per request, those of `SimultaneousSessionsMiddleware`. An older
   operator with a patched image leaves one, the fragment's. Neither
-  combination fails. Each uWSGI process, two per pod, keeps one fragment per
+  combination fails. Each uWSGI process, two per pod by default, keeps one fragment per
   theme it rendered, about 265 KB for the theme `default`, and renders it
   once after its start in about 22 ms. Fragments older pods left in
   Memcached stay until their 30-day expiry or an eviction, and nothing reads
@@ -125,8 +125,11 @@ The v1 operator resolves the onboarding decisions as follows:
   container. See [Container Images](../ci-cd/container-images.md#horizon).
 - **WSGI server: uWSGI.** Pinned in the horizon lock under `nix/locks/` from
   the base pins of `nix/base-requirements.txt` and operationally identical to the keystone
-  deployment; uWSGI loads `openstack_dashboard.wsgi` directly. No per-CR uWSGI
-  knobs in v1. uWSGI runs with `--http-keepalive`, so a client or a proxy can
+  deployment; uWSGI loads `openstack_dashboard.wsgi` directly.
+  `spec.uwsgi` sets the process and thread counts, two processes of four
+  threads when unset (`DefaultUWSGIProcesses` and `DefaultUWSGIThreads` of the
+  Horizon API package); the other uWSGI settings are fixed. uWSGI runs with
+  `--http-keepalive`, so a client or a proxy can
   send several requests on one connection. uWSGI's HTTP router closes a
   connection that has been idle for 60 seconds. uWSGI runs with
   `--buffer-size 65535` and accepts that many bytes of request line and

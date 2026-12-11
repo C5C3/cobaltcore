@@ -1941,8 +1941,8 @@ changes that make the caps testable and a third that makes the VPAs testable:
   for each service (and `…/nova/…/api-db`) before it applies the plane.
 - `spec.sizing`: every database-backed API runs `threads: 4` instead of the one
   thread `Minimal` pins, so each cap is checked at the thread count a `Standard`
-  ControlPlane projects (gate 3 of the uWSGI thread check on the
-  [sizing calibration](sizing-calibration.md) page). Keystone runs two uWSGI
+  ControlPlane projects (gate 3 of the
+  [uWSGI thread check](sizing-calibration.md#uwsgi-thread-check)). Keystone runs two uWSGI
   processes and autoscales from one pod to three on
   `targetCPUUtilization: 150`, with a `scaleDown` behavior of a 15 s window
   and a `Percent 100 / 15 s` policy. Glance, Placement, Barbican, Neutron,

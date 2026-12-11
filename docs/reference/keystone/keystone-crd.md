@@ -168,7 +168,7 @@ status:
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](#poddisruptionbudgetspec) | No | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound. |
 | `networkPolicy` | [`*NetworkPolicySpec`](#networkpolicyspec) | No | `nil` | Network isolation for Keystone API pods. When set, a NetworkPolicy restricts ingress to the API pod port (TCP 5000, or 5050 when the federation proxy is active) and derives egress for DNS, the kube-apiserver, the database, the cache, and projected federation backends. When `nil`, no NetworkPolicy is managed and traffic is unrestricted. |
 | `gateway` | [`*GatewaySpec`](#gatewayspec) | No | `nil` | Gateway API HTTPRoute configuration. When set, an HTTPRoute is created targeting the `{name}` Service on port 5000 and attached to the referenced pre-existing Gateway; `status.endpoint` uses `spec.bootstrap.publicEndpoint` when set, or `https://{hostname}/v3` otherwise. When removed, the HTTPRoute is deleted and `status.endpoint` reverts to the cluster-local Service URL. |
-| `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=1, httpKeepAlive=true) are used in the reconciler. |
+| `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=4, httpKeepAlive=true) are used in the reconciler. |
 | `logging` | [`*LoggingSpec`](#loggingspec) | No | See below | oslo.log configuration for the Keystone API container. When `nil`, the defaulting webhook materializes a baseline (`format=text`, `level=INFO`, `debug=false`, no per-logger overrides) so downstream reconciler code never sees a nil pointer. When set, zero-valued sub-fields are partially filled with the same baseline. |
 | `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for additional configuration. The render-time merge follows `plugins < operator defaults < extraConfig` (each stage merged key-wise), so `extraConfig` wins over both. Overrides of operator-owned keys are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event. Option names are validated at admission against a per-release option catalog embedded in the operator (release derived from `spec.image.tag`; an image without a tag or a release with no embedded catalog skips the check with an admission warning). Sections declared by `spec.plugins` and operator-owned keys are exempt; an unknown section or option is rejected with the section and key named, and a deprecated-but-accepted option is admitted with a warning naming its replacement. Values are never checked, and the rule is webhook-only with no CEL backstop. |
 | `suspend` | `bool` | No | `false` | Pauses the operator's reconciliation of this Keystone. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the CronJobs included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. The `suspend` fields of `fernet`, `credentialKeys`, `trustFlush` and `passwordRotation` pause one scheduled job only, while the rest of the CR keeps reconciling. See step 3 of [Reconciliation Flow](./keystone-reconciler.md#reconciliation-flow). |
@@ -180,7 +180,7 @@ Groups the pod-level knobs for the Keystone API Deployment under `spec.deploymen
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `replicas` | `int32` | No | `3` | Number of Keystone API replicas. Minimum: 1. The webhook provides a secondary default of 3 when zero. |
-| `resources` | [`*corev1.ResourceRequirements`](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | See [Resource defaults](#resource-defaults) | CPU and memory requests and limits for the Keystone API container. The operator never writes defaults into this field. It resolves them per resource when it renders the pod: `70m` CPU request, no CPU limit, and `720Mi` memory request and limit at the default uWSGI counts. The effective values show on the Deployment and its Pods, not on the CR. |
+| `resources` | [`*corev1.ResourceRequirements`](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | See [Resource defaults](#resource-defaults) | CPU and memory requests and limits for the Keystone API container. The operator never writes defaults into this field. It resolves them per resource when it renders the pod: `70m` CPU request, no CPU limit, and `912Mi` memory request and limit at the default uWSGI counts. The effective values show on the Deployment and its Pods, not on the CR. |
 | `topologySpreadConstraints` | [`[]corev1.TopologySpreadConstraint`](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/) | No | See [below](#topologyspreadconstraints) | Scheduler hints for spreading pods across zones and nodes. `nil` renders the zone constraint (`topology.kubernetes.io/zone`, MaxSkew=1, `ScheduleAnyway`) and appends a preferred pod anti-affinity term on `kubernetes.io/hostname` (weight 100) to the pod's `affinity`; a non-nil value (including `[]`) is used verbatim and switches off both. See [What the spread needs from the cluster](#what-the-spread-needs-from-the-cluster). |
 | `priorityClassName` | `*string` | No | `nil` | PriorityClass attached to the Keystone API pod spec. When set, the webhook verifies the class exists; when unset, no priority class is configured. |
 | `terminationGracePeriodSeconds` | `*int64` | No | `nil` | Grace period (seconds) granted to Keystone API pods between SIGTERM and SIGKILL during rolling updates. When `nil`, the reconciler applies `30` (the CRD schema emits no `default:` so pre-existing CRs are not mutated on operator upgrade). Minimum: `10`. Must be strictly greater than `preStopSleepSeconds`. Drives the PodSpec `terminationGracePeriodSeconds`. See [Graceful-termination fields](#graceful-termination-fields). |
@@ -217,9 +217,10 @@ The memory figure follows the process and thread count the container runs:
 ```
 
 `perProcess` is `352Mi`, and `processes` and `threads` below 1 count as 1. For
-Keystone they come from `spec.uwsgi`, so the default two processes of one thread
-come to `720Mi`, `processes: 4` to `1424Mi`, and `processes: 4, threads: 2` to
-`1552Mi`. A later change of `spec.uwsgi` moves the memory with it. Other
+Keystone they come from `spec.uwsgi`, so the default two processes of four
+threads come to `912Mi`, `processes: 4` to `1808Mi`, `processes: 4, threads: 2`
+to `1552Mi`, and `threads: 1` to `720Mi`. A later change of `spec.uwsgi` moves
+the memory with it. Other
 services use the same rule with their own counts, and Glance counts `1Gi` per
 process instead of `352Mi`; their CRD references name the figure.
 
@@ -644,15 +645,15 @@ reconcile. Removing the block returns it to `minAvailable: 1`.
 ## UWSGISpec
 
 Configures the uWSGI application server parameters for the Keystone API container. This is a pointer field (`*UWSGISpec`) on `KeystoneSpec` — when `nil`,
-the reconciler uses hardcoded defaults (processes=2, threads=1, httpKeepAlive=true)
+the reconciler uses hardcoded defaults (processes=2, threads=4, httpKeepAlive=true)
 and the webhook does **not** inject a default `UWSGISpec`. When set (even as
-`uwsgi: {}`), the webhook defaults zero-valued sub-fields and the reconciler reads
-from the spec.
+`uwsgi: {}`), the webhook defaults zero-valued sub-fields except `threads` and
+the reconciler reads from the spec.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `processes` | `int32` | No | `2` | Number of uWSGI worker processes. Minimum: 1. Maps to `--processes` in the container command. |
-| `threads` | `int32` | No | `1` | Number of threads per uWSGI worker process. Minimum: 1. Maps to `--threads` in the container command. |
+| `threads` | `int32` | No | unset (`4` at render time) | Number of threads per uWSGI worker process. Minimum: 1. Maps to `--threads` in the container command. Neither the CRD schema nor the webhook stores a default: an unset count renders `DefaultUWSGIThreads` (`4`) of the Keystone API package, so a later change of that constant reaches every resource that never set the field. A stored count, including a `1` that an earlier CRD default wrote, keeps its value. The webhook rejects a negative count with `threads must be at least 1 when set`. |
 | `httpKeepAlive` | `*bool` | No | `true` | Enables the `--http-keepalive` flag on the uWSGI process. When `false`, the flag is omitted. A nil-preserving pointer: unset means the documented default (`true`) is restored by the webhook. See [HTTPKeepAlive defaulting](#httpkeepalive-defaulting). |
 | `harakiri` | `*int32` | No | `nil` (flag omitted) | Caps the per-request worker lifetime (seconds) via `--harakiri` while uWSGI serves. Minimum: `1`. uWSGI does not enforce it during the graceful shutdown that SIGTERM starts, see [Shutdown sequence](#shutdown-sequence). The webhook additionally enforces `harakiri < terminationGracePeriodSeconds − preStopSleepSeconds`. See [Graceful-termination fields](#graceful-termination-fields). |
 | `httpKeepAliveTimeout` | `*int32` | No | `nil` (bare `--http-keepalive`) | Idle time (seconds) a keep-alive connection may stay open between requests, rendered as `--http-keepalive=<n>`. Minimum: `2`. Values below 2 are rejected on create and when an update changes the field, since uWSGI reads 1 as no idle timer and 0 as keep-alive off. An update that keeps a 1 stored under the earlier minimum is admitted with a warning, and the bare `--http-keepalive` is rendered for it. Rendered only when `httpKeepAlive=true` (the webhook rejects a non-nil timeout combined with `httpKeepAlive=false`). Recommended to set `≤ preStopSleepSeconds` so idle sockets close before SIGTERM reaches uWSGI. See [Graceful-termination fields](#graceful-termination-fields). |
@@ -678,7 +679,7 @@ of configuration:
 | `--shutdown-sockets` | Fixed — an idle worker shuts down the socket the HTTP router forwards to, so a request that arrives during the shutdown fails at once |
 | `--threaded-logger` | Fixed — a master thread reads the log pipe while the master waits for the workers, so every log line up to `goodbye to uWSGI.` reaches the container log; the images carry a uWSGI patch that keeps the exit drain from racing this thread ([Container Images](../ci-cd/container-images.md#service-images)) |
 | `--processes <N>` | `spec.uwsgi.processes` (default: 2) |
-| `--threads <N>` | `spec.uwsgi.threads` (default: 1) |
+| `--threads <N>` | `spec.uwsgi.threads` (default: 4) |
 | `--pyargv=--config-dir=/etc/keystone/keystone.conf.d/` | Fixed — passes config directory to Keystone |
 
 ### Open-files limit
@@ -757,8 +758,10 @@ an explicit `false`. The defaulting webhook restores the documented default
 (`true`) only when the pointer is nil, and preserves an explicit `true` or
 `false` verbatim. This means:
 
-- `uwsgi: {}` → processes=2, threads=1, httpKeepAlive=true (all webhook-defaulted)
-- `uwsgi: {processes: 4}` → processes=4, threads=1, httpKeepAlive=true
+- `uwsgi: {}` → processes=2 and httpKeepAlive=true (webhook-defaulted); threads
+  stays unset and renders 4
+- `uwsgi: {processes: 4}` → processes=4, httpKeepAlive=true; threads stays unset
+  and renders 4
 - `uwsgi: {httpKeepAlive: false}` → httpKeepAlive stays `false` (explicit value
   is preserved)
 
@@ -2042,7 +2045,6 @@ Sets spec fields to their documented defaults when they carry zero values. Expli
 | `spec.bootstrap.adminUser` | `== ""` | `"admin"` |
 | `spec.bootstrap.region` | `== ""` | `"RegionOne"` |
 | `spec.uwsgi.processes` | `== 0` (when `spec.uwsgi` is non-nil) | `2` — webhook only; when `spec.uwsgi` is `nil`, the reconciler applies this default internally. |
-| `spec.uwsgi.threads` | `== 0` (when `spec.uwsgi` is non-nil) | `1` — same nil-pointer caveat as processes. |
 | `spec.uwsgi.httpKeepAlive` | Field absent from JSON payload | `true` — the field is a nil-preserving `*bool`, so the defaulting webhook restores the documented default when the pointer is nil, while preserving an explicit `false`. See [HTTPKeepAlive defaulting](#httpkeepalive-defaulting). |
 | `spec.database.tls.mode` | `spec.database.tls != nil && mode == ""` | `"require"` — `DefaultDatabaseTLSMode` in `keystone_webhook.go`. Only materialized when the `tls` block is explicitly present; the webhook never materializes the block itself. |
 
@@ -2057,6 +2059,10 @@ Sets spec fields to their documented defaults when they carry zero values. Expli
 - `spec.deployment.resources` — resolved at reconcile time, per resource, and
   never written into the CR (see [Resource defaults](#resource-defaults)). A
   block an older operator already wrote stays until `resources` is removed.
+- `spec.uwsgi.threads` — resolved at render time to `DefaultUWSGIThreads`
+  (`4`) and never written into the CR, so a later change of the constant
+  reaches every Keystone that never set the field. A `threads: 1` an older CRD
+  default wrote stays until it is changed or removed.
 - `spec.database.tls` itself — the webhook never materializes the `tls` block.
   TLS is strictly opt-in, so an upgrade of a previously plaintext CR cannot
   silently turn encryption on (which would also trigger Certificate
@@ -2254,9 +2260,9 @@ exercise the CRD schema constraints.
 | `TestIntegration_WebhookDefaultsPreservesExplicit` | Explicit values preserved | Creates a CR with `replicas=5` and `region="EU-West"`; verifies these values are not overwritten by the defaulting webhook. |
 | `TestIntegration_ResourcesNotMaterializedWhenNil` | Resources not materialized | Creates a CR with `spec.deployment.resources` unset (`nil`); verifies it reads back `nil`, because the reconciler resolves the defaults when it renders the Deployment. |
 | `TestIntegration_ResourcesPreservedWhenExplicit` | Explicit resources preserved | Creates a CR with explicit `spec.deployment.resources` (1Gi/2Gi memory, 200m/1 CPU); verifies the defaulting webhook does not overwrite them. |
-| `TestIntegration_UWSGIDefaultsAppliedWhenEmpty` | uWSGI defaults applied | Creates a CR with `spec.uwsgi: {}` (all zero values); verifies processes=2, threads=1, httpKeepAlive=true after admission. |
+| `TestIntegration_UWSGIDefaultsAppliedWhenEmpty` | uWSGI defaults applied | Creates a CR with `spec.uwsgi: {}` (all zero values); verifies processes=2 and httpKeepAlive=true after admission, and that threads stays unset for the reconciler to resolve. |
 | `TestIntegration_UWSGIExplicitValuesPreserved` | Explicit uWSGI preserved | Creates a CR with `spec.uwsgi.processes=4, threads=4`; verifies these values are not overwritten by the defaulting webhook. |
-| `TestIntegration_UWSGIPartialDefaulting` | Partial uWSGI defaults | Creates a CR with only `spec.uwsgi.processes=4`; verifies threads=1 is defaulted while processes=4 is preserved. |
+| `TestIntegration_UWSGIPartialDefaulting` | Partial uWSGI defaults | Creates a CR with only `spec.uwsgi.processes=4`; verifies processes=4 is preserved and threads stays unset. |
 | `TestIntegration_UWSGINilPreserved` | uWSGI nil preserved | Creates a CR without `spec.uwsgi`; verifies the field remains `nil` after admission — webhook does not inject a default struct. |
 
 #### Webhook Validation Rejection
@@ -2414,7 +2420,7 @@ deployed and reconciling.
 | Step | Description | Assertion |
 | --- | --- | --- |
 | Step 1 | Apply Keystone CR without explicit `spec.uwsgi` | CR created |
-| Step 2 (`step-2-assert-default-uwsgi-args`) | Assert Deployment command contains default uWSGI args | Container command includes `--processes 2 --threads 1 --http-keepalive` |
+| Step 2 (`step-2-assert-default-uwsgi-args`) | Assert Deployment command contains default uWSGI args | Container command includes `--processes 2 --threads 4 --http-keepalive` |
 | Step 3 | Patch CR with `spec.uwsgi: {processes: 3, threads: 3, httpKeepAlive: false}` | Patch applied |
 | Step 4 (`step-4-assert-custom-uwsgi-args`) | Assert Deployment command updated with custom values | Container command includes `--processes 3 --threads 3`; `--http-keepalive` is absent |
 | Step 5 | Patch CR with `spec.uwsgi: {httpKeepAlive: true, httpKeepAliveTimeout: 5}` | Patch applied |

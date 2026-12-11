@@ -228,12 +228,12 @@ a time never goes idle. Four hours allows long transfers while still bounding
 how long one stalled request holds its worker.
 
 **The route timeout leaves concurrency unchanged.** A glance-api pod serves
-`processes × threads` concurrent requests. It defaults to two
-(`--processes 2 --threads 1`, with uWSGI `harakiri` off unless
+`processes × threads` concurrent requests. It defaults to eight
+(`--processes 2 --threads 4`, with uWSGI `harakiri` off unless
 `spec.apiServer.uwsgi.harakiri` is set), so a three-replica
-deployment has six request slots for the whole API. Requests that keep trickling
+deployment has 24 request slots for the whole API. Requests that keep trickling
 occupy a slot for the full four hours, and while every slot is occupied,
-unrelated calls such as an image list queue behind them. Six concurrent
+unrelated calls such as an image list queue behind them. Twenty-four concurrent
 multi-gibibyte uploads over slow links can occupy those slots too.
 
 Size the pool for expected concurrency within the deadline. The CRs let you

@@ -231,8 +231,9 @@ applies the computed figure on every reconcile, so a value edited on the `User`
 by hand is reset; while a rollout or a scale-down is in flight, a live value
 above the figure is kept. The cap rises only with the counts in the formula
 below. The mariadb-operator default of 10 is too small for the default fleet:
-three pods of two processes peak at 12 connections under load, and at 20 during
-a rollout, with a surge pod and a Terminating pod beside the fleet. The process
+three pods of two processes of four threads peak at 36 connections under load,
+at the measured 6 per process, and at 60 during a rollout, with a surge pod and
+a Terminating pod beside the fleet. The process
 that opens the connection past the cap gets MySQL error 1226: at start-up its
 pod crash-loops, and under load the request answers HTTP 500 and the Nova
 scheduling call behind it fails.
@@ -241,7 +242,8 @@ scheduling call behind it fails.
 (apiPods + 2) x uwsgiProcesses x uwsgiThreads x 2 + 2
 ```
 
-The default topology sizes to 22. `apiPods` is the autoscaling ceiling when an
+The default topology (3 pods, 2 processes, 4 threads) sizes to
+`(3+2)×2×4×2+2 = 82`. `apiPods` is the autoscaling ceiling when an
 HPA owns the count, and the `+ 2` beside it is the rolling-update surge pod
 plus one old pod that is still Terminating. Each request thread counts twice
 because a request can hold a second connection behind its first. Measured on the
@@ -283,8 +285,9 @@ can still hold its connections.
   digest is empty, which is what the requeue and error paths upstream produce, so
   a short-circuited pass causes no spurious rollout. The API container also
   carries
-  `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`,
-  which bounds every database socket read and write. It is a plain value with no
+  `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
+  which bounds every database connection attempt and every socket read and
+  write. It is a plain value with no
   digest annotation, and the operator omits it while
   `spec.extraConfig.placement_database.connection_parameters` is set.
 - **Deletion** runs the `placement.openstack.c5c3.io/finalizer`. In managed

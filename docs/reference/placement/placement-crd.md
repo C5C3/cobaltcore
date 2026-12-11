@@ -22,7 +22,7 @@ plain API-server shape.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `openStackRelease` | `string` | yes | The OpenStack release the operator deploys and drives; pattern `^\d{4}\.[12]$` (the `YYYY.N` cadence, `N` ∈ {1,2}). It governs install and upgrade schema tracking: `status.installedRelease` is promoted to this value after a successful db-sync. Kept separate from the image tag so digest-pinned images still resolve a schema. It selects no launch mode: placement runs the same uWSGI command and renders the same option names on every supported release. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
-| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 720Mi memory request and limit at the default `spec.apiServer.uwsgi` counts, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)) |
+| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 912Mi memory request and limit at the default `spec.apiServer.uwsgi` counts, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)) |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | Opts the Placement API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `jobs` | [`*JobSpec`](../keystone/keystone-crd.md#jobspec) | no | Sizes, prioritizes and places the pods of the db-sync Job and the db-expand, db-migrate and db-contract upgrade phases. A field left unset falls back to `spec.deployment`; unset resources default to a `70m` CPU request and `368Mi` memory as request and limit |
 | `image` | `ImageSpec` | yes | Container image. At least one of `tag` or `digest` is required (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
@@ -87,16 +87,17 @@ rendered. A nil `httpKeepAlive` counts as unset and resolves to the default
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `processes` | `int32` (Minimum=1) | no | `2` | uWSGI worker-process count (`--processes`) |
-| `threads` | `int32` (Minimum=1) | no | `1` | Threads per worker (`--threads`) |
+| `threads` | `int32` (Minimum=1) | no | unset (`4` at render time) | Threads per worker (`--threads`). Neither the CRD schema nor the webhook stores a default: an unset count renders `DefaultUWSGIThreads` (`4`) of the Placement API package, so a later change of that constant reaches every resource that never set the field. A stored count, including a `1` an earlier CRD default wrote, keeps its value |
 | `httpKeepAlive` | `*bool` | no | `true` | Enables `--http-keepalive`. A nil-preserving pointer: nil restores the default, an explicit `false` is honored verbatim and drops the flag |
 | `harakiri` | `*int32` (Minimum=1) | no | — | Per-request worker lifetime cap (`--harakiri`, seconds). Omitted from the command when nil, with no hidden default. The webhook requires `harakiri < terminationGracePeriodSeconds − preStopSleepSeconds`. uWSGI enforces harakiri only while it serves: during the graceful shutdown that SIGTERM starts, only the kubelet's SIGKILL at the end of the grace period bounds a request ([Keystone shutdown sequence](../keystone/keystone-crd.md#shutdown-sequence)) |
 | `httpKeepAliveTimeout` | `*int32` (Minimum=2) | no | — | Idle time (seconds) a keep-alive connection may stay open between requests, rendered as `--http-keepalive=<n>`. Omitted when nil, which leaves the bare `--http-keepalive`. Values below 2 are rejected on create and on change, since uWSGI reads 1 as no idle timer and 0 as keep-alive off. A 1 stored under the earlier minimum stays admitted while an update leaves it unchanged, and the bare `--http-keepalive` is rendered for it |
 
-The three hardcoded defaults live in `placement_webhook.go`
-(`DefaultUWSGIProcesses`, `DefaultUWSGIThreads`, `DefaultUWSGIHTTPKeepAlive`) and
-are what the reconciler falls back to when `spec.apiServer` or
-`spec.apiServer.uwsgi` is nil, so a CR that bypassed the defaulting webhook
-launches with the documented command.
+The process and keep-alive defaults live in `internal/common/types/uwsgi.go`
+(`DefaultUWSGIProcesses`, `DefaultUWSGIHTTPKeepAlive`) and the thread default in
+`placement_webhook.go` (`DefaultUWSGIThreads`). The reconciler falls back to
+them when `spec.apiServer` or `spec.apiServer.uwsgi` is nil or leaves a count
+unset, so a CR that bypassed the defaulting webhook launches with the
+documented command.
 
 ### Defaulting and validation
 
@@ -105,7 +106,8 @@ sets the `dogpile.cache.pymemcache` cache backend and the `LoggingSpec`
 baseline, fills the `ServiceUserSpec` identity defaults (`placement` / `service`
 / `Default` / `Default`, `secretRef.key` → `password`), and, only when
 `spec.apiServer.uwsgi` is present, the uWSGI sub-field defaults (`processes` 2,
-`threads` 1, `httpKeepAlive` true). It writes no `resources`: the reconciler
+`httpKeepAlive` true); `threads` stays unset and renders 4. It writes no
+`resources`: the reconciler
 resolves them when it renders the Deployment, sizing memory from the uWSGI
 process and thread count, because each worker carries its own interpreter,
 SQLAlchemy session pool, and oslo stack.
@@ -169,7 +171,7 @@ even when a key is not currently rendered.
 the user's. While `spec.extraConfig.placement_database` carries no
 `connection_parameters` key, the API container carries
 `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS` with the literal value
-`read_timeout=10&write_timeout=10`, a plain environment value with no Secret
+`connect_timeout=5&read_timeout=10&write_timeout=10`, a plain environment value with no Secret
 behind it. With the key set, to any value including the empty string, the
 operator renders that value into `placement.conf` and sets no variable. See
 [Database socket timeouts](../../guides/advanced-configuration.md#database-socket-timeouts).

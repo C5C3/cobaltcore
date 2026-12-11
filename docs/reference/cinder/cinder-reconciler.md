@@ -209,8 +209,10 @@ scheduler pod plus the surge pod and the Terminating pod of its rolling update,
 every `cinder-volume` Deployment, and the one backup service (the last `+ 1`).
 The `cinder-volume` and backup Deployments use the Recreate strategy, where the
 old pod is gone before the new one starts, so they have no surge or Terminating
-pod. The trailing `+ 2` is headroom for a migration Job overlapping the fleet.
-The default topology comes to 72.
+pod. The trailing `+ 2` is headroom for a migration Job overlapping the fleet. The
+default topology (three API pods of two processes and four threads, one
+scheduler and one backend) sizes to `(3+2)×2×(5+3) + 5×(1+2+1+1) + 2 = 107`.
+Without a backend it comes to 102.
 
 The cap rises in the pass that sizes it. It is lowered only once the API and
 scheduler Deployments carry the new sizing in their

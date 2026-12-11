@@ -181,12 +181,17 @@ Put that key in `spec.services.keystone.extraConfig` instead.
 Every API front end bounds its database sockets by default. The API containers
 of Keystone, Glance, Placement, Barbican, Cinder and Neutron, and the API and
 metadata containers of Nova, carry an `OS_<SECTION>__CONNECTION_PARAMETERS`
-environment variable with the value `read_timeout=10&write_timeout=10`. oslo.db
-appends the value to the database URL, and pymysql applies it to every socket
-read and write. A request on a connection that a MariaDB outage killed ends in a
-500 after about 20 seconds: the 10-second read timeout, then the 10-second
-connect timeout of the fresh connection the pool tries. The worker stays up, and
-the API recovers on its own when the database returns.
+environment variable with the value
+`connect_timeout=5&read_timeout=10&write_timeout=10`. oslo.db appends the value
+to the database URL, and pymysql applies it to every connection attempt and to
+every socket read and write. A request on a connection that a MariaDB outage
+killed ends in a 500 after about 15 seconds: the 10-second read timeout, then
+the 5-second connect timeout of the fresh connection the pool tries. A
+connection attempt to a database that does not answer fails after 5 seconds
+with `OperationalError` 2003 instead of pymysql's default of 10, which frees the
+uWSGI thread sooner; 5 seconds still cover two lost SYN packets, which TCP
+sends again after 1 and 3 seconds. The worker stays up, and the API recovers on
+its own when the database returns.
 
 Without the bound such a request waits as long as TCP retransmits, about 15
 minutes. Once every worker of a pod waits, the pod leaves the Service until the
@@ -204,7 +209,8 @@ that section carries no `connection_parameters` key. oslo.config reads the
 environment before the config files, so the variable would otherwise beat the
 value you set. Set the key to give a slow database more time. The operator then
 renders your value into the config file, and the variable disappears from the
-API container. On a `ControlPlane` the key goes into each service's block:
+API container. Your value replaces the whole default, so name every bound you
+want to keep, `connect_timeout` included. On a `ControlPlane` the key goes into each service's block:
 
 ```yaml
 spec:
@@ -212,11 +218,11 @@ spec:
     barbican:
       extraConfig:
         database:
-          connection_parameters: read_timeout=60&write_timeout=60
+          connection_parameters: connect_timeout=5&read_timeout=60&write_timeout=60
     placement:
       extraConfig:
         placement_database:           # Placement keeps its connection here
-          connection_parameters: read_timeout=60&write_timeout=60
+          connection_parameters: connect_timeout=5&read_timeout=60&write_timeout=60
 ```
 
 A standalone service CR takes the same block under `spec.extraConfig`. The empty

@@ -261,7 +261,8 @@ the credential. The SQL user's `max_user_connections` is sized from the CR's own
 topology, `(pods + 2) × processes × threads + 2`, with `pods` taken from
 `spec.autoscaling.maxReplicas` when an HPA owns the replica count. The `+ 2` on
 `pods` is the surge pod a rollout adds and one old pod that is still
-Terminating, so the default topology sizes to 12. Left unsized, the
+Terminating, so the default topology (3 replicas, 2 processes, 4 threads) sizes
+to `(3+2)×2×4+2 = 42`. Left unsized, the
 mariadb-operator default of 10 applies, which a raised
 `spec.apiServer.uwsgi.processes` exceeds before a single request is served.
 
@@ -404,8 +405,9 @@ retried while the credential in the pods is still valid.
   Deployment. Each annotation is omitted while its digest is empty, which is what
   the requeue and error paths upstream produce, so a short-circuited pass causes
   no spurious rollout. The API container also carries
-  `OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`, which
-  bounds every database socket read and write. It is a plain value with no
+  `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
+  which bounds every database connection attempt and every socket read and
+  write. It is a plain value with no
   digest annotation, and the operator omits it while
   `spec.extraConfig.database.connection_parameters` is set.
 - **Deletion** runs the `barbican.openstack.c5c3.io/finalizer`. In managed

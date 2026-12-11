@@ -13,7 +13,7 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 720Mi memory request and limit for the fixed two uWSGI processes of one thread, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). Horizon runs no Job, so it has no `spec.jobs` block |
+| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from the uWSGI counts of [`uwsgi`](#uwsgispec), 912Mi as request and limit at the default two processes of four threads, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). Horizon runs no Job, so it has no `spec.jobs` block |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | Opts the Horizon dashboard Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `image` | `ImageSpec` | yes | Container image; at least one of `tag` or `digest` (shared CEL rule). With both, the digest decides what runs and the tag names the release |
 | `cache` | `CacheSpec` | yes | Memcached backing the Django cache. Exactly one of `clusterRef` (managed) or `servers` (brownfield); `backend` is a Django cache backend path, defaulted to `django.core.cache.backends.memcached.PyMemcacheCache`. The operator renders `CACHES["default"]["KEY_PREFIX"]` as `horizon-` plus the first 12 hex characters of the SHA-256 of the image reference (`repository:tag` or `repository@digest`), so Horizon releases that share one Memcached never read each other's entries in `default` and an image change starts with a cold cache. The prefix follows the spec and the operator never resolves the running digest: two builds pushed behind one tag share a prefix. When `backend` is `PyMemcacheCache` (the default when it is empty), the operator also renders `CACHES["default"]["OPTIONS"]` as `{"connect_timeout": 1, "ignore_exc": True, "timeout": 1}`. Connection and operation timeouts are 1 s; `ignore_exc` turns pymemcache errors into misses. These timeouts bound cache calls, but cache-backed session creation can still fail during an outage (see [Cache sessions](./index.md#cache-sessions)). The operator adds no `OPTIONS` for other backends. With `spec.session.backend: Cache` the operator renders a second alias, `CACHES["sessions"]`, with the `BACKEND`, `LOCATION` and `OPTIONS` of `default` and a `KEY_PREFIX` of `horizon-sessions-` plus the first 12 hex characters of the SHA-256 of `<namespace>/<name>`, which does not follow the image. For every backend and every `spec.session` the operator also renders `CACHES["template_fragments"]` as `{"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}`, the alias Django's `{% cache %}` tag prefers over `default`, so each uWSGI process keeps the Angular template fragment itself and the login page reads nothing from Memcached for it (see [Design decisions](./index.md#design-decisions)) |
@@ -22,6 +22,7 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 | `gateway` | `*GatewaySpec` | no | External exposure via a Gateway API HTTPRoute on port 8080; requires `hostname` and `parentRef.name` |
 | `networkPolicy` | `*NetworkPolicySpec` | no | Ingress restricted to TCP 8080 from the listed sources; egress auto-derived (DNS, the Keystone endpoint port, cache ports). At least one ingress source is required (fail-closed) |
 | `autoscaling` | `*AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior |
+| `uwsgi` | [`*UWSGISpec`](#uwsgispec) | no | uWSGI process and thread counts of the dashboard container. When `nil` or a count is unset, the operator renders `DefaultUWSGIProcesses` (2) and `DefaultUWSGIThreads` (4) of the Horizon API package; neither the schema nor the webhook stores them |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the dashboard PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | Django `LOGGING` dictConfig derivation: root `level`, `format`, `debug`, `perLoggerLevels`. Defaulted to `text`/`INFO`/`debug: false`. One stderr handler carries one formatter: `text` prints oslo.log's line format, `<date> <time>.<ms> <pid> <LEVEL> <logger> [-] <message>`, and `json` prints one JSON object per record through `oslo_log.formatters.JSONFormatter`, which the image must ship (both CobaltCore OpenStack Horizon images declare `oslo.log`). On an image without it, such as a custom image or a 2026.2 image built before `releases/2026.2/extra-packages.yaml` declared `oslo.log`, the dashboard fails to load with `Unable to configure formatter 'json'`, the new pods never turn Ready, and with the default rolling strategy the rollout stalls while the old pods keep serving. Move `spec.image` to an image that ships `oslo.log` before or with the operator upgrade, or keep `text` until then. The rendered `loggers` always name `django` at `INFO` (a `perLoggerLevels` entry for it wins), which drops the unformatted console handler Django's defaults attach to it, so each record is printed once, under `debug` too. The entry keeps Django's `mail_admins` handler, so with `debug` off a CR that sets `ADMINS` and the `EMAIL_*` settings through `extraConfig` still gets Django's error mails. Django sends each mail inside the request, on one of the two single-thread uWSGI processes, and its `EMAIL_TIMEOUT` default of `None` sets no SMTP timeout: a relay that accepts the connection and never answers blocks that process until an `EMAIL_TIMEOUT` set through `extraConfig` ends the wait. Unauthenticated requests produce mails too, through the `django.security` reports, for example a POST with more than 1000 fields or a disallowed `Host` header. `debug` maps to Django `DEBUG` and leaves the root level alone. A change of any field renders a new ConfigMap and rolls the Deployment |
 | `extraConfig` | `map[string]JSON` | no | Free-form Django settings rendered after the operator defaults (user values win). `SECRET_KEY` is rejected by the webhook, and so are the session settings `spec.session` owns while it is set (see [SessionSpec](#sessionspec)). Overrides of operator-owned settings (for example `STATIC_ROOT`, `COMPRESS_OFFLINE`, `CACHES`, whose override drops the `template_fragments` alias, the image-scoped `KEY_PREFIX` and the pymemcache timeout `OPTIONS`, or `OPENSTACK_REQUEST_TIMEOUT`, the 30-second bound of every Keystone and service client the dashboard builds, which `OPENSTACK_REQUEST_TIMEOUT: 60` raises) are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event |
@@ -72,6 +73,14 @@ the budget must allow one voluntary eviction at the lower replica bound,
 otherwise. An update that lowers either below what the budget tolerates is
 rejected.
 
+`spec.uwsgi.processes` and `spec.uwsgi.threads` carry `Minimum=1` in the
+schema. The validating webhook repeats the bound for a negative count with
+`processes must be at least 1 when set` and `threads must be at least 1 when
+set`; zero is the unset value in Go, so an explicit `0` reaches only the schema,
+which answers `should be greater than or equal to 1`. The rejection fixtures
+`31-uwsgi-processes-zero.yaml` and `32-uwsgi-threads-zero.yaml` under
+`tests/e2e/horizon/invalid-cr/` pin that message.
+
 `spec.session` is checked by `ValidateSession`, which the ControlPlane webhook
 calls too, on create and on every update. A `nil` block checks nothing, so an
 `extraConfig.SESSION_ENGINE` without the block stays admitted. Every
@@ -116,6 +125,26 @@ there keeps the sessions in the `default` alias, whose image-scoped
 beside either backend and `SESSION_CACHE_ALIAS` beside `Cache`. Horizon has no
 separate events reference page by design; this is
 the documentation home for the `ExtraConfigOwnedKeyOverride` event.
+
+## UWSGISpec
+
+Sets how many uWSGI processes the dashboard container runs and how many threads
+each process runs. The block holds only the two counts: the keep-alive, harakiri
+and buffer settings of the dashboard's uWSGI command are fixed by the operator.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `processes` | `int32` (Minimum=1) | no | unset (`2` at render time) | uWSGI worker processes (`--processes`) |
+| `threads` | `int32` (Minimum=1) | no | unset (`4` at render time) | Threads per worker process (`--threads`) |
+
+An unset count resolves when the Deployment is rendered, so a later change of
+`DefaultUWSGIProcesses` or `DefaultUWSGIThreads` reaches every Horizon that
+never set it. The memory default follows the resolved pair with the rule under
+[resource defaults](../keystone/keystone-crd.md#resource-defaults): `912Mi` at
+two processes of four threads, `720Mi` at `threads: 1`, `1360Mi` at
+`processes: 3`. A `ControlPlane` writes the block from
+`spec.sizing.horizon.api.processes` and `.threads`; the `Minimal` profile pins
+two processes of one thread.
 
 ## WebSSOSpec
 

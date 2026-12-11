@@ -219,6 +219,171 @@ restored release. Plan cut-overs around a maintenance window and a tested backup
 
 ---
 
+## Operator upgrade: uWSGI thread default
+
+The service operators render four uWSGI threads per process for every API front
+end whose resource sets no thread count, and a `Standard` ControlPlane sets
+`max_connections=1000` on every MariaDB it owns. The operator upgrade that
+brings these defaults changes running workloads in the ways below.
+
+### Which resources move
+
+- Every ControlPlane child moves to four threads unless
+  `spec.sizing.<service>.api.threads` sets a count. The ControlPlane writes the
+  count onto every child, so a direct edit of `uwsgi.threads` on a projected
+  child is overwritten on its next pass.
+- A standalone resource moves when it stores no `threads`. A stored count
+  stays. That includes the `1` the earlier CRDs wrote into every present
+  `uwsgi` block, and the `1` the earlier Nova and Cinder webhooks wrote into
+  every Nova and Cinder resource. Set four threads on a standalone Nova with:
+
+  ```bash
+  kubectl patch nova <name> -n openstack --type merge \
+    -p '{"spec":{"api":{"uwsgi":{"threads":4}},"metadata":{"uwsgi":{"threads":4}}}}'
+  ```
+
+  A standalone Cinder takes `{"spec":{"api":{"uwsgi":{"threads":4}}}}`.
+- Every API Deployment rolls once, also where `threads` stays 1. The API
+  containers get `connect_timeout=5` in their database connection parameters
+  (see [Database socket timeouts](./advanced-configuration.md#database-socket-timeouts)),
+  which changes their environment.
+
+The command of a Deployment shows the count it runs:
+
+```bash
+kubectl get deployment <name> -n openstack \
+  -o jsonpath='{.spec.template.spec.containers[0].command}'
+```
+
+### Cost
+
+Each thread beyond the first adds 32Mi to the memory default of a process (see
+[Resource defaults](../reference/keystone/keystone-crd.md#resource-defaults)).
+A pod of two processes that sets no memory goes from 720Mi to 912Mi as request
+and limit, 192Mi more, and a Glance pod from 2064Mi to 2256Mi. A `Standard`
+ControlPlane runs 25 such pods: three each of the seven service APIs and of
+Horizon, and one Nova metadata API. That is 4800Mi more in all.
+
+The connection cap each service operator sizes for its database user grows with
+the threads. At the default topology:
+
+| Database user | One thread | Four threads |
+| --- | --- | --- |
+| Keystone | 22 | 52 |
+| Barbican | 12 | 42 |
+| Glance | 62 | 92 |
+| Placement | 22 | 82 |
+| Neutron | 102 | 132 |
+| Cinder, one backend | 77 | 107 |
+| Nova API database / cell database | 60 / 66 | 156 / 162 |
+
+The four-thread caps add up to 825, far past the MariaDB default of 151 for
+the whole server, which is why `Standard` sets `max_connections` to 1000.
+
+### Pods that do not fit
+
+The API Deployments roll with `maxSurge=1` and `maxUnavailable=0`. A new pod
+that does not fit its node stays `Pending`, and the old pods keep serving until
+it schedules. Free memory on the node, set a memory value in the component's
+`resources`, or return the front end to one thread as shown below.
+
+### MariaDB roll
+
+- An owned MariaDB of a ControlPlane on `Standard` rolls once for
+  `max_connections`: a Galera cluster one member at a time, a single replica
+  with one restart.
+- The shared `openstack-db` that `deploy/bases/infrastructure/mariadb.yaml`
+  defines, and the devstack, kind and metal-stack overlays built on it, is
+  adopted: the ControlPlane never writes it. The manifest carries the same
+  `myCnf`, so the instance rolls once on the next Flux apply. The one-replica
+  overlays restart it once, which interrupts the database of every service for
+  the restart.
+
+`SELECT @@max_connections` on each instance shows the limit it runs.
+
+### Databases the operators do not size
+
+No operator sets `max_connections` on these servers, so each keeps the limit
+it runs, often the server default of 151:
+
+- an external server that a ControlPlane or a standalone resource reaches
+  through `database.host` (brownfield mode);
+- a MariaDB that a ControlPlane adopts without owning it;
+- a MariaDB that standalone resources reach through `database.clusterRef`.
+
+The shared `openstack-db` is not among them: its manifest carries the limit
+(see [MariaDB roll](#mariadb-roll)). Before the upgrade, run `SELECT @@max_connections` on each of them and raise
+the limit above the sum of the four-thread caps of the users it serves (825 for
+all of them at the default topology, see the table above). Past the limit,
+every client of the server gets MySQL error 1040, the conductors, schedulers
+and the mariadb-operator included.
+
+In brownfield mode the operators do not size the database users either.
+Before the service-operator upgrade, raise `max_user_connections` of each
+brownfield user to at least the four-thread figure of its service in the table
+above, more for a larger topology. A process past the cap gets MySQL error
+1226: a pod fails at start-up, or its requests answer 500 under load. A
+resource that stays at one thread needs neither step: set `threads: 1` before
+the upgrade as shown under [Return to one thread](#return-to-one-thread).
+
+### Return to one thread
+
+On a ControlPlane, set `spec.sizing.<service>.api.threads: 1`, and
+`spec.sizing.nova.metadata.threads: 1` for the Nova metadata API. On a
+standalone resource, set `threads: 1` in the `uwsgi` block of its kind:
+`spec.apiServer.uwsgi` for Glance, Placement, Barbican and Neutron, `spec.uwsgi`
+for Keystone and Horizon, `spec.api.uwsgi` for Cinder and Nova, and
+`spec.metadata.uwsgi` for the Nova metadata API.
+
+### Order
+
+- Before the chart upgrades, raise the limit of every MariaDB the ControlPlane
+  owns. The upgraded service operators move every child that stores no
+  `threads` to four threads, and raise the cap of its database user, as soon
+  as they run. Under `Standard` these are the Keystone, Glance, Placement,
+  Barbican and Neutron children, which the earlier c5c3-operator gave no
+  `uwsgi` block. The owned MariaDBs keep the server default of 151 until the
+  c5c3-operator upgrade writes the limit. Patch each one with the `myCnf` the
+  c5c3-operator writes, with the limit of the sizing (1000 under `Standard`):
+
+  ```bash
+  kubectl patch mariadb <name> -n <namespace> --type merge \
+    -p '{"spec":{"myCnf":"[mariadb]\nmax_connections=1000\n"}}'
+  ```
+
+  Wait for the MariaDB to turn `Ready`, then check `SELECT @@max_connections`.
+  The earlier c5c3-operator does not compare `myCnf`, so the value stays. The
+  upgraded one finds the same string and does not roll the instance again. An
+  owned MariaDB carries an owner reference to the ControlPlane, or the
+  `c5c3.io/controlplane-name` label in a dedicated service namespace.
+- Before the chart upgrades, prepare the servers and users under
+  [Databases the operators do not size](#databases-the-operators-do-not-size).
+- Upgrade the service-operator charts with their CRDs first, and the
+  c5c3-operator last.
+- Against a Horizon CRD without `spec.uwsgi`, the API server prunes the field
+  from the c5c3-operator's update with a warning. Horizon keeps its operator's
+  defaults until its CRD has the field.
+- While the new CRDs run beside an operator that is not upgraded yet, that
+  operator's webhook still writes `threads: 1` into a resource created in the
+  window.
+
+### Downgrade
+
+- The previous CRDs restore `default: 1`, which the API server applies to every
+  present `uwsgi` block when it reads the resource.
+- The previous Nova and Cinder webhooks write `threads: 1` on the next
+  admission.
+- The previous c5c3-operator stops applying `threads`, so Server-Side Apply
+  removes the field it owned, and the child falls back to one thread. The
+  previous horizon-operator ignores `spec.uwsgi` and renders two processes of
+  one thread.
+- An owned MariaDB keeps `max_connections=1000`, because the previous drift
+  check ignores `myCnf`. The shared `openstack-db` returns to the server default
+  of 151 only when the deploy manifests are reverted, and it rolls once more
+  then.
+
+---
+
 ## Rotate Fernet keys manually
 
 The keystone-operator ships a `CronJob` on the projected child that rotates the
@@ -480,8 +645,9 @@ projects this CR, so nothing else writes the field.
 
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), image upgrade, zero-downtime rollout, manual Fernet rotation,
-suspension, and the release floor are each asserted on the CI e2e kind cluster
-by these chainsaw suites:
+suspension, the release floor, and the thread counts and `max_connections` after
+an operator upgrade are each asserted on the CI e2e kind cluster by these
+chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
@@ -492,10 +658,18 @@ chainsaw test --test-dir tests/e2e/keystone/rolling-update-zero-downtime
 chainsaw test --test-dir tests/e2e/keystone/fernet-rotation
 chainsaw test --test-dir tests/e2e/keystone/suspend
 chainsaw test --test-dir tests/e2e/c5c3/invalid-cr
+chainsaw test --test-dir tests/e2e-operator-upgrade/keystone-helm-upgrade
+chainsaw test --test-dir tests/e2e-operator-upgrade/nova-helm-upgrade
+chainsaw test --test-dir tests/e2e-operator-upgrade/c5c3-helm-upgrade
+chainsaw test --test-dir tests/e2e-autoscaling
 ```
 
 The full-chain suite needs the stack the `e2e-controlplane` job brings up; see
 [ControlPlane E2E Test Suites](../reference/testing/controlplane-e2e-tests.md#running-the-tests).
+The upgrade suites run in the `e2e-operator-upgrade` job against a released
+baseline operator (see
+[Operator Upgrade E2E Tests](../reference/testing/operator-upgrade-e2e-tests.md)),
+and `tests/e2e-autoscaling` in its own `e2e-autoscaling` job.
 
 That a suspend set on a projected child holds across the ControlPlane's
 projection, and that a suspended ControlPlane projects nothing until it is

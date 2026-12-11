@@ -1212,6 +1212,7 @@ is rejected by the ovn-operator's TLS sub-reconciler.
 | Replicas | `3` |
 | Galera | Enabled (`spec.galera.enabled: true`) |
 | Galera applier threads | `4` (`spec.galera.replicaThreads`, rendered as `wsrep_slave_threads`) |
+| Server connection limit | `1000` (`spec.myCnf`, `max_connections`) |
 | MaxScale | `MaxScale` CR `openstack-db-maxscale` with 2 replicas, `spec.mariaDbRef: openstack-db` and one service, `rw-router` (`readwritesplit`, `max_slave_connections: "0"`, listener port 3306); the MariaDB names it in `spec.maxScaleRef` |
 | Storage | `100Gi`, storage class `ceph-rbd` |
 
@@ -1240,6 +1241,18 @@ Galera pod template, so on a site that applies the base, mariadb-operator rolls 
 members one at a time at the next apply. The devstack patch runs one replica without
 Galera and drops the value. `tests/unit/deploy/mariadb_applier_threads.bats` keeps
 the base equal to the constant and checks the kind overlay's `spec.galera`.
+
+Each member accepts up to 1000 client connections, the value of
+`StandardDatabaseMaxConnections` in the same file and of the ControlPlane's
+`Standard` sizing profile. The server default of 151 is below the 825
+connections the service database users may hold at the default topology with
+four uWSGI threads per process. mariadb-operator renders `spec.myCnf` into the
+ConfigMap it mounts as `my.cnf` and rolls the members one at a time when the
+value changes; the one-replica devstack patch keeps the value, so the kind and
+metal-stack instances restart once. The ControlPlane adopts this instance and
+never writes it, so the manifest is what sets the limit here.
+`tests/unit/deploy/mariadb_max_connections.bats` keeps the base equal to the
+constant and checks that the kind overlay keeps it.
 
 The OpenStack service operators and the MariaDBDatabase orders route through a MaxScale
 only when it has a `readwritesplit` service with `max_slave_connections: "0"` on the
