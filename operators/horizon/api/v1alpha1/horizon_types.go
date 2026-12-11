@@ -265,6 +265,16 @@ type HorizonSpec struct {
 	// +optional
 	PodDisruptionBudget *commonv1.PodDisruptionBudgetSpec `json:"podDisruptionBudget,omitempty"`
 
+	// UWSGI sets the uWSGI process and thread counts of the dashboard
+	// container. A nil block or an unset count resolves to
+	// DefaultUWSGIProcesses and DefaultUWSGIThreads at render time, and the
+	// defaulting webhook writes neither into the resource. The counts drive the
+	// --processes and --threads of the command and the default memory request
+	// and limit. The c5c3 ControlPlane operator projects this block from
+	// spec.sizing.horizon.api.
+	// +optional
+	UWSGI *UWSGISpec `json:"uwsgi,omitempty"`
+
 	// Logging configures Django log output for the dashboard container.
 	// When unset, the defaulting webhook materializes a LoggingSpec with
 	// Format=text, Level=INFO, Debug=false.
@@ -508,6 +518,29 @@ type SessionSpec struct {
 	// either direction logs every user out, repeatedly while old and new pods
 	// serve side by side, until the rollout completes.
 	Backend SessionBackend `json:"backend"`
+}
+
+// UWSGISpec sets the uWSGI process and thread counts of the dashboard
+// container. It is a type of its own rather than the shared commonv1.UWSGISpec,
+// because the dashboard command honors none of the keep-alive and harakiri
+// fields of the shared type.
+type UWSGISpec struct {
+	// Processes is the number of uWSGI worker processes. Unset resolves to
+	// DefaultUWSGIProcesses at render time. Zero is rejected: the schema
+	// takes an omitted field as unset and an explicit zero as a value below
+	// the minimum.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Processes int32 `json:"processes,omitempty"`
+
+	// Threads is the number of threads of each uWSGI worker process. Unset
+	// resolves to DefaultUWSGIThreads at render time, so a stored value keeps
+	// its meaning when the default changes. Zero is rejected like a zero
+	// processes. Each thread beyond the first adds to the default memory
+	// request and limit.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Threads int32 `json:"threads,omitempty"`
 }
 
 // DeploymentSpec, AutoscalingSpec, VerticalAutoscalingSpec, NetworkPolicySpec,

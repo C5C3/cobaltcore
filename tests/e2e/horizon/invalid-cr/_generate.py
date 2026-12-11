@@ -556,6 +556,32 @@ FIXTURES: tuple[Fixture, ...] = (
             "    backend: Cache\n"
         ),
     ),
+    Fixture(
+        filename="31-uwsgi-processes-zero.yaml",
+        comment=(
+            "spec.uwsgi.processes: 0 is below the Minimum=1 marker on UWSGISpec. The schema\n"
+            "answers; the validating webhook twin rejects only a negative count, since the\n"
+            "typed object carries an unset count as zero."
+        ),
+        name="horizon-invalid-uwsgi-processes-zero",
+        extra=(
+            "  uwsgi:\n"
+            "    processes: 0\n"
+        ),
+    ),
+    Fixture(
+        filename="32-uwsgi-threads-zero.yaml",
+        comment=(
+            "spec.uwsgi.threads: 0 is below the Minimum=1 marker on UWSGISpec. The schema\n"
+            "answers; the validating webhook twin rejects only a negative count, since the\n"
+            "typed object carries an unset count as zero."
+        ),
+        name="horizon-invalid-uwsgi-threads-zero",
+        extra=(
+            "  uwsgi:\n"
+            "    threads: 0\n"
+        ),
+    ),
 )
 
 

@@ -192,6 +192,7 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 	if secretKeyHash != "" {
 		podAnnotations = map[string]string{secretKeyHashAnnotation: secretKeyHash}
 	}
+	processes, threads := horizonUWSGIConcurrency(horizon)
 	return deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      horizon.Namespace,
 		Name:           subResourceName(horizon),
@@ -200,12 +201,12 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 		PodAnnotations: podAnnotations,
 		Deployment:     &horizon.Spec.Deployment,
 		Autoscaling:    horizon.Spec.Autoscaling,
-		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), horizonUWSGIProcesses, horizonUWSGIThreads),
+		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
 		Container: deployment.ContainerParams{
 			Name:            "horizon",
 			Image:           horizon.Spec.Image.Reference(),
 			ImagePullPolicy: horizon.Spec.Image.EffectivePullPolicy(),
-			Command:         uwsgiCommand(),
+			Command:         uwsgiCommand(processes, threads),
 			Env: []corev1.EnvVar{{
 				Name: secretKeyEnvVarName,
 				ValueFrom: &corev1.EnvVarSource{
@@ -251,8 +252,8 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 			},
 			// The startup probe carries the cold-start window: the first render of
 			// the login page after a start loads Django's URL routing, the
-			// templates and the offline-compression manifest, on two uWSGI
-			// processes of one thread each. The timings are the sibling
+			// templates and the offline-compression manifest, on the resolved
+			// uWSGI processes and threads (horizonUWSGIConcurrency). The timings are the sibling
 			// operators' (#1083): 30x10s of startup budget, and an 8s timeout
 			// because a cold-starting WSGI app can hold even a plain HTTP GET past
 			// the kubelet's 1s default, and an attempt that times out counts as a
@@ -295,19 +296,29 @@ func probeHostHeaders() []corev1.HTTPHeader {
 	return []corev1.HTTPHeader{{Name: "Host", Value: probeHostHeader}}
 }
 
-// horizonUWSGIProcesses and horizonUWSGIThreads are the fixed uWSGI counts of
-// the dashboard container. uwsgiCommand renders them and buildHorizonDeployment
-// sizes the default memory from them, so the two cannot drift apart.
-const (
-	horizonUWSGIProcesses = 2
-	horizonUWSGIThreads   = 1
-)
+// horizonUWSGIConcurrency resolves the uWSGI process and thread counts of the
+// dashboard container: horizonv1alpha1.DefaultUWSGIProcesses and
+// DefaultUWSGIThreads, each overridden by a spec.uwsgi count of 1 or more. A
+// nil block and a zero count keep the default. uwsgiCommand renders the pair
+// and buildHorizonDeployment sizes the default memory from it, so the two
+// cannot drift apart.
+func horizonUWSGIConcurrency(horizon *horizonv1alpha1.Horizon) (processes, threads int32) {
+	var u *commonv1.UWSGISpec
+	if h := horizon.Spec.UWSGI; h != nil {
+		u = &commonv1.UWSGISpec{Processes: h.Processes, Threads: h.Threads}
+	}
+	processes, threads = deployment.EffectiveUWSGIConcurrency(u, horizonv1alpha1.DefaultUWSGIThreads)
+	if u == nil || u.Processes < 1 {
+		processes = horizonv1alpha1.DefaultUWSGIProcesses
+	}
+	return processes, threads
+}
 
-// uwsgiCommand constructs the uWSGI container command. Horizon has no
-// per-CR uWSGI knobs in v1 (design decision D5): uwsgi loads
-// openstack_dashboard.wsgi directly (the module ships `application`), serves
-// the pre-built static assets via --static-map, and mirrors keystone's
-// always-on request logging. SIGTERM starts uWSGI's graceful shutdown with the
+// uwsgiCommand constructs the uWSGI container command for the given process
+// and thread counts (horizonUWSGIConcurrency). spec.uwsgi sets the two counts
+// and nothing else of the command: uwsgi loads openstack_dashboard.wsgi
+// directly (the module ships `application`), serves the pre-built static
+// assets via --static-map, and mirrors keystone's always-on request logging. SIGTERM starts uWSGI's graceful shutdown with the
 // flags of the API operators (deployment.UWSGIGracefulShutdownArgs). uWSGI
 // keeps a connection open between requests (--http-keepalive, where
 // deployment.BuildUWSGICommand puts it), so a pooling proxy does not reuse a
@@ -320,7 +331,7 @@ const (
 // its open-files limit with the --max-fd of the API operators
 // (deployment.UWSGIMaxFDArgs, directly before --master), so its HTTP router
 // starts within the pod's memory limit on a node that hands out a huge limit.
-func uwsgiCommand() []string {
+func uwsgiCommand(processes, threads int32) []string {
 	cmd := []string{
 		"uwsgi",
 		"--http", fmt.Sprintf(":%d", horizonAPIPort), "--http-keepalive",
@@ -334,8 +345,8 @@ func uwsgiCommand() []string {
 	)
 	cmd = append(cmd, deployment.UWSGIGracefulShutdownArgs()...)
 	return append(cmd,
-		"--processes", strconv.Itoa(horizonUWSGIProcesses),
-		"--threads", strconv.Itoa(horizonUWSGIThreads),
+		"--processes", strconv.Itoa(int(processes)),
+		"--threads", strconv.Itoa(int(threads)),
 		"--static-map", "/static="+horizonStaticRoot,
 		"--log-master",
 		"--log-format", "%(method) %(uri) => generated %(rsize) bytes in %(msecs) msecs (%(proto) %(status))",
