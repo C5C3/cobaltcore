@@ -195,6 +195,34 @@ The job uploads two artifacts, each kept for 14 days:
 holds the admin password, stays in `KOLLA_WORK` under `RUNNER_TEMP` and never
 reaches an artifact.
 
+### A red night
+
+On a scheduled run, the job `report-nightly-brownfield-kolla` reads the job from
+the run's job listing and files a red one on the issue
+`Nightly brownfield Kolla leg is red`, with `record.md` as the body and a link
+to the run ([report-nightly-brownfield-kolla](../ci-cd/ci-workflow.md#report-nightly-brownfield-kolla)).
+A skipped job files nothing there: it skips only when the image build failed,
+and the chaos report files that night. Read a red night in this order:
+
+1. The failed step of the job. A failed `Deploy Kolla-Ansible` shows the phase
+   that failed in the Timings section of the record, and a failed
+   `Probe reachability` the direction that failed in its Reachability section.
+   A failed `Secure disk space` prints the free disk it found in the job log.
+2. A failed `Run the suite`: the JUnit report names the step of the suite. When
+   `load-verify` failed, the Load section counts the failed records per stream,
+   and `load.log` in `e2e-brownfield-kolla-record` holds every record.
+   `python3 tests/e2e-brownfield-kolla/load.py evaluate --log load.log` prints
+   the `FAIL:` lines and the first ten failed records again. The `t` field of a
+   record is a Unix time, which places the failure against the steps of the
+   job log. When `load-verify` failed on the inventory, the rows its log prints,
+   and `inventory-before.txt` and `inventory-after.txt` in the record, show
+   what the teardown left in Kolla-Ansible's Keystone or took out of it.
+3. A failed `Audit the runner`: the Residue section lists what the sweep left.
+   The next kind cluster on that runner sweeps it again.
+4. A change in Kolla's images: `images.tsv` lists the digest of each image the
+   night pulled. A digest that differs from the last green night's record
+   points at a new upstream build of a floating tag.
+
 ## Scripts
 
 The four scripts `hack/ci-kolla-*.sh` source `hack/ci-kolla-common.sh`, which

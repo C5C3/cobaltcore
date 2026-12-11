@@ -23,8 +23,9 @@
 #     10-minute wall, contents: read, issues: write and actions: read, the
 #     JUnit reports downloaded without failing the job, and the seven inputs
 #     of hack/ci-report-nightly-chaos.sh with a budget of 780 minutes;
-#   - no self-hosted job of ci.yaml holds issues: write, and the report job
-#     is the only holder;
+#   - no self-hosted job of ci.yaml holds issues: write, and the two report
+#     jobs, report-nightly-chaos and report-nightly-brownfield-kolla (#1951),
+#     are the only holders;
 #   - a copy whose concurrency group drops the event, a copy whose e2e-chaos job
 #     grants itself issues: write, and a copy whose report job runs on
 #     self-hosted fail the checks.
@@ -54,6 +55,8 @@ setup() {
 }
 
 REPORT_JOB="report-nightly-chaos"
+# The jobs of ci.yaml that hold issues: write, in file order.
+ISSUE_WRITERS="$REPORT_JOB report-nightly-brownfield-kolla"
 NIGHT_EVENTS="(github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&"
 
 # ---------------------------------------------------------------------------
@@ -234,8 +237,8 @@ check_issue_writers() {
         "$(grep -E '^    runs-on: self-hosted' <<<"$block")"
     fi
   done
-  assert_eq "the report job alone holds issues: write" "$REPORT_JOB" "$writers"
-  assert_eq "issues: write appears once in ci.yaml" "1" "$(grep -cE '^ +issues: write$' "$wf" | tr -d ' ')"
+  assert_eq "the two report jobs alone hold issues: write" "$ISSUE_WRITERS" "$writers"
+  assert_eq "issues: write appears twice in ci.yaml" "2" "$(grep -cE '^ +issues: write$' "$wf" | tr -d ' ')"
 }
 
 # ---------------------------------------------------------------------------

@@ -18,12 +18,25 @@
 #   - the caller: the needs, the if and the permissions of e2e-chaos-random,
 #     read on its own output of the changes job, the called workflow with the
 #     image map, and cleanup-e2e-tags waiting for it;
-#   - a copy that deploys Kolla-Ansible before the kind cluster and a copy
-#     whose caller reads the output of e2e-chaos-random fail the checks.
+#   - job report-nightly-brownfield-kolla: after changes, build-e2e-images and
+#     e2e-brownfield-kolla, only on a scheduled run, on ubuntu-latest with a
+#     10-minute wall, contents: read, issues: write and actions: read, the
+#     record downloaded without failing the job, and the six inputs of
+#     hack/ci-report-nightly-brownfield-kolla.sh;
+#   - neither half of e2e-brownfield-kolla holds a write permission;
+#   - neither half carries a name: of its own, so the jobs listing names the
+#     job "e2e-brownfield-kolla / e2e-brownfield-kolla", the name the
+#     reporter reads and the chaos budget leaves out;
+#   - a copy that deploys Kolla-Ansible before the kind cluster, a copy whose
+#     caller reads the output of e2e-chaos-random, a copy whose
+#     e2e-brownfield-kolla job grants issues: write and a copy whose called
+#     job carries a name: fail the checks.
 #
 # The resolver's flag is pinned by
 # tests/unit/hack/ci_resolve_changes_brownfield_kolla.bats, the suite by
-# brownfield_kolla_suite.bats and the load by brownfield_kolla_load.bats.
+# brownfield_kolla_suite.bats, the load by brownfield_kolla_load.bats, the
+# reporter by tests/unit/hack/ci_report_nightly_brownfield_kolla.bats, and
+# the two holders of issues: write in ci.yaml by nightly_chaos_wiring.bats.
 #
 # Usage: bin/bats tests/unit/ci/brownfield_kolla_workflow.bats
 
@@ -39,6 +52,7 @@ CI_YAML="$WORKFLOW"
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 JOB="e2e-brownfield-kolla"
+REPORT_JOB="report-nightly-brownfield-kolla"
 
 setup() {
   TMP_DIR="$BATS_TEST_TMPDIR"
@@ -351,6 +365,73 @@ check_caller() {
     "e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster"
 }
 
+check_report_job() {
+  local wf="$1" job step
+  job="$(CI_YAML="$wf" job_block "$REPORT_JOB")"
+  assert_contains "it runs after the image build and the job" "$job" \
+    "    needs: [changes, build-e2e-images, e2e-brownfield-kolla]"
+  assert_eq "on every scheduled run, green or red, and on nothing else" \
+    "    if: always() && github.event_name == 'schedule'" \
+    "$(grep -E '^    if:' <<<"$job")"
+  assert_contains "on ubuntu-latest" "$job" "    runs-on: ubuntu-latest"
+  assert_contains "with a 10-minute wall" "$job" "    timeout-minutes: 10"
+  assert_eq "it holds contents: read, issues: write and actions: read" \
+    "      contents: read
+      issues: write
+      actions: read" "$(permissions_of "$wf" "$REPORT_JOB")"
+  assert_eq "its steps, in order" \
+    "actions/checkout
+Download the record
+Report the night" "$(step_heads "$wf" "$REPORT_JOB")"
+
+  step="$(CI_YAML="$wf" job_step "$REPORT_JOB" "Download the record")"
+  assert_not_empty "with a SHA-pinned download-artifact" \
+    "$(grep -E '^        uses: actions/download-artifact@[0-9a-f]{40} # v[0-9]' <<<"$step")"
+  assert_contains "of the record" "$step" "name: e2e-brownfield-kolla-record"
+  assert_contains "into _output/nightly-brownfield-kolla" "$step" "path: _output/nightly-brownfield-kolla"
+  assert_contains "a missing record does not stop the report" "$step" "continue-on-error: true"
+
+  assert_contains "the report runs ci-report-nightly-brownfield-kolla.sh" \
+    "$(CI_YAML="$wf" job_step "$REPORT_JOB" "Report the night")" \
+    "run: hack/ci-report-nightly-brownfield-kolla.sh"
+  assert_eq "with the six inputs of the script" \
+    '          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_SHA: ${{ github.sha }}
+          SUMMARY_FILE: _output/nightly-brownfield-kolla/record.md' "$(step_env "$wf" "$REPORT_JOB" "Report the night")"
+  if [ ! -x "$PROJECT_ROOT/hack/ci-report-nightly-brownfield-kolla.sh" ]; then
+    fail "hack/ci-report-nightly-brownfield-kolla.sh, which the report runs, is not executable"
+  fi
+}
+
+check_writers() {
+  local wf="$1"
+  assert_eq "the caller of $JOB grants no write" "" \
+    "$(permissions_of "$wf" "$JOB" | grep -E ': write$')"
+  assert_eq "the called workflow holds no write" "" \
+    "$(grep -nE '^ +[a-z-]+: write$' "$(dirname "$wf")/ci-e2e-brownfield-kolla.yaml")"
+  assert_contains "the report job holds issues: write" "$(permissions_of "$wf" "$REPORT_JOB")" \
+    "      issues: write"
+  assert_contains "on a GitHub-hosted runner" "$(CI_YAML="$wf" job_block "$REPORT_JOB")" \
+    "    runs-on: ubuntu-latest"
+}
+
+# GitHub names a job of a called workflow in the jobs listing
+# "<caller> / <called>", each half the job's name: or else its key.
+check_listing_name() {
+  local wf="$1"
+  assert_eq "the caller carries no name: of its own" "" \
+    "$(CI_YAML="$wf" job_caller "$JOB" | grep -E '^    name:' || true)"
+  assert_eq "the called job carries no name: of its own" "" \
+    "$(CI_YAML="$(dirname "$wf")/ci-e2e-brownfield-kolla.yaml" job_block "$JOB" | grep -E '^    name:' || true)"
+  assert_file_contains_fixed "the reporter reads the job by its listing name" \
+    "$PROJECT_ROOT/hack/ci-report-nightly-brownfield-kolla.sh" "JOB_NAME=\"$JOB / $JOB\""
+  assert_file_contains_fixed "the chaos budget leaves out the job by its listing name" \
+    "$PROJECT_ROOT/hack/ci-report-nightly-chaos.sh" "BUDGET_EXEMPT_RE='^$JOB / '"
+}
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -368,6 +449,15 @@ check_caller() {
 
 @test "the caller in ci.yaml" {
   check_caller "$WORKFLOW"
+
+  echo "Test: job $REPORT_JOB"
+  check_report_job "$WORKFLOW"
+
+  echo "Test: only the report job writes"
+  check_writers "$WORKFLOW"
+
+  echo "Test: the jobs listing names the job as the reporter reads it"
+  check_listing_name "$WORKFLOW"
 }
 
 @test "a copy that deploys Kolla-Ansible before the kind cluster fails" {
@@ -402,4 +492,29 @@ check_caller() {
   assert_contains "the copy's caller reads the flag of e2e-chaos-random" \
     "$(CI_YAML="$copy" job_caller "$JOB")" "needs.changes.outputs.e2e-chaos-random == 'true'"
   assert_eq "the caller check fails on it twice" "2" "$(fails_on check_caller "$copy")"
+}
+
+@test "a copy whose e2e-brownfield-kolla job grants issues: write fails" {
+  local copy="$TMP_DIR/ci.yaml"
+  awk -v key="  $JOB:" '
+    $0 == key { in_job = 1 }
+    in_job && $0 == "      packages: read" { print; print "      issues: write"; in_job = 0; next }
+    { print }
+  ' "$WORKFLOW" >"$copy"
+  assert_contains "the copy grants $JOB issues: write" \
+    "$(CI_YAML="$copy" job_caller "$JOB")" "      issues: write"
+  assert_eq "the writer check fails on it" "1" "$(fails_on check_writers "$copy")"
+  assert_eq "and so does the caller check" "1" "$(fails_on check_caller "$copy")"
+}
+
+@test "a copy whose called job carries a name: fails" {
+  local copy="$TMP_DIR/ci.yaml"
+  cp "$WORKFLOW" "$copy"
+  awk -v key="  $JOB:" '
+    { print }
+    $0 == key { print "    name: Brownfield Kolla" }
+  ' "$KOLLA_WORKFLOW" >"$TMP_DIR/ci-e2e-brownfield-kolla.yaml"
+  assert_contains "the copy's called job carries a name:" \
+    "$(CI_YAML="$TMP_DIR/ci-e2e-brownfield-kolla.yaml" job_block "$JOB")" "    name: Brownfield Kolla"
+  assert_eq "the listing name check fails on it" "1" "$(fails_on check_listing_name "$copy")"
 }
