@@ -31,6 +31,8 @@
 #     c5c3-operator watches KeystoneIdentityBackend children and projects the
 #     websso choices onto the Horizon child and trusted_dashboard onto Keystone
 #   - The Horizon login page offers the SSO choice AND a free-text domain field
+#   - The dashboard serving every flow runs two uWSGI processes of four
+#     threads each, which sizing.horizon.api.threads projects onto Horizon
 #   - The websso round trip completes THROUGH the gateway, so the origin
 #     Keystone matches verbatim is the one the browser really sends
 #   - An LDAP-domain user logs in through that field
@@ -268,6 +270,10 @@ spec:
               defaultDomain: Default
               (domainDropdown == `false`): true
               (domainChoices == `null`): true
+            # Minimal's two processes merged with the fixture's four threads.
+            uwsgi:
+              processes: 2
+              threads: 4
     - assert:
         resource:
           apiVersion: keystone.openstack.c5c3.io/v1alpha1
@@ -411,6 +417,17 @@ spec:
           (spec.replicas == status.replicas): true
           (spec.replicas == status.updatedReplicas): true
           (spec.replicas == status.readyReplicas): true
+    # The pod that serves the browser flows below runs the projected counts.
+    # jq reads the four arguments from --processes on, so the pair must
+    # follow each other in the command.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get deployment controlplane-sso-horizon -n "$NAMESPACE" -o json \
+            | jq -e '.spec.template.spec.containers[] | select(.name == "horizon")
+              | (.command | index("--processes")) as $i
+              | $i != null and .command[$i:$i+4] == ["--processes", "2", "--threads", "4"]'
     # The same two waits for the keystone side, which serves every endpoint
     # step 5b drives: the federation projection rolls the Keystone Deployment
     # (sidecar + volumes), and a browser that races that roll meets a 503 from

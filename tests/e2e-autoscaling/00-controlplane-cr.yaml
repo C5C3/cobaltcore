@@ -14,8 +14,17 @@
 # users. Nothing seeds the Static KV paths, so the suite writes them before it
 # applies this CR.
 #
-# The Minimal profile gives every API one replica, one uWSGI process and
-# thread, and a 50m CPU request. On top of it:
+# The Minimal profile gives every API one replica, one uWSGI process, one
+# thread and a 50m CPU request. On top of it:
+#   - Every database-backed API runs four threads per process instead of the
+#     one Minimal pins. Four is the default a Standard ControlPlane projects,
+#     so the caps are checked at the thread count they are sized for: gate 3
+#     of the uWSGI thread check (docs/reference/testing/sizing-calibration.md).
+#   - The MariaDB gets the server-wide limit of 1000 connections that Standard
+#     sets (StandardDatabaseMaxConnections); Minimal sets none, and the
+#     server's default of 151 is below the caps of this topology. The job's
+#     deploy-infra leaves the MariaDB out (WITH_CONTROLPLANE=true), so this
+#     ControlPlane creates openstack-db and writes the limit into its myCnf.
 #   - Keystone runs two processes per pod and autoscales from one pod to
 #     three on a CPU target of 150% of its request. Its scale-down behavior
 #     removes every surplus pod within 15 s of the load ending, which the
@@ -100,10 +109,12 @@ spec:
     nova: {}
   sizing:
     profile: Minimal
+    database:
+      maxConnections: 1000
     keystone:
       api:
         processes: 2
-        threads: 1
+        threads: 4
         autoscaling:
           minReplicas: 1
           maxReplicas: 3
@@ -117,12 +128,14 @@ spec:
                   periodSeconds: 15
     glance:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
           targetCPUUtilization: 150
     placement:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
@@ -131,12 +144,14 @@ spec:
           maxUnavailable: 1
     barbican:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
           targetCPUUtilization: 150
     neutron:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
@@ -148,6 +163,7 @@ spec:
             cpu: "1"
     cinder:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
@@ -160,6 +176,7 @@ spec:
             cpu: "1"
     nova:
       api:
+        threads: 4
         autoscaling:
           minReplicas: 2
           maxReplicas: 2
