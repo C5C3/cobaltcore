@@ -19,13 +19,12 @@
 #   - kolla-ansible finds ansible-playbook in the venv, the only place pip
 #     puts it;
 #   - a failed phase is the last line of timings.tsv and ends the run;
-#   - the interrupt KILLs the sequence's whole process group once the
-#     container appears, and fails, saying so in interrupt.txt, when preparing
-#     the target fails or the sequence ends first;
+#   - KOLLA_INTERRUPT_AT_CONTAINER is not read: every run deploys in full and
+#     measures;
 #   - the admin password reaches target.env (mode 600, in a mode 700
 #     KOLLA_WORK) and nothing else;
 #   - env.txt is one key=value line per fact, unknown for a fact whose
-#     command fails.
+#     command fails, and records no KVM fact.
 #
 # No test reaches a Docker daemon, a network or the host's /etc: docker is a
 # fake that answers for the runner's daemon and, behind
@@ -82,19 +81,16 @@ Build cache usage: 0B'
 keystone'
   stub_on docker '*stats --no-stream *' --out "keystone${TAB}120MiB / 31GiB${TAB}0.5%
 mariadb${TAB}300MiB / 31GiB${TAB}1.0%"
-  stub_on docker '*ps -a --filter name=^mariadb$ *' --out ''
 }
 
 setup() {
   ROOT="$BATS_TEST_TMPDIR/root"
-  mkdir -p "$ROOT/etc" "$ROOT/proc" "$ROOT/dev"
+  mkdir -p "$ROOT/etc"
   printf 'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n' >"$ROOT/etc/os-release"
-  printf 'flags\t\t: fpu vmx sse\nflags\t\t: fpu vmx sse\n' >"$ROOT/proc/cpuinfo"
   export KOLLA_HOST_ROOT="$ROOT"
   export KOLLA_WORK="$BATS_TEST_TMPDIR/work"
   export KOLLA_OUT="$BATS_TEST_TMPDIR/out"
   export KIND_CLUSTER=cobaltcore
-  unset KOLLA_INTERRUPT_AT_CONTAINER
   local cmd
   for cmd in kubectl curl sudo ip sysctl apt-get python3 systemctl modprobe kolla-ansible pip; do
     stub_on "$cmd" '*' --rc 97 --err "tripwire: $cmd"
@@ -137,11 +133,19 @@ kolla_subcommands() {
   done
 }
 
-@test "an interrupt name that is no container name exits 2" {
-  KOLLA_INTERRUPT_AT_CONTAINER='mariadb$|x' run_deploy
-  assert_eq "exits 2" "2" "$status"
-  assert_contains "an annotation names the variable" "$output" "KOLLA_INTERRUPT_AT_CONTAINER must be a container name"
-  assert_eq "nothing is called" "" "$(stub_calls)"
+@test "KOLLA_INTERRUPT_AT_CONTAINER is not read: a full deployment is measured" {
+  KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "every subcommand runs" "prechecks
+pull
+deploy
+post-deploy" "$(kolla_subcommands)"
+  assert_eq "every phase is timed" "prepare-target install-kolla-ansible prechecks pull deploy post-deploy" \
+    "$(cut -f1 "$KOLLA_OUT/timings.tsv" | paste -sd' ' -)"
+  assert_file_exists "$KOLLA_OUT/env.txt"
+  assert_file_exists "$KOLLA_OUT/images.tsv"
+  assert_file_not_exists "$KOLLA_OUT/interrupt.txt"
+  assert_eq "no poll waits for a container" "" "$(stub_calls_matching 'ps -a --filter name=')"
 }
 
 @test "the target is prepared from the pinned base image, its mounts shared before Kolla-Ansible runs" {
@@ -343,65 +347,6 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
   assert_eq "post-deploy never runs" "" "$(stub_calls_matching 'post-deploy')"
 }
 
-# deploy_until_killed
-# Fakes a deploy that marks state/deploying, then writes state/survived unless
-# a KILL ends it first, and a poll that finds mariadb once deploy runs. The
-# first poll fails, as one before the target's Docker answers does.
-deploy_until_killed() {
-  local poll='exec brownfield-kolla-host docker ps -a --filter name=^mariadb$ *'
-  stub_on docker 'exec brownfield-kolla-host sh -c * kolla-ansible deploy *' \
-    --exec ': >"$STUB_DIR/state/deploying"; /bin/sleep 5; : >"$STUB_DIR/state/survived"'
-  stub_on docker "$poll" --exec '[ ! -f "$STUB_DIR/state/deploying" ] || echo mariadb'
-  stub_on docker "$poll" --rc 1 --err 'Cannot connect to the Docker daemon' --times 1
-}
-
-@test "the interrupt KILLs the whole process group in deploy and writes interrupt.txt alone" {
-  deploy_until_killed
-  KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
-  assert_eq "exits 0" "0" "$status"
-  assert_file_exists "$STUB_DIR/state/deploying"
-  # A KILL of the subshell alone would leave the docker exec of deploy running.
-  assert_file_not_exists "$STUB_DIR/state/survived"
-  assert_starts_with "interrupt.txt names the container" "$(cat "$KOLLA_OUT/interrupt.txt")" "interrupted at mariadb after "
-  assert_eq "in one line" "1" "$(grep -c . "$KOLLA_OUT/interrupt.txt")"
-  assert_contains "the line is in the log" "$output" "interrupted at mariadb after "
-  assert_eq "interrupt.txt is the only file" "interrupt.txt" "$(ls "$KOLLA_OUT")"
-  assert_eq "post-deploy never runs" "" "$(stub_calls_matching 'post-deploy')"
-  assert_gte "the failed poll did not end the wait, which goes through the target's Docker" \
-    "$(stub_calls_matching '^docker exec brownfield-kolla-host docker ps -a --filter name=\^mariadb\$' | grep -c .)" 2
-}
-
-@test "the interrupt fails when the sequence ends before the container appears" {
-  KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
-  assert_eq "exits 1" "1" "$status"
-  assert_contains "an annotation says so" "$output" \
-    "::error::hack/ci-kolla-deploy.sh: the sequence ended (exit 0) before a container mariadb appeared"
-  assert_starts_with "interrupt.txt says so" "$(cat "$KOLLA_OUT/interrupt.txt")" "sequence ended (exit 0) before mariadb after "
-  assert_file_not_exists "$KOLLA_OUT/timings.tsv"
-}
-
-@test "a phase that fails before the interrupt leaves its exit in interrupt.txt" {
-  stub_on docker 'exec brownfield-kolla-host sh -c * kolla-ansible prechecks *' --rc 2 \
-    --err 'TASK [prechecks : Checking free port for MariaDB] failed'
-  KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
-  assert_eq "exits 1" "1" "$status"
-  assert_starts_with "interrupt.txt names the exit" "$(cat "$KOLLA_OUT/interrupt.txt")" \
-    "sequence ended (exit 2) before mariadb after "
-  assert_eq "interrupt.txt is the only file" "interrupt.txt" "$(ls "$KOLLA_OUT")"
-}
-
-@test "a prepare-target that fails before the interrupt leaves its exit in interrupt.txt" {
-  stub_on docker 'network create *' --rc 1 --err 'Error response from daemon: network with name brownfield-kolla already exists'
-  KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
-  assert_eq "exits 1" "1" "$status"
-  assert_contains "an annotation names the phase" "$output" \
-    "::error::hack/ci-kolla-deploy.sh: phase prepare-target failed (exit 1)"
-  assert_eq "interrupt.txt names the phase and the exit" "prepare-target failed (exit 1) before mariadb" \
-    "$(cat "$KOLLA_OUT/interrupt.txt")"
-  assert_eq "interrupt.txt is the only file" "interrupt.txt" "$(ls "$KOLLA_OUT")"
-  assert_eq "the sequence never starts" "" "$(stub_calls_matching '^docker exec brownfield-kolla-host sh -c ')"
-}
-
 @test "the admin password reaches target.env alone, masked in the log" {
   run_deploy
   assert_eq "exits 0" "0" "$status"
@@ -431,7 +376,6 @@ KOLLA_ADMIN_PASSWORD=$PASSWORD" "$(cat "$KOLLA_WORK/target.env")"
 
 @test "the measurements of a deployed target" {
   local env
-  touch "$ROOT/dev/kvm"
   RUNNER_NAME=runner-005 run_deploy
   assert_eq "exits 0" "0" "$status"
   assert_eq "images.tsv holds the Kolla images alone" "quay.io/openstack.kolla/keystone${TAB}2026.1-ubuntu-noble${TAB}sha256:aaa${TAB}1.1GB
@@ -447,8 +391,6 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
   env="$(cat "$KOLLA_OUT/env.txt")"
   assert_contains "the runner" "$env" "runner=runner-005"
   assert_contains "the OS" "$env" "os_release=Ubuntu 24.04.3 LTS"
-  assert_contains "the kvm device" "$env" "kvm_device=present"
-  assert_contains "the virtualisation flags" "$env" "cpu_virt_flags=2"
   assert_contains "the Kolla-Ansible pin" "$env" "kolla_ansible_ref=6b50dc55ab9667d0297f07b2f18c2a88a877f146"
   assert_contains "the base image the target was built from" "$env" "base_image=$BASE_IMAGE"
   assert_contains "the Docker" "$env" "docker_version=27.5.1"
@@ -456,10 +398,16 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
   assert_eq "every line of env.txt is key=value" "" "$(grep -v '=' "$KOLLA_OUT/env.txt")"
 }
 
-@test "env.txt records an absent kvm device" {
+@test "env.txt holds no kvm_device and no cpu_virt_flags line" {
+  # A runner with a KVM device and virtualisation flags: nothing reads them.
+  mkdir -p "$ROOT/dev" "$ROOT/proc"
+  touch "$ROOT/dev/kvm"
+  printf 'flags\t\t: fpu vmx sse\n' >"$ROOT/proc/cpuinfo"
   run_deploy
   assert_eq "exits 0" "0" "$status"
-  assert_contains "kvm_device is absent" "$(cat "$KOLLA_OUT/env.txt")" "kvm_device=absent"
+  assert_eq "no KVM fact" "" "$(grep -E '^(kvm_device|cpu_virt_flags)=' "$KOLLA_OUT/env.txt")"
+  assert_eq "env.txt still holds its facts" "runner os_release kernel kolla_ansible_ref base_image apt_snapshot github_sha github_run_id docker_version python_version" \
+    "$(cut -d= -f1 "$KOLLA_OUT/env.txt" | paste -sd' ' -)"
 }
 
 @test "a target fact whose command fails reads unknown on its own key=value line" {

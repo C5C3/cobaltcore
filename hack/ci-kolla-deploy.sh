@@ -59,24 +59,11 @@
 # hack/ci-kolla-probe.sh; the password is masked in the log. KOLLA_WORK is
 # mode 700.
 #
-# With KOLLA_INTERRUPT_AT_CONTAINER=<name> the script prepares the target, runs
-# the rest of the sequence in a process group of its own, polls the target's
-# Docker for a container of that name every two seconds and sends the group
-# KILL once it appears, the way a cancelled job ends: nothing gets to clean
-# up. It then writes `interrupted at <name> after <seconds>s` to
-# interrupt.txt, the only file of KOLLA_OUT it writes in this mode, and exits
-# 0. When preparing the target fails, the line is `prepare-target failed
-# (exit <n>) before <name>` instead, and when the sequence ends before the
-# container appears, it is `sequence ended (exit <n>) before <name> after
-# <seconds>s`; both exit 1. The processes inside brownfield-kolla-host keep running
-# until the sweep removes the container.
-#
 # Optional env vars:
 #   KOLLA_OUT                     — measurement directory (default:
 #                                   _output/brownfield-kolla)
 #   KOLLA_WORK                    — working directory, not uploaded (default:
 #                                   ${RUNNER_TEMP:-/tmp}/brownfield-kolla)
-#   KOLLA_INTERRUPT_AT_CONTAINER  — interrupt at this container, see above
 #   KIND_CLUSTER                  — kind cluster whose node joins the network
 #                                   brownfield-kolla (default: cobaltcore)
 #   KOLLA_HOST_ROOT               — prefix of the host files read (default:
@@ -86,7 +73,7 @@
 #   hack/ci-kolla-deploy.sh
 #
 # Exit codes:
-#   0 — deployed, or interrupted as asked
+#   0 — deployed
 #   1 — a step failed
 #   2 — usage error
 
@@ -122,11 +109,10 @@ VENV=/opt/kolla-venv
 CONFIG_DIR=/etc/kolla
 PIN_DIR=/opt/brownfield-kolla
 
-# Polls of the target's Docker: the wait for its daemon and the interrupt.
+# The wait for the target's Docker daemon.
 POLL_SECONDS=2
 TARGET_DOCKER_TRIES=60
 
-KOLLA_INTERRUPT_AT_CONTAINER="${KOLLA_INTERRUPT_AT_CONTAINER:-}"
 KOLLA_OUT="${KOLLA_OUT:-${KOLLA_OUT_DEFAULT}}"
 
 # ---------------------------------------------------------------------------
@@ -143,13 +129,6 @@ fail() {
 usage_error() {
   echo "::error::hack/ci-kolla-deploy.sh: $*" >&2
   exit 2
-}
-
-# ---------------------------------------------------------------------------
-# measuring — Whether this run measures, which an interrupted run does not.
-# ---------------------------------------------------------------------------
-measuring() {
-  [[ -z "${KOLLA_INTERRUPT_AT_CONTAINER}" ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -261,9 +240,8 @@ guarded() {
 }
 
 # ---------------------------------------------------------------------------
-# record_phase <phase> <command…> — Run one phase. A measuring run appends
-# its seconds, or `failed`, to timings.tsv. An interrupted run writes a
-# failed phase to interrupt.txt. A failed phase exits 1.
+# record_phase <phase> <command…> — Run one phase and append its seconds, or
+# `failed`, to timings.tsv. A failed phase exits 1.
 # ---------------------------------------------------------------------------
 record_phase() {
   local phase="$1" start
@@ -272,16 +250,10 @@ record_phase() {
   start="$(date +%s)"
   guarded "$@"
   if ((GUARDED_RC != 0)); then
-    if measuring; then
-      printf '%s\tfailed\n' "${phase}" >>"${KOLLA_OUT}/timings.tsv"
-    else
-      echo "${phase} failed (exit ${GUARDED_RC}) before ${KOLLA_INTERRUPT_AT_CONTAINER}" >"${KOLLA_OUT}/interrupt.txt"
-    fi
+    printf '%s\tfailed\n' "${phase}" >>"${KOLLA_OUT}/timings.tsv"
     fail "phase ${phase} failed (exit ${GUARDED_RC})"
   fi
-  if measuring; then
-    printf '%s\t%s\n' "${phase}" "$(($(date +%s) - start))" >>"${KOLLA_OUT}/timings.tsv"
-  fi
+  printf '%s\t%s\n' "${phase}" "$(($(date +%s) - start))" >>"${KOLLA_OUT}/timings.tsv"
 }
 
 # ---------------------------------------------------------------------------
@@ -394,69 +366,17 @@ install_kolla_ansible() {
 }
 
 # ---------------------------------------------------------------------------
-# run_sequence — Everything after prepare-target, for the interrupt.
-# ---------------------------------------------------------------------------
-run_sequence() {
-  install_kolla_ansible
-  kolla_cmd prechecks --use-test-images
-  kolla_cmd pull
-  kolla_cmd deploy
-  kolla_cmd post-deploy
-}
-
-# ---------------------------------------------------------------------------
-# interrupt_at <container> — Run the sequence in a process group of its own,
-# KILL the group once the target's Docker holds the container, and record it.
-# A poll that fails, before the target's Docker answers, counts as "not yet".
-# ---------------------------------------------------------------------------
-interrupt_at() {
-  local name="$1" start pid rc=0 found line
-  start="$(date +%s)"
-  set -m
-  run_sequence &
-  pid=$!
-  set +m
-  log "Interrupting at the container ${name} (sequence in process group ${pid})"
-  while :; do
-    found="$(target_docker ps -a --filter "name=^${name}\$" --format '{{.Names}}' 2>/dev/null || true)"
-    if grep -qxF -- "${name}" <<<"${found}"; then
-      kill -KILL -- "-${pid}" 2>/dev/null || true
-      wait "${pid}" 2>/dev/null || true
-      line="interrupted at ${name} after $(($(date +%s) - start))s"
-      echo "${line}"
-      echo "${line}" >"${KOLLA_OUT}/interrupt.txt"
-      return 0
-    fi
-    if ! kill -0 "${pid}" 2>/dev/null; then
-      wait "${pid}" 2>/dev/null || rc=$?
-      echo "sequence ended (exit ${rc}) before ${name} after $(($(date +%s) - start))s" >"${KOLLA_OUT}/interrupt.txt"
-      fail "the sequence ended (exit ${rc}) before a container ${name} appeared"
-    fi
-    sleep "${POLL_SECONDS}"
-  done
-}
-
-# ---------------------------------------------------------------------------
 # write_env_txt — The runner's facts and the pins, before the target exists.
 # ---------------------------------------------------------------------------
 write_env_txt() {
-  local os_release=unknown kvm=absent virt_flags=0 cpuinfo
+  local os_release=unknown
   if [[ -r "$(root_path /etc/os-release)" ]]; then
     os_release="$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$(root_path /etc/os-release)")"
-  fi
-  if [[ -e "$(root_path /dev/kvm)" ]]; then
-    kvm=present
-  fi
-  cpuinfo="$(root_path /proc/cpuinfo)"
-  if [[ -r "${cpuinfo}" ]]; then
-    virt_flags="$(grep -cwE 'vmx|svm' "${cpuinfo}" || true)"
   fi
   {
     echo "runner=${RUNNER_NAME:-unknown}"
     echo "os_release=${os_release:-unknown}"
     echo "kernel=$(uname -r)"
-    echo "kvm_device=${kvm}"
-    echo "cpu_virt_flags=${virt_flags}"
     echo "kolla_ansible_ref=${KOLLA_ANSIBLE_REF}"
     echo "base_image=${BASE_IMAGE}"
     echo "apt_snapshot=${APT_SNAPSHOT}"
@@ -532,24 +452,15 @@ write_measurements() {
 
 main() {
   [[ "$#" -eq 0 ]] || usage_error "no argument expected, got '$1'; usage: hack/ci-kolla-deploy.sh"
-  if [[ -n "${KOLLA_INTERRUPT_AT_CONTAINER}" && ! "${KOLLA_INTERRUPT_AT_CONTAINER}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
-    usage_error "KOLLA_INTERRUPT_AT_CONTAINER must be a container name, got '${KOLLA_INTERRUPT_AT_CONTAINER}'"
-  fi
 
   mkdir -p "${KOLLA_OUT}" "${KOLLA_WORK}"
   chmod 700 "${KOLLA_WORK}"
-  if measuring; then
-    : >"${KOLLA_OUT}/timings.tsv"
-    : >"${KOLLA_OUT}/disk.tsv"
-    write_env_txt
-    disk_row start
-  fi
+  : >"${KOLLA_OUT}/timings.tsv"
+  : >"${KOLLA_OUT}/disk.tsv"
+  write_env_txt
+  disk_row start
 
   record_phase prepare-target prepare_target
-  if ! measuring; then
-    interrupt_at "${KOLLA_INTERRUPT_AT_CONTAINER}"
-    exit 0
-  fi
   append_target_facts
 
   record_phase install-kolla-ansible install_kolla_ansible
