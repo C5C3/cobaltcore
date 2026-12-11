@@ -26,6 +26,11 @@
 #                                        the completed self-hosted jobs ran
 #                                        longer than BUDGET_MINUTES together
 #
+# The job "e2e-brownfield-kolla / e2e-brownfield-kolla" of #1951 runs on the
+# night as well. Its minutes stay out of the budget: a job whose name matches
+# BUDGET_EXEMPT_RE adds nothing to the self-hosted total and no row to the
+# budget table. report-nightly-brownfield-kolla files that job.
+#
 # A leg is a job named "e2e-chaos / e2e-chaos (<leg>, ...)", or the random
 # chaos run, the job named "e2e-chaos-random / e2e-chaos-random", which is the
 # leg random: its JUnit report holds one suite random-<check> per check of its
@@ -114,6 +119,8 @@ records="$(printf '%s' "${listing}" | jq -rs '
   else error("no listing") end' 2>/dev/null)" || listing_failed
 
 LEG_RE='^e2e-chaos / e2e-chaos \(([a-z0-9-]+),'
+# The jobs whose runner minutes the budget leaves out.
+BUDGET_EXEMPT_RE='^e2e-brownfield-kolla / '
 RANDOM_LEG_RE='^e2e-chaos-random / e2e-chaos-random$'
 
 legs=()
@@ -129,7 +136,8 @@ budget_rows=""
 
 while IFS=$'\t' read -r name result url host seconds; do
   [ -n "${name}" ] || continue
-  if [ "${host}" = "self-hosted" ] && [ "${seconds}" -ge 0 ] && [ "${result}" != "skipped" ]; then
+  if [ "${host}" = "self-hosted" ] && [ "${seconds}" -ge 0 ] && [ "${result}" != "skipped" ] &&
+    ! [[ "${name}" =~ ${BUDGET_EXEMPT_RE} ]]; then
     self_hosted_seconds=$((self_hosted_seconds + seconds))
     budget_rows="${budget_rows}| \`${name}\` | ${result} | $(minutes_of "${seconds}") |"$'\n'
   fi

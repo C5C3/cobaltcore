@@ -24,7 +24,9 @@
 #   - a red multinode leg (#1392) is a leg like any other: its failed suite is
 #     filed and the step summary lists the leg;
 #   - self-hosted jobs summing 790 minutes file the budget of 780, 770 do not;
-#     an ubuntu-latest job and a job without completed_at add nothing;
+#     an ubuntu-latest job and a job without completed_at add nothing, and
+#     neither does the brownfield Kolla job of #1951, which adds no row to
+#     the budget table either;
 #   - a failing listing, a listing that is no JSON and a page without a jobs
 #     array exit 1 before any filing;
 #   - an empty RUN_ID, RUN_URL or REPORTS_DIR, and a BUDGET_MINUTES that is
@@ -336,6 +338,28 @@ ping @someone ```done```
   STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 282)")"
   run_report BUDGET_MINUTES=500
   assert_eq "BUDGET_MINUTES moves the line" "Nightly chaos run is over its runner budget|failure" "$(calls)"
+}
+
+@test "the brownfield Kolla job adds no minutes and no row to the budget" {
+  reset
+  STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 282)" \
+    "$(random success 170)" \
+    "$(job "e2e-brownfield-kolla / e2e-brownfield-kolla" success self-hosted 60)")"
+
+  run_report
+  assert_eq "it exits 0" "0" "$RC"
+  assert_eq "770 chaos minutes and a 60-minute brownfield job file nothing" "" "$(calls)"
+  assert_file_matches "the step summary shows 770 of 780" "$STEP_SUMMARY" "^Self-hosted runner time: 770 of 780 minutes\.$"
+
+  reset
+  STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 283)" \
+    "$(random success 189)" \
+    "$(job "e2e-brownfield-kolla / e2e-brownfield-kolla" failure self-hosted 60)")"
+
+  run_report
+  assert_eq "790 chaos minutes file the budget" "Nightly chaos run is over its runner budget|failure" "$(calls)"
+  assert_file_matches "the total leaves the brownfield job out" "$TMP_DIR/summary-1.md" '^| Total | | 790 |$'
+  assert_file_not_matches "the table has no row of the brownfield job" "$TMP_DIR/summary-1.md" 'e2e-brownfield-kolla'
 }
 
 @test "a red multinode leg files its failed suite like any other leg" {
