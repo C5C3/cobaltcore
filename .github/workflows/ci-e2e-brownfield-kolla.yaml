@@ -1,0 +1,174 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+---
+# Brownfield Kolla E2E (#1951): phase 1 of the Keystone migration of #1943
+# against a Keystone that Kolla-Ansible deployed, under a continuous load.
+#
+# hack/ci-kolla-deploy.sh deploys Kolla-Ansible 2026.1 into a privileged
+# systemd container, brownfield-kolla-host, with a Docker daemon of its own, on
+# the Docker network brownfield-kolla that the kind node joins. The suite
+# tests/e2e-brownfield-kolla/ seeds identity data, starts a load against the
+# VIP, adopts that Keystone with an External-mode ControlPlane, registers a
+# service and removes both again; the load must record no failed request.
+#
+# The job is non-blocking (continue-on-error: true) under the rule of
+# "Kernel-module-dependent suites" in docs/reference/ci-cd/ci-workflow.md:
+# the target loads ip_vs into the runner's kernel. Since needs.<job>.result
+# reads success for such a job, the night's report reads the job's conclusion
+# and its steps from the jobs listing.
+#
+# The kind cluster comes first: its creation sweeps whatever a lost Kolla job
+# left on the runner, and the target joins the kind node's network. The disk
+# floor is checked after the images are in the node, so a prune keeps them.
+# hack/ci-kolla-record.sh writes record.md, even after a red step, into the
+# step summary and the artifact e2e-brownfield-kolla-record.
+#
+# The e2e-brownfield-kolla job of ci.yaml calls this workflow and decides when
+# it runs. docs/reference/testing/brownfield-kolla-e2e-tests.md describes the
+# test bed, the suite and the record.
+name: E2E Brownfield Kolla
+
+"on":
+  workflow_call:
+    inputs:
+      image-map:
+        description: >
+          JSON object mapping each canonical image ref the job loads to the
+          reference to pull for it (see .github/actions/load-e2e-images).
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+# A called workflow does not inherit the env of ci.yaml, so the values its
+# steps and scripts read are declared here. kind is not pinned here: the
+# create-kind-cluster action installs the KIND_VERSION of
+# hack/install-test-deps.sh.
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/c5c3
+  KIND_CLUSTER: cobaltcore
+
+jobs:
+  e2e-brownfield-kolla:
+    runs-on: self-hosted
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      # Absolute, since Chainsaw runs the suite's scripts in the suite
+      # directory. KOLLA_WORK keeps its default under RUNNER_TEMP, so
+      # target.env never reaches the uploaded record.
+      KOLLA_OUT: ${{ github.workspace }}/_output/brownfield-kolla
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Sweeps the Kolla leftovers of a lost job off the runner before it
+      # creates the cluster (hack/ci-create-kind-cluster.sh).
+      - name: Create kind cluster
+        uses: ./.github/actions/create-kind-cluster
+        with:
+          config: hack/kind-config.yaml
+          cluster-name: ${{ env.KIND_CLUSTER }}
+      - name: Audit the baseline
+        run: hack/ci-kolla-sweep.sh --audit
+      # The Horizon service image is not loaded: External mode never runs a
+      # Horizon workload, and the horizon-operator is deployed only so its CRD
+      # exists for the c5c3 manager's Owns(Horizon) watch. The Tempest image
+      # runs the seed Job, the load pod and the verify Jobs.
+      - name: Load E2E images
+        uses: ./.github/actions/load-e2e-images
+        with:
+          image-map: ${{ inputs.image-map }}
+          images: |
+            ${{ env.IMAGE_PREFIX }}/keystone-operator:dev
+            ${{ env.IMAGE_PREFIX }}/c5c3-operator:dev
+            ${{ env.IMAGE_PREFIX }}/horizon-operator:dev
+            ${{ env.IMAGE_PREFIX }}/keystone:2026.1
+            ${{ env.IMAGE_PREFIX }}/tempest:2026.1
+      - name: Load images into kind
+        run: |
+          kind load docker-image "${IMAGE_PREFIX}/keystone-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/c5c3-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/horizon-operator:dev" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "${KIND_CLUSTER}"
+          kind load docker-image "${IMAGE_PREFIX}/tempest:2026.1" --name "${KIND_CLUSTER}"
+      # The deployment took 4.8 GiB on top of kind in both runs of the spike
+      # (#1944). After the images are in the node, so a prune keeps them.
+      - name: Secure disk space
+        env:
+          DISK_SPACE_REQUIRED_GIB: "20"
+        run: hack/ci-ensure-disk-space.sh
+      - name: Setup E2E infrastructure
+        uses: ./.github/actions/setup-e2e-infra
+        env:
+          WITH_CONTROLPLANE: "true"
+          CONTROLPLANE_OPERATORS: external
+          WITH_CONTROLPLANE_CR: "false"
+      - name: Set up Buildx for K-ORC provenance
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver: docker
+      - name: Deploy K-ORC
+        env:
+          # Authenticates the K-ORC clone from github.com; see the script.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: hack/ci-deploy-korc.sh
+      - name: Deploy the ControlPlane operators
+        uses: ./.github/actions/tests/deploy-keystone-controlplane-operators
+      - name: Deploy Kolla-Ansible
+        run: hack/ci-kolla-deploy.sh
+      - name: Probe reachability
+        run: hack/ci-kolla-probe.sh reach
+      # The suite row goes into timings.tsv whatever chainsaw returns, and the
+      # step ends with chainsaw's status.
+      - name: Run the suite
+        run: |
+          mkdir -p _output/reports
+          start="$(date +%s)"
+          rc=0
+          chainsaw test --config tests/e2e/chainsaw-config.yaml \
+            tests/e2e-brownfield-kolla/ || rc=$?
+          printf 'suite\t%s\n' "$(($(date +%s) - start))" >>"${KOLLA_OUT}/timings.tsv"
+          exit "${rc}"
+      - name: Dump diagnostic info
+        if: always()
+        run: hack/ci-dump-diagnostics.sh
+        env:
+          OPERATOR: c5c3
+      - name: Sweep
+        if: always()
+        run: hack/ci-kolla-sweep.sh
+      - name: Audit the runner
+        if: always()
+        env:
+          KOLLA_AUDIT_FILE: ${{ env.KOLLA_OUT }}/audit-final.txt
+        run: hack/ci-kolla-sweep.sh --audit
+      - name: Write the record
+        if: always()
+        run: |
+          hack/ci-kolla-record.sh
+          cat "${KOLLA_OUT}/record.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-brownfield-kolla-record
+          path: _output/brownfield-kolla/
+          retention-days: 14
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-brownfield-kolla-junit-report
+          path: _output/reports/
+          retention-days: 14
+      # Last step of the job, so the dump above still had a cluster to read;
+      # `always()` covers the failed and timed-out runs. Never fails the job
+      # (see hack/ci-delete-kind-cluster.sh).
+      - name: Delete kind cluster
+        if: always()
+        run: hack/ci-delete-kind-cluster.sh

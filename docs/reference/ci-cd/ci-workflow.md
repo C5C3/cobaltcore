@@ -58,6 +58,7 @@ them, the matrix and the sizing flag of the `changes` job.
 | [`e2e-controlplane-sso`](#e2e-controlplane-sso) | `.github/workflows/ci-e2e-controlplane-sso.yaml` | yes |
 | [`e2e-autoscaling`](#e2e-autoscaling) | `.github/workflows/ci-e2e-autoscaling.yaml` | yes |
 | [`e2e-external-keystone`](#e2e-external-keystone) | `.github/workflows/ci-e2e-external-keystone.yaml` | yes |
+| [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) | `.github/workflows/ci-e2e-brownfield-kolla.yaml` | no |
 | [`e2e-multicluster`](#e2e-multicluster) | `.github/workflows/ci-e2e-multicluster.yaml` | yes |
 | [`e2e-orders-multicluster`](#e2e-orders-multicluster) | `.github/workflows/ci-e2e-orders-multicluster.yaml` | yes |
 | [`e2e-ovn-overlay`](#e2e-ovn-overlay) | `.github/workflows/ci-e2e-ovn-overlay.yaml` | no |
@@ -95,9 +96,9 @@ A few rules follow from the split:
   it published before. `tests/unit/ci/change_classes_wiring.bats` fails for a
   called workflow that no filter of a job lists.
 - **Shared steps.** Steps that several suites repeat move into composite actions
-  under `.github/actions/tests/`. The SSO and external Keystone jobs deploy their
-  operators through `deploy-keystone-controlplane-operators`; the filters of both
-  suites list it.
+  under `.github/actions/tests/`. The SSO, external Keystone and brownfield Kolla
+  jobs deploy their operators through `deploy-keystone-controlplane-operators`;
+  the filters of the three suites list it.
 - **Tests.** `tests/lib/ci_yaml.sh` reads a job as it runs: `job_block` prints the
   caller in `ci.yaml` followed by the job of the workflow it calls, `job_workflow`
   names the file that holds a job's steps for a `yq` query, and `filter_block`
@@ -113,7 +114,7 @@ The workflow triggers on four event types:
 | `push` | `branches: [main]` | Runs on every push to the main branch |
 | `push` | `tags: ["v*"]` | Runs on every v-prefixed tag push (triggers publish and release jobs) |
 | `pull_request` | `branches: [main]`, `types: [opened, synchronize, reopened, labeled]` | Runs on every pull request targeting main; the `labeled` type lets a `ci:*` label schedule jobs the paths alone did not |
-| `schedule` | `cron: "0 22 * * *"` | The nightly chaos run against `main` at 22:00 UTC |
+| `schedule` | `cron: "0 22 * * *"` | The nightly run against `main` at 22:00 UTC: the chaos jobs and the brownfield Kolla job |
 | `workflow_dispatch` | no inputs | The same run on demand, for example `gh workflow run ci.yaml --ref main` |
 
 Most gate, test, and E2E jobs run **only on `pull_request` events** — they each carry a
@@ -128,9 +129,10 @@ already green, so the E2E suite is not re-run on push ("publish-only-on-merge").
 pushes the `changes` job forces all areas and all operators active, so every operator's
 images and charts are published regardless of which files the tagged commit touched.
 
-A scheduled or dispatched run is the nightly chaos run of #1388. It runs `changes`,
+A scheduled or dispatched run is the nightly run of #1388. It runs `changes`,
 `test-shell`, `build-e2e-images`, the seven [`e2e-chaos`](#e2e-chaos) matrix entries,
-the random chaos run [`e2e-chaos-random`](#e2e-chaos-random) of #1395 and
+the random chaos run [`e2e-chaos-random`](#e2e-chaos-random) of #1395, the
+brownfield Kolla job [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) of #1951 and
 `cleanup-e2e-tags`, and on a schedule [`report-nightly-chaos`](#report-nightly-chaos)
 files what went red. Every other job keeps its `pull_request` or `push` guard and
 skips.
@@ -289,7 +291,7 @@ same permissions at its top level; it can lower them, never raise them:
 | Job | Additional Permissions | Reason |
 | --- | --- | --- |
 | `build-e2e-images` | `packages: write` | Push the E2E images to GHCR under run-scoped tags |
-| `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` | `packages: read` | Pull the E2E images from GHCR |
+| `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` | `packages: read` | Pull the E2E images from GHCR |
 | `report-nightly-chaos` | `issues: write`, `actions: read` | List the jobs of the nightly chaos run and file what went red on tracking issues |
 | `cleanup-e2e-tags` | `packages: write` | Delete the run-scoped tags from GHCR |
 | `build-and-push` | `packages: write` | Push per-platform operator image digests to GHCR |
@@ -300,18 +302,18 @@ same permissions at its top level; it can lower them, never raise them:
 
 ## Job Dependency DAG
 
-The workflow defines 44 jobs. `changes` and `test-shell` run on every event. The
+The workflow defines 45 jobs. `changes` and `test-shell` run on every event. The
 gate, test and E2E jobs carry a `github.event_name == 'pull_request'` guard.
-`build-e2e-images`, `e2e-chaos` and `e2e-chaos-random` also run on a `schedule` or
-`workflow_dispatch` event, the nightly chaos run, and `report-nightly-chaos` runs on a `schedule` event
-alone. `cleanup-e2e-tags` follows `build-e2e-images`. The publish and release jobs
+`build-e2e-images`, `e2e-chaos`, `e2e-chaos-random` and `e2e-brownfield-kolla`
+also run on a `schedule` or `workflow_dispatch` event, the nightly run, and
+`report-nightly-chaos` runs on a `schedule` event alone. `cleanup-e2e-tags` follows `build-e2e-images`. The publish and release jobs
 run on push events only.
 
 The figure groups the jobs into stages and draws the order of the stages. The
 table lists every job with its stage and its `needs:` list, and links the
 section that describes the job.
 
-![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
+![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
 
 | Job | Stage | `needs` |
 | --- | --- | --- |
@@ -346,6 +348,7 @@ section that describes the job.
 | [`e2e-controlplane-sso`](#e2e-controlplane-sso) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-autoscaling`](#e2e-autoscaling) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-external-keystone`](#e2e-external-keystone) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
+| [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-multicluster`](#e2e-multicluster) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-orders-multicluster`](#e2e-orders-multicluster) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-ovn-overlay`](#e2e-ovn-overlay) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
@@ -353,7 +356,7 @@ section that describes the job.
 | [`e2e-bgp-fabric`](#e2e-bgp-fabric) | Infrastructure suite | `changes` |
 | [`keystone-pressure`](#keystone-pressure) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`tempest`](#tempest) | Tempest | `changes`, `build-e2e-images`, `e2e-infra`, `e2e-operator`, `e2e-chaos`, `e2e-prometheus` |
-| [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
+| [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
 | [`build-and-push`](#build-and-push) | Publish images | `changes` |
 | [`merge-operator-images`](#merge-operator-images) | Publish images | `changes`, `build-and-push` |
 | [`helm-push`](#helm-push) | Publish charts | `changes` |
@@ -378,14 +381,14 @@ other job except `test-shell` lists it in `needs`.
 **Condition:** none. The job has no `if:` and runs on every event that starts
 the workflow: a push to `main`, a `v*` tag push, a `pull_request` event of
 type `opened`, `synchronize`, `reopened` or `labeled`, and the `schedule` and
-`workflow_dispatch` events of the nightly chaos run.
+`workflow_dispatch` events of the nightly run.
 
 The job runs on `ubuntu-latest` with `timeout-minutes: 8`.
 
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | `dorny/paths-filter@v4` | Step id `filter`. Matches the changed paths against the filters of `.github/ci-filters.yaml` and writes the names of the change classes a changed path matches as the JSON array `changes`. Runs on `pull_request` and `push` events only; on the nightly chaos run its outputs are empty |
+| 2 | `dorny/paths-filter@v4` | Step id `filter`. Matches the changed paths against the filters of `.github/ci-filters.yaml` and writes the names of the change classes a changed path matches as the JSON array `changes`. Runs on `pull_request` and `push` events only; on the nightly run its outputs are empty |
 | 3 | `Resolve effective changes` | Step id `result`. Runs `hack/ci-resolve-changes.sh`. The step `env` passes the matched classes as the JSON array `MATCHED_FILTERS`, which the script reads as one `FILTER_<class>=true` per name, the pull request's label names as the JSON array `PR_LABELS`, the event as `EVENT_NAME`, `EVENT_ACTION` and `EVENT_LABEL`, and the operator lists `ALL_OPERATORS`, `SERVICE_OPERATORS` and `CANARY_OPERATOR: keystone`. The script writes `noop`, the job flags, the change sets, `tempest-services`, `test-targets`, `e2e-operators` and `e2e-operator-upgrade-operators` |
 | 4 | `Generate Tempest release matrix` | Step id `tempest-matrix`. Runs `hack/ci-generate-tempest-matrix.sh` with `TEMPEST_SERVICES` set to the `tempest-services` list of step 3, joined with spaces. The script scans `releases/*/` and writes `tempest-releases` with one entry per selected service and release, plus one `keystone-upgrade` entry for the newest release when `keystone` is selected and two or more releases exist. An empty selection emits every service. The script fails when the `tests/tempest/<service>-<slug>/` directory of any service is missing for any release, whatever the selection |
 | 5 | `Generate keystone-pressure release matrix` | Step id `keystone-pressure-matrix`. Runs `hack/ci-service-image-releases.sh` with `OPERATOR=keystone` and writes `keystone-pressure-releases` with one entry per release whose `releases/<release>/source-refs.yaml` carries a Keystone ref |
@@ -729,7 +732,7 @@ so a runner on which the check cannot run fails the job. A test that skips runs 
 script, which is why every tool a test requires has to be on the runner.
 
 The job carries no event guard, so it runs on pull requests, on the push
-runs for `main` and `v*` tags, and on the nightly chaos run: a breakage that lands
+runs for `main` and `v*` tags, and on the nightly run: a breakage that lands
 on `main` fails main's own run.
 Tests read repo files only (no cluster, no untrusted input). Tests that depend on `yq` or `kustomize` are written to
 skip gracefully when those tools are missing; the job installs `kustomize` explicitly so
@@ -1568,6 +1571,11 @@ it `fabric-node` exits with
 `ERROR: cannot create the VRF device fabric on <node>; the node kernel has no vrf module`
 and the chassis never turns Ready. The job is non-blocking already.
 
+**The brownfield Kolla job.** Kolla-Ansible's `modprobe ip_vs` in the
+privileged target of `e2e-brownfield-kolla` loads `ip_vs` into the runner's
+kernel. The job took the non-blocking entry described above when it entered
+CI in #1951.
+
 ### e2e-chaos-random
 
 The random chaos run of #1395: faults drawn from
@@ -2171,6 +2179,64 @@ composite action, as `e2e-controlplane-sso` does.
 **Path filter:** `operators/c5c3/**` (`c5c3`) and `tests/e2e/c5c3/external-keystone/**`
 (the `tests_external_keystone` class). The `ci:controlplane` label also schedules the
 job, and `ci:full` forces it on.
+
+### e2e-brownfield-kolla
+
+Adopts a Keystone that Kolla-Ansible deployed, under a continuous load (#1951).
+`hack/ci-kolla-deploy.sh` deploys Kolla-Ansible 2026.1 into the privileged
+container `brownfield-kolla-host` on the Docker network `brownfield-kolla`,
+which the kind node joins. The suite `tests/e2e-brownfield-kolla/` seeds
+identity data, starts a load against the VIP, adopts that Keystone with an
+External-mode `ControlPlane`, registers a service and removes both again. The
+load must record no failed request, and the Keystone must hold the rows it held
+before the adoption.
+[Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md)
+describes the test bed, the suite, the load and the record.
+
+**Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
+**Condition:** Runs on a `pull_request`, `schedule` or `workflow_dispatch` event,
+and only when the pull request does not come from a fork,
+`e2e-brownfield-kolla == 'true'`, `build-e2e-images` succeeded, and no
+dependency failed or was cancelled, as [e2e-chaos-random](#e2e-chaos-random)
+does. The resolver sets the flag from the `tests_brownfield_kolla` class on a
+pull request, under `ci:full` and on every night.
+**Permissions:** `contents: read`, `packages: read`.
+
+The job runs on `self-hosted` with `timeout-minutes: 90` and
+`continue-on-error: true`, so a red run of it does not fail the workflow (see
+[Kernel-module-dependent suites](#kernel-module-dependent-suites)). Its `env`
+sets `KOLLA_OUT` to `_output/brownfield-kolla` under the workspace, where the
+Kolla scripts and the suite write their measurements.
+
+| Step | Action | Details |
+| --- | --- | --- |
+| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) without persisted credentials |
+| 2 | Create kind cluster | `hack/kind-config.yaml`; the creation first removes what an earlier job left of the test bed (see [the Kolla sweep](#composite-action-create-kind-cluster)) |
+| 3 | Audit the baseline | `hack/ci-kolla-sweep.sh --audit` |
+| 4 | Load E2E images | `keystone-operator:dev`, `c5c3-operator:dev`, `horizon-operator:dev`, `keystone:2026.1` and `tempest:2026.1` through the image map |
+| 5 | Load images into kind | `kind load docker-image` for the five images |
+| 6 | Secure disk space | `hack/ci-ensure-disk-space.sh` with `DISK_SPACE_REQUIRED_GIB: "20"`, after the images are in the node, so a prune keeps them |
+| 7 | Setup E2E infrastructure | `WITH_CONTROLPLANE: "true"`, `CONTROLPLANE_OPERATORS: external`, `WITH_CONTROLPLANE_CR: "false"` |
+| 8 | Set up Buildx for K-ORC provenance | `docker/setup-buildx-action` with `driver: docker` |
+| 9 | Deploy K-ORC | `hack/ci-deploy-korc.sh` with `GITHUB_TOKEN` |
+| 10 | Deploy the ControlPlane operators | The [`deploy-keystone-controlplane-operators`](#composite-action-tests-deploy-keystone-controlplane-operators) composite action |
+| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` |
+| 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` |
+| 13 | Run the suite | `chainsaw test` on `tests/e2e-brownfield-kolla/`; appends the row `suite<TAB><seconds>` to `timings.tsv` whatever Chainsaw returns, then ends with Chainsaw's status |
+| 14 | Dump diagnostic info | `hack/ci-dump-diagnostics.sh` with `OPERATOR: c5c3`, `if: always()` |
+| 15 | Sweep | `hack/ci-kolla-sweep.sh`, `if: always()` |
+| 16 | Audit the runner | `hack/ci-kolla-sweep.sh --audit` into `audit-final.txt`, `if: always()` |
+| 17 | Write the record | `hack/ci-kolla-record.sh`, then `record.md` into the step summary, `if: always()` |
+| 18 | Upload the record | `_output/brownfield-kolla/` as `e2e-brownfield-kolla-record` for 14 days, `if: always()` |
+| 19 | Upload JUnit report | `_output/reports/` as `e2e-brownfield-kolla-junit-report` for 14 days, `if: always()` |
+| 20 | Delete kind cluster | `hack/ci-delete-kind-cluster.sh`, `if: always()` |
+
+**Path filter:** the `tests_brownfield_kolla` class:
+`tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`,
+`hack/ci-kolla-*` and
+`.github/actions/tests/deploy-keystone-controlplane-operators/**`. `ci:full`
+forces it on. The `ci:controlplane` label and a change under `operators/c5c3/`
+leave it off.
 
 ### e2e-multicluster
 
@@ -3607,13 +3673,14 @@ The CI workflow depends on the following artifacts:
 | `hack/ci-dump-diagnostics.sh` | every `e2e-*` job and the `tempest` job | Shared diagnostic dump |
 | `hack/ci-nix-build-e2e-images.sh` | `build-e2e-images` job, in the `nixos/nix` container | Builds the Nix-built operator, service, nova-compute, Tempest, ovn, libvirt and federation proxy images and writes their streams to `.nix-e2e/` |
 | `flake.nix`, `flake.lock`, `nix/locks/` | `build-e2e-images` job | The flake the e2e images are built from |
-| `hack/ci-deploy-korc.sh` | `e2e-operator` (c5c3 leg), `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone` jobs | Applies K-ORC from an authenticated clone at the pinned commit |
+| `hack/ci-deploy-korc.sh` | `e2e-operator` (c5c3 leg), `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-brownfield-kolla` jobs | Applies K-ORC from an authenticated clone at the pinned commit |
 | `hack/ci-deploy-operator.sh` | the `tempest` job and every `e2e-*` job except `e2e-infra` and `e2e-bgp-fabric` | Deploys operator via Helm; `e2e-controlplane` sets `OPERATOR_REPLICAS=1` |
 | `hack/ci-fetch-released-operator.sh`, `hack/ci-operator-upgrade-leg.sh` | `e2e-operator-upgrade.yaml` | Fetch the pinned baseline chart and image; name what an operator's upgrade suite loads and deploys |
 | `hack/ci-read-chart-version.sh` | `merge-operator-images`, `hack/ci-fetch-released-operator.sh`, `hack/ci-operator-upgrade-main-matrix.sh` | Prints the version a `Chart.yaml` or a `baseline.yaml` pin names |
 | `hack/ci-cosign-sign.sh` | `merge-operator-images`, `helm-push`, `helm-push-target-cluster` jobs | Signs one digest reference with cosign and verifies the signature against the workflow identity ([Cosign Signing](#cosign-signing)) |
 | `hack/ci-operator-upgrade-main-matrix.sh` | `operator-upgrade.yaml` | Selects the operators a push to `main` published whose pin is frozen, and maps the images their suites load |
-| `hack/ci-ensure-disk-space.sh` | `e2e-chaos` job, `multinode` entry | Prunes every unused image and the build cache when the runner's Docker disk has less free than the entry needs, and fails when it is still short |
+| `hack/ci-ensure-disk-space.sh` | `e2e-chaos` job, `multinode` entry; `e2e-brownfield-kolla` job | Prunes every unused image and the build cache when the runner's Docker disk has less free than the entry needs, and fails when it is still short |
+| `hack/ci-kolla-deploy.sh`, `hack/ci-kolla-probe.sh`, `hack/ci-kolla-sweep.sh`, `hack/ci-kolla-record.sh` | `e2e-brownfield-kolla` job; the sweep also before every kind cluster through `hack/ci-create-kind-cluster.sh` | Deploy, probe, remove and record the Kolla-Ansible test bed ([Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md#scripts)) |
 | `hack/ci-check-node-budget.sh` | `e2e-controlplane` job, through the full-chain suite's Link 6z | Fails when the pods on the kind node request more than 4000m CPU or 16Gi memory |
 | `hack/ci-vpa-recommendations.sh` | `e2e-controlplane`, `e2e-controlplane-sso`, `tempest` jobs under `ci:measure-sizing`, and by hand in the [lab measurement](../testing/sizing-calibration.md#lab-measurement) | Records the VPA recommendations of the `openstack` workloads for the [sizing measurement](#sizing-measurement); its `prepare` subcommand removes the MariaDB scale subresource on the lab, which refuses `WITH_VPA=true` |
 | `hack/ci-run-tempest.sh` | `tempest` job | Runs Tempest API tests |
