@@ -23,7 +23,7 @@ import (
 // three replicas under uWSGI, json logging, and no optional projection.
 const pinNovaAPIDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
@@ -88,7 +88,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:
@@ -167,10 +167,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -229,7 +229,7 @@ status: {}
 // owning the replica count and every rollout digest stamped.
 const pinNovaAPIDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 68/74
+    cobaltcore.c5c3.io/sql-connection-cap: 188/194
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
@@ -298,7 +298,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:
@@ -377,10 +377,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -439,7 +439,7 @@ status: {}
 // transport: both schemas' client keypairs and the broker's CA bundle.
 const pinNovaAPIDeploymentTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: nova
@@ -504,7 +504,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:
@@ -583,10 +583,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

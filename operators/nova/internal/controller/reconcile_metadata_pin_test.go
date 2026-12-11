@@ -19,7 +19,7 @@ import (
 // shared fixture, carrying every rollout digest the front end reads.
 const pinNovaMetadataDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: metadata
     app.kubernetes.io/instance: nova
@@ -91,7 +91,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:
@@ -175,10 +175,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -240,7 +240,7 @@ status: {}
 // bundle.
 const pinNovaMetadataDeploymentTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: metadata
     app.kubernetes.io/instance: nova
@@ -312,7 +312,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:
@@ -396,10 +396,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

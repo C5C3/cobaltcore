@@ -61,7 +61,7 @@ const glanceTaskPoolConnections int32 = 5
 
 // glanceConnectionsPerPod is the connection ceiling of one API pod, over the
 // processes and threads glanceAPIConcurrency resolves for it: processes ×
-// (threads + glanceTaskPoolConnections). The defaults give 12.
+// (threads + glanceTaskPoolConnections). The defaults give 18.
 func glanceConnectionsPerPod(glance *glancev1alpha1.Glance) int32 {
 	processes, threads := glanceAPIConcurrency(glance)
 	return processes * (threads + glanceTaskPoolConnections)
@@ -73,8 +73,8 @@ func glanceConnectionsPerPod(glance *glancev1alpha1.Glance) int32 {
 // the replica count. The two extra pods are the rollout surge (maxSurge=1,
 // maxUnavailable=0) and the old pod the surge replaces, which is Terminating
 // and keeps its connections at least through its preStop sleep while the next
-// surge pod starts. The defaults size to 62
-// ((3+2)×2×(1+5)+2).
+// surge pod starts. The defaults size to 92
+// ((3+2)×2×(4+5)+2).
 //
 // The trailing 2 covers one migration Job (db-sync, or the one active expand,
 // migrate or contract phase Job) plus an overlapping {name}-db-purge CronJob

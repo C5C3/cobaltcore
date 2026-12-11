@@ -109,16 +109,26 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name: "default topology",
-			want: 102,
-			because: "3 API pods plus a surge and a Terminating pod run 2 uWSGI processes each pooling five connections, " +
+			want: 132,
+			because: "3 API pods plus a surge and a Terminating pod run 2 uWSGI processes of 4 threads each pooling five connections plus three, " +
 				"the two worker Deployments run 3 replicas plus a surge and a Terminating pod each pooling five, and two Jobs may overlap",
+		},
+		{
+			name: "a stored threads: 1 keeps its meaning",
+			mutate: func(n *neutronv1alpha1.Neutron) {
+				n.Spec.APIServer = &neutronv1alpha1.APIServerSpec{
+					UWSGI: &commonv1.UWSGISpec{Processes: 2, Threads: 1},
+				}
+			},
+			want:    102,
+			because: "a stored count wins over DefaultUWSGIThreads, so each API process pools five connections alone",
 		},
 		{
 			name: "autoscaling raises the pod ceiling",
 			mutate: func(n *neutronv1alpha1.Neutron) {
 				n.Spec.Autoscaling = &neutronv1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    122,
+			want:    164,
 			because: "an HPA owns the replica count, so the cap is sized for its ceiling rather than for spec.deployment.replicas",
 		},
 		{
@@ -134,7 +144,7 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 		{
 			name:    "worker replicas count twice",
 			mutate:  func(n *neutronv1alpha1.Neutron) { n.Spec.Workers.Deployment.Replicas = 1 },
-			want:    82,
+			want:    112,
 			because: "the periodic workers and the ovn-maintenance worker each run the configured replica count",
 		},
 		{
@@ -148,7 +158,7 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 				n.Spec.Deployment.Replicas = 5
 				n.Spec.Workers.Deployment.Replicas = 1
 			},
-			want:    102,
+			want:    144,
 			because: "the cap must cover every API process's pool across the whole fleet, plus the surge and the Terminating pod",
 		},
 		{
@@ -164,8 +174,8 @@ func TestNeutronMaxUserConnections(t *testing.T) {
 				}
 				n.Spec.Workers.Deployment.Replicas = 1
 			},
-			want:    112,
-			because: "eight API processes and two workers can hold 50 connections before a surge pod or a Job is counted",
+			want:    160,
+			because: "eight API processes of four threads and two workers can hold 74 connections before a surge pod or a Job is counted",
 		},
 	}
 
@@ -203,11 +213,11 @@ func managedNeutronWithLiveCap(liveCap int32) (*neutronv1alpha1.Neutron, []clien
 }
 
 // settledNeutronFleet returns the API and both worker Deployments, each settled
-// for the default topology's sizing of 102.
+// for the default topology's sizing of 132.
 func settledNeutronFleet(neutron *neutronv1alpha1.Neutron) (api, periodic, maintenance *appsv1.Deployment) {
-	return testutil.SettledDeployment(testNamespace, neutron.Name, "102", 3),
-		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentPeriodicWorkers), "102", 3),
-		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentOVNMaintenanceWorker), "102", 3)
+	return testutil.SettledDeployment(testNamespace, neutron.Name, "132", 3),
+		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentPeriodicWorkers), "132", 3),
+		testutil.SettledDeployment(testNamespace, workerDeploymentName(neutron, componentOVNMaintenanceWorker), "132", 3)
 }
 
 // neutronCapPass runs one reconcileDatabase pass and returns the cap the User
@@ -225,17 +235,17 @@ func neutronCapPass(g Gomega, r *NeutronReconciler, neutron *neutronv1alpha1.Neu
 func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
-	neutron, objs := managedNeutronWithLiveCap(122)
+	neutron, objs := managedNeutronWithLiveCap(164)
 	api, periodic, maintenance := settledNeutronFleet(neutron)
 	api.Status.TerminatingReplicas = ptr.To[int32](1)
 	r := newNeutronTestReconciler(append(objs, api, periodic, maintenance)...)
 
-	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(122)))
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(164)))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
 	api.Status.TerminatingReplicas = nil
 	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
-	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(102)))
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(132)))
 }
 
 // The worker Deployments pool connections under the same SQL user, so a worker
@@ -243,17 +253,17 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 func TestReconcileDatabase_AnUnsettledWorkerHoldsTheCap(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
-	neutron, objs := managedNeutronWithLiveCap(122)
+	neutron, objs := managedNeutronWithLiveCap(164)
 	api, periodic, maintenance := settledNeutronFleet(neutron)
 	periodic.Status.UpdatedReplicas = 1
 	r := newNeutronTestReconciler(append(objs, api, periodic, maintenance)...)
 
-	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(122)))
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(164)))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(periodic), periodic)).To(Succeed())
 	periodic.Status.UpdatedReplicas = 3
 	g.Expect(r.Status().Update(ctx, periodic)).To(Succeed())
-	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(102)))
+	g.Expect(neutronCapPass(g, r, neutron)).To(Equal(int32(132)))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step

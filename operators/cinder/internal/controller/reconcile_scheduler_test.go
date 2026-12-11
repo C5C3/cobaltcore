@@ -34,7 +34,7 @@ func TestBuildSchedulerDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 
 	deploy := buildSchedulerDeployment(workloadCinder(), workloadArtifacts(), workloadDigests{}, testEgressPort, 2)
 
-	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "112"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 

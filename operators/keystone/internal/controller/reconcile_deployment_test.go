@@ -100,7 +100,7 @@ func TestBuildKeystoneDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil)
 
-	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "34"))
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
@@ -1251,14 +1251,21 @@ func TestBuildKeystoneDeployment_RendersResourceDefaults(t *testing.T) {
 		{
 			name:   "default uWSGI counts",
 			mutate: func(*keystonev1alpha1.Keystone) {},
-			want:   testutil.RenderedResourceDefaults("720Mi"),
+			want:   testutil.RenderedResourceDefaults("912Mi"),
 		},
 		{
 			name: "four processes",
 			mutate: func(ks *keystonev1alpha1.Keystone) {
 				ks.Spec.UWSGI = &keystonev1alpha1.UWSGISpec{Processes: 4}
 			},
-			want: testutil.RenderedResourceDefaults("1424Mi"),
+			want: testutil.RenderedResourceDefaults("1808Mi"),
+		},
+		{
+			name: "stored one thread",
+			mutate: func(ks *keystonev1alpha1.Keystone) {
+				ks.Spec.UWSGI = &keystonev1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+			},
+			want: testutil.RenderedResourceDefaults("720Mi"),
 		},
 		{
 			name: "memory limit only",
@@ -1323,7 +1330,7 @@ func TestReconcileDeployment_NilResources(t *testing.T) {
 
 	g.Expect(deploy.Spec.Template.Spec.Containers).To(HaveLen(1))
 	container := deploy.Spec.Template.Spec.Containers[0]
-	g.Expect(container.Resources).To(Equal(testutil.RenderedResourceDefaults("720Mi")))
+	g.Expect(container.Resources).To(Equal(testutil.RenderedResourceDefaults("912Mi")))
 }
 
 func TestReconcileDeployment_PDBEnsureError(t *testing.T) {
@@ -1360,8 +1367,9 @@ func TestReconcileDeployment_PDBEnsureError(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("simulated PDB apply error"))
 }
 
-// TestUWSGICommand_NilUWSGI verifies that uwsgiCommand(nil, false) returns the command
-// with hardcoded defaults: --processes 2 --threads 1 --http-keepalive.
+// TestUWSGICommand_NilUWSGI verifies that uwsgiCommand(nil, false) returns the
+// command with the defaults: --processes 2, --threads DefaultUWSGIThreads (4)
+// and --http-keepalive.
 func TestUWSGICommand_NilUWSGI(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -1372,14 +1380,33 @@ func TestUWSGICommand_NilUWSGI(t *testing.T) {
 	g.Expect(cmd).To(ContainElement("--threads"))
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
 
-	// Verify processes=2, threads=1 by checking positional pairs.
+	// Verify processes=2, threads=4 by checking positional pairs.
 	processesIdx := indexOf(cmd, "--processes")
 	g.Expect(processesIdx).NotTo(Equal(-1))
 	g.Expect(cmd[processesIdx+1]).To(Equal("2"))
 
 	threadsIdx := indexOf(cmd, "--threads")
 	g.Expect(threadsIdx).NotTo(Equal(-1))
+	g.Expect(cmd[threadsIdx+1]).To(Equal("4"))
+}
+
+// TestUWSGICommand_StoredThreadsKept verifies that a stored threads count wins
+// over DefaultUWSGIThreads: a threads: 1 written by an earlier webhook or CRD
+// default renders --threads 1, as a chosen one does.
+func TestUWSGICommand_StoredThreadsKept(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cmd := uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 2, Threads: 1}, false)
+
+	threadsIdx := indexOf(cmd, "--threads")
+	g.Expect(threadsIdx).NotTo(Equal(-1))
 	g.Expect(cmd[threadsIdx+1]).To(Equal("1"))
+
+	// A block that sets only processes still renders the default.
+	cmd = uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 3}, false)
+	threadsIdx = indexOf(cmd, "--threads")
+	g.Expect(threadsIdx).NotTo(Equal(-1))
+	g.Expect(cmd[threadsIdx+1]).To(Equal("4"))
 }
 
 // TestUWSGICommand_CustomValues verifies that uwsgiCommand with processes=4,

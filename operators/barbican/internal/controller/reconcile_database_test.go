@@ -128,8 +128,8 @@ func expectNoIndexJob(t *testing.T, r *BarbicanReconciler) {
 // pods × processes × threads can never let the fleet become fully ready (the
 // last workers fail their start-up store sync with MySQL error 1226 and
 // --need-app crash-loops their pod). Every rolling fleet counts a surge pod and
-// one Terminating pod on top of its replicas, so the default topology sizes to
-// 12.
+// one Terminating pod on top of its replicas, so the default topology of two
+// processes of DefaultUWSGIThreads (4) threads sizes to 42.
 func TestBarbicanMaxUserConnections(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -139,6 +139,15 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 		{
 			name:     "defaults reserve a surge and a Terminating pod",
 			mutate:   func(*barbicanv1alpha1.Barbican) {},
+			expected: (3+2)*2*4 + 2,
+		},
+		{
+			name: "stored one thread keeps its meaning",
+			mutate: func(b *barbicanv1alpha1.Barbican) {
+				b.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{
+					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2, Threads: 1},
+				}
+			},
 			expected: (3+2)*2*1 + 2,
 		},
 		{
@@ -149,7 +158,7 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			expected: (3+2)*4*1 + 2,
+			expected: (3+2)*4*4 + 2,
 		},
 		{
 			name: "threads multiply per-worker concurrency",
@@ -168,14 +177,14 @@ func TestBarbicanMaxUserConnections(t *testing.T) {
 					UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			expected: (5+2)*4*1 + 2,
+			expected: (5+2)*4*4 + 2,
 		},
 		{
 			name: "zero-valued replicas normalize to the default",
 			mutate: func(b *barbicanv1alpha1.Barbican) {
 				b.Spec.Deployment.Replicas = 0
 			},
-			expected: (3+2)*2*1 + 2,
+			expected: (3+2)*2*4 + 2,
 		},
 	}
 	for _, tc := range cases {
@@ -218,7 +227,7 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 
 	user := &mariadbv1alpha1.User{}
 	g.Expect(r.Get(context.Background(), client.ObjectKey{Name: testBarbicanName, Namespace: testNamespace}, user)).To(Succeed())
-	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32((3+2)*4*1 + 2)))
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32((3+2)*4*4 + 2)))
 }
 
 // capHoldObjects seeds a ready MariaDB cluster and Database plus a live User
@@ -275,14 +284,14 @@ func updateAPIDeployment(g Gomega, r *BarbicanReconciler, barbican *barbicanv1al
 func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	barbican := managedBarbican()
-	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "12", 3)
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "42", 3)
 	api.Status.TerminatingReplicas = ptr.To[int32](1)
-	r := newBarbicanTestReconciler(append(capHoldObjects(22), barbican, api)...)
+	r := newBarbicanTestReconciler(append(capHoldObjects(82), barbican, api)...)
 
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)))
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(82)))
 
 	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) { d.Status.TerminatingReplicas = nil })
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(42)))
 }
 
 // The Database step runs before the Deployment step, so a lowered process
@@ -295,20 +304,20 @@ func TestReconcileDatabase_HoldsTheCapForALoweredProcessCount(t *testing.T) {
 	barbican.Spec.APIServer = &barbicanv1alpha1.APIServerSpec{
 		UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2},
 	}
-	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("12"))
-	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "22", 3)
-	r := newBarbicanTestReconciler(append(capHoldObjects((3+2)*4*1+2), barbican, api)...)
+	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("42"))
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "82", 3)
+	r := newBarbicanTestReconciler(append(capHoldObjects((3+2)*4*4+2), barbican, api)...)
 
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)), "the Deployment still carries the old sizing")
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(82)), "the Deployment still carries the old sizing")
 
 	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) {
-		d.Annotations[deployment.SQLConnectionCapAnnotation] = "12"
+		d.Annotations[deployment.SQLConnectionCapAnnotation] = "42"
 		d.Status.UpdatedReplicas = 1
 	})
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(22)), "old-template pods still run")
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(82)), "old-template pods still run")
 
 	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 3 })
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(42)))
 }
 
 // A scale-down sizes the cap for the smaller fleet at once, while the surplus
@@ -318,17 +327,17 @@ func TestReconcileDatabase_HoldsTheCapThroughAScaleDown(t *testing.T) {
 	g := NewGomegaWithT(t)
 	barbican := managedBarbican()
 	barbican.Spec.Deployment.Replicas = 2
-	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("10"))
-	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "10", 3)
-	r := newBarbicanTestReconciler(append(capHoldObjects(12), barbican, api)...)
+	g.Expect(barbicanConnectionCapSizing(barbican)).To(Equal("34"))
+	api := testutil.SettledDeployment(testNamespace, subResourceName(barbican), "34", 3)
+	r := newBarbicanTestReconciler(append(capHoldObjects(42), barbican, api)...)
 
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(12)))
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(42)))
 
 	updateAPIDeployment(g, r, barbican, func(d *appsv1.Deployment) {
 		d.Status.Replicas = 2
 		d.Status.UpdatedReplicas = 2
 	})
-	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(10)))
+	g.Expect(passAndReadCap(g, r, barbican)).To(Equal(int32(34)))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step

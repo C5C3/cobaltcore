@@ -23,7 +23,7 @@ import (
 
 const pinBarbicanDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "12"
+    cobaltcore.c5c3.io/sql-connection-cap: "42"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -86,7 +86,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
@@ -134,10 +134,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -180,7 +180,7 @@ status: {}
 
 const pinBarbicanDeploymentSecretStoreCAGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "12"
+    cobaltcore.c5c3.io/sql-connection-cap: "42"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -243,7 +243,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
@@ -291,10 +291,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -347,7 +347,7 @@ status: {}
 
 const pinBarbicanDeploymentDBTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "12"
+    cobaltcore.c5c3.io/sql-connection-cap: "42"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -410,7 +410,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
@@ -458,10 +458,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -523,7 +523,7 @@ status: {}
 
 const pinBarbicanDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "16"
+    cobaltcore.c5c3.io/sql-connection-cap: "58"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -585,7 +585,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
@@ -633,10 +633,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -679,7 +679,7 @@ status: {}
 
 const pinBarbicanDeploymentDigestsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "12"
+    cobaltcore.c5c3.io/sql-connection-cap: "42"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-barbican
@@ -746,7 +746,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
@@ -794,10 +794,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

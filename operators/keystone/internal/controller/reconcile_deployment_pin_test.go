@@ -24,7 +24,7 @@ import (
 
 const pinKeystoneDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -87,7 +87,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -130,10 +130,10 @@ spec:
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -190,7 +190,7 @@ status: {}
 
 const pinKeystoneDeploymentDynamicCredentialsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -255,7 +255,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -298,10 +298,10 @@ spec:
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -358,7 +358,7 @@ status: {}
 
 const pinKeystoneDeploymentDBTLSDomainsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -421,7 +421,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -464,10 +464,10 @@ spec:
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -550,7 +550,7 @@ status: {}
 
 const pinKeystoneDeploymentFederationGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -613,7 +613,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -660,10 +660,10 @@ spec:
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -807,7 +807,7 @@ status: {}
 
 const pinKeystoneDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "30"
+    cobaltcore.c5c3.io/sql-connection-cap: "72"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -869,7 +869,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -912,10 +912,10 @@ spec:
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

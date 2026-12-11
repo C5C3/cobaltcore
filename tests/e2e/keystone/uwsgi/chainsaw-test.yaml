@@ -5,7 +5,7 @@
 # Chainsaw E2E test for spec.uwsgi propagation to Deployment command.
 # Validates that:
 #   - A Keystone CR without explicit spec.uwsgi gets default uWSGI command
-#     (processes=2, threads=1, --http-keepalive) propagated to the Deployment
+#     (processes=2, threads=4, --http-keepalive) propagated to the Deployment
 #   - Patching spec.uwsgi updates the Deployment container command
 #   - Setting spec.uwsgi.httpKeepAliveTimeout renders --http-keepalive=<n>, the
 #     pods start with it, and an idle keep-alive connection closes after n
@@ -75,7 +75,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                   - "--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"
     catch:
     - script:

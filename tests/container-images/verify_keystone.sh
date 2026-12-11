@@ -199,7 +199,7 @@ uwsgi --http :5000 --buffer-size 65535 --http-keepalive --log-master \
   --log-format '%(method) %(uri) => generated %(rsize) bytes in %(msecs) msecs (%(proto) %(status))' \
   --wsgi-file /var/lib/openstack/bin/keystone-wsgi-public --max-fd 65536 --master --lazy-apps --need-app \
   --hook-master-start "unix_signal:15 gracefully_kill_them_all" --shutdown-sockets --threaded-logger \
-  --processes 2 --threads 1 --pyargv=--config-dir=/etc/keystone/keystone.conf.d/ \
+  --processes 2 --threads 4 --pyargv=--config-dir=/etc/keystone/keystone.conf.d/ \
   > /tmp/uwsgi.log 2>&1 &
 /var/lib/openstack/bin/python - <<'PY' || { tail -n 20 /tmp/uwsgi.log; exit 1; }
 import http.client

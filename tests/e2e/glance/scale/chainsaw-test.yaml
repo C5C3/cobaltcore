@@ -12,8 +12,8 @@
 #   - Scale down to 1 replica (PDB: maxUnavailable=1)
 # Each step also asserts the MariaDB User's maxUserConnections, which the
 # operator sizes from the replica count. The CR runs 2026.1 (uWSGI) with the
-# default 2 processes of 1 thread, plus 5 connections of each process's import
-# task pool: (replicas + 2) x 12 + 2, so 62, 86 and 38. The scale-down figure
+# default 2 processes of 4 threads, plus 5 connections of each process's import
+# task pool: (replicas + 2) x 18 + 2, so 92, 128 and 56. The scale-down figure
 # appears only once the surplus pods are gone, because the operator keeps the
 # higher cap until the Deployment has settled. The plain value is asserted
 # because chainsaw never matches a serialized integer against a JMESPath
@@ -75,7 +75,7 @@ spec:
             name: glance-scale
             namespace: openstack
           spec:
-            maxUserConnections: 62
+            maxUserConnections: 92
     catch:
     - script:
         content: |
@@ -149,7 +149,7 @@ spec:
             name: glance-scale
             namespace: openstack
           spec:
-            maxUserConnections: 86
+            maxUserConnections: 128
     catch:
     - script:
         content: |
@@ -199,7 +199,7 @@ spec:
             name: glance-scale
             namespace: openstack
           spec:
-            maxUserConnections: 38
+            maxUserConnections: 56
     catch:
     - script:
         content: |

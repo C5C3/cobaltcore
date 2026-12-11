@@ -149,7 +149,7 @@ func TestBuildWorkerDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 		t.Run(w.component, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 			deploy := buildWorkerDeployment(neutron, w.component, w.command, deploymentConfigMapName, "", "", "", "", "")
-			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "112"))
 			g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 		})
 	}

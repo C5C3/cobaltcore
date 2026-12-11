@@ -129,7 +129,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                 # Placement runs one process per pod: no store backend, no
                 # maintenance sidecar, no cache warmer. A second container here
                 # would mean something injected itself into every Placement

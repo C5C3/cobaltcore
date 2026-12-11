@@ -151,7 +151,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                 # Barbican runs one process per pod: the asynchronous order
                 # queue is disabled and this operator projects no worker
                 # Deployment, so a second container here would mean something

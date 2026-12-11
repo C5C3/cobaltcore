@@ -86,11 +86,12 @@ spec:
   # What novaMaxUserConnections (reconcile_database.go) sizes for the API block
   # on the one-replica default topology of 01-nova-cr.yaml: each of the API,
   # metadata, scheduler and conductor fleets counts its replica plus a surge
-  # and a Terminating pod, 2 x ((1+2)x2 + (1+2)x2 + (1+2)x2 + (1+2)x2) + 4. A
+  # and a Terminating pod, 2 x ((1+2)x2x4 + (1+2)x2x4 + (1+2)x2 + (1+2)x2) + 4,
+  # the API and metadata fleets at two processes of four threads. A
   # brownfield user is not the operator's to size, and the CRD default of 10
   # is below the fleet's steady state: the API and metadata workers then fail
   # their pool with MySQL error 1226 and never answer a probe.
-  maxUserConnections: 52
+  maxUserConnections: 124
   passwordSecretKeyRef:
     name: nova-api-db
     key: password
@@ -106,12 +107,12 @@ spec:
   cleanupPolicy: Skip
   name: nova
   # What novaMaxUserConnections (reconcile_database.go) sizes for the cell block, which adds the console proxy
-  # on the one-replica default topology of 01-nova-cr.yaml: the API block's 52
+  # on the one-replica default topology of 01-nova-cr.yaml: the API block's 124
   # plus 2 x (1+2) for the proxy's replica, its surge and a Terminating pod. A
   # brownfield user is not the operator's to size, and the CRD default of 10
   # is below the fleet's steady state: the API and metadata workers then fail
   # their pool with MySQL error 1226 and never answer a probe.
-  maxUserConnections: 58
+  maxUserConnections: 130
   passwordSecretKeyRef:
     name: nova-db
     key: password

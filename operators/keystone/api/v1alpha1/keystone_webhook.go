@@ -54,7 +54,11 @@ const (
 	// webhook does not write it into the resource: the reconciler resolves it
 	// at render time, for the command, the memory default and the database
 	// user's connection cap, so a stored threads value keeps its meaning.
-	DefaultUWSGIThreads int32 = 1
+	// Four threads are held to the gates of the uWSGI thread check in
+	// docs/reference/testing/sizing-calibration.md: gate 1 on the keystone-*
+	// Tempest legs, gate 2 on the memory per extra thread and gate 3 on the
+	// connection caps of e2e-autoscaling.
+	DefaultUWSGIThreads int32 = 4
 
 	// DefaultTrustFlushSchedule is the cron expression materialized by the
 	// defaulting webhook when KeystoneSpec.TrustFlush is nil.

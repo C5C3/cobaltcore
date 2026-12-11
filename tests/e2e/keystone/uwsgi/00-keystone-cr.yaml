@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Keystone CR fixture for the uwsgi E2E test.
-# No explicit spec.uwsgi — the reconciler uses hardcoded defaults
-# (processes=2, threads=1, httpKeepAlive=true).
+# No explicit spec.uwsgi — the reconciler uses its defaults (processes=2,
+# threads=4 from DefaultUWSGIThreads, httpKeepAlive=true).
 apiVersion: keystone.openstack.c5c3.io/v1alpha1
 kind: Keystone
 metadata:

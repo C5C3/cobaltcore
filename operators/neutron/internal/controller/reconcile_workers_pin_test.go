@@ -22,7 +22,7 @@ import (
 // than a request.
 const pinPeriodicWorkersGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: periodic-workers
     app.kubernetes.io/instance: neutron
@@ -146,7 +146,7 @@ status: {}
 // side make visible.
 const pinOVNMaintenanceWorkerGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: ovn-maintenance-worker
     app.kubernetes.io/instance: neutron

@@ -92,7 +92,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                   - "--pyargv"
                   - "--config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/"
           status:

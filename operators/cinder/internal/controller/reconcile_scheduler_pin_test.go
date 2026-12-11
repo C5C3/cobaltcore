@@ -17,7 +17,7 @@ import (
 
 const pinSchedulerDeploymentGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "72"
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: scheduler
     app.kubernetes.io/instance: cinder

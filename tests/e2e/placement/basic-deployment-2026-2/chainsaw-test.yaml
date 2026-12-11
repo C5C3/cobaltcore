@@ -127,7 +127,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                 (length(containers) == `1`): true
                 (containers[0].env[?name == 'OS_PLACEMENT_CONFIG_DIR'].value | [0]): /etc/placement
                 (containers[0].env[?name == 'OS_PLACEMENT_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): placement-basic-2026-2-db-connection

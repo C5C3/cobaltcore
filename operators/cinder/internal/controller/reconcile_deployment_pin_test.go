@@ -22,7 +22,7 @@ import (
 
 const pinCinderDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "72"
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -87,7 +87,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/cinder/cinder.conf.d
         env:
@@ -147,10 +147,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -207,7 +207,7 @@ status: {}
 
 const pinCinderDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "92"
+    cobaltcore.c5c3.io/sql-connection-cap: "134"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -275,7 +275,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/cinder/cinder.conf.d
         env:
@@ -335,10 +335,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -395,7 +395,7 @@ status: {}
 
 const pinCinderDeploymentTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "72"
+    cobaltcore.c5c3.io/sql-connection-cap: "102"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: cinder
@@ -460,7 +460,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/cinder/cinder.conf.d
         env:
@@ -520,10 +520,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
