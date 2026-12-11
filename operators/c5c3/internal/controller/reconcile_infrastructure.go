@@ -666,7 +666,8 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 // node selector, tolerations and priority class the MariaDB runs with, and the
 // applier thread count of a Galera cluster (mariaDBApplierThreads). A nil
 // sizing projects none of them, and a Galera cluster then gets one applier
-// thread.
+// thread. A sizing with a connection limit also writes spec.myCnf with that
+// max_connections (mariaDBMyCnf); without one spec.myCnf stays as it is.
 //
 // Every MariaDB it owns also carries the restricted security contexts of
 // applyMariaDBSecurity, so its pods are admitted in a namespace that enforces
@@ -711,6 +712,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 	}
 	galeraEnabled := replicas > 1
 	threads := mariaDBApplierThreads(sizing)
+	myCnf := mariaDBMyCnf(sizing)
 
 	// Derive the projected volume size the same way. Storage is immutable on the
 	// mariadb-operator CR, so this value is honoured on fresh create only and
@@ -747,6 +749,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 			mariadb.Spec.Galera.ReplicaThreads = threads
 		}
 		mariadb.Spec.Storage = mariadbv1alpha1.Storage{Size: &size}
+		mariadb.Spec.MyCnf = myCnf
 		applyMariaDBPod(mariadb, pod)
 		applyMariaDBSecurity(mariadb, galeraEnabled)
 		applyMariaDBAvailability(mariadb, av)
@@ -763,9 +766,10 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		//
 		//  1. It is OWNED by this ControlPlane (we created it on an earlier pass):
 		//     re-assert the spec-derived projection — spec.replicas, the derived
-		//     Galera topology and applier thread count, the resources and
-		//     placement of the sizing, the restricted security contexts, and the
-		//     anti-affinity and disruption budget — so
+		//     Galera topology and applier thread count, the my.cnf of a sizing
+		//     with a connection limit, the resources and placement of the
+		//     sizing, the restricted security contexts, and the anti-affinity
+		//     and disruption budget — so
 		//     external drift on the owned cluster is corrected back to the
 		//     declared state, and a sizing change reaches the running database.
 		//     spec.infrastructure.database.replicas is itself immutable after
@@ -789,6 +793,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 			currentGalera := mariadb.Spec.Galera != nil && mariadb.Spec.Galera.Enabled
 			if mariadb.Spec.Replicas != replicas || currentGalera != galeraEnabled ||
 				!mariaDBApplierThreadsMatch(mariadb, galeraEnabled, threads) ||
+				!mariaDBMaxConnectionsMatch(mariadb, myCnf) ||
 				!mariaDBPodMatches(mariadb, pod) || !mariaDBSecurityMatches(mariadb, galeraEnabled) ||
 				!mariaDBAvailabilityMatches(mariadb, av) {
 				mariadb.Spec.Replicas = replicas
@@ -803,6 +808,11 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 				mariadb.Spec.Galera.Enabled = galeraEnabled
 				if galeraEnabled {
 					mariadb.Spec.Galera.ReplicaThreads = threads
+				}
+				// spec.myCnfConfigMapKeyRef stays: the mariadb-operator defaults it
+				// to the ConfigMap it renders spec.myCnf into.
+				if myCnf != nil {
+					mariadb.Spec.MyCnf = myCnf
 				}
 				applyMariaDBPod(mariadb, pod)
 				applyMariaDBSecurity(mariadb, galeraEnabled)
@@ -835,6 +845,23 @@ func mariaDBApplierThreadsMatch(m *mariadbv1alpha1.MariaDB, galeraEnabled bool, 
 		return true
 	}
 	return m.Spec.Galera != nil && m.Spec.Galera.ReplicaThreads == threads
+}
+
+// mariaDBMyCnf returns the spec.myCnf of sizing: a [mariadb] section that sets
+// max_connections to the sizing's connection limit, or nil for a nil sizing
+// and a sizing without a limit. The CRD and the webhook bound the limit, so it
+// is not bounded here.
+func mariaDBMyCnf(sizing *c5c3v1alpha1.DatabaseSizingSpec) *string {
+	if sizing == nil || sizing.MaxConnections == nil {
+		return nil
+	}
+	return ptr.To(fmt.Sprintf("[mariadb]\nmax_connections=%d\n", *sizing.MaxConnections))
+}
+
+// mariaDBMaxConnectionsMatch reports whether m already carries the spec.myCnf
+// want. A nil want leaves spec.myCnf to whoever set it, so it always matches.
+func mariaDBMaxConnectionsMatch(m *mariadbv1alpha1.MariaDB, want *string) bool {
+	return want == nil || (m.Spec.MyCnf != nil && *m.Spec.MyCnf == *want)
 }
 
 // applyMariaDBPod writes the container resources and the placement of p onto

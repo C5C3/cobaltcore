@@ -287,6 +287,18 @@ func TestMergeSizing(t *testing.T) {
 			want:     SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](8)}},
 		},
 		{
+			name:     "a set maxConnections override wins",
+			base:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000)}},
+			override: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](2000)}},
+			want:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](2000)}},
+		},
+		{
+			name:     "an unset maxConnections keeps the base",
+			base:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000)}},
+			override: SizingSpec{Database: &DatabaseSizingSpec{Replicas: ptr.To[int32](1)}},
+			want:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000), Replicas: ptr.To[int32](1)}},
+		},
+		{
 			name:     "an unset applierThreads keeps the base",
 			base:     SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](4), Replicas: ptr.To[int32](3)}},
 			override: SizingSpec{Database: &DatabaseSizingSpec{Replicas: ptr.To[int32](1)}},

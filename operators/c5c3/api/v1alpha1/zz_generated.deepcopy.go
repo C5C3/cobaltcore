@@ -910,6 +910,11 @@ func (in *DatabaseSizingSpec) DeepCopyInto(out *DatabaseSizingSpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MaxConnections != nil {
+		in, out := &in.MaxConnections, &out.MaxConnections
+		*out = new(int32)
+		**out = **in
+	}
 	in.PinnedSizingSpec.DeepCopyInto(&out.PinnedSizingSpec)
 	in.AvailabilitySizingSpec.DeepCopyInto(&out.AvailabilitySizingSpec)
 }

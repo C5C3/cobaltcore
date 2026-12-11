@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# database.maxConnections of 100001 violates the Maximum=100000 marker; the
+# webhook mirrors it with "must be between 10 and 100000".
+apiVersion: c5c3.io/v1alpha1
+kind: SizingProfile
+metadata:
+  name: c5c3-e2e-sizing-db-max-connections-100001
+spec:
+  base: Minimal
+  database:
+    maxConnections: 100001

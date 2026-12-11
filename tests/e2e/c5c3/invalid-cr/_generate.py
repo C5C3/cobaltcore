@@ -3488,6 +3488,21 @@ FIXTURES: tuple[Fixture, ...] = (
             "        threads: 0\n"
         ),
     ),
+    Fixture(
+        filename="176-sizing-database-max-connections-below-minimum.yaml",
+        comment=(
+            "spec.sizing.database.maxConnections of 9 violates the Minimum=10 marker;\n"
+            "the webhook mirrors it with \"must be between 10 and 100000\"."
+        ),
+        name="cp-sizing-db-max-connections-below-minimum",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        sizing=(
+            "  sizing:\n"
+            "    database:\n"
+            "      maxConnections: 9\n"
+        ),
+    ),
     # --- transition wave H: Cinder entry type freeze
     #     (Test: c5c3-invalid-cr-cinder-type-freeze) ---
     Fixture(

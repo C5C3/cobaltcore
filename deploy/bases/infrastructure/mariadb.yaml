@@ -41,6 +41,17 @@ spec:
     # operators/c5c3/api/v1alpha1/sizing_profiles.go, and
     # tests/unit/deploy/mariadb_applier_threads.bats keeps the two equal.
     replicaThreads: 4
+  # Server-wide connection limit of every member. The server default of 151
+  # is below the 825 connections the service database users may hold at the
+  # default topology and four uWSGI threads per process. mariadb-operator
+  # renders the block into the ConfigMap it mounts as my.cnf and rolls the
+  # members one at a time when it changes. It follows
+  # StandardDatabaseMaxConnections in
+  # operators/c5c3/api/v1alpha1/sizing_profiles.go, and
+  # tests/unit/deploy/mariadb_max_connections.bats keeps the two equal.
+  myCnf: |
+    [mariadb]
+    max_connections=1000
   # Makes the MariaDB MaxScale-aware: it takes the primary MaxScale reports
   # and leaves primary failover to MaxScale.
   maxScaleRef:

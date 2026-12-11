@@ -211,6 +211,7 @@ func mergeAvailability(b, o *AvailabilitySizingSpec) {
 func mergeDatabase(b, o *DatabaseSizingSpec) {
 	b.Replicas = mergeValue(b.Replicas, o.Replicas)
 	b.ApplierThreads = mergeValue(b.ApplierThreads, o.ApplierThreads)
+	b.MaxConnections = mergeValue(b.MaxConnections, o.MaxConnections)
 	if o.StorageSize != "" {
 		b.StorageSize = o.StorageSize
 	}
