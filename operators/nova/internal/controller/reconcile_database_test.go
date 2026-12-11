@@ -725,6 +725,9 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 		"OS_DEFAULT__TRANSPORT_URL",
 		"OS_KEYSTONE_AUTHTOKEN__PASSWORD",
 	))
+	// The per-read cap would cut a long migration: only the API containers
+	// carry the socket timeouts, the connect timeout included.
+	g.Expect(container.Env).NotTo(ContainElement(HaveField("Name", HaveSuffix("__CONNECTION_PARAMETERS"))))
 }
 
 // envNames returns the names of the given environment, which is what the

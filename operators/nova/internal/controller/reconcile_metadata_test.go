@@ -85,8 +85,8 @@ func TestMetadataContainer_SocketTimeoutEnv(t *testing.T) {
 
 		g.Expect(len(env)).To(BeNumerically(">=", 2))
 		g.Expect(env[len(env)-2:]).To(Equal([]corev1.EnvVar{
-			{Name: "OS_DATABASE__CONNECTION_PARAMETERS", Value: "read_timeout=10&write_timeout=10"},
-			{Name: "OS_API_DATABASE__CONNECTION_PARAMETERS", Value: "read_timeout=10&write_timeout=10"},
+			{Name: "OS_DATABASE__CONNECTION_PARAMETERS", Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
+			{Name: "OS_API_DATABASE__CONNECTION_PARAMETERS", Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
 		}))
 	})
 

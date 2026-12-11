@@ -101,7 +101,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -254,7 +254,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -408,7 +408,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -584,7 +584,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:

@@ -391,6 +391,9 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 		"OS_SERVICE_USER__PASSWORD",
 		"OS_NOVA__PASSWORD",
 	))
+	// The per-read cap would cut a long migration: only the API container
+	// carries the socket timeouts, the connect timeout included.
+	g.Expect(container.Env).NotTo(ContainElement(HaveField("Name", HaveSuffix("__CONNECTION_PARAMETERS"))))
 }
 
 // TestCinderWorkloadEnv_KeystoneFree covers the deployment without an identity

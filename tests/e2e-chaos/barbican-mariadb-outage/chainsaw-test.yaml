@@ -111,7 +111,7 @@ spec:
           spec:
             template:
               spec:
-                (containers[0].env[?name == 'OS_DATABASE__CONNECTION_PARAMETERS'].value | [0]): read_timeout=10&write_timeout=10
+                (containers[0].env[?name == 'OS_DATABASE__CONNECTION_PARAMETERS'].value | [0]): connect_timeout=5&read_timeout=10&write_timeout=10
     - script:
         timeout: 6m
         content: >-

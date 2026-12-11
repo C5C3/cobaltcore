@@ -98,9 +98,14 @@ func ConnectionEnvVarForSection(instanceName, section string) corev1.EnvVar {
 	}
 }
 
-// socketTimeoutParameters bounds every socket read and write of an API front
-// end's database connections (pymysql read_timeout and write_timeout).
-const socketTimeoutParameters = "read_timeout=10&write_timeout=10"
+// socketTimeoutParameters bounds the connection attempt and every socket read
+// and write of an API front end's database connections (pymysql
+// connect_timeout, read_timeout and write_timeout). A connection attempt fails
+// after 5 s with PyMySQL's OperationalError 2003 instead of holding a uWSGI
+// thread for PyMySQL's default of 10 s; 5 s still covers two lost SYNs, which
+// the kernel sends again after 1 s and 3 s. Only API containers carry it: the
+// Jobs never call SocketTimeoutEnvVars.
+const socketTimeoutParameters = "connect_timeout=5&read_timeout=10&write_timeout=10"
 
 // connectionParametersOption is the oslo.db option the socket timeouts set.
 // The opt-out key and the variable name both derive from it.

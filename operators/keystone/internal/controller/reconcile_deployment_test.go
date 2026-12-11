@@ -975,7 +975,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 		g.Expect(container.Env).NotTo(BeEmpty())
 		g.Expect(container.Env[len(container.Env)-1]).To(Equal(corev1.EnvVar{
 			Name:  "OS_DATABASE__CONNECTION_PARAMETERS",
-			Value: "read_timeout=10&write_timeout=10",
+			Value: "connect_timeout=5&read_timeout=10&write_timeout=10",
 		}))
 	})
 

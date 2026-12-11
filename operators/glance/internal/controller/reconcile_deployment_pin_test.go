@@ -105,7 +105,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -279,7 +279,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -521,7 +521,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -716,7 +716,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -890,7 +890,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
