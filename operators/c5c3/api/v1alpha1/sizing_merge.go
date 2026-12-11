@@ -177,6 +177,7 @@ func mergeAPI(b, o *APISizingSpec) {
 
 func mergeHorizonAPI(b, o *HorizonAPISizingSpec) {
 	mergeDeployment(&b.DeploymentSizingSpec, &o.DeploymentSizingSpec)
+	mergeProcess(&b.ProcessSizingSpec, &o.ProcessSizingSpec)
 	b.Autoscaling = mergeValue(b.Autoscaling, o.Autoscaling)
 	b.PodDisruptionBudget = mergeValue(b.PodDisruptionBudget, o.PodDisruptionBudget)
 }

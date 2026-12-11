@@ -204,10 +204,12 @@ type APISizingSpec struct {
 	PodDisruptionBudget *commonv1.PodDisruptionBudgetSpec `json:"podDisruptionBudget,omitempty"`
 }
 
-// HorizonAPISizingSpec sizes the dashboard Deployment.
+// HorizonAPISizingSpec sizes the dashboard Deployment. The processes and
+// threads counts reach the Horizon child's spec.uwsgi.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.verticalAutoscaling))",message="autoscaling and verticalAutoscaling cannot both be set on one component"
 type HorizonAPISizingSpec struct {
 	DeploymentSizingSpec `json:",inline"`
+	ProcessSizingSpec    `json:",inline"`
 
 	// Autoscaling adds a HorizontalPodAutoscaler; it replaces as a whole.
 	// +optional

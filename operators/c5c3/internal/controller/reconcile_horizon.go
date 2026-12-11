@@ -258,24 +258,29 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		horizon.Spec.Gateway = cp.Spec.Services.Horizon.Gateway.DeepCopy()
 
 		// Project the resolved spec.sizing.horizon.api onto the dashboard
-		// Deployment and the autoscaling and podDisruptionBudget blocks. Every field is assigned on the
-		// fetched child whether set or not, so clearing a value on the
-		// ControlPlane reverts the child instead of leaving the previously
-		// projected value pinned (a lost update). The replica fallback,
-		// commonv1.DefaultReplicas, is the constant the Horizon defaulting
-		// webhook applies, so no reconcile churn results. What stays unprojected
+		// Deployment, the uWSGI counts and the autoscaling and
+		// podDisruptionBudget blocks. Every field is assigned on the fetched
+		// child whether set or not, so clearing a value on the ControlPlane
+		// reverts the child instead of leaving the previously projected value
+		// pinned (a lost update). The replica fallback, commonv1.DefaultReplicas,
+		// is the constant the Horizon defaulting webhook applies, so no reconcile
+		// churn results. spec.uwsgi always carries the thread count, the
+		// sizing's or the Horizon default (horizonUWSGI). What stays unprojected
 		// is the child's own: network policy, logging, the graceful-termination
 		// timings, the rollout strategy and affinity.
 		var deployment *c5c3v1alpha1.DeploymentSizingSpec
+		var processes c5c3v1alpha1.ProcessSizingSpec
 		var autoscaling *commonv1.AutoscalingSpec
 		var budget *commonv1.PodDisruptionBudgetSpec
 		if hzAPI != nil {
 			deployment = &hzAPI.DeploymentSizingSpec
+			processes = hzAPI.ProcessSizingSpec
 			autoscaling = hzAPI.Autoscaling
 			budget = hzAPI.PodDisruptionBudget
 		}
 		projectDeployment(&horizon.Spec.Deployment, sizing.PodPlacementSpec, deployment,
 			commonv1.DefaultReplicas, horizonv1alpha1.APIPodSelector(horizon.Name))
+		horizon.Spec.UWSGI = horizonUWSGI(processes)
 		horizon.Spec.Autoscaling = autoscaling.DeepCopy()
 		horizon.Spec.PodDisruptionBudget = budget.DeepCopy()
 

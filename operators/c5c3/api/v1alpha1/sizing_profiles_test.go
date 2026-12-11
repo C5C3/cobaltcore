@@ -97,7 +97,11 @@ func TestBuiltinSizing_MinimalCarriesTable(t *testing.T) {
 	}
 	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/replicas", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/resources/requests/cpu", serviceCPU))
-	g.Expect(leaves).NotTo(HaveKey("horizon/api/processes"))
+	// The dashboard keeps two processes of one thread: one process would queue
+	// the readiness probe behind a slow request, and four threads would move
+	// the node budget hack/ci-check-node-budget.sh gates.
+	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/processes", float64(2)))
+	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/threads", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("neutron/workers/replicas", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("neutron/workers/resources/requests/cpu", serviceCPU))
 	g.Expect(leaves).To(HaveKeyWithValue("cinder/scheduler/replicas", float64(1)))

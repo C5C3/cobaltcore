@@ -14,6 +14,7 @@ import (
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
 // The helpers below write every field they own on every pass, set or not, so
@@ -220,4 +221,13 @@ func projectJobs(j *c5c3v1alpha1.JobSizingSpec) *commonv1.JobSpec {
 		spec.PriorityClassName = ptr.To(*j.PriorityClassName)
 	}
 	return spec
+}
+
+// horizonUWSGI returns the spec.uwsgi block of the Horizon child for the
+// processes and threads of its dashboard sizing. Like projectUWSGI it always
+// returns a block, with the Horizon thread default for an unset thread count,
+// and an unset process count stays zero for the child to resolve.
+func horizonUWSGI(p c5c3v1alpha1.ProcessSizingSpec) *horizonv1alpha1.UWSGISpec {
+	u := projectUWSGI(p, horizonv1alpha1.DefaultUWSGIThreads)
+	return &horizonv1alpha1.UWSGISpec{Processes: u.Processes, Threads: u.Threads}
 }

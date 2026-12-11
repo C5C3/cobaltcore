@@ -63,6 +63,11 @@ func TestMergeSizing(t *testing.T) {
 	horizonBudget := func(b *commonv1.PodDisruptionBudgetSpec) SizingSpec {
 		return SizingSpec{Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{PodDisruptionBudget: b}}}
 	}
+	horizonProcesses := func(processes, threads *int32) SizingSpec {
+		return SizingSpec{Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{
+			ProcessSizingSpec: ProcessSizingSpec{Processes: processes, Threads: threads},
+		}}}
+	}
 	minAvailable2 := &commonv1.PodDisruptionBudgetSpec{MinAvailable: ptr.To(intstr.FromInt32(2))}
 	maxUnavailable1 := &commonv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr.To(intstr.FromInt32(1))}
 
@@ -221,6 +226,18 @@ func TestMergeSizing(t *testing.T) {
 			base:     horizonBudget(minAvailable2),
 			override: horizonBudget(maxUnavailable1),
 			want:     horizonBudget(maxUnavailable1),
+		},
+		{
+			name:     "horizon.api takes an overlay's threads and keeps the base processes",
+			base:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
+			override: horizonProcesses(nil, ptr.To[int32](4)),
+			want:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](4)),
+		},
+		{
+			name:     "horizon.api keeps the base counts under an overlay without them",
+			base:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
+			override: horizonProcesses(nil, nil),
+			want:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
 		},
 		{
 			name: "a set verticalAutoscaling replaces the whole block",

@@ -142,10 +142,18 @@ func minimalSizing() SizingSpec {
 		}},
 		SecretStore: ptr.To(memoryBound("35m", "64Mi")),
 		Keystone:    &KeystoneSizingSpec{API: api(), Jobs: jobs()},
-		Horizon:     &HorizonSizingSpec{API: &HorizonAPISizingSpec{DeploymentSizingSpec: minimalDeployment()}},
-		Glance:      &APIServiceSizingSpec{API: api(), Jobs: jobs()},
-		Placement:   &APIServiceSizingSpec{API: api(), Jobs: jobs()},
-		Barbican:    &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		// The dashboard keeps two processes of one thread each: one process
+		// would leave the readiness probe queued behind a single slow request,
+		// and four threads would move the node budget that
+		// hack/ci-check-node-budget.sh gates. Standard sets no counts, so the
+		// Horizon thread default applies there.
+		Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{
+			DeploymentSizingSpec: minimalDeployment(),
+			ProcessSizingSpec:    ProcessSizingSpec{Processes: ptr.To[int32](2), Threads: ptr.To[int32](1)},
+		}},
+		Glance:    &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		Placement: &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		Barbican:  &APIServiceSizingSpec{API: api(), Jobs: jobs()},
 		Neutron: &NeutronSizingSpec{
 			API:     api(),
 			Workers: &WorkersSizingSpec{ScaledSizingSpec: minimalDeployment().ScaledSizingSpec},

@@ -289,6 +289,20 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
     ),
     Fixture(
+        filename="18-horizon-api-threads-zero.yaml",
+        comment=(
+            "horizon.api.threads of zero violates the Minimum=1 marker on\n"
+            "ProcessSizingSpec, the bound the Horizon child's spec.uwsgi.threads\n"
+            "carries. The schema answers (schema-only, as for the service API branch)."
+        ),
+        name="c5c3-e2e-sizing-horizon-api-threads-zero",
+        spec=(
+            "  horizon:\n"
+            "    api:\n"
+            "      threads: 0\n"
+        ),
+    ),
+    Fixture(
         filename="14-sizing-pdb-both-set.yaml",
         comment=(
             "A spec.keystone.api.podDisruptionBudget that sets both minAvailable and\n"

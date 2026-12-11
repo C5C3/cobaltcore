@@ -1055,6 +1055,7 @@ func (in *GlanceDedicatedBackingServicesSpec) DeepCopy() *GlanceDedicatedBacking
 func (in *HorizonAPISizingSpec) DeepCopyInto(out *HorizonAPISizingSpec) {
 	*out = *in
 	in.DeploymentSizingSpec.DeepCopyInto(&out.DeploymentSizingSpec)
+	in.ProcessSizingSpec.DeepCopyInto(&out.ProcessSizingSpec)
 	if in.Autoscaling != nil {
 		in, out := &in.Autoscaling, &out.Autoscaling
 		*out = new(types.AutoscalingSpec)

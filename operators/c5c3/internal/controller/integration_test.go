@@ -1713,6 +1713,8 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	)
 	g.Expect(projectedHorizon.Spec.Cache.ClusterRef).NotTo(BeNil())
 	g.Expect(projectedHorizon.Spec.Cache.ClusterRef.Name).To(Equal("openstack-memcached"))
+	g.Expect(projectedHorizon.Spec.UWSGI).To(Equal(&horizonv1alpha1.UWSGISpec{Threads: horizonv1alpha1.DefaultUWSGIThreads}),
+		"the Standard profile sets no Horizon counts, so the thread default alone reaches spec.uwsgi")
 	simulateHorizonReadyWhenPresent(t, ctx, c, horizonKey)
 	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeHorizonReady, metav1.ConditionTrue, itEventuallyTimeout)
 
