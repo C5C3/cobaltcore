@@ -135,6 +135,12 @@ edit the numbered fixtures by hand; change the generator and re-run it.
   needs the frr-k8s overlay (`WITH_FRR_K8S=true make deploy-infra`) and
   the `vrf` kernel module on the host, and runs in the non-blocking
   `e2e-bgp-fabric` job, so `make e2e` must not sweep it up.
+- `tests/e2e-brownfield-kolla/` — the suite that adopts a Keystone
+  Kolla-Ansible deployed lives **outside** `tests/e2e/` on purpose: it
+  needs the Kolla-Ansible target of `hack/ci-kolla-deploy.sh` next to
+  the kind cluster and runs in the non-blocking `e2e-brownfield-kolla`
+  job, so neither `make e2e` nor the c5c3 leg of `e2e-operator` may
+  sweep it up.
 - `tests/tempest/` — Tempest API test configuration per service and
   release.
 

@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# OpenStack client verification Job of the brownfield Kolla suite, the
+# tests/e2e/c5c3/external-keystone/06-openstack-verify-job.yaml of the
+# External-mode suite against the Kolla-Ansible Keystone. It authenticates with
+# the materialised admin clouds.yaml (the application credential the operator
+# minted against the VIP, mirrored through OpenBao and read back into the
+# k-orc-clouds-yaml Secret) and lists the catalog, which must carry the
+# identity service. The suite's adopt step greps the Job log for it.
+#
+# The token the client issues is discarded: its id is the token, and a failed
+# Job's log reaches the CI output.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kolla-openstack-verify
+  namespace: brownfield-kolla
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: osc
+          image: ghcr.io/c5c3/tempest:2026.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: OS_CLIENT_CONFIG_FILE
+              value: /etc/openstack/clouds.yaml
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              echo "== openstack --os-cloud admin token issue =="
+              openstack --os-cloud admin token issue > /dev/null
+              echo "OK: the minted application credential issues a token"
+              echo "== openstack --os-cloud admin catalog list =="
+              openstack --os-cloud admin catalog list
+          volumeMounts:
+            - name: clouds
+              mountPath: /etc/openstack
+              readOnly: true
+      volumes:
+        - name: clouds
+          secret:
+            secretName: k-orc-clouds-yaml

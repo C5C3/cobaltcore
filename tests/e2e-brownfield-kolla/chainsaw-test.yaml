@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test of the brownfield Kolla leg (#1951): phase 1 of the
+# migration of #1943 against a Keystone that Kolla-Ansible deployed, with a
+# continuous load on the address clients use.
+#
+# The job of .github/workflows/ci-e2e-brownfield-kolla.yaml deploys
+# Kolla-Ansible 2026.1 into the target container next to the kind cluster
+# (hack/ci-kolla-deploy.sh), with Keystone behind HAProxy at the VIP
+# 198.18.0.250, and then runs this suite with
+#
+#   chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla/
+#
+# Six steps, in this order, so #1952 can add the later phases of the migration
+# between register and teardown:
+#
+#   1. seed        Secrets from target.env and fresh values, identity data of
+#                  every kind in the Kolla-Ansible Keystone (00), then that
+#                  Keystone's rows into KOLLA_OUT/inventory-before.txt (06).
+#   2. load-start  The load pod (01) and its three READY lines.
+#   3. adopt       The External-mode ControlPlane (02): Ready, nothing of its
+#                  own deployed, the admin application credential minted, the
+#                  catalog imported; a client authenticates with it (03).
+#   4. register    A KeystoneService (04) registers a compute row and a service
+#                  account; its Secret authenticates a client (05).
+#   5. teardown    The KeystoneService, then the ControlPlane, each gone; then
+#                  the Kolla-Ansible Keystone's rows into
+#                  KOLLA_OUT/inventory-after.txt (06).
+#   6. load-verify The load stops, its log goes to KOLLA_OUT/load.log, and
+#                  load.py evaluate judges it into KOLLA_OUT/load.tsv. Then
+#                  the Kolla-Ansible Keystone holds what it held before the
+#                  adoption: inventory-after.txt equals inventory-before.txt.
+#
+# Steps 3 to 6 write the load pod's log to KOLLA_OUT/load.log when they fail,
+# so a red run keeps the record.
+#
+# The scripts read KOLLA_WORK (default ${RUNNER_TEMP:-/tmp}/brownfield-kolla),
+# the working directory of hack/ci-kolla-deploy.sh that holds target.env, and
+# KOLLA_OUT, which must be an absolute path: Chainsaw runs a script in this
+# directory, and a script sources its helpers from there as ./lib.sh. Every
+# script uses bash, since Chainsaw defaults to `sh`, which rejects
+# `set -o pipefail`. No script prints a password, a secret or a token.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: brownfield-kolla
+spec:
+  # Chainsaw creates the namespace and deletes it after the test, with
+  # whatever the steps left in it.
+  namespace: brownfield-kolla
+  # The adopt step waits up to 900 s for Ready and the register step up to
+  # 600 s, so every script gets the 30-minute exec timeout.
+  timeouts:
+    assert: 5m
+    exec: 30m
+  steps:
+  - name: seed
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          . ./lib.sh
+          SUITE_VIP=198.18.0.250
+          KOLLA_WORK="${KOLLA_WORK:-${RUNNER_TEMP:-/tmp}/brownfield-kolla}"
+          case "${KOLLA_OUT:-}" in
+            /*) ;;
+            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
+          esac
+
+          # target.env is data: read the two keys, never source the file.
+          file="${KOLLA_WORK}/target.env"
+          if [ ! -f "$file" ]; then
+            echo "ERROR: ${file} is missing; run hack/ci-kolla-deploy.sh first"; exit 1
+          fi
+          vip="" admin=""
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in
+              KOLLA_VIP) vip="$value" ;;
+              KOLLA_ADMIN_PASSWORD) admin="$value" ;;
+            esac
+          done <"$file"
+          if [ -z "$admin" ]; then
+            echo "ERROR: ${file} holds no KOLLA_ADMIN_PASSWORD"; exit 1
+          fi
+          if [ "$vip" != "$SUITE_VIP" ]; then
+            echo "ERROR: target.env names the VIP ${vip}, the suite's manifests name ${SUITE_VIP}"; exit 1
+          fi
+
+          # Every value goes into a mode-600 file and from there into a Secret,
+          # so none is on a command line.
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          (
+            umask 077
+            printf '%s' "$admin" >"$work/admin-password"
+            for key in user-password trustee-password app-credential-secret; do
+              value="$(openssl rand -hex 16)"
+              [ -n "$value" ] || { echo "ERROR: openssl rand printed no value"; exit 1; }
+              printf '%s' "$value" >"$work/$key"
+            done
+          )
+          kubectl create secret generic kolla-seed -n "$NS" \
+            --from-file=admin-password="$work/admin-password" \
+            --from-file=user-password="$work/user-password" \
+            --from-file=trustee-password="$work/trustee-password" \
+            --from-file=app-credential-secret="$work/app-credential-secret" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          kubectl create secret generic kolla-admin-password -n "$NS" \
+            --from-file=password="$work/admin-password" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          echo "OK: the Secrets kolla-seed and kolla-admin-password exist."
+
+          kubectl apply -f 00-seed-job.yaml
+          wait_job kolla-seed 300
+
+          # The rows of the Kolla-Ansible Keystone before the adoption, which
+          # the load-verify step compares the rows after the teardown with.
+          mkdir -p "${KOLLA_OUT}"
+          capture_inventory "${KOLLA_OUT}/inventory-before.txt"
+  - name: load-start
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          kubectl create configmap brownfield-load -n "$NS" --from-file=load.py=load.py \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          kubectl apply -f 01-load-pod.yaml
+
+          # Wait for READY on all three streams; a pod that ends first fails
+          # the step with its log.
+          deadline=$(( $(date +%s) + 120 ))
+          while true; do
+            log="$(kubectl logs brownfield-load -n "$NS" 2>/dev/null || true)"
+            missing=""
+            for stream in password appcred validate; do
+              grep -qx "READY ${stream}" <<<"$log" || missing="${missing} ${stream}"
+            done
+            if [ -z "$missing" ]; then
+              echo "OK: the load is READY on password, appcred and validate."; exit 0
+            fi
+            phase="$(kubectl get pod brownfield-load -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+            case "$phase" in
+              Succeeded | Failed)
+                printf '%s\n' "$log"
+                echo "ERROR: the load pod reached ${phase} before READY on:${missing}"; exit 1 ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              printf '%s\n' "$log" | tail -n 40
+              echo "ERROR: the load is not READY on:${missing} within 120s (pod phase '${phase:-<none>}')"; exit 1
+            fi
+            sleep 2
+          done
+  - name: adopt
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+
+          cp_status() { kubectl get controlplane "$CP" -n "$NS" \
+            -o "jsonpath={.status.conditions[?(@.type=='$1')].status}" 2>/dev/null || true; }
+          cp_reason() { kubectl get controlplane "$CP" -n "$NS" \
+            -o "jsonpath={.status.conditions[?(@.type=='$1')].reason}" 2>/dev/null || true; }
+          assert_eq() { # <desc> <expected> <actual>
+            if [ "$2" != "$3" ]; then echo "ERROR: $1: expected '$2', got '$3'"; exit 1; fi
+            echo "OK: $1 ('$3')"
+          }
+
+          kubectl apply -f 02-controlplane-kolla.yaml
+          deadline=$(( $(date +%s) + 900 ))
+          until [ "$(cp_status Ready)" = "True" ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              kubectl get controlplane "$CP" -n "$NS" \
+                -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
+              echo "ERROR: ${CP} is not Ready within 900s"; exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: ${CP} is Ready."
+
+          # The sub-reconcilers of what Kolla-Ansible runs report
+          # ExternallyManaged, and nothing of their own is in the namespace.
+          for ct in InfrastructureReady DBCredentialsReady AdminPasswordReady KeystoneReady; do
+            assert_eq "${ct} status" "True" "$(cp_status "$ct")"
+            assert_eq "${ct} reason" "ExternallyManaged" "$(cp_reason "$ct")"
+          done
+          for kind in mariadbs.k8s.mariadb.com memcacheds.memcached.c5c3.io \
+            keystones.keystone.openstack.c5c3.io horizons.horizon.openstack.c5c3.io deployments; do
+            n="$(kubectl get "$kind" -n "$NS" --no-headers 2>/dev/null | wc -l | tr -d ' ')"
+            assert_eq "no ${kind} in ${NS}" "0" "$n"
+          done
+          assert_eq "KORCReady status" "True" "$(cp_status KORCReady)"
+          assert_eq "KORCReady reason" "ApplicationCredentialMinted" "$(cp_reason KORCReady)"
+          assert_eq "CatalogReady status" "True" "$(cp_status CatalogReady)"
+          assert_eq "CatalogReady reason" "CatalogImported" "$(cp_reason CatalogReady)"
+
+          # Five imports, four resolved with an id: the Service, the Region
+          # RegionOne and the public and internal Endpoints. Kolla-Ansible
+          # registers no admin Endpoint, so that import stays unresolved. The
+          # Endpoint imports are best-effort and resolve a few seconds after
+          # CatalogReady.
+          want='["controlplane-kolla-identity-endpoint-internal","controlplane-kolla-identity-endpoint-public","controlplane-kolla-identity-service","controlplane-kolla-region"]'
+          deadline=$(( $(date +%s) + 120 ))
+          while true; do
+            cp_json="$(kubectl get controlplane "$CP" -n "$NS" -o json 2>/dev/null || echo '{}')"
+            total="$(jq '.status.catalog.imports // [] | length' <<<"$cp_json")"
+            nres="$(jq '[.status.catalog.imports[]? | select(.resolved == true)] | length' <<<"$cp_json")"
+            resolved="$(jq -c '[.status.catalog.imports[]? | select(.resolved == true and (.id // "") != "") | .name] | sort' <<<"$cp_json")"
+            if [ "$total" = "5" ] && [ "$nres" = "4" ] && [ "$resolved" = "$want" ]; then break; fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              jq '.status.catalog.imports' <<<"$cp_json" || true
+              echo "ERROR: expected 5 imports with ${want} resolved within 120s, got ${total} with ${resolved}"; exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: the identity Service, the Region and the public and internal Endpoints are imported with ids."
+          assert_eq "Region import kind" "Region" \
+            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-region")][0].kind // ""' <<<"$cp_json")"
+          assert_eq "Region import id" "RegionOne" \
+            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-region")][0].id // ""' <<<"$cp_json")"
+          assert_eq "admin Endpoint import resolved" "false" \
+            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-identity-endpoint-admin")][0].resolved // false' <<<"$cp_json")"
+
+          # The minted application credential authenticates a client.
+          kubectl delete job kolla-openstack-verify -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
+          kubectl apply -f 03-openstack-verify-job.yaml
+          wait_job kolla-openstack-verify 300
+          kubectl logs -n "$NS" job/kolla-openstack-verify | grep -qi identity \
+            || { echo "ERROR: the verify Job lists no identity service"; exit 1; }
+          echo "OK: the minted application credential lists the identity service."
+    catch:
+    - script:
+        shell: bash
+        content: |
+          # Keep the load's log of a red run for the record.
+          NS=brownfield-kolla
+          . ./lib.sh
+          keep_load_log
+  - name: register
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          . ./lib.sh
+
+          kubectl apply -f 04-keystoneservice-nova.yaml
+          if ! kubectl wait --for=condition=Ready keystoneservice/nova -n "$NS" --timeout=600s; then
+            kubectl get keystoneservice nova -n "$NS" \
+              -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
+            echo "ERROR: the KeystoneService nova is not Ready within 600s"; exit 1
+          fi
+          # ESO writes the consumer Secret after the registration converges.
+          deadline=$(( $(date +%s) + 120 ))
+          until [ -n "$(kubectl get secret nova-credentials -n "$NS" -o jsonpath='{.data.password}' 2>/dev/null || true)" ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "ERROR: the Secret nova-credentials carries no password within 120s"; exit 1
+            fi
+            sleep 5
+          done
+          kubectl delete job nova-verify -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
+          kubectl apply -f 05-nova-verify-job.yaml
+          wait_job nova-verify 300
+    catch:
+    - script:
+        shell: bash
+        content: |
+          # Keep the load's log of a red run for the record.
+          NS=brownfield-kolla
+          . ./lib.sh
+          keep_load_log
+  - name: teardown
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          . ./lib.sh
+          case "${KOLLA_OUT:-}" in
+            /*) ;;
+            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
+          esac
+          # The registration's rows leave Keystone through the admin
+          # credential, so the KeystoneService goes while the ControlPlane
+          # still holds it. The load keeps running through both.
+          kubectl delete keystoneservice nova -n "$NS" --wait=false
+          wait_gone keystoneservice nova 300
+          kubectl delete controlplane controlplane-kolla -n "$NS" --wait=false
+          wait_gone controlplane controlplane-kolla 300
+
+          # The rows of the Kolla-Ansible Keystone after the teardown. The
+          # load-verify step compares them, after it has judged the load.
+          capture_inventory "${KOLLA_OUT}/inventory-after.txt"
+    catch:
+    - script:
+        shell: bash
+        content: |
+          # Keep the load's log of a red run for the record.
+          NS=brownfield-kolla
+          . ./lib.sh
+          keep_load_log
+  - name: load-verify
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          case "${KOLLA_OUT:-}" in
+            /*) ;;
+            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
+          esac
+          mkdir -p "${KOLLA_OUT}"
+          if ! kubectl exec brownfield-load -n "$NS" -- \
+            python3 -c 'open("/tmp/load.stop", "w").close()'; then
+            echo "WARN: the stop file could not be created; the load may have ended"
+          fi
+          # A load that does not stop is judged too: evaluate reports the
+          # missing DONE.
+          deadline=$(( $(date +%s) + 60 ))
+          until kubectl logs brownfield-load -n "$NS" 2>/dev/null | grep -qx DONE; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "WARN: the load printed no DONE within 60s"; break
+            fi
+            sleep 2
+          done
+          # The load is judged first and the inventory second, and the step
+          # fails after both: a row the teardown left behind does not hide
+          # the load's verdict, and a log that cannot be read does not hide
+          # the inventory's.
+          rc=0
+          if ! kubectl logs brownfield-load -n "$NS" >"${KOLLA_OUT}/load.log"; then
+            echo "ERROR: the log of the load pod could not be read"
+            rc=1
+          fi
+          python3 load.py evaluate --log "${KOLLA_OUT}/load.log" --summary "${KOLLA_OUT}/load.tsv" || rc=$?
+
+          # The Kolla-Ansible Keystone holds what it held before the adoption:
+          # the registration's rows are gone, the identity rows the
+          # ControlPlane imported are still there, and admin holds no
+          # application credential.
+          if diff "${KOLLA_OUT}/inventory-before.txt" "${KOLLA_OUT}/inventory-after.txt"; then
+            echo "OK: the Kolla-Ansible Keystone holds the rows it held before the adoption."
+          else
+            echo "ERROR: the Kolla-Ansible Keystone holds other rows than before the adoption (<: before, >: after)"
+            rc=1
+          fi
+          exit "$rc"
+    catch:
+    - script:
+        shell: bash
+        content: |
+          # Keep the load's log of a red run for the record.
+          NS=brownfield-kolla
+          . ./lib.sh
+          keep_load_log

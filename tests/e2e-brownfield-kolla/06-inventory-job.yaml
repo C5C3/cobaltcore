@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Lists what the Kolla-Ansible Keystone holds, so the suite can compare it
+# before the adoption and after the teardown: every service, endpoint, region,
+# user, project, domain and role, and the application credentials of admin.
+# Each row is one line "@ <kind>: <row>", with the ids the client prints;
+# capture_inventory of lib.sh keeps these lines and sorts them.
+#
+# The Job logs in as admin (project admin, domain Default) with the password
+# of the Secret kolla-seed. It runs once, with no retry, so the log the suite
+# reads is the one of a pod that listed every kind.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kolla-inventory
+  namespace: brownfield-kolla
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: inventory
+          image: ghcr.io/c5c3/tempest:2026.1
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 42424
+            runAsGroup: 42424
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OS_AUTH_URL
+              value: http://198.18.0.250:5000/v3
+            - name: OS_IDENTITY_API_VERSION
+              value: "3"
+            - name: OS_USERNAME
+              value: admin
+            - name: OS_USER_DOMAIN_NAME
+              value: Default
+            - name: OS_PROJECT_NAME
+              value: admin
+            - name: OS_PROJECT_DOMAIN_NAME
+              value: Default
+            - name: OS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kolla-seed
+                  key: admin-password
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              # list <kind> <command...> prints each row of the listing as
+              # "@ <kind>: <row>".
+              list() {
+                kind="$1"
+                shift
+                openstack "$@" -f value | sed "s/^/@ ${kind}: /"
+              }
+              list service service list
+              list endpoint endpoint list
+              list region region list
+              list user user list
+              list project project list
+              list domain domain list
+              list role role list
+              list "admin application credential" application credential list
+      volumes:
+        - name: tmp
+          emptyDir: {}
