@@ -42,6 +42,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -87,9 +88,13 @@ const (
 // the keystone integration wrapper and keeps the helper reusable if a second
 // integration test function ever registers the controller in the same package
 // test binary — controller-runtime rejects two controllers with the same name
-// unless name validation is skipped. The builder is kept byte-for-byte in step
-// with SetupWithManager (same Owns set, same Watches mapper, same indexer) so it
-// exercises the real wiring.
+// unless name validation is skipped. The builder registers every
+// management-cluster leg SetupWithManager registers (same Owns set, same Watches
+// mappers, same indexer) so it exercises the real wiring: a child's status
+// change wakes the ControlPlane at watch latency, as in production, rather than
+// on the next periodic requeue. It leaves out the event predicates production
+// puts on For(), on the registration leg and on the cross-namespace legs, and
+// the target-cluster legs, which have no target cluster to watch here.
 //
 // The ControlPlane chain runs ALONE here: nothing reconciles the KeystoneService
 // children it projects for its built-in services, so those children stay inert.
@@ -164,18 +169,32 @@ func startControlPlaneEnvTest(
 
 			memcached := &unstructured.Unstructured{}
 			memcached.SetGroupVersionKind(cache.MemcachedGVK)
+			certificate := &unstructured.Unstructured{}
+			certificate.SetGroupVersionKind(certificateGVK)
+			rabbitmq := &unstructured.Unstructured{}
+			rabbitmq.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 
-			if err := ctrl.NewControllerManagedBy(mgr).
+			b := ctrl.NewControllerManagedBy(mgr).
 				For(&c5c3v1alpha1.ControlPlane{}).
 				Owns(&mariadbv1alpha1.MariaDB{}).
 				Owns(&keystonev1alpha1.Keystone{}).
 				Owns(&orcv1alpha1.ApplicationCredential{}).
 				Owns(&orcv1alpha1.Service{}).
 				Owns(&orcv1alpha1.Endpoint{}).
+				Owns(&orcv1alpha1.User{}).
+				Owns(&orcv1alpha1.Domain{}).
+				Owns(&orcv1alpha1.Project{}).
+				Owns(&orcv1alpha1.Role{}).
+				Owns(&orcv1alpha1.RoleAssignment{}).
+				Owns(&orcv1alpha1.Region{}).
 				Owns(memcached).
 				// Mirror the managed bus budget leg SetupWithManager registers, so
 				// a deleted budget is restored at watch latency.
 				Owns(&policyv1.PodDisruptionBudget{}).
+				Owns(certificate).
+				Owns(&esov1.ExternalSecret{}).
+				Owns(&esov1alpha1.PushSecret{}).
+				Owns(&esgenv1alpha1.VaultDynamicSecret{}).
 				// The registration children of the built-in services: their
 				// AccountReady and aggregate Ready are what the Glance, Placement and
 				// Barbican gates consume, and a co-located child carries a controller
@@ -188,6 +207,12 @@ func startControlPlaneEnvTest(
 				)).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToControlPlaneMapper(mgr.GetClient()),
+				)).
+				Watches(&esov1.ClusterSecretStore{}, handler.EnqueueRequestsFromMapFunc(
+					storeToControlPlaneMapper(mgr.GetClient(), commonv1.SecretStoreKindCluster),
+				)).
+				Watches(&esov1.SecretStore{}, handler.EnqueueRequestsFromMapFunc(
+					namespacedStoreToControlPlaneMapper(mgr.GetClient()),
 				)).
 				// Mirror the cross-namespace watch legs SetupWithManager registers.
 				// A child the ControlPlane placed in a service namespace carries no
@@ -211,7 +236,36 @@ func startControlPlaneEnvTest(
 				// edited or deleted profile re-resolves the sizing at watch latency.
 				Watches(&c5c3v1alpha1.SizingProfile{},
 					handler.EnqueueRequestsFromMapFunc(r.sizingProfileToControlPlaneMapper)).
-				WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
+				// Mirror the mapper legs for the kinds the ControlPlane references
+				// rather than owns.
+				Watches(&ovnv1alpha1.OVNCentral{}, handler.EnqueueRequestsFromMapFunc(r.ovnCentralToControlPlaneMapper)).
+				Watches(&novav1alpha1.NovaCompute{}, handler.EnqueueRequestsFromMapFunc(r.novaComputeToControlPlaneMapper),
+					builder.WithPredicates(novaComputeMembershipPredicate())).
+				Watches(&neutronv1alpha1.NeutronMetadataAgent{},
+					handler.EnqueueRequestsFromMapFunc(r.neutronMetadataAgentToControlPlaneMapper),
+					builder.WithPredicates(neutronMetadataAgentDeliveryPredicate()))
+			// Mirror the legs SetupWithManager registers for every optional child
+			// kind it serves; the harness serves all of them. Keystone is owned and
+			// watched above.
+			for _, obj := range []client.Object{
+				&horizonv1alpha1.Horizon{},
+				&glancev1alpha1.Glance{},
+				&glancev1alpha1.GlanceBackend{},
+				&placementv1alpha1.Placement{},
+				&barbicanv1alpha1.Barbican{},
+				&barbicanv1alpha1.BarbicanSecretStore{},
+				&neutronv1alpha1.Neutron{},
+				&cinderv1alpha1.Cinder{},
+				&cinderv1alpha1.CinderBackend{},
+				&cinderv1alpha1.CinderBackupBackend{},
+				&novav1alpha1.Nova{},
+				&openbaov1alpha1.OpenBaoCluster{},
+				&openbaov1alpha1.OpenBaoTenant{},
+				rabbitmq,
+			} {
+				b = b.Owns(obj).Watches(obj, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper))
+			}
+			if err := b.WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
 				Complete(r); err != nil {
 				return err
 			}
