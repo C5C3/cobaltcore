@@ -189,6 +189,8 @@ run_resolve() {
   block=$(filter_block tests_external_keystone)
   assert_contains "the External-mode suite has a filter of its own" \
     "$block" "tests/e2e/c5c3/external-keystone/**"
+  assert_contains "the External-mode suite runs on a change of the preflight" \
+    "$block" "hack/keystone-preflight.py"
 
   # The autoscaling job also runs on the metrics-server and VPA overlays it
   # deploys and on the shared HPA and VPA code the suite drives.

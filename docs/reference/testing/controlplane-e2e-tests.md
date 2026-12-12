@@ -642,6 +642,20 @@ Before any ControlPlane exists, the suite asserts the fixture's shape (Block 2b)
 - the hash of the null key on the seeded EC2 credential;
 - the Fernet keys `0` and `1`, and no `/etc/keystone/credential-keys`.
 
+Block 2c then runs the [Keystone Preflight](../keystone/keystone-preflight.md)
+against the fixture as against a Kolla-Ansible host. `collect` reads the files
+and the schema through `kubectl exec` into the `keystone` container and the
+identity API through a port-forward as the bootstrap admin. `report` for
+2026.1 exits 0 with three `MAPPED` token options, `EQUAL` lines for
+`oslo_policy.enforce_new_defaults` and `fernet_tokens.max_active_keys`,
+`UNMAPPED fernet.rotation` (the fixture runs no cron), the null key, both
+identity services, both regions and the admin `admin` in `Default` with the
+role `admin`. `report` for 2026.2 exits 1 with `STOP release.differs` and
+writes no fragment. The fragment, merged into the Managed-mode ControlPlane of
+`09-controlplane-preflight-base.yaml`, passes admission in a server-side dry
+run, which creates nothing, and neither fixture password occurs in the
+preflight's files.
+
 It then drives four External `ControlPlane`s against that fixture and asserts,
 in one consolidated script:
 
@@ -1743,7 +1757,8 @@ tests/e2e/c5c3/
 │   ├── 05-controlplane-ambiguous.yaml  Ambiguous-catalog negative case
 │   ├── 06-openstack-verify-job.yaml    openstack CLI verify Job
 │   ├── 07-keystoneservice-nova.yaml    The brownfield registration (nova; compute + account)
-│   └── 08-nova-verify-job.yaml         openstack CLI verify Job on nova-credentials
+│   ├── 08-nova-verify-job.yaml         openstack CLI verify Job on nova-credentials
+│   └── 09-controlplane-preflight-base.yaml  Managed-mode CR for the preflight's dry run (never created)
 ├── full-controlplane-keystone/
 │   ├── chainsaw-test.yaml              Full chain, link by link
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (controlplane-keystone)

@@ -68,6 +68,7 @@ name: Build Images
       - hack/ci-resolve-kna-commit.sh
       - hack/resolve-test-ref.sh
       - hack/gen-option-catalog.sh
+      - hack/keystone-preflight.py
       - operators/keystone/api/v1alpha1/catalogs/**
       - operators/glance/api/v1alpha1/catalogs/**
       - operators/neutron/api/v1alpha1/catalogs/**
@@ -170,6 +171,9 @@ jobs:
               - 'operators/keystone/api/v1alpha1/catalogs/**'
               - 'tests/container-images/verify_keystone.sh'
               - 'tests/lib/pymemcache.sh'
+              # verify_keystone.sh compares the RELEASES table of the
+              # preflight with the image's schema heads.
+              - 'hack/keystone-preflight.py'
             svc_horizon:
               - 'images/horizon/**'
               - 'nix/locks/*/horizon/**'

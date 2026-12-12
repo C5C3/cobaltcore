@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The Managed-mode ControlPlane a takeover of the fixture's Keystone starts
+# from. Block 2c of chainsaw-test.yaml merges the fragment of
+# hack/keystone-preflight.py report into it with kubectl patch --local and
+# submits the result with kubectl apply --dry-run=server, so admission judges
+# the fragment and nothing is created. The fragment carries extraConfig,
+# policyOverrides and rotationInterval, which External mode forbids.
+#
+# The database and the cache are brownfield coordinates of the fixture, as in
+# tests/e2e/c5c3/invalid-cr/15-transition-base-managed.yaml; the dry run
+# reads neither the Secret nor the servers. Admission allows one ControlPlane
+# per namespace, so the dry run has to run before Block 4 applies the first
+# one in brownfield.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-preflight
+  namespace: brownfield
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      host: mariadb.brownfield-keystone.svc
+      database: keystone
+      secretRef:
+        name: keystone-preflight-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - memcached.brownfield-keystone.svc:11211
+  services:
+    keystone: {}
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-fixture-admin
+        key: password
