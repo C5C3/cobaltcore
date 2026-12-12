@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -27,13 +26,9 @@ func TestChartNetworkPolicy_AdmitsAPIHealthCheck(t *testing.T) {
 	apiPod := componentLabels(keystone, naming.ComponentAPI)
 	for _, federationActive := range []bool{false, true} {
 		t.Run(fmt.Sprintf("federationActive=%t", federationActive), func(t *testing.T) {
-			g := NewGomegaWithT(t)
 			svc := buildKeystoneService(keystone, federationActive, true)
-			g.Expect(svc.Spec.Ports).To(HaveLen(1))
-			port := svc.Spec.Ports[0].TargetPort.IntVal
 
-			g.Expect(testutil.ChartEgressAdmits(t, filepath.Join("..", "..", "helm", "keystone-operator"), apiPod, port)).To(BeTrue(),
-				"the chart NetworkPolicy must admit TCP %d to the pods labelled %v", port, apiPod)
+			testutil.AssertChartAdmitsServiceTargetPort(t, filepath.Join("..", "..", "helm", "keystone-operator"), apiPod, svc)
 		})
 	}
 }
@@ -48,13 +43,9 @@ func TestNovaChartNetworkPolicy_AdmitsKeystoneAPI(t *testing.T) {
 	apiPod := componentLabels(keystone, naming.ComponentAPI)
 	for _, federationActive := range []bool{false, true} {
 		t.Run(fmt.Sprintf("federationActive=%t", federationActive), func(t *testing.T) {
-			g := NewGomegaWithT(t)
 			svc := buildKeystoneService(keystone, federationActive, true)
-			g.Expect(svc.Spec.Ports).To(HaveLen(1))
-			port := svc.Spec.Ports[0].TargetPort.IntVal
 
-			g.Expect(testutil.ChartEgressAdmits(t, filepath.Join("..", "..", "..", "nova", "helm", "nova-operator"), apiPod, port)).To(BeTrue(),
-				"the nova chart NetworkPolicy must admit TCP %d to the pods labelled %v", port, apiPod)
+			testutil.AssertChartAdmitsServiceTargetPort(t, filepath.Join("..", "..", "..", "nova", "helm", "nova-operator"), apiPod, svc)
 		})
 	}
 }

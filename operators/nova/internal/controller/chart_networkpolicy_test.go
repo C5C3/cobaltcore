@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -23,13 +22,9 @@ import (
 // The keystone and placement operators check the chart's Keystone and Placement
 // rules, since they own the ports and labels those rules admit.
 func TestChartNetworkPolicy_AdmitsAPIHealthCheck(t *testing.T) {
-	g := NewGomegaWithT(t)
 	nova := &novav1alpha1.Nova{ObjectMeta: metav1.ObjectMeta{Name: "nova", Namespace: "openstack"}}
 	apiPod := componentLabels(nova, naming.ComponentAPI)
 	svc := buildAPIService(nova)
-	g.Expect(svc.Spec.Ports).To(HaveLen(1))
-	port := svc.Spec.Ports[0].TargetPort.IntVal
 
-	g.Expect(testutil.ChartEgressAdmits(t, filepath.Join("..", "..", "helm", "nova-operator"), apiPod, port)).To(BeTrue(),
-		"the chart NetworkPolicy must admit TCP %d to the pods labelled %v", port, apiPod)
+	testutil.AssertChartAdmitsServiceTargetPort(t, filepath.Join("..", "..", "helm", "nova-operator"), apiPod, svc)
 }

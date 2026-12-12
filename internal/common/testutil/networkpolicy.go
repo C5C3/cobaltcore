@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,6 +52,21 @@ func ChartEgressAdmits(t testing.TB, chartDir string, podLabels map[string]strin
 		}
 	}
 	return false
+}
+
+// AssertChartAdmitsServiceTargetPort fails t unless svc exposes one port and
+// the egress rules of the chart in chartDir admit TCP to that port's target
+// port on a pod carrying podLabels (see ChartEgressAdmits). An enforcing CNI
+// judges traffic to a Service after the DNAT, so the rule the chart hard-codes
+// has to name the target port, not the Service port.
+func AssertChartAdmitsServiceTargetPort(t testing.TB, chartDir string, podLabels map[string]string, svc *corev1.Service) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	g.Expect(svc.Spec.Ports).To(gomega.HaveLen(1))
+	port := svc.Spec.Ports[0].TargetPort.IntVal
+
+	g.Expect(ChartEgressAdmits(t, chartDir, podLabels, port)).To(gomega.BeTrue(),
+		"the NetworkPolicy of chart %s must admit TCP %d to the pods labelled %v", chartDir, port, podLabels)
 }
 
 // chartEgressRules parses the egress rules of the chart's hook.
