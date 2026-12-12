@@ -3,8 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # endpoint_type-matrix negative case (W5): a ControlPlane pinned to the internal
-# interface, whose catalog row (keystone-internal.brownfield-keystone.svc:5001)
-# resolves in DNS but refuses connections because its Service selects no pods.
+# interface of RegionTwo, whose catalog row
+# (keystone-unreachable.brownfield-keystone.svc:5001, added by
+# 01-fixture-catalog-setup-job.yaml) resolves in DNS but refuses connections
+# because its Service selects no pods. The internal row of RegionOne is
+# reachable, as in a Kolla-Ansible deployment, so the ControlPlane sets
+# spec.region RegionTwo.
 #
 # The admin password is CORRECT (the bootstrap admin), so this is not an auth
 # failure — it is the silent-empty hazard the import-first branch exists to
@@ -37,6 +41,7 @@ metadata:
   namespace: brownfield-stalled
 spec:
   openStackRelease: "2026.1"
+  region: RegionTwo
   services:
     keystone:
       mode: External
