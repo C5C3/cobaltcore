@@ -2135,6 +2135,7 @@ The following INI sections are generated from CRD spec fields:
 | `cache` | `enabled` | `true` (hardcoded) |
 | `cache` | `backend` | `spec.cache.backend` |
 | `cache` | `memcache_servers` | Resolved from spec (see below) |
+| `cache` | `socket_timeout` | `0.25` (hardcoded). Every uWSGI thread has a cache client per region and waits out this timeout once per region while Memcached does not answer; at oslo.cache's default of 1 s and four threads a token request waited about 12 s |
 | `memcache` | `servers` | Same as `cache.memcache_servers` |
 | `oslo_middleware` | `enable_proxy_headers_parsing` | `true` (hardcoded) |
 | `identity` | `default_domain_id` | `default` (hardcoded) |

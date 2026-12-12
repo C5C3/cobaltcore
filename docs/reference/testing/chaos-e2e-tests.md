@@ -3632,10 +3632,15 @@ endpoint answers within 10 seconds and Ready and every sub-condition stay `True`
 while a TCP connect from the Keystone API pod to Memcached times out.
 
 The Keystone it deploys uses the `dogpile.cache.pymemcache` backend. Every service
-image patches that backend so that oslo.cache's `socket_timeout` (1 second) reaches
-pymemcache and every pymemcache error is a cache miss (the
+image patches that backend so that oslo.cache's `socket_timeout`, which the
+keystone-operator renders as 0.25 seconds, reaches pymemcache and every pymemcache
+error is a cache miss (the
 [library patch](../ci-cd/container-images.md#service-images), #1560). Under the
-partition a cache call misses after 1 second, so Keystone answers from its database.
+partition a cache call misses after 0.25 seconds, so Keystone answers from its database.
+Each of Keystone's eight cache regions has a client of its own in every uWSGI
+thread, and each client waits out the timeout on its own. At oslo.cache's default
+of 1 second and four threads per process, a token issue waited about 12 seconds
+and validations ran into the stream's 15-second timeout.
 Once a client counts the server as dead, its calls miss at once for 60 to 120 seconds
 (`hashclient_dead_timeout` 60); then the client tries the server again and stalls once
 more, for as long as the partition lasts. The unpatched client blocked

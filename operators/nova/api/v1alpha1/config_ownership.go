@@ -220,6 +220,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "cache", Key: "enabled", OwnedBy: "spec.cache", Impact: "with the cache off every request re-reads the cell mapping and re-validates the token, which the deployment was not sized for"},
 	{Section: "cache", Key: "backend", OwnedBy: "spec.cache.backend"},
 	{Section: "cache", Key: "memcache_servers", OwnedBy: "spec.cache", Impact: "the address is the memcached the operator provisioned; another one is a cache nothing else in the deployment writes"},
+	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every uWSGI thread waits out the timeout once per cache region while Memcached does not answer, so a longer one stalls more requests during a Memcached outage"},
 
 	// [scheduler] / [conductor]
 	{Section: "scheduler", Key: "discover_hosts_in_cells_interval", OwnedBy: "operator-computed", Impact: "the interval is what maps a newly registered compute node into a cell; without it a new hypervisor stays invisible to scheduling"},

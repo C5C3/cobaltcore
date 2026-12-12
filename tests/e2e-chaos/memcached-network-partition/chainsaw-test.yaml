@@ -24,9 +24,10 @@
 #
 # The Keystone it deploys uses the dogpile.cache.pymemcache backend, which
 # nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch bounds in every
-# service image (#1560): oslo.cache's 1 s socket_timeout reaches pymemcache,
-# and every pymemcache error is a cache miss. Under the partition a cache call
-# misses after 1 s, so Keystone answers from its database. Once a client
+# service image (#1560): oslo.cache's socket_timeout, which the operator
+# renders as 0.25 s (cache.SocketTimeout), reaches pymemcache, and every
+# pymemcache error is a cache miss. Under the partition a cache call misses
+# after 0.25 s, so Keystone answers from its database. Once a client
 # counts the server as dead its calls miss at once for 60 to 120 s
 # (hashclient_dead_timeout 60); then the client tries the server again and
 # stalls once more, for as long as the partition lasts. The unpatched
@@ -42,13 +43,18 @@
 #
 # Workload, on the network leg: the token stream of ../lib/workload.sh issues
 # and validates tokens against keystone-chaos-mc-part through the fault. The
-# budget is what three kind runs measured. Keystone keeps eight cache regions,
-# each with a pymemcache client of its own in every uWSGI worker, and each
-# client retries the server before it counts it as dead, so the first token
-# requests of a worker under the partition wait up to about 16 s, and the
+# budget is what three kind runs measured, at one uWSGI thread and oslo.cache's
+# default socket_timeout of 1 s. Keystone keeps eight cache regions, each with
+# a pymemcache client of its own in every uWSGI thread, and each client
+# retries the server before it counts it as dead, so the first token requests
+# of a thread under the partition wait up to about 16 s at 1 s, and the
 # retries after each dead period stall requests the same way. One validate in
-# the three runs ran into the stream's 15 s timeout that way, and the slowest
-# token issue took 12 s.
+# those three runs ran into the stream's 15 s timeout that way, and the
+# slowest token issue took 12 s. Four threads per process multiply the
+# threads that go through these stalls: at 1 s, CI run 48950666167 counted
+# four failed validates and two kind runs two and three. At 0.25 s each stall
+# is a quarter as long: three kind runs at four threads (2026-12-12) counted
+# no failure.
 # Chaos matrix: keystone cache partition
 # Chaos matrix: memcached self partition
 # Chaos random: keystone-memcached-partition

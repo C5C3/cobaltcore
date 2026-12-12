@@ -399,7 +399,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[oslo_messaging_notifications]` | `driver = noop` |
 | `[oslo_concurrency]` | `lock_path = /var/lib/nova/tmp` |
 | `[upgrade_levels]` | `compute = auto`, which caps the compute RPC version at the oldest `nova-compute` still registered, so a control plane upgraded ahead of its computes keeps talking to them |
-| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, and `memcache_servers` derived from the cache block |
+| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, `memcache_servers` derived from the cache block, and `socket_timeout = 0.25`: every uWSGI thread has a cache client of its own and waits out this timeout while Memcached does not answer |
 | `[scheduler]` | `discover_hosts_in_cells_interval = 300`, the periodic that maps a newly registered compute node into the cell. The worker count is not here; it is the scheduler's own overlay |
 | `[filter_scheduler]` | `build_failure_weight_multiplier = 0` and `shuffle_best_same_weighed_hosts = true`. The first switches off the weigher that ranks a host by its `failed_builds` counter; the second spreads the first builds over hosts of equal weight. Only the scheduler reads the section, which stays in the shared document so `extraConfig` can override it |
 | `[vnc]` | `enabled` from `spec.consoleProxy.enabled`, and `novncproxy_base_url` while the proxy runs: the gateway hostname when one is set, the cluster-local Service URL otherwise |

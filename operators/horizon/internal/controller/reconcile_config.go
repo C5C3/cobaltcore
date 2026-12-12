@@ -59,8 +59,11 @@ const (
 	// user out.
 	cacheKeyPrefixHashLen = 12
 	// cacheSocketTimeoutSeconds bounds every pymemcache call of the Django
-	// cache. It is the default of oslo.cache's [cache] socket_timeout, the
-	// bound of Keystone's and Nova's cache client (issue #1560).
+	// cache (issue #1560). It is the default of oslo.cache's [cache]
+	// socket_timeout. Keystone and Nova render a shorter bound instead,
+	// cache.SocketTimeout, because their cache regions each wait out the
+	// timeout on their own in every uWSGI thread; no suite has measured
+	// Horizon under a Memcached partition.
 	cacheSocketTimeoutSeconds = 1
 	// requestTimeoutSeconds is OPENSTACK_REQUEST_TIMEOUT, the bound of every
 	// keystoneauth session and service client the dashboard builds (horizon

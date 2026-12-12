@@ -408,6 +408,9 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 			"enabled":          "true",
 			"backend":          spec.Cache.Backend,
 			"memcache_servers": cacheServers,
+			// Bounds each cache call; see cache.SocketTimeout for why 1.0 s
+			// is too long at four uWSGI threads.
+			"socket_timeout": cache.SocketTimeout,
 		},
 		// The periodic pass that maps a newly registered compute node into the
 		// cell. Without it a hypervisor that joined the bus stays invisible to
