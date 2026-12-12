@@ -107,7 +107,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
 | [keystone-user](#keystone-user) | `cp` (ephemeral namespace) + `KeystoneUser` `workflow` / `outsider` + `KeystoneProject` `workflow-project` + `KeystoneRoleAssignment` `workflow-member` + `KeystoneCatalogEntry` `workflow-dns` + `KeystoneApplicationCredential` `workflow-appcred` + `MariaDBDatabase` `workflow-db` | Keystone and database orders: a user order from an assigned namespace gets its Secret beside it with nothing that reaches OpenBao there, and a Job authenticates with it; an edited or deleted Secret returns, raising `passwordGeneration` rotates and a one-minute schedule rotates once more before it is turned off; a project is provisioned, a role and a catalog entry are refused until the entry admits them, a Job scopes a token to the project and reads the entry out of the catalog, a duplicate assignment and a colliding entry are refused; an application credential is refused without the role, then created as the user and delivered, rotated on its schedule and by hand, and the superseded credential stops working after its grace period; a database order gets its Secret, a Job writes a row with it, and a forced ESO refresh delivers a new user; an unassigned namespace holds at `NamespaceNotAssigned`, withdrawing the assignment freezes every order, and deletion revokes the database order's leases and keeps or drops its schema by `deletionPolicy`, holds the assignment on the credential order and the user on the assignment, and removes everything down to the OpenBao paths |
 | [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
-| [external-keystone](#external-keystone) | `controlplane-external` (+ 3 negative CRs) | External mode against a plain, operator-free Keystone: convergence with zero children, imports, the app-credential round-trip, no catalog pollution, a brownfield registration's round-trip, rotation and teardown, drift + rotation, `endpoint_type` detection, and zero-blast-radius deletion |
+| [external-keystone](#external-keystone) | `controlplane-external` (+ 3 negative CRs) | External mode against an operator-free, Kolla-shaped Keystone: convergence with zero children, imports, the app-credential round-trip, no catalog pollution, a brownfield registration's round-trip, rotation and teardown, drift + rotation, `endpoint_type` detection, and zero-blast-radius deletion |
 | [federated-controlplane](#federated-controlplane) | `controlplane-sso` | The end-user SSO experience: websso projection, the login page's SSO choice and domain field, the websso round trip through the gateway, and a ControlPlane-declared domain dropdown |
 | [e2e-autoscaling](#e2e-autoscaling) | `cp-autoscaling` | The API autoscaler with metrics-server and the VPA: token load scales Keystone from one pod to its HPA maximum and back within 240 s, the budget admits an eviction at the minimum, every database-backed API fits its SQL connection cap at its maximum, and the opted-in workloads get their VerticalPodAutoscalers |
 | [deletion-orchestration](#deletion-orchestration) | `deletion-orch` (ephemeral namespace) | ORC-teardown finalizer sequencing; deletion completes even when Keystone is already gone, and the projected Barbican registration and its label-owned K-ORC CRs leave no residue |
@@ -618,23 +618,43 @@ services are the input for the Minimal profile figures
 ### external-keystone
 
 Proves the External-mode adoption contract against a Keystone the operator does
-**not** own. The suite stands up a plain, operator-free Keystone fixture
-(`00-fixture-keystone.yaml`, a single SQLite-backed pod with its own bootstrap
-history and admin Secret) in the `brownfield-keystone` namespace and populates
-its catalog with a non-default admin identity (domain `heimdall`, project
-`platform-admin`, user `brownfield-admin`), a duplicate identity service, and a
-second region `RegionTwo` with a `public` endpoint of the identity service
-(`01-fixture-catalog-setup-job.yaml`). It then drives four External
-`ControlPlane`s against that fixture and asserts, in one consolidated script:
+**not** own. The fixture (`00-fixture-keystone.yaml`) in the
+`brownfield-keystone` namespace is a MariaDB, a Memcached and a Keystone from
+the Kolla images of OpenStack 2026.1, configured from Kolla-Ansible
+`stable/2026.1` at `6b50dc55`, with no operator. The suite seeds it with the
+identity data the [brownfield Kolla suite](brownfield-kolla-e2e-tests.md) seeds
+(`01-fixture-seed-job.yaml`). The setup Job
+(`01-fixture-catalog-setup-job.yaml`) adds a non-default admin identity (domain
+`heimdall`, project `platform-admin`, user `brownfield-admin`), a duplicate
+identity service, and a second region `RegionTwo` with a `public` and an
+unreachable `internal` endpoint of the identity service.
+
+Before any ControlPlane exists, the suite asserts the fixture's shape (Block 2b):
+
+- the binary log variables of the MariaDB: `log_bin ON`, `binlog_format ROW`,
+  no GTID mode, no `log_slave_updates`, `server_id 1` and `wsrep_on ON`;
+- the MariaDB 11.4 series;
+- the `internal` and `public` identity endpoints in `RegionOne`, without an
+  `admin` one;
+- one `internal` identity endpoint in `RegionTwo`, at
+  `keystone-unreachable.brownfield-keystone.svc:5001`;
+- a token lifetime of 86400 s;
+- the hash of the null key on the seeded EC2 credential;
+- the Fernet keys `0` and `1`, and no `/etc/keystone/credential-keys`.
+
+It then drives four External `ControlPlane`s against that fixture and asserts,
+in one consolidated script:
 
 1. **Converge** — the main External CR reaches `Ready=True/AllReady` with **zero**
    MariaDB/Memcached/Keystone/Horizon children; the skipped sub-reconcilers report
    `ExternallyManaged` and Horizon reports `HorizonNotManaged`.
 2. **Imports resolve** — `KORCReady=ApplicationCredentialMinted`,
-   `CatalogReady=CatalogImported`, and `status.catalog.imports` shows the identity
-   Service, the `Region` import and three Endpoint interfaces resolved with
-   OpenStack ids. The `Region` import resolves to `RegionOne`, and the `public`
-   Endpoint import to the `RegionOne` row of the two `public` identity rows.
+   `CatalogReady=CatalogImported`, and `status.catalog.imports` holds five
+   imports. The identity Service, the `Region` import and the `public` and
+   `internal` Endpoints resolve with OpenStack ids, and the `admin` Endpoint
+   import stays unresolved. The `Region` import resolves to `RegionOne`, and the
+   `public` Endpoint import to the `RegionOne` row of the two `public` identity
+   rows.
 3. **App credential** — minted against the external Keystone, present at the per-CR
    OpenBao path with the ESO `managed-by` stamp and in a materialised clouds.yaml
    targeting the external API; a verify Job authenticates a client with it.
@@ -654,8 +674,11 @@ second region `RegionTwo` with a `public` endpoint of the identity service
    Secret makes a forced re-mint fail loudly (a documented drift reason, no
    remediation); updating the Secret then drives a hash-driven re-mint to a fresh
    credential, and the old application credential is invalid.
-7. **endpoint_type detection** — a ControlPlane pinned to an unreachable internal
-   interface fails loudly (never a silent-empty import), while `public` converges.
+7. **endpoint_type detection** — a ControlPlane pinned to the `internal`
+   interface of `RegionTwo`, whose row points at a Service that selects no pod,
+   fails loudly with a `KORCReady` or `CatalogReady` message that names
+   `keystone-unreachable` (never a silent-empty import), while `public`
+   converges.
 8. **Negative paths** — a wrong password yields a distinct `AuthenticationFailed`
    condition; an ambiguous identity catalog fails with `CatalogFailed`.
 9. **Zero blast radius** — deleting the main CP revokes the app credential, removes
@@ -1709,13 +1732,14 @@ tests/e2e/c5c3/
 ├── env-key-material/
 │   └── chainsaw-test.yaml              c5c3-operator pod spec and process environment free of key material
 ├── external-keystone/
-│   ├── chainsaw-test.yaml              External mode vs a plain, operator-free Keystone
-│   ├── 00-fixture-keystone.yaml        Plain SQLite Keystone fixture (no operator)
-│   ├── 01-fixture-catalog-setup-job.yaml  Non-default identities, duplicate service, second region
+│   ├── chainsaw-test.yaml              External mode vs an operator-free Keystone
+│   ├── 00-fixture-keystone.yaml        Kolla-shaped MariaDB, Memcached and Keystone (no operator)
+│   ├── 01-fixture-catalog-setup-job.yaml  Non-default identities, duplicate service, second region with an unreachable internal row
+│   ├── 01-fixture-seed-job.yaml        Identity data of the brownfield Kolla suite's seed
 │   ├── 02-admin-password-secret.yaml   Fixture admin password for the main CR
 │   ├── 02-controlplane-external.yaml   Main External CR
 │   ├── 03-controlplane-wrong-password.yaml  Wrong-password negative case
-│   ├── 04-controlplane-stalled.yaml    Unreachable-internal-endpoint case
+│   ├── 04-controlplane-stalled.yaml    Unreachable internal endpoint of RegionTwo
 │   ├── 05-controlplane-ambiguous.yaml  Ambiguous-catalog negative case
 │   ├── 06-openstack-verify-job.yaml    openstack CLI verify Job
 │   ├── 07-keystoneservice-nova.yaml    The brownfield registration (nova; compute + account)

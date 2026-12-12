@@ -2147,9 +2147,11 @@ and a labeled no-op resolves it to `false`.
 ### e2e-external-keystone
 
 Runs the `tests/e2e/c5c3/external-keystone/` Chainsaw suite: an External-mode
-`ControlPlane` driven against a plain Keystone the operator does **not** own. The
-suite brings up its own operator-free, SQLite-backed Keystone fixture in a
-separate namespace, then drives four External `ControlPlane`s against it and
+`ControlPlane` driven against a Keystone the operator does **not** own. The
+suite brings up its own operator-free Keystone fixture shaped like a
+Kolla-Ansible deployment (a MariaDB, a Memcached and a Keystone from the Kolla
+images of OpenStack 2026.1) in a separate namespace, then drives four External
+`ControlPlane`s against it and
 asserts the whole adoption contract — convergence with zero
 MariaDB/Memcached/Keystone children, admin and catalog imports, the application
 credential minted against the external API and round-tripped through OpenBao, no
@@ -2160,9 +2162,9 @@ negative paths, and zero-blast-radius deletion.
 
 **The external ControlPlane suite runs in a separate job and cluster.** The
 ControlPlane webhook permits one ControlPlane per namespace, and this suite
-stands up a wholly different infrastructure shape (a plain, operator-free
-Keystone fixture plus four External ControlPlanes, none provisioning
-MariaDB/Memcached), so it needs its own kind cluster.
+stands up a wholly different infrastructure shape (a Kolla-shaped Keystone
+fixture with its own MariaDB and Memcached plus four External ControlPlanes,
+none provisioning MariaDB/Memcached), so it needs its own kind cluster.
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs only when `e2e-external-keystone == 'true'`, the upstream
@@ -2181,6 +2183,14 @@ broken deployment fails the build instead of the suite skipping. It deploys its
 operators through the
 [`deploy-keystone-controlplane-operators`](#composite-action-tests-deploy-keystone-controlplane-operators)
 composite action, as `e2e-controlplane-sso` does.
+
+No step loads the fixture's images. The kind node pulls
+`quay.io/openstack.kolla/mariadb-server`, `memcached` and `keystone` at the
+floating tag `2026.1-ubuntu-noble` when the fixture's pods start. quay.io
+rebuilds the tag daily and keeps no manifest the tag moved away from, so the
+suite prints one `IMAGE: <image> <imageID>` line per image it pulled. On a red
+run, compare those lines with the last green run's: new digests point at an
+upstream rebuild, the same digests at a regression.
 
 **Path filter:** `operators/c5c3/**` (`c5c3`) and `tests/e2e/c5c3/external-keystone/**`
 (the `tests_external_keystone` class). The `ci:controlplane` label also schedules the
