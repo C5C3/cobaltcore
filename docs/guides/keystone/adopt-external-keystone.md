@@ -63,18 +63,32 @@ Beyond the devstack, adopting a real installation needs:
 ### Standing in a brownfield Keystone on kind
 
 On kind there is no pre-existing installation to adopt, so create one. These are
-the fixtures the e2e suite uses: a plain, operator-free Keystone in
-namespace `brownfield-keystone`, serving
-`http://keystone.brownfield-keystone.svc:5000/v3`.
+the fixtures the e2e suite uses: a MariaDB, a Memcached and a Keystone in
+namespace `brownfield-keystone`, run from the Kolla container images of
+OpenStack 2026.1 and configured as Kolla-Ansible configures them. No operator
+owns them. Keystone serves `http://keystone.brownfield-keystone.svc:5000/v3`.
+
+The kind node pulls the three images from `quay.io` at the tag
+`2026.1-ubuntu-noble`, about 2.8 GB unpacked, so it needs egress to quay.io.
+The Kolla containers run as root. Their namespace must not enforce the
+`restricted` Pod Security level, and the manifest creates it without a Pod
+Security label.
 
 ```bash
 kubectl apply -f tests/e2e/c5c3/external-keystone/00-fixture-keystone.yaml
-kubectl -n brownfield-keystone rollout status deploy/keystone --timeout=5m
+kubectl -n brownfield-keystone rollout status deploy/mariadb --timeout=10m
+kubectl -n brownfield-keystone rollout status deploy/memcached --timeout=10m
+kubectl -n brownfield-keystone rollout status deploy/keystone --timeout=10m
 
 kubectl apply -f tests/e2e/c5c3/external-keystone/01-fixture-catalog-setup-job.yaml
 kubectl -n brownfield-keystone wait --for=condition=Complete \
   job/keystone-fixture-setup --timeout=5m
 ```
+
+The catalog has a `public` and an `internal` identity endpoint in `RegionOne`
+and no `admin` endpoint, as Kolla-Ansible registers them. The ControlPlane
+imports all three interfaces, so `status.catalog.imports` shows the `admin`
+Endpoint import as unresolved while the ControlPlane is Ready.
 
 The setup Job adds objects that are already present in a brownfield
 installation:
@@ -86,7 +100,13 @@ installation:
   select the one to import by its service name;
 - a second region `RegionTwo` with a `public` endpoint of `keystone`. The
   ControlPlane imports only the identity endpoints in its own `spec.region`,
-  `RegionOne` by default.
+  `RegionOne` by default;
+- an `internal` endpoint of `keystone` in `RegionTwo` whose address no pod
+  serves. The suite's `controlplane-stalled` selects it to show that an
+  unreachable interface fails loudly.
+
+The suite also applies `01-fixture-seed-job.yaml`, identity data for the later
+adoption phases, which this guide does not need.
 
 Against a real installation, skip this section entirely.
 
