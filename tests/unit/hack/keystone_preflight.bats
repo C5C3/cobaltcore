@@ -3,14 +3,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify collect of hack/keystone-preflight.py, the preflight of the Keystone
-# takeover, through a stub --exec prefix that serves a fake container root and
-# a stub identity API on 127.0.0.1: the bundle files and facts.json, the exact
-# commands it runs, no password, token or key content in the bundle, the
-# optional files, the schema program (which hides the database URL and its
-# password), and each failure: an empty keystone.conf, a prefix that cannot
-# run, a schema error, an --out that holds a file, a missing OS_AUTH_URL, a
-# closed port, a 401 and a 403.
+# Verify hack/keystone-preflight.py, the preflight of the Keystone takeover:
+#   1. collect, through a stub --exec prefix that serves a fake container root
+#      and a stub identity API on 127.0.0.1: the bundle files and facts.json,
+#      the exact commands it runs, no password, token or key content in the
+#      bundle, the optional files, the schema program (which hides the
+#      database URL and its password), and each failure: an empty
+#      keystone.conf, a prefix that cannot run, a schema error, an --out that
+#      holds a file, a missing OS_AUTH_URL, a closed port, a 401 and a 403.
+#   2. report, on hand-written bundles: the release and schema stops, the
+#      rules of the configuration options, the policy file, the Fernet
+#      rotation, the credential keys, the identity backends, several bundles,
+#      the output files and their text sections, and each input error.
+#   3. tables and the three checks that keep its tables in step with the
+#      operators and releases/, each of which fails after a one-line change
+#      of its source.
 #
 # Usage: bin/bats tests/unit/hack/keystone_preflight.bats
 
@@ -253,6 +260,95 @@ collect() {
 
 # kolla_conf — the keystone.conf Kolla-Ansible renders by default, as collect
 # writes it.
+kolla_conf() {
+  cat <<'EOF'
+[DEFAULT]
+debug = False
+log_file = /var/log/kolla/keystone/keystone.log
+
+[oslo_middleware]
+enable_proxy_headers_parsing = true
+
+[database]
+connection = mysql+pymysql://keystone:<redacted>@mariadb.example:3306/keystone
+connection_recycle_time = 10
+max_pool_size = 1
+max_retries = -1
+
+[token]
+revoke_by_id = false
+provider = fernet
+expiration = 86400
+allow_expired_window = 172800
+
+[fernet_tokens]
+max_active_keys = 3
+
+[cache]
+backend = oslo_cache.memcache_pool
+enabled = true
+memcache_servers = memcached-0.example:11211,memcached-1.example:11211
+
+[oslo_messaging_notifications]
+driver = noop
+EOF
+}
+
+# bundle <dir> — a bundle of a Keystone 29.1.1 at both heads of 2026.1 with
+# keystone.conf from stdin, three credential keys and a minimal api.json.
+bundle() {
+  mkdir -p "$1"
+  cat >"$1/keystone.conf"
+  python3 -I - "$1" <<'PY'
+import json
+import os
+import sys
+
+path = sys.argv[1]
+facts = {"version": 1, "name": os.path.basename(path), "keystone_version": "29.1.1",
+         "alembic_versions": ["742c857f1dfb", "c88cdce8f248"],
+         "fernet": {"repository": "/etc/keystone/fernet-keys", "key_files": ["0", "1"]},
+         "credential": {"repository": "/etc/keystone/credential-keys", "key_files": ["0", "1", "2"]},
+         "policy_file": None,
+         "redacted": [{"file": "keystone.conf", "section": "database", "key": "connection"}]}
+api = {"auth_url": "http://keystone.example:5000/v3",
+       "admin": {"user": {"id": "u1", "name": "admin", "domain": "Default"},
+                 "project": {"id": "p1", "name": "admin", "domain": "Default"},
+                 "roles": ["admin"], "system_roles": ["admin"], "role_assignments": []},
+       "services": [{"id": "s1", "name": "keystone", "type": "identity"}],
+       "endpoints": [{"service_id": "s1", "region_id": "RegionOne", "interface": "public",
+                      "url": "http://keystone.example:5000"}],
+       "regions": [{"id": "RegionOne"}], "domains": [{"id": "default", "name": "Default"}],
+       "identity_providers": [], "protocols": {}, "mappings": [], "errors": []}
+for name, data in (("facts.json", facts), ("api.json", api)):
+    with open(os.path.join(path, name), "w") as fh:
+        json.dump(data, fh)
+PY
+}
+
+# edit_json <file> <python statements over d> — change a JSON file in place.
+edit_json() {
+  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(d, open(sys.argv[1], "w"))' "$1" "$2"
+}
+
+# report_bundle <release> <bundle...> — run report with --out "$TMP_DIR/out".
+report_bundle() {
+  local release="$1"
+  shift
+  tool report --release "$release" --out "$TMP_DIR/out" "$@"
+}
+
+# crontab_lines <dir> <line...> — write fernet-crontab into a bundle.
+crontab_lines() {
+  local dir="$1"
+  shift
+  printf '%s\n' "$@" >"$dir/fernet-crontab"
+}
+
+# ---------------------------------------------------------------------------
+# collect
+# ---------------------------------------------------------------------------
+
 @test "collect records a Keystone root in a bundle" {
   fake_root
   collect "$TMP_DIR/bundle" --skip-api
@@ -625,6 +721,645 @@ PY
 # ---------------------------------------------------------------------------
 # report: release, schema and the configuration options
 # ---------------------------------------------------------------------------
+
+@test "report on a Kolla-Ansible Keystone of 2026.1 is ok" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the result" "$OUT" "RESULT: ok (3 mapped, 1 unmapped)"
+  assert_contains "the token lifetime is mapped" "$OUT" \
+    "MAPPED token.expiration: an option of Keystone 2026.1 -> spec.services.keystone.extraConfig.token.expiration = 86400"
+  assert_contains "enforce_new_defaults is equal by default" "$OUT" \
+    "EQUAL oslo_policy.enforce_new_defaults: true (Keystone's default)"
+  assert_contains "the database names host, port and database" "$OUT" \
+    "NOT-CARRIED database.connection: database keystone on mariadb.example:3306;"
+  assert_contains "the cache names the servers" "$OUT" \
+    "NOT-CARRIED cache.memcache_servers: servers memcached-0.example:11211,memcached-1.example:11211;"
+  assert_eq "the sections in order" \
+    "Release,Schema,Catalog,Admin identity,Fernet keys,Credential keys,Configuration,Policy,Identity backends" \
+    "$(grep -xE 'Release|Schema|Catalog|Admin identity|Fernet keys|Credential keys|Configuration|Policy|Identity backends' <<<"$OUT" | paste -sd, -)"
+  assert_eq "report.json holds the result" '{"mapped": 3, "stops": 0, "unmapped": 1, "verdict": "ok"}' \
+    "$(json_field "$TMP_DIR/out/report.json" 'd["result"]')"
+  assert_file_exists "$TMP_DIR/out/controlplane-fragment.yaml"
+  assert_file_not_exists "$TMP_DIR/out/policy-configmap.yaml"
+}
+
+@test "report against another release stops and writes report.json only" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  report_bundle 2026.2 "$TMP_DIR/b"
+  assert_eq "report exits 1" "1" "$RC"
+  assert_contains "the release differs" "$OUT" \
+    "STOP release.differs: Keystone 29.1.1 is release 2026.1, and the ControlPlane would run 2026.2"
+  assert_contains "the result counts the stop" "$OUT" "RESULT: stop (1 stops)"
+  assert_eq "report.json holds the stop" '"stop"' "$(json_field "$TMP_DIR/out/report.json" 'd["result"]["verdict"]')"
+  assert_file_not_exists "$TMP_DIR/out/controlplane-fragment.yaml"
+
+  edit_json "$TMP_DIR/b/facts.json" 'd["keystone_version"] = "31.0.0"'
+  tool report --release 2026.2 "$TMP_DIR/b"
+  assert_contains "a major without a row is unknown" "$OUT" "is release unknown"
+}
+
+@test "report stops on another revision and on an empty alembic_version" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  edit_json "$TMP_DIR/b/facts.json" 'd["alembic_versions"] = ["742c857f1dfb", "0123456789ab"]'
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "another revision exits 1" "1" "$RC"
+  assert_contains "the schema differs" "$OUT" "STOP schema.differs: alembic_version holds 0123456789ab, 742c857f1dfb"
+  edit_json "$TMP_DIR/b/facts.json" 'd["alembic_versions"] = []'
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "an empty list exits 1" "1" "$RC"
+  assert_contains "the schema differs" "$OUT" "STOP schema.differs: alembic_version holds nothing"
+}
+
+@test "an explicit false of a policy switch is mapped with the warning, or unmapped without the option" {
+  { kolla_conf; printf '%s\n' "[oslo_policy]" "enforce_new_defaults = False"; } | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "the switch is mapped with the existing value and the note" "$OUT" \
+    "MAPPED oslo_policy.enforce_new_defaults: False (explicit), CobaltCore OpenStack renders true; admission answers this override of an operator-owned key with a warning -> spec.services.keystone.extraConfig.oslo_policy.enforce_new_defaults = False"
+
+  { kolla_conf; printf '%s\n' "[oslo_policy]" "enforce_scope = false"; } | bundle "$TMP_DIR/c"
+  edit_json "$TMP_DIR/c/facts.json" 'd["keystone_version"] = "30.0.0"'
+  tool report --release 2026.2 "$TMP_DIR/c"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "enforce_scope is no option of 2026.2" "$OUT" \
+    "UNMAPPED oslo_policy.enforce_scope: false (explicit); Keystone 2026.2 has no option [oslo_policy] enforce_scope"
+  kolla_conf | bundle "$TMP_DIR/e"
+  edit_json "$TMP_DIR/e/facts.json" 'd["keystone_version"] = "30.0.0"'
+  tool report --release 2026.2 "$TMP_DIR/e"
+  assert_contains "an absent option of no release is equal" "$OUT" \
+    "EQUAL oslo_policy.enforce_scope: absent; Keystone 2026.2 has no option [oslo_policy] enforce_scope, and CobaltCore OpenStack renders none"
+  { kolla_conf; printf '%s\n' "[oslo_policy]" "enforce_scope = TRUE"; } | bundle "$TMP_DIR/d"
+  tool report --release 2026.1 "$TMP_DIR/d"
+  assert_contains "booleans compare without case" "$OUT" "EQUAL oslo_policy.enforce_scope: TRUE (explicit)"
+}
+
+@test "five active Fernet keys are unmapped, a missing cache switch is mapped" {
+  kolla_conf | sed -e 's/^max_active_keys = 3/max_active_keys = 5/' -e '/^enabled = true/d' | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "max_active_keys is unmapped" "$OUT" "UNMAPPED fernet_tokens.max_active_keys: 5 (explicit)"
+  assert_contains "the cache switch takes Keystone's default" "$OUT" \
+    "MAPPED cache.enabled: false (Keystone's default), CobaltCore OpenStack renders true -> spec.services.keystone.extraConfig.cache.enabled = false"
+}
+
+@test "a redacted value, a deprecated option and an unknown section are unmapped" {
+  { kolla_conf; printf '%s\n' "[profiler]" "hmac_keys = <redacted>" "[token]" "revocation_cache_time = 60" \
+    "[nonsense]" "x = 1"; } | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "the redacted value" "$OUT" \
+    "UNMAPPED profiler.hmac_keys: collect redacted the value, and extraConfig is rendered into a ConfigMap"
+  assert_contains "the deprecated option names the new one" "$OUT" \
+    "UNMAPPED token.revocation_cache_time: 60; deprecated, Keystone 2026.1 reads it as [revoke] cache_time"
+  assert_contains "the unknown option" "$OUT" "UNMAPPED nonsense.x: 1; not an option of Keystone 2026.1"
+  assert_contains "three more unmapped" "$OUT" "RESULT: ok (3 mapped, 4 unmapped)"
+}
+
+@test "notifications are unmapped with a driver and not carried with noop" {
+  kolla_conf | sed 's/^driver = noop/driver = messagingv2/' | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "one unmapped line names the driver" "1" "$(grep -c '^UNMAPPED .*messagingv2' <<<"$OUT")"
+  assert_contains "the driver line" "$OUT" \
+    "UNMAPPED oslo_messaging_notifications.driver: Keystone sends notifications with driver messagingv2 to the topics notifications;"
+  kolla_conf | bundle "$TMP_DIR/c"
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_contains "noop is not carried" "$OUT" "NOT-CARRIED oslo_messaging_notifications.driver: noop;"
+}
+
+@test "every key of keystone.conf has one finding, and the COMPARE rows it lacks have one more" {
+  { kolla_conf; printf '%s\n' "[federation]" "trusted_dashboard = https://a.example/auth/websso/" \
+    "trusted_dashboard = https://b.example/auth/websso/" "[auth]" "methods = password,token,openid" \
+    "[openid]" "remote_id_attribute = HTTP_OIDC_ISS" "[federation]" "remote_id_attribute = HTTP_OIDC_ISS" \
+    "[resource]" "list_limit = 100" "list_limit = 200"; } | bundle "$TMP_DIR/b"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  local want
+  want="$(python3 -I -c '
+import re, sys
+section, keys = None, []
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("["):
+        section = line[1:-1]
+    elif "=" in line and (section, line.split("=")[0].strip()) not in keys:
+        keys.append((section, line.split("=")[0].strip()))
+keys += [("oslo_policy", "enforce_new_defaults"), ("oslo_policy", "enforce_scope"), ("identity", "default_domain_id")]
+print(" ".join(sorted("%s.%s" % k for k in keys)))' <"$TMP_DIR/b/keystone.conf")"
+  assert_eq "one finding per key and per absent COMPARE row" "$want" \
+    "$(json_field "$TMP_DIR/out/report.json" '" ".join(sorted(f["id"] for f in d["findings"] if f["source"] == "keystone.conf"))' | tr -d '"')"
+  assert_contains "the repeated origins are one finding" "$OUT" \
+    "UNMAPPED federation.trusted_dashboard: 2 origin(s): https://a.example/auth/websso/, https://b.example/auth/websso/;"
+  assert_contains "a repeated option of the catalog is unmapped" "$OUT" \
+    "UNMAPPED resource.list_limit: set 2 times (100, 200); extraConfig takes one value per key"
+  assert_contains "the auth methods are mapped with the note" "$OUT" \
+    "MAPPED auth.methods: the auth methods as written; admission answers this override of an operator-owned key with a warning -> spec.services.keystone.extraConfig.auth.methods = password,token,openid"
+  assert_contains "the OIDC attribute goes to the identity backend" "$OUT" \
+    "MAPPED openid.remote_id_attribute: the attribute of every OIDC backend -> KeystoneIdentityBackend:spec.oidc.remoteIDAttribute = HTTP_OIDC_ISS"
+  assert_contains "the federation attribute is not carried" "$OUT" "NOT-CARRIED federation.remote_id_attribute:"
+}
+
+@test "a value that spans several lines is unmapped and stays out of the fragment" {
+  { kolla_conf; printf '%s\n' "[security_compliance]" "password_regex_description = first line" "    second line"; } |
+    bundle "$TMP_DIR/b"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the unmapped line" "$OUT" \
+    'UNMAPPED security_compliance.password_regex_description: first line\nsecond line; the value spans several lines'
+  assert_not_contains "the fragment lacks it" "$(cat "$TMP_DIR/out/controlplane-fragment.yaml")" "password_regex_description"
+
+  printf '%s\n' "[token]" "    expiration = 1" | bundle "$TMP_DIR/c"
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_eq "a continuation line without an option exits 2" "2" "$RC"
+  assert_contains "the reason names the line" "$OUT" \
+    "ERROR: $TMP_DIR/c/keystone.conf line 2: a continuation line without an option"
+}
+
+# ---------------------------------------------------------------------------
+# report: Fernet and credential keys, the policy file
+# ---------------------------------------------------------------------------
+
+@test "the Fernet rotation of each crontab shape" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  crontab_lines "$TMP_DIR/b" "0 0 * * 0 /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "a weekly run is 168h" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 604800 s -> spec.services.keystone.rotationInterval = 168h"
+
+  crontab_lines "$TMP_DIR/b" "# keystone fernet rotation" "0 0 * * 0 /usr/bin/fernet-rotate.sh" \
+    "0 12 * * 3 /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "Kolla-Ansible's default is 168h with a note" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 302400 s; the ControlPlane rotates every 604800 s, and rotating less often never invalidates a token -> spec.services.keystone.rotationInterval = 168h"
+
+  kolla_conf | sed 's/^expiration = 86400/expiration = 604800/' | bundle "$TMP_DIR/c"
+  crontab_lines "$TMP_DIR/c" "0 0 * * 0 /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_contains "a long lifetime still maps 168h" "$OUT" "-> spec.services.keystone.rotationInterval = 168h"
+  assert_contains "and needs more keys" "$OUT" \
+    "UNMAPPED fernet.max-active-keys-needed: a token lives 604800 s and stays valid 172800 s after it expires, so rotation every 604800 s needs max_active_keys 4"
+
+  kolla_conf | sed 's/^expiration = 86400/expiration = 3600/; s/^allow_expired_window = 172800/allow_expired_window = 3600/' |
+    bundle "$TMP_DIR/d"
+  crontab_lines "$TMP_DIR/d" "15 3 * * * /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/d"
+  assert_contains "a daily run with a short lifetime is 24h" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 86400 s -> spec.services.keystone.rotationInterval = 24h"
+
+  kolla_conf | bundle "$TMP_DIR/e"
+  tool report --release 2026.1 "$TMP_DIR/e"
+  assert_contains "no crontab is unmapped" "$OUT" \
+    "UNMAPPED fernet.rotation: no bundle holds a crontab with a fernet-rotate line"
+  crontab_lines "$TMP_DIR/e" "*/5 * * * * /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/e"
+  assert_contains "another shape is unmapped with the line" "$OUT" \
+    "UNMAPPED fernet.rotation: the crontab line '*/5 * * * * /usr/bin/fernet-rotate.sh' has no shape of Kolla-Ansible's generator"
+}
+
+@test "the rotation counts the crontab lines of every bundle" {
+  kolla_conf | bundle "$TMP_DIR/host-a"
+  kolla_conf | bundle "$TMP_DIR/host-b"
+  crontab_lines "$TMP_DIR/host-a" "0 0 * * 0 /usr/bin/fernet-rotate.sh"
+  crontab_lines "$TMP_DIR/host-b" "0 12 * * 3 /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_contains "one run on each host is two a week" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 302400 s;"
+
+  crontab_lines "$TMP_DIR/host-b" "5 * * * * /usr/bin/fernet-rotate.sh"
+  tool report --release 2026.1 "$TMP_DIR/host-b"
+  assert_contains "an hourly run" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 3600 s; the ControlPlane rotates every 604800 s"
+}
+
+@test "collect copies the Fernet crontab verbatim, and report reads the rotation from it" {
+  fake_root
+  printf '%s\n' '0 0 * * 0 /usr/bin/fernet-rotate.sh' '0 12 * * 3 /usr/bin/fernet-rotate.sh' >"$TMP_DIR/crontab"
+  start_api
+  api_env
+  collect "$TMP_DIR/bundle" --fernet-crontab "$TMP_DIR/crontab"
+  assert_eq "collect exits 0" "0" "$RC"
+  assert_eq "the crontab is verbatim" "$(cat "$TMP_DIR/crontab")" "$(cat "$TMP_DIR/bundle/fernet-crontab")"
+  tool report --release 2026.1 "$TMP_DIR/bundle"
+  assert_contains "report reads the collected crontab" "$OUT" \
+    "MAPPED fernet.rotation: the existing Keystone rotates every 302400 s;"
+
+  rm "$STUB_LOG"
+  collect "$TMP_DIR/other" --skip-api --fernet-crontab "$TMP_DIR/no-such-crontab"
+  assert_eq "a missing crontab exits 2" "2" "$RC"
+  assert_contains "the reason names the file" "$OUT" "ERROR: cannot read $TMP_DIR/no-such-crontab"
+  assert_file_not_exists "$STUB_LOG"
+}
+
+@test "no credential key file is the null key" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  edit_json "$TMP_DIR/b/facts.json" 'd["credential"]["key_files"] = []'
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_contains "the text names the null key" "$OUT" "the existing Keystone encrypts credentials with the null key"
+  assert_eq "report.json records it" '{"key_files": 0, "null_key": true}' \
+    "$(json_field "$TMP_DIR/out/report.json" 'd["credential_keys"]')"
+  kolla_conf | bundle "$TMP_DIR/c"
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_not_contains "three key files are no null key" "$OUT" "null key"
+}
+
+@test "a policy file with a rule goes into a ConfigMap, one without a rule is equal" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  edit_json "$TMP_DIR/b/facts.json" 'd["policy_file"] = "policy.yaml"'
+  printf '%s\n' '# the operators of the cloud' '"identity:list_users": "role:admin"' >"$TMP_DIR/b/policy.yaml"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_contains "the policy file is mapped" "$OUT" \
+    "-> spec.services.keystone.policyOverrides.configMapRef.name = keystone-preflight-policy"
+  assert_eq "the ConfigMap holds the file under policy.yaml" "$(cat "$TMP_DIR/b/policy.yaml")" \
+    "$(python3 -I -c 'import json, sys; print(json.loads(open(sys.argv[1]).read().split("policy.yaml: ", 1)[1]), end="")' "$TMP_DIR/out/policy-configmap.yaml")"
+  assert_file_contains_fixed "the ConfigMap has the name" "$TMP_DIR/out/policy-configmap.yaml" \
+    "  name: keystone-preflight-policy"
+  assert_file_contains_fixed "the fragment names the ConfigMap" "$TMP_DIR/out/controlplane-fragment.yaml" \
+    'name: "keystone-preflight-policy"'
+
+  printf '%s\n' '# only comments' '' '#"identity:list_users": "role:admin"' >"$TMP_DIR/b/policy.yaml"
+  rm -r "$TMP_DIR/out"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_contains "comments only are equal" "$OUT" "EQUAL policy.file: policy.yaml holds no rule"
+  assert_file_not_exists "$TMP_DIR/out/policy-configmap.yaml"
+
+  printf '%s\n' '{' '}' >"$TMP_DIR/b/policy.yaml"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "an empty JSON object is equal" "$OUT" "EQUAL policy.file: policy.yaml holds no rule"
+
+  kolla_conf | bundle "$TMP_DIR/c"
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_contains "no file is equal" "$OUT" "EQUAL policy.file: no policy file"
+}
+
+# ---------------------------------------------------------------------------
+# report: identity backends
+# ---------------------------------------------------------------------------
+
+@test "an LDAP domain file maps to a KeystoneIdentityBackend in Adopt mode" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  mkdir -p "$TMP_DIR/b/domains"
+  printf '%s\n' "[identity]" "driver = ldap" "[ldap]" "url = ldap://ldap.example" "password = <redacted>" \
+    "page_size = 500" "[assignment]" "driver = sql" >"$TMP_DIR/b/domains/keystone.corp.conf"
+  printf '%s\n' "[identity]" "driver = sql" "[ldap]" "url = ldap://ignored.example" \
+    >"$TMP_DIR/b/domains/keystone.legacy.conf"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_contains "one LDAP backend in Adopt mode" "$OUT" \
+    "MAPPED identity.corp.driver: one KeystoneIdentityBackend of type LDAP with domain.name corp and domain.mode Adopt -> KeystoneIdentityBackend:spec.type = LDAP"
+  assert_contains "url is a typed field" "$OUT" "-> KeystoneIdentityBackend:spec.ldap.url = ldap://ldap.example"
+  assert_contains "the bind password goes to the Secret" "$OUT" \
+    "MAPPED identity.corp.password: the Secret key password -> KeystoneIdentityBackend:spec.ldap.bindCredentialsSecretRef"
+  assert_contains "page_size is an extra option" "$OUT" \
+    "-> KeystoneIdentityBackend:spec.extraOptions.page_size = 500"
+  assert_contains "another section is unmapped" "$OUT" "UNMAPPED identity.corp.assignment.driver:"
+  assert_eq "the sql domain is one unmapped finding" "1" "$(grep -c '^UNMAPPED identity.legacy' <<<"$OUT")"
+  assert_contains "the sql driver" "$OUT" "UNMAPPED identity.legacy.driver: driver sql;"
+  assert_not_contains "the fragment holds no backend" "$(cat "$TMP_DIR/out/controlplane-fragment.yaml")" "ldap"
+}
+
+@test "an OIDC identity provider maps to the rows of a backend, another protocol is one finding" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  edit_json "$TMP_DIR/b/api.json" '
+d["domains"].append({"id": "d2", "name": "corp"})
+d["identity_providers"] = [{"id": "keycloak", "domain_id": "d2", "remote_ids": ["https://kc.example/realms/corp", "https://old.example"]}]
+d["protocols"] = {"keycloak": [{"id": "openid", "mapping_id": "m1"}]}
+d["mappings"] = [{"id": "m1", "rules": [{}, {}, {}]}]'
+  printf '%s\n' 'OIDCClaimPrefix "OIDC-"' 'OIDCClaimDelimiter ";"' 'OIDCResponseType "id_token"' \
+    'OIDCScope "openid email profile"' 'OIDCCryptoPassphrase <redacted>' '<Location /v3/auth/OS-FEDERATION/websso/openid>' \
+    '    OIDCDiscoverURL https://keystone.example/redirect_uri?iss=x' '</Location>' >"$TMP_DIR/b/httpd-keystone.conf"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the provider name" "$OUT" \
+    "MAPPED federation.keycloak.id: one KeystoneIdentityBackend of type OIDC -> KeystoneIdentityBackend:spec.oidc.identityProviderName = keycloak"
+  assert_contains "the first remote id is the issuer" "$OUT" \
+    "-> KeystoneIdentityBackend:spec.oidc.issuer = https://kc.example/realms/corp"
+  assert_contains "the domain name" "$OUT" "-> KeystoneIdentityBackend:spec.domain.name = corp"
+  assert_contains "the protocol" "$OUT" "-> KeystoneIdentityBackend:spec.oidc.protocolID = openid"
+  assert_contains "the mapping rules are counted" "$OUT" \
+    "MAPPED federation.keycloak.mapping: the mapping m1; the rules are not converted -> KeystoneIdentityBackend:spec.mappings = 3 rules"
+  assert_contains "the response type" "$OUT" "-> KeystoneIdentityBackend:spec.oidc.responseType = id_token"
+  assert_contains "the scopes" "$OUT" "-> KeystoneIdentityBackend:spec.oidc.scopes = openid email profile"
+  assert_contains "the claim prefix is not carried" "$OUT" "NOT-CARRIED federation.keycloak.OIDCClaimPrefix:"
+  assert_contains "the discover URL is not carried" "$OUT" "NOT-CARRIED federation.keycloak.OIDCDiscoverURL:"
+  assert_contains "the claim delimiter is unmapped" "$OUT" "UNMAPPED federation.keycloak.OIDCClaimDelimiter:"
+  assert_contains "the client row" "$OUT" \
+    "UNMAPPED federation.keycloak.client: spec.oidc.clientID and spec.oidc.clientSecretRef were not collected;"
+  assert_not_contains "the fragment holds nothing of it" "$(cat "$TMP_DIR/out/controlplane-fragment.yaml")" "oidc"
+
+  rm "$TMP_DIR/b/httpd-keystone.conf"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "without the Apache file" "$OUT" "UNMAPPED federation.httpd-conf: no bundle holds httpd-keystone.conf"
+
+  edit_json "$TMP_DIR/b/api.json" 'd["protocols"] = {"keycloak": [{"id": "saml2", "mapping_id": "m1"}]}'
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "a saml2 provider is one finding" "1" "$(grep -c 'federation\.' <<<"$OUT")"
+  assert_contains "the saml2 finding" "$OUT" "UNMAPPED federation.keycloak.protocol: protocols saml2;"
+}
+
+@test "an error of the API record is an unmapped finding" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  edit_json "$TMP_DIR/b/api.json" 'd["errors"] = [{"list": "identity_providers", "status": 403}]'
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_contains "the list and the status" "$OUT" \
+    "UNMAPPED api.identity_providers: collect read the list identity_providers as far as it came (HTTP 403)"
+}
+
+# ---------------------------------------------------------------------------
+# report: several bundles, output, input errors
+# ---------------------------------------------------------------------------
+
+@test "bundles that differ in a value are unmapped, across majors they stop" {
+  kolla_conf | bundle "$TMP_DIR/host-a"
+  kolla_conf | sed 's/^expiration = 86400/expiration = 43200/' | bundle "$TMP_DIR/host-b"
+  edit_json "$TMP_DIR/host-b/api.json" 'd["admin"]["user"]["name"] = "from-b"'
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the difference names both bundles" "$OUT" \
+    "UNMAPPED hosts.keystone.conf.token.expiration: host-a: 86400; host-b: 43200; the value of host-a is evaluated"
+  assert_contains "the first bundle is evaluated" "$OUT" "token.expiration = 86400"
+  assert_contains "the API record of the first bundle with one" "$OUT" "user: admin (domain Default)"
+
+  edit_json "$TMP_DIR/host-b/facts.json" 'd["keystone_version"] = "29.0.0"'
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_contains "a version below the major is unmapped" "$OUT" "UNMAPPED hosts.keystone-version:"
+
+  edit_json "$TMP_DIR/host-b/facts.json" 'd["keystone_version"] = "30.0.0"'
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_eq "majors that differ exit 1" "1" "$RC"
+  assert_contains "the stop" "$OUT" "STOP hosts.release: the hosts run Keystone majors that differ (host-a: 29.1.1; host-b: 30.0.0)"
+
+  edit_json "$TMP_DIR/host-b/facts.json" 'd["keystone_version"] = "29.1.1"; d["alembic_versions"] = ["742c857f1dfb"]'
+  rm "$TMP_DIR/host-a/api.json"
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_contains "alembic versions that differ stop" "$OUT" "STOP hosts.schema:"
+  assert_contains "the API record comes from the second bundle" "$OUT" "user: from-b (domain Default)"
+}
+
+@test "bundles that differ in the policy file or a domain file are unmapped" {
+  kolla_conf | bundle "$TMP_DIR/host-a"
+  kolla_conf | bundle "$TMP_DIR/host-b"
+  edit_json "$TMP_DIR/host-a/facts.json" 'd["policy_file"] = "policy.yaml"'
+  printf '%s\n' '"identity:list_users": "role:admin"' >"$TMP_DIR/host-a/policy.yaml"
+  mkdir -p "$TMP_DIR/host-a/domains" "$TMP_DIR/host-b/domains"
+  printf '%s\n' "[identity]" "driver = ldap" "[ldap]" "url = ldap://a.example" >"$TMP_DIR/host-a/domains/keystone.corp.conf"
+  printf '%s\n' "[identity]" "driver = ldap" "[ldap]" "url = ldap://b.example" >"$TMP_DIR/host-b/domains/keystone.corp.conf"
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the policy file differs" "$OUT" \
+    "UNMAPPED hosts.policy.yaml: host-a: policy.yaml of 1 lines; host-b: no policy file; the file of host-a is evaluated"
+  assert_contains "a domain value differs" "$OUT" \
+    "UNMAPPED hosts.keystone.corp.conf.ldap.url: host-a: ldap://a.example; host-b: ldap://b.example; the value of host-a is evaluated"
+
+  rm "$TMP_DIR/host-b/domains/keystone.corp.conf"
+  tool report --release 2026.1 "$TMP_DIR/host-a" "$TMP_DIR/host-b"
+  assert_contains "one bundle lacks the domain file" "$OUT" \
+    "UNMAPPED hosts.keystone.corp.conf: only host-a hold domains/keystone.corp.conf; the files of host-a are evaluated"
+
+  kolla_conf | bundle "$TMP_DIR/one/ctl"
+  kolla_conf | sed 's/^expiration = 86400/expiration = 43200/' | bundle "$TMP_DIR/two/ctl"
+  tool report --release 2026.1 "$TMP_DIR/one/ctl" "$TMP_DIR/two/ctl"
+  assert_contains "bundles with the same name are labeled by their paths" "$OUT" \
+    "UNMAPPED hosts.keystone.conf.token.expiration: $TMP_DIR/one/ctl: 86400; $TMP_DIR/two/ctl: 43200; the value of $TMP_DIR/one/ctl is evaluated"
+}
+
+@test "the fragment is sorted block YAML of double-quoted strings" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  crontab_lines "$TMP_DIR/b" "0 0 * * 0 /usr/bin/fernet-rotate.sh"
+  report_bundle 2026.1 "$TMP_DIR/b"
+  assert_eq "the fragment" 'spec:
+  openStackRelease: "2026.1"
+  services:
+    keystone:
+      extraConfig:
+        token:
+          allow_expired_window: "172800"
+          expiration: "86400"
+          revoke_by_id: "false"
+      rotationInterval: "168h"' "$(cat "$TMP_DIR/out/controlplane-fragment.yaml")"
+  assert_eq "report.json has every field" \
+    '["admin", "catalog", "credential_keys", "fernet", "findings", "release", "result", "schema", "version"]' \
+    "$(json_field "$TMP_DIR/out/report.json" 'sorted(d)')"
+  assert_eq "a finding has every field" '["class", "id", "message", "source", "target", "value"]' \
+    "$(json_field "$TMP_DIR/out/report.json" 'sorted(d["findings"][0])')"
+
+  { kolla_conf; printf '%s\n' "[DEFAULT]" "max_param_size = 64"; } | bundle "$TMP_DIR/c"
+  rm -r "$TMP_DIR/out"
+  report_bundle 2026.1 "$TMP_DIR/c"
+  assert_file_contains_fixed "DEFAULT sorts first" "$TMP_DIR/out/controlplane-fragment.yaml" '        DEFAULT:
+          max_param_size: "64"
+        token:'
+}
+
+@test "a finding or a note outside the sections of the text report is an error" {
+  run python3 -I - "$TOOL" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("preflight", sys.argv[1])
+preflight = importlib.util.module_from_spec(spec)
+sys.modules["preflight"] = preflight
+spec.loader.exec_module(preflight)
+for make in (lambda: preflight.Finding("x", "unmapped", "keystone.conf", "m", "Configuratoin"),
+             lambda: preflight.Report().note("Fernet key", "  line")):
+    try:
+        make()
+        print("accepted")
+    except ValueError as exc:
+        print(exc)
+PY
+  assert_eq "both are rejected: $output" "finding x: unknown text section 'Configuratoin'
+note 'line': unknown text section 'Fernet key'" "$output"
+}
+
+@test "report names each missing input and exits 2" {
+  kolla_conf | bundle "$TMP_DIR/b"
+  tool report --release 2026.1
+  assert_eq "no bundle exits 2" "2" "$RC"
+  assert_contains "the message names the bundle" "$OUT" "the following arguments are required: bundle"
+
+  mkdir -p "$TMP_DIR/empty"
+  tool report --release 2026.1 "$TMP_DIR/empty"
+  assert_eq "no facts.json exits 2" "2" "$RC"
+  assert_contains "the message names the directory" "$OUT" "ERROR: $TMP_DIR/empty holds no facts.json"
+
+  tool report --release 2025.2 "$TMP_DIR/b"
+  assert_eq "an unknown release exits 2" "2" "$RC"
+  assert_contains "the message names the releases" "$OUT" "ERROR: unknown release 2025.2; known: 2026.1, 2026.2"
+
+  rm "$TMP_DIR/b/api.json"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "no api.json exits 2" "2" "$RC"
+  assert_contains "the message names api.json" "$OUT" \
+    "ERROR: no bundle holds api.json; run collect without --skip-api on one host"
+
+  kolla_conf | bundle "$TMP_DIR/c"
+  cp "$TOOL" "$TMP_DIR/keystone-preflight.py"
+  RC=0
+  OUT="$(python3 "$TMP_DIR/keystone-preflight.py" report --release 2026.1 "$TMP_DIR/c" 2>&1)" || RC=$?
+  assert_eq "a copy outside a checkout exits 2" "2" "$RC"
+  assert_contains "the message names the catalog" "$OUT" "/catalogs/2026.1.json; run report from a checkout"
+
+  edit_json "$TMP_DIR/c/facts.json" 'd["version"] = 2'
+  tool report --release 2026.1 "$TMP_DIR/c"
+  assert_eq "another facts.json version exits 2" "2" "$RC"
+  assert_contains "the message names the version" "$OUT" "is not a facts.json of version 1"
+
+  kolla_conf | bundle "$TMP_DIR/d"
+  mkdir -p "$TMP_DIR/out"
+  printf 'x\n' >"$TMP_DIR/out/keep"
+  report_bundle 2026.1 "$TMP_DIR/d"
+  assert_eq "a used --out exits 2" "2" "$RC"
+  assert_eq "the file stays" "x" "$(cat "$TMP_DIR/out/keep")"
+}
+
+# ---------------------------------------------------------------------------
+# tables and the checks that keep them true
+# ---------------------------------------------------------------------------
+
+# check_owned <config_ownership.go> <reconcile_config.go> <keystone_types.go>
+# <tables.json> — every OwnedConfigKeys entry is in compare, not_carried or
+# special, and each owned compare value is the literal operatorDefaults
+# renders, or the default of FernetSpec.MaxActiveKeys. Prints one line per
+# discrepancy and exits 1 on any.
+check_owned() {
+  python3 -I - "$@" <<'PY'
+import json
+import re
+import sys
+
+ownership, render, types = (open(p).read() for p in sys.argv[1:4])
+tables = json.load(open(sys.argv[4]))
+bad = []
+covered = {(r["section"], r["key"]) for r in tables["compare"] + tables["special"]}
+covered |= {(k[0], k[1]) for g in tables["not_carried"] for k in g["keys"]}
+for section, key in re.findall(r'\{Section: "([^"]+)", Key: "([^"]+)"', ownership):
+    if (section, key) not in covered and (section, "*") not in covered:
+        bad.append(f"[{section}] {key} of OwnedConfigKeys is in no table")
+body = render[render.index("func operatorDefaults("):]
+body = body[:body.index("\n}\n")]
+literals, section = {}, None
+for line in body.splitlines():
+    opener = re.match(r'\s*"([^"]+)": \{$', line)
+    literal = re.match(r'\s*"([^"]+)":\s*"([^"]*)",', line)
+    assigned = re.match(r'\s*defaults\["([^"]+)"\]\["([^"]+)"\] = "([^"]*)"', line)
+    if opener:
+        section = opener.group(1)
+    elif literal and section:
+        literals[(section, literal.group(1))] = literal.group(2)
+    elif assigned:
+        literals[(assigned.group(1), assigned.group(2))] = assigned.group(3)
+fernet = types[types.index("type FernetSpec struct"):]
+literals[("fernet_tokens", "max_active_keys")] = re.search(
+    r"\+kubebuilder:default=(\d+)\s*\n\s*MaxActiveKeys\s+int32", fernet).group(1)
+for row in tables["compare"]:
+    want = literals.get((row["section"], row["key"]))
+    if row["owned"] and want != row["cobaltcore"]:
+        bad.append(f"[{row['section']}] {row['key']}: compare holds {row['cobaltcore']}, the operator renders {want}")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
+
+# check_releases <releases dir> <tables.json> — one releases row per
+# directory, with the major of its keystone: pin.
+check_releases() {
+  python3 -I - "$@" <<'PY'
+import json
+import os
+import re
+import sys
+
+releases, tables = sys.argv[1], json.load(open(sys.argv[2]))
+rows = {r["release"]: r for r in tables["releases"]}
+bad = []
+dirs = sorted(d for d in os.listdir(releases) if os.path.isfile(os.path.join(releases, d, "source-refs.yaml")))
+for d in dirs:
+    pin = re.search(r'^keystone:\s*"?(\d+)\.', open(os.path.join(releases, d, "source-refs.yaml")).read(), re.M)
+    if d not in rows:
+        bad.append(f"{d} has no releases row")
+    elif pin is None or rows[d]["keystone_major"] != int(pin.group(1)):
+        bad.append(f"{d}: the row has major {rows[d]['keystone_major']}, the keystone: pin {pin and pin.group(1)}")
+bad += [f"the row {r} has no directory" for r in rows if r not in dirs]
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
+
+# check_ldap_fields <reconcile_identitybackends.go> <tables.json> — one
+# ldap_fields row per option renderDomainConf assigns from a typed field.
+check_ldap_fields() {
+  python3 -I - "$@" <<'PY'
+import json
+import re
+import sys
+
+src, tables = open(sys.argv[1]).read(), json.load(open(sys.argv[2]))
+body = src[src.index("func (r *KeystoneReconciler) renderDomainConf("):]
+body = body[:body.index("\n}\n")]
+literal = re.search(r"ldap := map\[string\]string\{(.*?)\n\t\}", body, re.S).group(1)
+options = set(re.findall(r'"([a-z_]+)":\s+[A-Za-z]', literal))
+options |= set(re.findall(r'setIfNonEmpty\("([a-z_]+)"', body))
+options |= set(re.findall(r'ldap\["([a-z_]+)"\] = [^"\s]', body))
+rows = {r["option"] for r in tables["ldap_fields"]}
+bad = [f"{o} of renderDomainConf has no ldap_fields row" for o in sorted(options - rows)]
+bad += [f"the ldap_fields row {o} is no option of renderDomainConf" for o in sorted(rows - options)]
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
+
+@test "tables prints the five tables" {
+  tool tables
+  assert_eq "tables exits 0" "0" "$RC"
+  printf '%s\n' "$OUT" >"$TMP_DIR/tables.json"
+  assert_eq "the keys" '["compare", "ldap_fields", "not_carried", "releases", "special"]' \
+    "$(json_field "$TMP_DIR/tables.json" 'sorted(d)')"
+  assert_eq "every LDAP option has one row" "19" "$(json_field "$TMP_DIR/tables.json" 'len({r["option"] for r in d["ldap_fields"]})')"
+}
+
+@test "every owned key is in a table, with the value the operator renders" {
+  python3 "$TOOL" tables >"$TMP_DIR/tables.json"
+  local api="$PROJECT_ROOT/operators/keystone/api/v1alpha1"
+  local render="$PROJECT_ROOT/operators/keystone/internal/controller/reconcile_config.go"
+  run check_owned "$api/config_ownership.go" "$render" "$api/keystone_types.go" "$TMP_DIR/tables.json"
+  assert_eq "the check passes: $output" "0" "$status"
+
+  sed 's#^\t// \[token\]$#&\n\t{Section: "token", Key: "cache_time", OwnedBy: "operator-computed"},#' \
+    "$api/config_ownership.go" >"$TMP_DIR/config_ownership.go"
+  run check_owned "$TMP_DIR/config_ownership.go" "$render" "$api/keystone_types.go" "$TMP_DIR/tables.json"
+  assert_eq "an added owned key fails" "1" "$status"
+  assert_eq "the line names it" "[token] cache_time of OwnedConfigKeys is in no table" "$output"
+
+  sed 's|"provider": "fernet",|"provider": "jws",|' "$render" >"$TMP_DIR/reconcile_config.go"
+  run check_owned "$api/config_ownership.go" "$TMP_DIR/reconcile_config.go" "$api/keystone_types.go" "$TMP_DIR/tables.json"
+  assert_eq "a changed literal fails" "1" "$status"
+  assert_eq "the line names it" "[token] provider: compare holds fernet, the operator renders jws" "$output"
+}
+
+@test "one releases row per release directory, with the major of its keystone pin" {
+  python3 "$TOOL" tables >"$TMP_DIR/tables.json"
+  run check_releases "$PROJECT_ROOT/releases" "$TMP_DIR/tables.json"
+  assert_eq "the check passes: $output" "0" "$status"
+
+  local release
+  for release in "$PROJECT_ROOT"/releases/*/; do
+    release="$(basename "$release")"
+    mkdir -p "$TMP_DIR/releases/$release"
+    cp "$PROJECT_ROOT/releases/$release/source-refs.yaml" "$TMP_DIR/releases/$release/"
+  done
+  sed -i 's/^keystone: "30\./keystone: "31./' "$TMP_DIR/releases/2026.2/source-refs.yaml"
+  run check_releases "$TMP_DIR/releases" "$TMP_DIR/tables.json"
+  assert_eq "a changed major fails" "1" "$status"
+  assert_eq "the line names it" "2026.2: the row has major 30, the keystone: pin 31" "$output"
+}
+
+@test "one ldap_fields row per option renderDomainConf takes from a typed field" {
+  python3 "$TOOL" tables >"$TMP_DIR/tables.json"
+  local render="$PROJECT_ROOT/operators/keystone/internal/controller/reconcile_identitybackends.go"
+  run check_ldap_fields "$render" "$TMP_DIR/tables.json"
+  assert_eq "the check passes: $output" "0" "$status"
+
+  edit_json "$TMP_DIR/tables.json" 'd["ldap_fields"] = [r for r in d["ldap_fields"] if r["option"] != "url"]'
+  run check_ldap_fields "$render" "$TMP_DIR/tables.json"
+  assert_eq "a removed row fails" "1" "$status"
+  assert_eq "the line names it" "url of renderDomainConf has no ldap_fields row" "$output"
+}
 
 @test "the script parses as Python 3.9" {
   run python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 9))' "$TOOL"
