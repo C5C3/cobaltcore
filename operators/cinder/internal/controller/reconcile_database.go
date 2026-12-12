@@ -132,7 +132,7 @@ const (
 // pod. Left unsized, the mariadb-operator CRD default of 10 applies, which the
 // default topology exceeds before a single request is served.
 func cinderMaxUserConnections(cinder *cinderv1alpha1.Cinder, volumeDeployments int32) int32 {
-	processes, threads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI, cinderv1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&cinder.Spec.API.Deployment, cinder.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(cinderProcessPoolConnections+threads-1) +
 		cinderProcessPoolConnections*(cinderSchedulerPods(cinder)+deployment.RollingUpdateReserve+volumeDeployments+1) + 2
 }

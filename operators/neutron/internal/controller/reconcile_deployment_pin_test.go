@@ -26,7 +26,7 @@ import (
 // three volumes every workload of a TLS-free Neutron carries.
 const pinNeutronDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -91,7 +91,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --ini
         - /etc/neutron/uwsgi.ini
         env:
@@ -115,7 +115,7 @@ spec:
               key: password
               name: neutron-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/neutron:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -145,10 +145,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -207,7 +207,7 @@ status: {}
 // the field on every pass.
 const pinNeutronDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "122"
+    cobaltcore.c5c3.io/sql-connection-cap: "164"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -271,7 +271,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --ini
         - /etc/neutron/uwsgi.ini
         env:
@@ -295,7 +295,7 @@ spec:
               key: password
               name: neutron-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/neutron:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -325,10 +325,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -386,7 +386,7 @@ status: {}
 // behind it rotates, so the annotation block is part of the contract.
 const pinNeutronDeploymentDigestsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -456,7 +456,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --ini
         - /etc/neutron/uwsgi.ini
         env:
@@ -480,7 +480,7 @@ spec:
               key: password
               name: neutron-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/neutron:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -510,10 +510,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -572,7 +572,7 @@ status: {}
 // derived from.
 const pinNeutronDeploymentDBTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -637,7 +637,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --ini
         - /etc/neutron/uwsgi.ini
         env:
@@ -661,7 +661,7 @@ spec:
               key: password
               name: neutron-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/neutron:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -691,10 +691,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -771,7 +771,7 @@ status: {}
 // ca.crt, which is the file [oslo_messaging_rabbit] ssl_ca_file points at.
 const pinNeutronDeploymentRabbitmqCAGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "102"
+    cobaltcore.c5c3.io/sql-connection-cap: "132"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: neutron
@@ -836,7 +836,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --ini
         - /etc/neutron/uwsgi.ini
         env:
@@ -860,7 +860,7 @@ spec:
               key: password
               name: neutron-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/neutron:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -890,10 +890,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

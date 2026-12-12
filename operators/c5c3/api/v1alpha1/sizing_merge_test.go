@@ -63,6 +63,11 @@ func TestMergeSizing(t *testing.T) {
 	horizonBudget := func(b *commonv1.PodDisruptionBudgetSpec) SizingSpec {
 		return SizingSpec{Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{PodDisruptionBudget: b}}}
 	}
+	horizonProcesses := func(processes, threads *int32) SizingSpec {
+		return SizingSpec{Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{
+			ProcessSizingSpec: ProcessSizingSpec{Processes: processes, Threads: threads},
+		}}}
+	}
 	minAvailable2 := &commonv1.PodDisruptionBudgetSpec{MinAvailable: ptr.To(intstr.FromInt32(2))}
 	maxUnavailable1 := &commonv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr.To(intstr.FromInt32(1))}
 
@@ -223,6 +228,18 @@ func TestMergeSizing(t *testing.T) {
 			want:     horizonBudget(maxUnavailable1),
 		},
 		{
+			name:     "horizon.api takes an overlay's threads and keeps the base processes",
+			base:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
+			override: horizonProcesses(nil, ptr.To[int32](4)),
+			want:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](4)),
+		},
+		{
+			name:     "horizon.api keeps the base counts under an overlay without them",
+			base:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
+			override: horizonProcesses(nil, nil),
+			want:     horizonProcesses(ptr.To[int32](2), ptr.To[int32](1)),
+		},
+		{
 			name: "a set verticalAutoscaling replaces the whole block",
 			base: SizingSpec{Neutron: &NeutronSizingSpec{Workers: &WorkersSizingSpec{
 				ScaledSizingSpec: ScaledSizingSpec{Replicas: ptr.To[int32](2)},
@@ -268,6 +285,18 @@ func TestMergeSizing(t *testing.T) {
 			base:     SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](4)}},
 			override: SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](8)}},
 			want:     SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](8)}},
+		},
+		{
+			name:     "a set maxConnections override wins",
+			base:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000)}},
+			override: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](2000)}},
+			want:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](2000)}},
+		},
+		{
+			name:     "an unset maxConnections keeps the base",
+			base:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000)}},
+			override: SizingSpec{Database: &DatabaseSizingSpec{Replicas: ptr.To[int32](1)}},
+			want:     SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](1000), Replicas: ptr.To[int32](1)}},
 		},
 		{
 			name:     "an unset applierThreads keeps the base",

@@ -23,7 +23,7 @@ import (
 
 const pinGlanceDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "62"
+    cobaltcore.c5c3.io/sql-connection-cap: "92"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -90,7 +90,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/
         env:
@@ -105,7 +105,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -135,10 +135,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 2064Mi
+            memory: 2256Mi
           requests:
             cpu: 70m
-            memory: 2064Mi
+            memory: 2256Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -197,7 +197,7 @@ status: {}
 
 const pinGlanceDeploymentImageCacheGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "62"
+    cobaltcore.c5c3.io/sql-connection-cap: "92"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -264,7 +264,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/
         env:
@@ -279,7 +279,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -309,10 +309,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 2064Mi
+            memory: 2256Mi
           requests:
             cpu: 70m
-            memory: 2064Mi
+            memory: 2256Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -439,7 +439,7 @@ status: {}
 
 const pinGlanceDeploymentDBTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "62"
+    cobaltcore.c5c3.io/sql-connection-cap: "92"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -506,7 +506,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/
         env:
@@ -521,7 +521,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -551,10 +551,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 2064Mi
+            memory: 2256Mi
           requests:
             cpu: 70m
-            memory: 2064Mi
+            memory: 2256Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -632,7 +632,7 @@ status: {}
 
 const pinGlanceDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "86"
+    cobaltcore.c5c3.io/sql-connection-cap: "128"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -701,7 +701,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/
         env:
@@ -716,7 +716,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -746,10 +746,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 2064Mi
+            memory: 2256Mi
           requests:
             cpu: 70m
-            memory: 2064Mi
+            memory: 2256Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -808,7 +808,7 @@ status: {}
 
 const pinGlanceDeploymentUnboundedStagingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "62"
+    cobaltcore.c5c3.io/sql-connection-cap: "92"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-glance
@@ -875,7 +875,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv
         - --config-dir /etc/glance/glance-api.conf.d/ --config-dir /etc/glance/backends.conf.d/
         env:
@@ -890,7 +890,7 @@ spec:
               key: password
               name: glance-service-user
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/glance:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -920,10 +920,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 2064Mi
+            memory: 2256Mi
           requests:
             cpu: 70m
-            memory: 2064Mi
+            memory: 2256Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

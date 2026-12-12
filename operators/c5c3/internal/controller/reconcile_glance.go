@@ -343,9 +343,10 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 
 	// Project the resolved spec.sizing.glance onto the API Deployment, the
 	// autoscaling block and the Job pods. The process and thread counts land in
-	// spec.apiServer.uwsgi (glanceAPIServer). What stays unprojected is the
-	// child's own: network policy, logging, the graceful-termination timings, the
-	// rollout strategy and affinity.
+	// spec.apiServer.uwsgi, with the Glance thread default for an unset thread
+	// count (projectUWSGI). What stays unprojected is the child's own: network
+	// policy, logging, the graceful-termination timings, the rollout strategy
+	// and affinity.
 	sizing, err := r.effectiveSizing(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving sizing: %w", err)
@@ -354,13 +355,10 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 	if sizing.Glance != nil {
 		glSizing = *sizing.Glance
 	}
-	var processes c5c3v1alpha1.ProcessSizingSpec
-	if glSizing.API != nil {
-		processes = glSizing.API.ProcessSizingSpec
-	}
-	_, glance.Spec.Autoscaling, glance.Spec.PodDisruptionBudget = projectAPI(&glance.Spec.Deployment, sizing.PodPlacementSpec, glSizing.API,
-		glancev1alpha1.APIPodSelector(glance.Name))
-	glance.Spec.APIServer = glanceAPIServer(processes)
+	uwsgi, autoscaling, budget := projectAPI(&glance.Spec.Deployment, sizing.PodPlacementSpec, glSizing.API,
+		glancev1alpha1.APIPodSelector(glance.Name), glancev1alpha1.DefaultUWSGIThreads)
+	glance.Spec.Autoscaling, glance.Spec.PodDisruptionBudget = autoscaling, budget
+	glance.Spec.APIServer = &glancev1alpha1.APIServerSpec{UWSGI: uwsgi}
 	glance.Spec.Jobs = projectJobs(glSizing.Jobs)
 
 	// Project the declared image stores as GlanceBackend children and prune any

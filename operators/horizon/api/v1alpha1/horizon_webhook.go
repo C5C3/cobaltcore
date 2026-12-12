@@ -33,6 +33,25 @@ import (
 // SECRET_KEY guard (a trailing space). Anything outside this set is rejected.
 var PythonSettingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// The uWSGI counts of the dashboard container when spec.uwsgi leaves them
+// unset. The defaulting webhook writes neither into the resource: the
+// reconciler resolves them at render time, for the command and the default
+// memory, so a stored count keeps its meaning.
+const (
+	// DefaultUWSGIProcesses is the uWSGI worker process count of the
+	// dashboard. Two processes keep the readiness probe answered while one
+	// process serves a slow request.
+	DefaultUWSGIProcesses int32 = commonv1.DefaultUWSGIProcesses
+
+	// DefaultUWSGIThreads is the thread count of each uWSGI worker process of
+	// the dashboard. Horizon has no Tempest leg, so four threads are held to
+	// the e2e-controlplane-sso job, whose ControlPlane sets
+	// sizing.horizon.api.threads: 4, and to the suites under
+	// tests/e2e/horizon/, as recorded in the uWSGI thread check of
+	// docs/reference/testing/sizing-calibration.md.
+	DefaultUWSGIThreads int32 = 4
+)
+
 // HorizonWebhook implements defaulting and validation webhooks for the
 // Horizon CRD. Client is injected at startup for cluster-scoped resource
 // lookups (e.g. PriorityClass validation). Production wiring injects
@@ -214,6 +233,12 @@ func (w *HorizonWebhook) validate(ctx context.Context, h *Horizon, extra field.E
 	// +kubebuilder:validation:XValidation rule on commonv1.ImageSpec: at least
 	// one of tag or digest must be set.
 	allErrs = append(allErrs, validation.ImageTagOrDigest(specPath.Child("image"), h.Spec.Image)...)
+
+	// Defense-in-depth uWSGI count checks alongside the
+	// +kubebuilder:validation:Minimum=1 markers on UWSGISpec. A zero is how the
+	// typed object carries an unset count, so the webhook rejects only a
+	// negative one and leaves an explicit zero to the schema.
+	allErrs = append(allErrs, validateUWSGI(specPath.Child("uwsgi"), h.Spec.UWSGI)...)
 
 	// Defense-in-depth cache mutual-exclusivity check alongside the
 	// +kubebuilder:validation:XValidation CEL rule on the shared commonv1
@@ -747,6 +772,25 @@ func validateExtraConfigCollision(extraConfigPath *field.Path, extraConfig map[s
 					"(extraConfig wins the merge, which would silently drop the typed block)", name, blockPath),
 			))
 		}
+	}
+	return errs
+}
+
+// validateUWSGI rejects a negative process or thread count in spec.uwsgi. A
+// nil block and a zero count are unset and resolve to the defaults at render
+// time.
+func validateUWSGI(fldPath *field.Path, u *UWSGISpec) field.ErrorList {
+	if u == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if u.Processes < 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("processes"), u.Processes,
+			"processes must be at least 1 when set"))
+	}
+	if u.Threads < 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("threads"), u.Threads,
+			"threads must be at least 1 when set"))
 	}
 	return errs
 }

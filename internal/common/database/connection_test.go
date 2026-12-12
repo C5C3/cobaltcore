@@ -102,7 +102,7 @@ func TestConnectionEnvVarForSection(t *testing.T) {
 }
 
 func TestSocketTimeoutEnvVars(t *testing.T) {
-	const value = "read_timeout=10&write_timeout=10"
+	const value = "connect_timeout=5&read_timeout=10&write_timeout=10"
 	databaseVar := corev1.EnvVar{Name: "OS_DATABASE__CONNECTION_PARAMETERS", Value: value}
 	apiDatabaseVar := corev1.EnvVar{Name: "OS_API_DATABASE__CONNECTION_PARAMETERS", Value: value}
 
@@ -112,6 +112,16 @@ func TestSocketTimeoutEnvVars(t *testing.T) {
 		sections    []string
 		want        []corev1.EnvVar
 	}{
+		{
+			name:     "nil extraConfig and one section yield one variable with the connect timeout",
+			sections: []string{"database"},
+			want:     []corev1.EnvVar{databaseVar},
+		},
+		{
+			name:     "an empty section list yields an empty slice",
+			sections: []string{},
+			want:     []corev1.EnvVar{},
+		},
 		{
 			name:     "nil extraConfig yields one plain variable per section in order",
 			sections: []string{"database", "api_database"},

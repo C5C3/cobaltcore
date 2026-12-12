@@ -1579,7 +1579,9 @@ func TestHorizonKeystoneEndpoint_FollowsThePlacement(t *testing.T) {
 }
 
 // TestReconcileHorizon_NoSizingProjectsTodaysChild pins the no-roll guarantee
-// for the dashboard.
+// for the dashboard: the replica count and the uWSGI thread default, which the
+// horizon-operator renders for an unset field too. The Standard profile sets
+// no counts, so the process count stays with the child.
 func TestReconcileHorizon_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := horizonControlPlane()
@@ -1589,8 +1591,57 @@ func TestReconcileHorizon_NoSizingProjectsTodaysChild(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	h := getProjectedHorizon(t, r.Client, cp)
 	expectUnsized(g, h.Spec.Deployment, commonv1.DefaultReplicas)
+	g.Expect(h.Spec.UWSGI).To(Equal(&horizonv1alpha1.UWSGISpec{Threads: horizonv1alpha1.DefaultUWSGIThreads}))
 	g.Expect(h.Spec.Autoscaling).To(BeNil())
 	g.Expect(h.Spec.PodDisruptionBudget).To(BeNil())
+}
+
+// TestReconcileHorizon_SizingProjectsUWSGICounts pins the spec.uwsgi block the
+// dashboard sizing writes: Standard writes the thread default alone, Minimal
+// its two processes of one thread, and a ControlPlane's threads win over the
+// profile's.
+func TestReconcileHorizon_SizingProjectsUWSGICounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sizing *c5c3v1alpha1.ControlPlaneSizingSpec
+		want   *horizonv1alpha1.UWSGISpec
+	}{
+		{
+			name:   "Standard writes the thread default",
+			sizing: nil,
+			want:   &horizonv1alpha1.UWSGISpec{Threads: 4},
+		},
+		{
+			name:   "Minimal writes two processes of one thread",
+			sizing: minimalWith(c5c3v1alpha1.SizingSpec{}),
+			want:   &horizonv1alpha1.UWSGISpec{Processes: 2, Threads: 1},
+		},
+		{
+			name: "a sizing threads: 1 wins over the default",
+			sizing: sizingOf(c5c3v1alpha1.SizingSpec{Horizon: &c5c3v1alpha1.HorizonSizingSpec{API: &c5c3v1alpha1.HorizonAPISizingSpec{
+				ProcessSizingSpec: c5c3v1alpha1.ProcessSizingSpec{Threads: ptr.To[int32](1)},
+			}}}),
+			want: &horizonv1alpha1.UWSGISpec{Threads: 1},
+		},
+		{
+			name: "a sizing processes: 3 keeps the thread default",
+			sizing: sizingOf(c5c3v1alpha1.SizingSpec{Horizon: &c5c3v1alpha1.HorizonSizingSpec{API: &c5c3v1alpha1.HorizonAPISizingSpec{
+				ProcessSizingSpec: c5c3v1alpha1.ProcessSizingSpec{Processes: ptr.To[int32](3)},
+			}}}),
+			want: &horizonv1alpha1.UWSGISpec{Processes: 3, Threads: 4},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := horizonControlPlane()
+			cp.Spec.Sizing = tc.sizing
+			r := newHorizonTestReconciler(t, cp)
+
+			_, err := r.reconcileHorizon(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.UWSGI).To(Equal(tc.want))
+		})
+	}
 }
 
 // TestReconcileHorizon_SizingProjectsAndClears projects Minimal plus overrides
@@ -1620,6 +1671,8 @@ func TestReconcileHorizon_SizingProjectsAndClears(t *testing.T) {
 	g.Expect(h.Spec.Deployment.TopologySpreadConstraints[0].LabelSelector.MatchLabels).To(
 		Equal(horizonv1alpha1.APIPodSelector(h.Name)))
 	g.Expect(h.Spec.Autoscaling.MaxReplicas).To(Equal(int32(4)))
+	g.Expect(h.Spec.UWSGI).To(Equal(&horizonv1alpha1.UWSGISpec{Processes: 2, Threads: 1}),
+		"the Minimal counts reach the child")
 
 	cp.Spec.Sizing = nil
 	_, err = r.reconcileHorizon(ctx, cp)
@@ -1627,6 +1680,8 @@ func TestReconcileHorizon_SizingProjectsAndClears(t *testing.T) {
 	h = getProjectedHorizon(t, r.Client, cp)
 	expectUnsized(g, h.Spec.Deployment, commonv1.DefaultReplicas)
 	g.Expect(h.Spec.Autoscaling).To(BeNil())
+	g.Expect(h.Spec.UWSGI).To(Equal(&horizonv1alpha1.UWSGISpec{Threads: horizonv1alpha1.DefaultUWSGIThreads}),
+		"clearing the sizing writes the thread default over the Minimal counts")
 }
 
 // TestReconcileHorizon_ProjectsImagePullPolicy pins the projection of

@@ -36,6 +36,17 @@ const defaultMessagingCABundleKey = "ca.crt"
 // topology-spread selector check composes the API Deployment's selector from it.
 const neutronAppName = "neutron"
 
+// DefaultUWSGIThreads is the thread count of each uWSGI worker process of the
+// Neutron API when spec.apiServer.uwsgi leaves threads unset. The defaulting
+// webhook does not write it into the resource: the reconciler resolves it at
+// render time, for the command, the memory default and the database user's
+// connection cap, so a stored threads value keeps its meaning. Four threads are
+// held to the gates of the uWSGI thread check in
+// docs/reference/testing/sizing-calibration.md: gate 1 on the neutron-* Tempest
+// legs, gate 2 on the memory per extra thread and gate 3 on the connection caps
+// of e2e-autoscaling.
+const DefaultUWSGIThreads int32 = 4
+
 // NeutronWebhook implements defaulting and validation webhooks for the Neutron
 // CRD. Client is injected at startup for cluster-scoped resource lookups (e.g.
 // PriorityClass validation). Production wiring injects mgr.GetAPIReader() — a

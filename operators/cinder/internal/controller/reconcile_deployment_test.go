@@ -131,7 +131,7 @@ func TestBuildCinderDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 	cinder := workloadCinder()
 
 	api := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 2)
-	g.Expect(api.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
+	g.Expect(api.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "112"))
 	g.Expect(api.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 
 	volume := buildVolumeDeployment(cinder, testBackendProjection("nfs"), workloadArtifacts(), workloadDigests{}, testEgressPort)
@@ -543,7 +543,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 		g.Expect(env).NotTo(BeEmpty())
 		g.Expect(env[len(env)-1]).To(Equal(corev1.EnvVar{
 			Name:  "OS_DATABASE__CONNECTION_PARAMETERS",
-			Value: "read_timeout=10&write_timeout=10",
+			Value: "connect_timeout=5&read_timeout=10&write_timeout=10",
 		}))
 	})
 
@@ -601,17 +601,20 @@ func TestBuildCinderService_And_PDB(t *testing.T) {
 
 // TestBuildCinderDeployment_RendersResourceDefaults verifies that an admitted CR
 // whose spec.api.deployment.resources names nothing renders a 70m CPU request,
-// no CPU limit, and a memory request and limit sized from spec.api.uwsgi: 720Mi
-// at the default counts, 1424Mi at four processes, and 1552Mi at four processes
-// of two threads. The webhook stores no block, so the reconciler resolves it.
+// no CPU limit, and a memory request and limit sized from spec.api.uwsgi: 912Mi
+// at the default counts (two processes of four threads), 1808Mi at four
+// processes, 1552Mi at four processes of two threads, and 720Mi at a stored
+// threads: 1. The webhook stores no thread count, so the reconciler resolves
+// it.
 func TestBuildCinderDeployment_RendersResourceDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		uwsgi *cinderv1alpha1.UWSGISpec
 		want  string
 	}{
-		{name: "default uWSGI counts", want: "720Mi"},
-		{name: "four processes", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 4}, want: "1424Mi"},
+		{name: "default uWSGI counts", want: "912Mi"},
+		{name: "four processes", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 4}, want: "1808Mi"},
+		{name: "stored one thread", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 2, Threads: 1}, want: "720Mi"},
 		{name: "four processes of two threads", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 4, Threads: 2}, want: "1552Mi"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -724,6 +727,40 @@ func TestCinderWorkloads_ImagePullPolicy(t *testing.T) {
 					g.Expect(c.ImagePullPolicy).To(Equal(tc.want), "%s/%s", name, c.Name)
 				}
 			}
+		})
+	}
+}
+
+// TestBuildCinderDeployment_UWSGIThreadDefault pins the thread count: the block
+// the webhook creates holds no threads and renders DefaultUWSGIThreads, and a
+// stored threads: 1, which an earlier webhook wrote into every Cinder, renders
+// one thread.
+func TestBuildCinderDeployment_UWSGIThreadDefault(t *testing.T) {
+	threadsOf := func(command []string) string {
+		for i, arg := range command[:len(command)-1] {
+			if arg == "--threads" {
+				return command[i+1]
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		name  string
+		uwsgi *cinderv1alpha1.UWSGISpec
+		want  string
+	}{
+		{name: "absent uwsgi block", want: "4"},
+		{name: "webhook-created block", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 2, HTTPKeepAlive: ptr.To(true)}, want: "4"},
+		{name: "stored one thread", uwsgi: &cinderv1alpha1.UWSGISpec{Processes: 2, Threads: 1}, want: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cinder := workloadCinder()
+			cinder.Spec.API.UWSGI = tc.uwsgi
+
+			deploy := buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0)
+
+			g.Expect(threadsOf(deploy.Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
 }

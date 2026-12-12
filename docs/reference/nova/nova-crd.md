@@ -63,9 +63,9 @@ The API is the only Deployment that scales horizontally.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `deployment` | `DeploymentSpec` | no | `replicas: 3` | Pod-level knobs: `replicas`, `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from `spec.api.uwsgi`, 720Mi as request and limit at its defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds` (30), `preStopSleepSeconds` (5), `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
+| `deployment` | `DeploymentSpec` | no | `replicas: 3` | Pod-level knobs: `replicas`, `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from `spec.api.uwsgi`, 912Mi as request and limit at its defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds` (30), `preStopSleepSeconds` (5), `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the Nova API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
-| `uwsgi` | `UWSGISpec` | no | materialized | uWSGI parameters: `processes` (2), `threads` (1), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook materializes the block, so the API always runs with the documented values |
+| `uwsgi` | `UWSGISpec` | no | materialized | uWSGI parameters: `processes` (2), `threads` (unset, rendered as `DefaultAPIUWSGIThreads`, 4), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook materializes the block, so the API always runs with the documented values. It writes no `threads`: an unset count resolves when the Deployment is rendered, and a stored one, including the `1` earlier webhooks wrote, keeps its value |
 
 ### NovaMetadataSpec
 
@@ -82,9 +82,9 @@ lists the hops.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `deployment` | `DeploymentSpec` | no | `replicas: 1` | The same pod-level knobs, node placement included, with memory sized from `spec.metadata.uwsgi` (720Mi at its defaults). The front end holds no state between requests, so the count may be raised |
+| `deployment` | `DeploymentSpec` | no | `replicas: 1` | The same pod-level knobs, node placement included, with memory sized from `spec.metadata.uwsgi` (912Mi at its defaults). The front end holds no state between requests, so the count may be raised |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the metadata Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
-| `uwsgi` | `UWSGISpec` | no | materialized | The same uWSGI parameters as the API's |
+| `uwsgi` | `UWSGISpec` | no | materialized | The same uWSGI parameters as the API's; an unset `threads` renders `DefaultMetadataUWSGIThreads` (4) |
 | `sharedSecretRef` | `SecretRefSpec` | yes | `key` to `shared_secret` | The Secret holding the value the Neutron metadata agent signs proxied requests with. The operator reads it rather than generating one: the same value has to reach the `NeutronMetadataAgent`, and a value only this side knows leaves every metadata request rejected |
 | `gateway` | `GatewaySpec` | no | | External exposure of the metadata API on a hostname of its own. An agent on this Nova's cluster dials the Service; an agent on a compute cluster dials this hostname over https |
 
@@ -230,7 +230,8 @@ The defaulting webhook resolves the metadata, scheduler and conductor replica
 counts to one before the shared `DeploymentSpec` defaults run. It sets the
 console-proxy block to one replica while enabled and removes it while disabled.
 It gives the scheduler and conductor a 200-second grace period and two workers
-each, fills both `uwsgi` blocks and `spec.logging`, and sets the cache backend,
+each, fills both `uwsgi` blocks (all but `threads`) and `spec.logging`, and sets
+the cache backend,
 the `ServiceUserSpec` identity defaults and the default Secret keys
 (`password` and `shared_secret`). While `spec.remoteCompute` is set, it fills an
 empty `transportURLSecretRef.key` with `transport_url`. It leaves
@@ -398,7 +399,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[oslo_messaging_notifications]` | `driver = noop` |
 | `[oslo_concurrency]` | `lock_path = /var/lib/nova/tmp` |
 | `[upgrade_levels]` | `compute = auto`, which caps the compute RPC version at the oldest `nova-compute` still registered, so a control plane upgraded ahead of its computes keeps talking to them |
-| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, and `memcache_servers` derived from the cache block |
+| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, `memcache_servers` derived from the cache block, and `socket_timeout = 0.25`: every uWSGI thread has a cache client of its own and waits out this timeout while Memcached does not answer |
 | `[scheduler]` | `discover_hosts_in_cells_interval = 300`, the periodic that maps a newly registered compute node into the cell. The worker count is not here; it is the scheduler's own overlay |
 | `[filter_scheduler]` | `build_failure_weight_multiplier = 0` and `shuffle_best_same_weighed_hosts = true`. The first switches off the weigher that ranks a host by its `failed_builds` counter; the second spreads the first builds over hosts of equal weight. Only the scheduler reads the section, which stays in the shared document so `extraConfig` can override it |
 | `[vnc]` | `enabled` from `spec.consoleProxy.enabled`, and `novncproxy_base_url` while the proxy runs: the gateway hostname when one is set, the cluster-local Service URL otherwise |
@@ -576,8 +577,8 @@ slice.
 | `OS_NEUTRON__PASSWORD` | `spec.serviceUser.secretRef` | `[neutron] password` | Every role |
 | `OS_CINDER__PASSWORD` | `spec.serviceUser.secretRef` | `[cinder] password` | Every role, only while `spec.endpoints.cinder.enabled` |
 | `OS_NEUTRON__METADATA_PROXY_SHARED_SECRET` | `spec.metadata.sharedSecretRef` | `[neutron] metadata_proxy_shared_secret` | The metadata API alone |
-| `OS_DATABASE__CONNECTION_PARAMETERS` | plain value `read_timeout=10&write_timeout=10` | `[database] connection_parameters` | API and metadata roles |
-| `OS_API_DATABASE__CONNECTION_PARAMETERS` | plain value `read_timeout=10&write_timeout=10` | `[api_database] connection_parameters` | API and metadata roles |
+| `OS_DATABASE__CONNECTION_PARAMETERS` | plain value `connect_timeout=5&read_timeout=10&write_timeout=10` | `[database] connection_parameters` | API and metadata roles |
+| `OS_API_DATABASE__CONNECTION_PARAMETERS` | plain value `connect_timeout=5&read_timeout=10&write_timeout=10` | `[api_database] connection_parameters` | API and metadata roles |
 | `NOVA_AMQP_PORT` | the resolved transport URL | nothing; the readiness probe reads it | The scheduler and the conductor |
 
 "Every role" includes the migration Jobs and the archive CronJob. They connect

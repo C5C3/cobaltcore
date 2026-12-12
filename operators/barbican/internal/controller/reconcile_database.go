@@ -40,13 +40,13 @@ import (
 // single request is served: 3 replicas × 4 processes are 12 pooled
 // connections, the last workers fail their start-up store sync with MySQL
 // error 1226, and --need-app crash-loops their pod indefinitely. The default
-// topology (3 replicas × 2 processes × 1 thread) sizes to (3+2)×2+2 = 12.
+// topology (3 replicas × 2 processes × 4 threads) sizes to (3+2)×2×4+2 = 42.
 func barbicanMaxUserConnections(barbican *barbicanv1alpha1.Barbican) int32 {
 	var uwsgi *barbicanv1alpha1.UWSGISpec
 	if barbican.Spec.APIServer != nil {
 		uwsgi = barbican.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, barbicanv1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&barbican.Spec.Deployment, barbican.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*threads + 2
 }
 

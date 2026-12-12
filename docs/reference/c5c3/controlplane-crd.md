@@ -1831,8 +1831,10 @@ overlaid by its own `spec.sizing` values, one value at a time
 
 A ControlPlane that sets no `spec.sizing` resolves to `Standard`, which repeats
 the replica counts and the database volume size the ControlPlane has always
-projected, sets `database.applierThreads` to 4, and sets nothing else. The
-service values stay with the child operators' render-time defaults. A backing
+projected, sets `database.applierThreads` to 4 and `database.maxConnections` to
+1000, and sets nothing else. The service values stay with the child operators'
+render-time defaults; the uWSGI thread count is the one value every projected
+child receives anyway ([Projection](#projection)). A backing
 service of more than one replica takes its anti-affinity and disruption budget
 from the ControlPlane ([Backing-service availability](#backing-service-availability)),
 and its other values stay with the backing-service operators' defaults.
@@ -1847,7 +1849,7 @@ the controller watches the kind; a built-in profile needs no read at all.
 | `profile` | `string` (`Minimal` \| `Standard`) | `""` (Standard, unless `profileRef` is set) | Selects a built-in profile as the base. Mutually exclusive with `profileRef` (CEL: `profile and profileRef are mutually exclusive`). |
 | `profileRef.name` | `string` | — | Names a cluster-scoped [`SizingProfile`](#sizingprofile), whose `base` then becomes the base. MinLength 1, MaxLength 253. Admission rejects a name no `SizingProfile` answers to, on create and when the name changes. |
 | `nodeSelector`, `tolerations`, `priorityClassName` | map, list, `*string` | — | The fallback placement of every component that sets none of its own. They are not merged into the components; the projection reads them when a component leaves the field unset. |
-| `database` | `DatabaseSizingSpec` | — | Every managed MariaDB: `replicas` (Minimum 1), `storageSize` (Pattern `^[0-9]+(Mi\|Gi\|Ti)$`), `applierThreads` (Minimum 1, Maximum 512; unset takes the base profile's count, 4 under `Standard`, and 1 when the resolved sizing names none, see [Built-in profiles](#built-in-profiles)), `resources`, placement, `antiAffinity`, and `podDisruptionBudget`. |
+| `database` | `DatabaseSizingSpec` | — | Every managed MariaDB: `replicas` (Minimum 1), `storageSize` (Pattern `^[0-9]+(Mi\|Gi\|Ti)$`), `applierThreads` (Minimum 1, Maximum 512; unset takes the base profile's count, 4 under `Standard`, and 1 when the resolved sizing names none, see [Built-in profiles](#built-in-profiles)), `maxConnections` (Minimum 10, Maximum 100000; the server-wide `max_connections`, unset takes the base profile's limit, 1000 under `Standard` and none under `Minimal`), `resources`, placement, `antiAffinity`, and `podDisruptionBudget`. |
 | `cache` | `CacheSizingSpec` | — | Every managed Memcached: `replicas` (Minimum 1), `resources`, `antiAffinity`, and `podDisruptionBudget`. |
 | `messaging` | `MessagingSizingSpec` | — | The managed RabbitmqCluster: `replicas` (Minimum 1), `resources`, placement, `antiAffinity`, and `podDisruptionBudget`. |
 | `secretStore` | `ContainerSizingSpec` | — | The voters of Barbican's dedicated OpenBao: `resources`. |
@@ -1863,7 +1865,7 @@ The component blocks are built from these shapes:
 | Shape | Fields |
 | --- | --- |
 | `api` (Keystone, Glance, Placement, Barbican, Neutron, Cinder, Nova) | `replicas`, `resources`, `nodeSelector`, `tolerations`, `priorityClassName`, `spreadConstraints`, `processes`, `threads`, `autoscaling`, `verticalAutoscaling`, `podDisruptionBudget` |
-| `horizon.api` | the `api` fields without `processes` and `threads`, so with `podDisruptionBudget` |
+| `horizon.api` | the `api` fields; `processes` and `threads` reach the Horizon child's `spec.uwsgi` |
 | `nova.metadata` | the `api` fields without `autoscaling` and `podDisruptionBudget` |
 | `nova.scheduler`, `nova.conductor` | `replicas`, `resources`, placement, `spreadConstraints`, `workers`, `verticalAutoscaling` |
 | `cinder.scheduler`, `nova.consoleProxy` | `replicas`, `resources`, placement, `spreadConstraints`, `verticalAutoscaling` |
@@ -1995,7 +1997,7 @@ the `e2e-controlplane` job checks.
 | Component | Standard | Minimal |
 | --- | --- | --- |
 | `keystone.api`, `glance.api`, `placement.api`, `barbican.api`, `neutron.api`, `cinder.api`, `nova.api` | replicas 3 | replicas 1, processes 1, threads 1, requests.cpu 15m |
-| `horizon.api` | replicas 3 | replicas 1, requests.cpu 15m |
+| `horizon.api` | replicas 3 | replicas 1, processes 2, threads 1, requests.cpu 15m |
 | `neutron.workers` | replicas 3 | replicas 1, requests.cpu 15m |
 | `cinder.scheduler` | replicas 1 | replicas 1, requests.cpu 15m |
 | `cinder.volume`, `cinder.backup` | none | requests.cpu 15m |
@@ -2003,7 +2005,7 @@ the `e2e-controlplane` job checks.
 | `nova.scheduler`, `nova.conductor` | replicas 1 | replicas 1, workers 1, requests.cpu 15m |
 | `nova.consoleProxy` | replicas 1 | replicas 1, requests.cpu 15m |
 | `<service>.jobs` | none | requests.cpu 15m |
-| `database` | replicas 3, storageSize 100Gi, applierThreads 4 | replicas 1, storageSize 512Mi, requests cpu 65m / memory 1Gi, limits memory 1Gi |
+| `database` | replicas 3, storageSize 100Gi, applierThreads 4, maxConnections 1000 | replicas 1, storageSize 512Mi, requests cpu 65m / memory 1Gi, limits memory 1Gi |
 | `cache` | replicas 3 | replicas 1, requests cpu 15m / memory 96Mi, limits memory 96Mi |
 | `messaging` | replicas 3 | replicas 1, requests cpu 815m / memory 1Gi, limits memory 1Gi |
 | `secretStore` | none | requests cpu 35m / memory 64Mi, limits memory 64Mi |
@@ -2030,6 +2032,25 @@ be applied in parallel, as the upper bound of a useful thread count.
 `SELECT @@wsrep_slave_threads` on a member shows the count it runs. A change of
 the value rolls the members one at a time (see Galera applier threads under
 [reconcileInfrastructure](controlplane-reconciler.md#reconcileinfrastructure)).
+
+`database.maxConnections` is the server-wide connection limit of every MariaDB
+the ControlPlane owns. The ControlPlane writes it as a `[mariadb]` section with
+`max_connections` into `spec.myCnf`; see the max_connections paragraph under
+[reconcileInfrastructure](controlplane-reconciler.md#reconcileinfrastructure).
+`Standard`'s 1000 covers the connection caps the service operators size for
+their database users at the default topology with four uWSGI threads, 825 in
+sum (Keystone 52, Barbican 42, Glance 92, Placement 82, Neutron 132, Cinder 107
+with one backend, the Nova API 156 and the Nova cell 162), and leaves 175 for
+root, the mariadb-operator, the metrics exporter, MaxScale's monitor and
+Galera. The figure is fixed and does not follow the live topology: a raised
+replica, process or thread count raises the caps, and the limit has to be
+raised with them. `Minimal` sets none, because its services run one thread, and
+the server keeps its default of 151. `SELECT @@max_connections` on a member
+shows the limit it runs.
+
+`Minimal` pins Horizon at two processes of one thread. One process would leave
+the readiness probe waiting behind a single slow request, and four threads would
+move the node budget the `e2e-controlplane` job checks.
 
 Parallel applying was checked once on a rig: three `mariadb:12.3.3` members in
 Docker on one host, four applier threads, and the Barbican schema of the
@@ -2090,7 +2111,8 @@ in a `SizingProfile` with `base: Minimal`.
 and returns a new value that aliases neither input:
 
 - `replicas`, `processes`, `threads`, `workers`, `priorityClassName`,
-  `storageSize`, `applierThreads`, and `antiAffinity`: a set override wins.
+  `storageSize`, `applierThreads`, `maxConnections`, and `antiAffinity`: a set
+  override wins.
 - `resources`: every request and every limit the override names replaces or adds
   the base entry of that resource name; the override's `claims` replace the
   base's when set.
@@ -2140,9 +2162,9 @@ the rollout strategy, and the graceful-termination timings are never written.
 | --- | --- |
 | `keystone.api` | `spec.deployment.*`, `spec.uwsgi`, `spec.autoscaling`, `spec.podDisruptionBudget` |
 | `keystone.jobs` / `keystone.federationProxy` | `spec.jobs` / `spec.federation.proxyResources` |
-| `horizon.api` | `spec.deployment.*`, `spec.autoscaling`, `spec.podDisruptionBudget` |
+| `horizon.api` | `spec.deployment.*`, `spec.uwsgi`, `spec.autoscaling`, `spec.podDisruptionBudget` |
 | `glance.api` | `spec.deployment.*`, `spec.autoscaling`, `spec.podDisruptionBudget`; `processes` and `threads` as `spec.apiServer.uwsgi` |
-| `placement.api`, `barbican.api`, `neutron.api` | `spec.deployment.*`, `spec.apiServer.uwsgi` (only when a count is set), `spec.autoscaling`, `spec.podDisruptionBudget` |
+| `placement.api`, `barbican.api`, `neutron.api` | `spec.deployment.*`, `spec.apiServer.uwsgi`, `spec.autoscaling`, `spec.podDisruptionBudget` |
 | `neutron.workers` | `spec.workers.deployment`: replicas, resources, placement, `verticalAutoscaling` |
 | `cinder.api` / `cinder.scheduler` | `spec.api.deployment.*`, `spec.api.uwsgi`, `spec.autoscaling`, `spec.podDisruptionBudget` / `spec.scheduler.deployment.*` |
 | `cinder.volume`, `cinder.backup` | `spec.volume.deployment` / `spec.backup.deployment`: resources, placement and `verticalAutoscaling`; the replica count stays 1 |
@@ -2150,10 +2172,20 @@ the rollout strategy, and the graceful-termination timings are never written.
 | `nova.scheduler`, `nova.conductor` | `spec.<component>.deployment.*`, `spec.<component>.workers` |
 | `nova.consoleProxy` | `spec.consoleProxy.deployment.*` whenever the proxy is enabled, including the default of an absent `services.nova.consoleProxy` |
 | `<service>.jobs` | `spec.jobs` (resources and priority class; the child falls back to its API Deployment for the rest) |
-| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset) |
+| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset); `spec.myCnf` with `max_connections` when `maxConnections` is resolved, left as it is otherwise |
 | `cache` | every managed Memcached: `spec.replicas` when the block leaves it unset, `spec.resources` (removed when unset), `spec.highAvailability.antiAffinityPreset` and `spec.highAvailability.podDisruptionBudget`. The Memcached CRD has no placement. |
 | `messaging` | the managed RabbitmqCluster: `spec.replicas` when the block leaves it unset, `spec.resources`, `spec.tolerations`, `spec.affinity`, and the node selector and priority class through `spec.override.statefulSet.spec.template.spec`; beside it, the PodDisruptionBudget of a bus of several brokers. Unset resources leave the operator's default (1 CPU and 2Gi requested, 2 CPU and 2Gi limit). |
 | `secretStore` | the dedicated OpenBaoCluster's `spec.resources`; the replica count stays 1 |
+
+Every projected service child receives the uWSGI thread count: the resolved
+`threads` of its component, or the child operator's thread default (4) when the
+sizing sets none. The ControlPlane applies the field with forced ownership, so a
+`threads: 1` that an earlier CRD default or webhook stored on the child is
+replaced, and a direct edit of `uwsgi.threads` on a projected child is
+overwritten on the next pass. `processes` is written only when the sizing sets
+it; the child operator's default applies otherwise. Horizon is written the same
+way, with `spec.uwsgi.processes` and `spec.uwsgi.threads`. Set
+`spec.sizing.<service>.api.threads: 1` to run a front end on one thread.
 
 The managed database's replica count and volume size cannot change after
 creation, so the defaulting webhook writes the resolved values into
@@ -2167,10 +2199,18 @@ bus grows in place, and a bus shrink still needs the
 
 ### Upgrade behavior
 
-- A ControlPlane that names no profile renders identical service children. Its
-  backing services keep their operators' defaults, apart from the Galera
-  applier threads and the anti-affinity and disruption budget of every
-  multi-replica instance.
+- A ControlPlane that names no profile renders the same service children apart
+  from the uWSGI thread count: every child receives `threads: 4`, Horizon
+  included, and every API Deployment rolls once. Its backing services keep
+  their operators' defaults, apart from the Galera applier threads, the
+  `max_connections` of every owned MariaDB, and the anti-affinity and
+  disruption budget of every multi-replica instance. See
+  [Operator upgrade: uWSGI thread default](../../guides/day-2-operations.md#operator-upgrade-uwsgi-thread-default).
+- Every owned MariaDB whose resolved sizing carries `maxConnections`
+  (`Standard`, or a `SizingProfile` with `base: Standard`) is updated once with
+  `spec.myCnf` and rolls: a Galera cluster one member at a time, a single
+  instance with one restart. A `myCnf` written by hand on an owned MariaDB is
+  replaced.
 - Every owned MariaDB, RabbitmqCluster and Memcached of more than one replica
   takes the anti-affinity and budget of
   [Backing-service availability](#backing-service-availability) and restarts
@@ -3300,6 +3340,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.sizing` and `SizingProfile spec`: every `replicas`, `processes`, `threads`, `workers` | Minimum: 1 |
 | `spec.sizing.database.storageSize`, `SizingProfile spec.database.storageSize` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$` |
 | `spec.sizing.database.applierThreads`, `SizingProfile spec.database.applierThreads` | Minimum: 1; Maximum: 512 |
+| `spec.sizing.database.maxConnections`, `SizingProfile spec.database.maxConnections` | Minimum: 10; Maximum: 100000 |
 | `spec.sizing.{database,cache,messaging}.antiAffinity`, `SizingProfile spec.{database,cache,messaging}.antiAffinity` | Enum: `Required`, `Preferred`, `Off` |
 | `spec.sizing.{database,cache,messaging}.podDisruptionBudget.maxUnavailable`, `SizingProfile spec.{database,cache,messaging}.podDisruptionBudget.maxUnavailable` | Minimum: 1 |
 | `spec.sizing` and `SizingProfile spec`: every `spreadConstraints[]` | `maxSkew` Minimum 1; `topologyKey` MinLength 1; `whenUnsatisfiable` Enum `DoNotSchedule`, `ScheduleAnyway` |
@@ -3389,6 +3430,7 @@ short-circuit on the first error.
 | Sizing database quorum | `spec.sizing.database.replicas` | `field.Invalid` | Value is exactly `2`, with the message of the database quorum rule above. **Webhook-only.** |
 | Sizing storage size | `spec.sizing.database.storageSize` | `field.Invalid` | Value does not match `^[0-9]+(Mi\|Gi\|Ti)$`. Twin of the CRD pattern. |
 | Sizing applier threads | `spec.sizing.database.applierThreads` | `field.Invalid` | Value below 1 or above 512, the range MariaDB 12.3.3 reports for `wsrep_slave_threads`. Message: `must be between 1 and 512`. Twin of the CRD markers. |
+| Sizing max connections | `spec.sizing.database.maxConnections` | `field.Invalid` | Value below 10 or above 100000. Message: `must be between 10 and 100000`. Twin of the CRD markers. The `SizingProfile` webhook runs the same check on `spec.database.maxConnections`. |
 | Sizing backing-service anti-affinity | `spec.sizing.{database,cache,messaging}.antiAffinity`, and `spec.{database,cache,messaging}.antiAffinity` on a SizingProfile | `field.NotSupported` | A non-empty value outside `Required`, `Preferred`, `Off`. Twin of the CRD enum. |
 | Sizing backing-service budget count | `spec.sizing.{database,cache,messaging}.podDisruptionBudget.maxUnavailable`, and `spec.{database,cache,messaging}.podDisruptionBudget.maxUnavailable` on a SizingProfile | `field.Invalid` | A value below 1. Message: `must be at least 1`. Twin of the CRD minimum. |
 | Sizing cache memory floor | `spec.sizing.cache.resources.limits.memory` | `field.Invalid` | A limit below `96Mi`. Message: `memory limit must be at least 96Mi: the Memcached operator requires maxMemoryMB (64) plus 32Mi`. **Webhook-only.** |

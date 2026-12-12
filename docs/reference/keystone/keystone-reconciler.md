@@ -1594,10 +1594,11 @@ The `User`'s `max_user_connections` cap is
 when an HPA owns the replica count, the `+ 2` on it is the surge pod a rollout
 adds and one old pod that is still Terminating, and the trailing 2 covers Jobs
 that overlap the fleet. A uWSGI process holds one pooled connection per thread
-and one more behind them. The default topology (3 replicas, 2 processes, 1
-thread) sizes to 22. Left unsized, the mariadb-operator CRD default of 10
-applied, which that topology can exceed with 12 connections; the process past
-the cap gets MySQL error 1226 and token validation answers HTTP 500.
+and one more behind them. The default topology (3 replicas, 2 processes, 4
+threads) sizes to `(3+2)×2×(4+1)+2 = 52`. Left unsized, the mariadb-operator
+CRD default of 10 applied, which that topology exceeds with up to 30
+connections; the process past the cap gets MySQL error 1226 and token
+validation answers HTTP 500.
 
 The cap rises in the pass that sizes it. It is lowered only once the API
 Deployment carries the new sizing in its `cobaltcore.c5c3.io/sql-connection-cap`
@@ -2134,6 +2135,7 @@ The following INI sections are generated from CRD spec fields:
 | `cache` | `enabled` | `true` (hardcoded) |
 | `cache` | `backend` | `spec.cache.backend` |
 | `cache` | `memcache_servers` | Resolved from spec (see below) |
+| `cache` | `socket_timeout` | `0.25` (hardcoded). Every uWSGI thread has a cache client per region and waits out this timeout once per region while Memcached does not answer; at oslo.cache's default of 1 s and four threads a token request waited about 12 s |
 | `memcache` | `servers` | Same as `cache.memcache_servers` |
 | `oslo_middleware` | `enable_proxy_headers_parsing` | `true` (hardcoded) |
 | `identity` | `default_domain_id` | `default` (hardcoded) |
@@ -2390,7 +2392,7 @@ introduced the annotation for those modes, when the annotation first appears.
 | Probe | Type | Target | InitialDelay | Period | Timeout |
 | --- | --- | --- | --- | --- | --- |
 | Liveness | TCPSocket 5000; with federation active an exec-form localhost connect (uWSGI binds `127.0.0.1` only) | uWSGI accepting connections | 15s | 20s | 10s (both variants) |
-| Readiness | Exec | TCP connect to the host/port parsed from `OS_DATABASE__CONNECTION` (inner connect timeout 20s) | 10s | 30s | 25s |
+| Readiness | Exec | TCP connect to the host/port parsed from `OS_DATABASE__CONNECTION` (inner connect timeout 20s) | 10s | 10s | 25s (FailureThreshold 6) |
 | Startup | HTTPGet `/v3` port 5000; with federation active an exec-form localhost fetch (inner timeout 5s) | WSGI app answering | — | 10s | 8s (FailureThreshold 30) |
 
 The exec-form probes fork a shell plus a Python interpreter, which alone can
@@ -2410,6 +2412,14 @@ pod — `/v3` is served without touching the database and cannot observe a lost
 connection — so a keystone-side database outage depools the pod from the
 Service instead of going unnoticed, and the pod re-enters the endpoints
 within one probe period after recovery.
+The kubelet runs the probes of one container one after another, so a probe
+that outlasts the 10 s period delays the next one. Computed from these timings
+and not measured: against a database that refuses connections a pod leaves the
+Service after six failed probes, 50 to 60 s; in a partition, where each probe
+runs its full 20 s connect timeout, after 120 to 130 s. A pod returns at most
+about 10 s after the database answers again. A slow but reachable database
+keeps the pod Ready, because the 20 s connect timeout sits above the handshake
+of the chaos latency scenario.
 
 **Probes (federation-proxy sidecar, when federation is active):**
 
@@ -3898,11 +3908,12 @@ in the table carries it:
 ```yaml
 env:
   - name: OS_DATABASE__CONNECTION_PARAMETERS
-    value: read_timeout=10&write_timeout=10
+    value: connect_timeout=5&read_timeout=10&write_timeout=10
 ```
 
-oslo.db appends the value to the DSN, and pymysql then bounds every socket read
-and write of the API's database connections to 10 seconds. The operator omits
+oslo.db appends the value to the DSN, and pymysql then bounds a connection
+attempt to 5 seconds and every socket read and write of the API's database
+connections to 10 seconds. The operator omits
 the variable while `spec.extraConfig.database.connection_parameters` is set and
 renders the user's value into `keystone.conf`; see
 [Database socket timeouts](../../guides/advanced-configuration.md#database-socket-timeouts).

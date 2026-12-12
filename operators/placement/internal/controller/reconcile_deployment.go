@@ -221,7 +221,7 @@ func placementAPIMemory(placement *placementv1alpha1.Placement) resource.Quantit
 	if placement.Spec.APIServer != nil {
 		uwsgi = placement.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, placementv1alpha1.DefaultUWSGIThreads)
 	return commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads)
 }
 
@@ -379,9 +379,10 @@ func placementUWSGICommand(apiServer *placementv1alpha1.APIServerSpec) []string 
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:        uwsgi,
-		Bind:         fmt.Sprintf(":%d", placementAPIPort),
-		WSGIFilePath: placementWSGIScriptPath,
+		UWSGI:          uwsgi,
+		DefaultThreads: placementv1alpha1.DefaultUWSGIThreads,
+		Bind:           fmt.Sprintf(":%d", placementAPIPort),
+		WSGIFilePath:   placementWSGIScriptPath,
 	})
 }
 

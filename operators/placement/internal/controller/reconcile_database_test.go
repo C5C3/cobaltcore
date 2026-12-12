@@ -269,8 +269,18 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name:    "default topology",
+			want:    82,
+			because: "3 API pods plus a surge and a Terminating pod run 2 processes of 4 threads at two connections each, plus the db-sync Job",
+		},
+		{
+			name: "stored one thread keeps its meaning",
+			mutate: func(p *placementv1alpha1.Placement) {
+				p.Spec.APIServer = &placementv1alpha1.APIServerSpec{
+					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 2, Threads: 1},
+				}
+			},
 			want:    22,
-			because: "3 API pods plus a surge and a Terminating pod run 2 single-threaded processes at two connections each, plus the db-sync Job",
+			because: "a stored threads count wins over DefaultUWSGIThreads: (3+2)*2*1*2+2",
 		},
 		{
 			name: "autoscaling raises the pod ceiling",
@@ -278,14 +288,14 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 				p.Spec.Deployment.Replicas = 3
 				p.Spec.Autoscaling = &placementv1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    30,
+			want:    114,
 			because: "an HPA owns the replica count, so the cap is sized for its ceiling rather than for spec.deployment.replicas",
 		},
 		{
 			name:    "raised replica count",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 5 },
-			want:    30,
-			because: "each added pod brings two processes at two connections each",
+			want:    114,
+			because: "each added pod brings two processes of 4 threads at two connections each",
 		},
 		{
 			name: "uWSGI threads and processes multiply",
@@ -300,13 +310,13 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 		{
 			name:    "single replica",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 1 },
-			want:    14,
+			want:    50,
 			because: "the surge pod and a Terminating pod add two pods to a single-replica fleet during a rollout",
 		},
 		{
 			name:    "zero replicas fall back to the default",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.Deployment.Replicas = 0 },
-			want:    22,
+			want:    82,
 			because: "an unset replica count is the default of 3, never a fleet of zero",
 		},
 		{
@@ -316,22 +326,22 @@ func TestPlacementMaxUserConnections(t *testing.T) {
 					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 0, Threads: 0},
 				}
 			},
-			want:    22,
-			because: "the command renders 2 processes and 1 thread for non-positive counts, and the cap follows it",
+			want:    82,
+			because: "the command renders 2 processes and DefaultUWSGIThreads (4) threads for non-positive counts, and the cap follows it",
 		},
 		{
 			name:    "nil apiServer uses the uWSGI defaults",
 			mutate:  func(p *placementv1alpha1.Placement) { p.Spec.APIServer = nil },
-			want:    22,
-			because: "an absent apiServer block runs the default 2 processes of 1 thread",
+			want:    82,
+			because: "an absent apiServer block runs the default 2 processes of 4 threads",
 		},
 		{
 			name: "nil uwsgi uses the uWSGI defaults",
 			mutate: func(p *placementv1alpha1.Placement) {
 				p.Spec.APIServer = &placementv1alpha1.APIServerSpec{UWSGI: nil}
 			},
-			want:    22,
-			because: "an absent uwsgi block runs the default 2 processes of 1 thread",
+			want:    82,
+			because: "an absent uwsgi block runs the default 2 processes of 4 threads",
 		},
 	}
 
@@ -357,7 +367,7 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 		mutate func(*placementv1alpha1.Placement)
 		want   int32
 	}{
-		{name: "default topology", want: 22},
+		{name: "default topology", want: 82},
 		{
 			name: "four processes",
 			mutate: func(p *placementv1alpha1.Placement) {
@@ -365,7 +375,7 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 					UWSGI: &placementv1alpha1.UWSGISpec{Processes: 4},
 				}
 			},
-			want: (3+2)*4*1*2 + 2,
+			want: (3+2)*4*4*2 + 2,
 		},
 	}
 
@@ -403,9 +413,9 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
 	placement := managedPlacement()
-	api := testutil.SettledDeployment("default", subResourceName(placement), "22", 3)
+	api := testutil.SettledDeployment("default", subResourceName(placement), "82", 3)
 	api.Status.TerminatingReplicas = ptr.To[int32](1)
-	r := newPlacementTestReconciler(placement, readyMariaDBCluster(), readyPlacementDatabase(), livePlacementUser(30), api)
+	r := newPlacementTestReconciler(placement, readyMariaDBCluster(), readyPlacementDatabase(), livePlacementUser(114), api)
 
 	pass := func() int32 {
 		_, err := r.reconcileDatabase(ctx, r.Client, placement, dbConfigMapName)
@@ -414,12 +424,12 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-placement"}, user)).To(Succeed())
 		return user.Spec.MaxUserConnections
 	}
-	g.Expect(pass()).To(Equal(int32(30)))
+	g.Expect(pass()).To(Equal(int32(114)))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
 	api.Status.TerminatingReplicas = nil
 	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
-	g.Expect(pass()).To(Equal(int32(22)))
+	g.Expect(pass()).To(Equal(int32(82)))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step

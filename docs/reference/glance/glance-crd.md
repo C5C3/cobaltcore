@@ -21,7 +21,7 @@ stores are **not** part of this spec. They attach out-of-band through
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `openStackRelease` | `string` | yes | The OpenStack release the operator deploys and drives; pattern `^\d{4}\.[12]$` (the `YYYY.N` cadence, `N` ∈ {1,2}). Governs install/upgrade schema tracking and the option catalog. Kept separate from the image tag so digest-pinned images still resolve a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
-| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized at 1Gi per process, 2064Mi as request and limit at the uWSGI defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)) |
+| `deployment` | `DeploymentSpec` | no | Shared pod-level knobs: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized at 1Gi per process, 2256Mi as request and limit at the uWSGI defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)) |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | Opts the Glance API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `jobs` | [`*JobSpec`](../keystone/keystone-crd.md#jobspec) | no | Sizes, prioritizes and places the pods of the db-sync Job, the db-expand, db-migrate and db-contract upgrade phases, and the db-purge CronJob. A field left unset falls back to `spec.deployment`; unset resources default to a `70m` CPU request and `368Mi` memory as request and limit |
 | `image` | `ImageSpec` | yes | Container image; at least one of `tag` or `digest` (shared CEL rule, re-checked by the webhook). With both, the digest decides what runs |
@@ -86,7 +86,7 @@ set when `httpKeepAlive` is true (otherwise the idle timeout is never rendered).
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `processes` | `int32` (Minimum=1) | no | `2` | uWSGI worker-process count (`--processes`) |
-| `threads` | `int32` (Minimum=1) | no | `1` | Threads per worker (`--threads`) |
+| `threads` | `int32` (Minimum=1) | no | unset (`4` at render time) | Threads per worker (`--threads`). Neither the CRD schema nor the webhook stores a default: an unset count renders `DefaultUWSGIThreads` (`4`) of the Glance API package, so a later change of that constant reaches every resource that never set the field. A stored count, including a `1` an earlier CRD default wrote, keeps its value |
 | `httpKeepAlive` | `*bool` | no | `true` | Enables `--http-keepalive`. A nil-preserving pointer: nil restores the default, an explicit `false` is honored verbatim |
 | `harakiri` | `*int32` (Minimum=1) | no | — | Per-request worker lifetime cap (`--harakiri`, seconds). Omitted entirely when nil (no hidden default). The webhook requires `harakiri < terminationGracePeriodSeconds − preStopSleepSeconds` |
 | `httpKeepAliveTimeout` | `*int32` (Minimum=2) | no | — | Idle time (seconds) a keep-alive connection may stay open between requests, rendered as `--http-keepalive=<n>`. Omitted when nil, which leaves the bare `--http-keepalive`. Values below 2 are rejected on create and on change, since uWSGI reads 1 as no idle timer and 0 as keep-alive off. A 1 stored under the earlier minimum stays admitted while an update leaves it unchanged, and the bare `--http-keepalive` is rendered for it |
@@ -754,7 +754,8 @@ The mutating webhook applies the shared `DeploymentSpec` and `LoggingSpec`
 defaults, sets the `PyMemcacheCache` backend, and fills the `ServiceUserSpec`
 identity defaults (`glance` / `service` / `Default` / `Default`, `secretRef.key`
 → `password`). When `spec.apiServer.uwsgi` is present, it also sets the uWSGI
-sub-field defaults (`processes` 2, `threads` 1, `httpKeepAlive` true). It leaves
+sub-field defaults (`processes` 2, `httpKeepAlive` true); `threads` stays unset
+and renders 4. It leaves
 `spec.importFiltering` untouched. Those lists are resolved when the config is
 rendered (see [ImportFilteringSpec](#importfilteringspec)); writing them here
 would freeze today's values into the stored CR.
@@ -767,7 +768,8 @@ container carries the boto3-weighted S3 store driver. In the calibration run,
 two processes serving image traffic in the Cinder Tempest test job on 2026.1
 reached a VPA memory target of 2063 MiB (see
 [Sizing Calibration](../testing/sizing-calibration.md)).
-Two uWSGI processes come to 2064Mi as memory request and limit.
+Two uWSGI processes of four threads come to 2256Mi as memory request and limit
+(`16Mi + 2 × (1Gi + 3 × 32Mi)`), and `threads: 1` to 2064Mi.
 
 The defaulting webhook leaves `spec.dbPurge` untouched for the same reason:
 its fields resolve at reconcile time and stay out of the stored CR (see

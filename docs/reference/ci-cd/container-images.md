@@ -65,8 +65,9 @@ dogpile.cache's `PyMemcacheBackend` drops the `socket_timeout` that oslo.cache
 passes it, so without the patch a cache call against a Memcached that stops
 answering blocks for as long as TCP does: one Keystone read took 213 s under a
 120 s partition (#1560). With the patch, `[cache] socket_timeout` (default
-1.0 s) bounds every cache call of Keystone and of nova-api, nova-metadata and
-nova-conductor, and every pymemcache error is a cache miss. A failed `set` or
+1.0 s; the keystone and nova operators render 0.25 s) bounds every cache call
+of Keystone and of nova-api, nova-metadata and nova-conductor, and every
+pymemcache error is a cache miss. A failed `set` or
 `delete` is dropped the same way: an invalidation a worker issues while it
 cannot reach Memcached does not reach the other workers, and they serve the old
 entry until it expires. A `socket_timeout` of `0` turns the cache off, because

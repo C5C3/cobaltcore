@@ -183,7 +183,7 @@ path would break the suite as soon as the e2e suite adopted a new field.
 
 | Operator | Fixtures copied from | Ready check | `installedRelease` | Workload UIDs kept | db-sync Job | Generation patch |
 | --- | --- | --- | --- | --- | --- | --- |
-| c5c3 | `tests/e2e/c5c3/dedicated-backing-services/` | MariaDB `cp-keystone-db` Ready within 600 s, then `InfrastructureReady=True` within 180 s | none | MariaDB `cp-keystone-db`, Memcached `cp-keystone-cache`, `cp-horizon-cache` | none | `spec.sizing.keystone.api.replicas` 1 to 2 |
+| c5c3 | `tests/e2e/c5c3/dedicated-backing-services/` | MariaDB `cp-keystone-db` carries `max_connections=1000` in `spec.myCnf` and is Ready within 600 s, then `InfrastructureReady=True` within 180 s | none | MariaDB `cp-keystone-db`, Memcached `cp-keystone-cache`, `cp-horizon-cache` | none | `spec.sizing.keystone.api.replicas` 1 to 2 |
 | horizon | `tests/e2e/horizon/basic-deployment/` | every sub-condition and Ready | none | Deployment `horizon-basic` | none | `spec.deployment.replicas` 3 to 2 |
 | glance | `tests/e2e/glance/basic-deployment/` | every sub-condition and Ready, and the GlanceBackend | `2026.1` | Deployment `glance-basic` | `glance-basic-db-sync` | `spec.deployment.replicas` 3 to 2 |
 | placement | `tests/e2e/placement/basic-deployment/` | every sub-condition and Ready | `2026.1` | Deployment `placement-basic` | `placement-basic-db-sync` | `spec.deployment.replicas` 3 to 2 |
@@ -202,7 +202,11 @@ Notes on single suites:
   re-validates only the sizing bounds of the patched field. The patched field
   reaches only the projected Keystone child, which the suite does not wait for, so
   step 6 checks that the `InfrastructureReady` condition carries the new generation
-  in place of a workload's replica count.
+  in place of a workload's replica count. The fixture sets no sizing profile, so
+  the new operator writes the `max_connections=1000` of the `Standard` profile
+  into the dedicated MariaDB's `spec.myCnf`, which the released operator never
+  wrote. Step 6 polls for it before the UID check, and the UID check and the
+  Ready wait then cover the roll of the instance inside the same 600 s.
 - The ovn fixture leaves `spec.image` unset, as a deployment does. When the
   baseline's default OVN image differs from the new one, the upgrade rolls the
   image. The database replicas are never patched: a CEL rule makes them immutable.
@@ -211,6 +215,11 @@ Notes on single suites:
   cleanup.
 - nova uses the light tier: a Nova reaches Ready on Secrets and the broker alone,
   about eight minutes after the apply, so no sibling operator runs.
+- nova's step 2 also stashes the `spec.api.uwsgi.threads` the released operator
+  stored, or `unset`. Step 6 waits up to 120 seconds for Deployment
+  `nova-cleanup` to run `--threads` with that value, or with 4 when it was
+  `unset`: a stored count keeps its meaning across the upgrade, and only an
+  unset one resolves to the new default.
 - barbican's released baseline creates no `barbican-basic-db-index` Job, so the
   index check proves that an operator upgrade indexes an existing database.
 - Patching to fewer replicas keeps the four three-replica fixtures inside one kind
@@ -231,7 +240,7 @@ The keystone suite predates the contract above and keeps its own eight steps:
 | 5 | Assert operator rolled | Verifies the `manager` container runs the `:dev` image and `updatedReplicas == replicas`, which proves the rollout happened |
 | 6 | Assert endpoints keep their backends | Samples the API Service EndpointSlices until the new operator has narrowed the Service selector to `app.kubernetes.io/component=api`, failing if the non-terminating backend count ever drops below the step-2 baseline, or if the narrowing never happens |
 | 7 | Poke reconcile | Patches `spec.deployment.replicas` from 1 to 2 so that `metadata.generation` advances and only a reconcile by the new operator can bring `status.observedGeneration` level with it. Retries the patch for up to 90 seconds, because it is the first webhook-gated request after the rollout and the API server may still hold a connection to a terminated operator pod |
-| 8 | Assert after upgrade | Asserts `Ready=True` (AllReady), `status.observedGeneration == metadata.generation`, `status.installedRelease` still `2026.1`, the bootstrap Job UID is unchanged, and exactly one bootstrap Job exists |
+| 8 | Assert after upgrade | Asserts `Ready=True` (AllReady), `status.observedGeneration == metadata.generation`, `status.installedRelease` still `2026.1`, the bootstrap Job UID is unchanged, and exactly one bootstrap Job exists. Then waits up to 120 seconds for the `DeploymentReady` condition to carry that generation, which the new operator stamps only after it applied the API Deployment, and checks that the `keystone` container command carries `--threads 4`: the fixture stores no `spec.uwsgi`, so the count is the new operator's render-time default |
 
 `status.installedRelease` tracks the Keystone service image tag (`2026.1`), not
 the operator version, so "unchanged" means it stays `2026.1` across the operator

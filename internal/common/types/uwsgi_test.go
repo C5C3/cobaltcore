@@ -11,6 +11,9 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+// Default fills processes and keep-alive and leaves threads unset: the thread
+// default belongs to each front end and is resolved at render time, so a
+// stored threads value is only ever one the resource's owner chose.
 func TestUWSGISpecDefault_FillsZeroValues(t *testing.T) {
 	g := gomega.NewWithT(t)
 
@@ -18,7 +21,7 @@ func TestUWSGISpecDefault_FillsZeroValues(t *testing.T) {
 	u.Default()
 
 	g.Expect(u.Processes).To(gomega.Equal(DefaultUWSGIProcesses))
-	g.Expect(u.Threads).To(gomega.Equal(DefaultUWSGIThreads))
+	g.Expect(u.Threads).To(gomega.BeZero())
 	g.Expect(u.HTTPKeepAlive).To(gomega.HaveValue(gomega.BeTrue()))
 }
 

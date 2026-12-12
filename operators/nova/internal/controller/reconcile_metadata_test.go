@@ -85,8 +85,8 @@ func TestMetadataContainer_SocketTimeoutEnv(t *testing.T) {
 
 		g.Expect(len(env)).To(BeNumerically(">=", 2))
 		g.Expect(env[len(env)-2:]).To(Equal([]corev1.EnvVar{
-			{Name: "OS_DATABASE__CONNECTION_PARAMETERS", Value: "read_timeout=10&write_timeout=10"},
-			{Name: "OS_API_DATABASE__CONNECTION_PARAMETERS", Value: "read_timeout=10&write_timeout=10"},
+			{Name: "OS_DATABASE__CONNECTION_PARAMETERS", Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
+			{Name: "OS_API_DATABASE__CONNECTION_PARAMETERS", Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
 		}))
 	})
 
@@ -229,24 +229,30 @@ func TestReconcileMetadata_ServiceFailureWrapsTheError(t *testing.T) {
 
 // TestBuildMetadataDeployment_RendersResourceDefaults verifies that the
 // metadata API memory follows spec.metadata.uwsgi, beside a 70m CPU request
-// and no CPU limit: 720Mi at the default counts, 1424Mi at four processes, and
-// still 720Mi when only spec.api.uwsgi moves.
+// and no CPU limit: 912Mi at the default counts (two processes of
+// DefaultMetadataUWSGIThreads threads), 1808Mi at four processes, 720Mi at a
+// stored threads: 1, and still 912Mi when only spec.api.uwsgi moves.
 func TestBuildMetadataDeployment_RendersResourceDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(nova *novav1alpha1.Nova)
 		want   string
 	}{
-		{name: "default uWSGI counts", mutate: func(*novav1alpha1.Nova) {}, want: "720Mi"},
+		{name: "default uWSGI counts", mutate: func(*novav1alpha1.Nova) {}, want: "912Mi"},
 		{
 			name:   "four metadata processes",
 			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.Metadata.UWSGI.Processes = 4 },
-			want:   "1424Mi",
+			want:   "1808Mi",
+		},
+		{
+			name:   "stored one metadata thread",
+			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.Metadata.UWSGI.Threads = 1 },
+			want:   "720Mi",
 		},
 		{
 			name:   "four API processes",
 			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.API.UWSGI.Processes = 4 },
-			want:   "720Mi",
+			want:   "912Mi",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

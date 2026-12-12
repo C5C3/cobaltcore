@@ -77,6 +77,17 @@ const (
 // one fact.
 const DefaultSchedulerReplicas int32 = 1
 
+// DefaultUWSGIThreads is the thread count of each uWSGI worker process of the
+// Cinder API when spec.api.uwsgi leaves threads unset. The defaulting webhook
+// does not write it into the resource: the reconciler resolves it at render
+// time, for the command, the memory default and the database user's connection
+// cap, so a stored threads value keeps its meaning. Four threads are held to
+// the gates of the uWSGI thread check in
+// docs/reference/testing/sizing-calibration.md: gate 1 on the cinder-* Tempest
+// legs, gate 2 on the memory per extra thread and gate 3 on the connection caps
+// of e2e-autoscaling.
+const DefaultUWSGIThreads int32 = 4
+
 // CinderWebhook implements defaulting and validation webhooks for the Cinder
 // CRD. Client is injected at startup for cluster-scoped resource lookups (e.g.
 // PriorityClass validation). Production wiring injects mgr.GetAPIReader() — a

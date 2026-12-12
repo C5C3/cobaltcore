@@ -68,10 +68,18 @@ var dbReadinessProbeScript = fmt.Sprintf(
 // The /v3 version document, by contrast, is served without touching the
 // database, so an HTTP probe against it cannot observe a lost DB connection.
 //
-// Timings tolerate a slow-but-reachable database without depooling: the probe
-// timeout sits above the connect timeout, the period above the probe timeout
-// (so probes never overlap), and three consecutive failures (~90s of sustained
-// unreachability) are required before the Pod leaves the Service.
+// Timings tolerate a slow-but-reachable database without depooling, and return
+// the Pod to the Service soon after the database answers again. The probe
+// timeout sits above the connect timeout. The kubelet runs the probes of one
+// container one after another, so a probe that outlasts the 10 s period
+// delays the next one instead of overlapping it. Six consecutive failures are
+// required before the Pod leaves the Service: against a database that refuses
+// the connection each probe fails at once, and the Pod leaves after 50-60 s;
+// inside a partition each probe runs its full 20 s connect timeout, and the
+// Pod leaves after 120-130 s. A threshold of 9 would stretch the partition case
+// to about three minutes. One success returns the Pod, at most about 10 s
+// after the database answers. These figures are computed from the timings,
+// not measured.
 func dbReadinessProbe() *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
@@ -80,9 +88,9 @@ func dbReadinessProbe() *corev1.Probe {
 			},
 		},
 		InitialDelaySeconds: 10,
-		PeriodSeconds:       30,
+		PeriodSeconds:       10,
 		TimeoutSeconds:      25,
-		FailureThreshold:    3,
+		FailureThreshold:    6,
 	}
 }
 
@@ -274,7 +282,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 	if dbConnectionHash != "" {
 		podAnnotations = map[string]string{dbConnectionHashAnnotation: dbConnectionHash}
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI, keystonev1alpha1.DefaultUWSGIThreads)
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      keystone.Namespace,
 		Name:           subResourceName(keystone),
@@ -634,10 +642,11 @@ func uwsgiCommand(uwsgi *keystonev1alpha1.UWSGISpec, federationActive bool) []st
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:        uwsgi,
-		Bind:         bind,
-		WSGIFilePath: "/var/lib/openstack/bin/keystone-wsgi-public",
-		TrailingArgs: []string{"--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"},
+		UWSGI:          uwsgi,
+		DefaultThreads: keystonev1alpha1.DefaultUWSGIThreads,
+		Bind:           bind,
+		WSGIFilePath:   "/var/lib/openstack/bin/keystone-wsgi-public",
+		TrailingArgs:   []string{"--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"},
 	})
 }
 

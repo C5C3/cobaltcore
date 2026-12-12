@@ -53,6 +53,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// [cache]
 	{Section: "cache", Key: "backend", OwnedBy: "operator-computed"},
 	{Section: "cache", Key: "memcache_servers", OwnedBy: "operator-computed"},
+	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every uWSGI thread waits out the timeout once per cache region while Memcached does not answer; the 1.0 s oslo.cache default makes a token request wait about 12 s at four threads"},
 
 	// [memcache]
 	{Section: "memcache", Key: "servers", OwnedBy: "operator-computed"},

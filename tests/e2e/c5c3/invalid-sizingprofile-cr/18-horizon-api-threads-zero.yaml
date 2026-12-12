@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# horizon.api.threads of zero violates the Minimum=1 marker on
+# ProcessSizingSpec, the bound the Horizon child's spec.uwsgi.threads
+# carries. The schema answers (schema-only, as for the service API branch).
+apiVersion: c5c3.io/v1alpha1
+kind: SizingProfile
+metadata:
+  name: c5c3-e2e-sizing-horizon-api-threads-zero
+spec:
+  base: Minimal
+  horizon:
+    api:
+      threads: 0

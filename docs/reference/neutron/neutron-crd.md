@@ -47,7 +47,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release the operator deploys and drives. It governs install and upgrade release tracking: `status.installedRelease` is promoted to this value after a successful db-sync. The schema pattern admits only bare `YYYY.1` or `YYYY.2` values. `release.ParseRelease` also accepts a suffix, but rejects non-cadence minors; the webhook's release-floor check relies on the schema for format and rejects parseable releases below `2026.1`. Kept separate from the image tag so a digest-pinned image still names a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
-| `deployment` | [`commonv1.DeploymentSpec`](../keystone/keystone-crd.md#deploymentspec) | no | `{}` | Pod-level knobs of the API Deployment: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 720Mi memory request and limit at the default `spec.apiServer.uwsgi` counts, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
+| `deployment` | [`commonv1.DeploymentSpec`](../keystone/keystone-crd.md#deploymentspec) | no | `{}` | Pod-level knobs of the API Deployment: `replicas` (default 3), `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and 912Mi memory request and limit at the default `spec.apiServer.uwsgi` counts, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds`, `preStopSleepSeconds`, `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the Neutron API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `jobs` | [`*commonv1.JobSpec`](../keystone/keystone-crd.md#jobspec) | no | `nil` | Sizes, prioritizes and places the pods of the db-sync Job, the db-expand, db-migrate and db-contract upgrade phases, and the ovn-db-sync CronJob. A field left unset falls back to `spec.deployment`. Unset resources default to a `70m` CPU request and `368Mi` memory as request and limit; ovn-db-sync gets the request floor instead (see [OVNDBSyncSpec](#ovndbsyncspec)) |
 | `image` | [`commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | yes | none | The Neutron container image, run by the API pods, both worker Deployments, the migration Jobs, and the ovn-db-sync CronJob. At least one of `tag` or `digest` is required; with both, the digest decides what runs. The field carries no immutability rule |
@@ -149,7 +149,7 @@ select. The RPC worker counts live in `[DEFAULT]` and are fixed at zero.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `uwsgi` | [`*commonv1.UWSGISpec`](../keystone/keystone-crd.md#uwsgispec) | no | `nil` | uWSGI application-server parameters: `processes` (default 2), `threads` (default 1), `httpKeepAlive` (default true), `harakiri` and `httpKeepAliveTimeout` (both omitted when nil). A CEL rule and the webhook agree that `httpKeepAliveTimeout` may only be set while `httpKeepAlive` is true |
+| `uwsgi` | [`*commonv1.UWSGISpec`](../keystone/keystone-crd.md#uwsgispec) | no | `nil` | uWSGI application-server parameters: `processes` (default 2), `threads` (unset unless written, rendered as `DefaultUWSGIThreads`, 4), `httpKeepAlive` (default true), `harakiri` and `httpKeepAliveTimeout` (both omitted when nil). A CEL rule and the webhook agree that `httpKeepAliveTimeout` may only be set while `httpKeepAlive` is true |
 
 The concurrency this block declares also sizes the database. The SQL user's
 `max_user_connections` cap is `(pods + 2) x processes x (5 + threads - 1)`, plus
@@ -160,7 +160,9 @@ Terminating. The 5 is oslo.db's `max_pool_size`
 default, which the rendered `[database]` section does not override: a neutron
 process keeps up to that many pooled connections once load has touched it. A
 single-threaded API process measured 4 to 5 under plain port CRUD, and every
-uWSGI thread beyond the first adds one. Below that cap the last processes to
+uWSGI thread beyond the first adds one. The default topology (three API pods of
+two processes and four threads, three replicas per worker Deployment) sizes to
+`(3+2)×2×(5+3) + 2×(3+2)×5 + 2 = 132`. Below that cap the last processes to
 start fail their pool with MySQL error 1226 and crash-loop their pod, and under
 load the process that opens the connection past it answers HTTP 500.
 
@@ -373,8 +375,9 @@ before the override is applied, so the placeholder has to be syntactically
 valid.
 
 The API container alone carries a fifth override with a plain value,
-`OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`, which
-bounds every socket read and write of its database connections to 10 seconds.
+`OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
+which bounds a connection attempt to 5 seconds and every socket read and write
+of its database connections to 10 seconds.
 The operator omits it while `spec.extraConfig.database.connection_parameters` is
 set and renders the user's value into `neutron.conf`. The RPC and maintenance
 workers, the OVN database sync CronJob and the migration Jobs carry nothing; see

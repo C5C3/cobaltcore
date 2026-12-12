@@ -3471,6 +3471,38 @@ FIXTURES: tuple[Fixture, ...] = (
             + "        nodeNetwork: 1500\n"
         ),
     ),
+    Fixture(
+        filename="175-sizing-horizon-api-threads-zero.yaml",
+        comment=(
+            "spec.sizing.horizon.api.threads of zero violates the Minimum=1 marker on\n"
+            "ProcessSizingSpec, the bound the Horizon child's spec.uwsgi.threads carries.\n"
+            "The schema answers (schema-only, as for the service API branch)."
+        ),
+        name="cp-sizing-horizon-api-threads-zero",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        sizing=(
+            "  sizing:\n"
+            "    horizon:\n"
+            "      api:\n"
+            "        threads: 0\n"
+        ),
+    ),
+    Fixture(
+        filename="176-sizing-database-max-connections-below-minimum.yaml",
+        comment=(
+            "spec.sizing.database.maxConnections of 9 violates the Minimum=10 marker;\n"
+            "the webhook mirrors it with \"must be between 10 and 100000\"."
+        ),
+        name="cp-sizing-db-max-connections-below-minimum",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        sizing=(
+            "  sizing:\n"
+            "    database:\n"
+            "      maxConnections: 9\n"
+        ),
+    ),
     # --- transition wave H: Cinder entry type freeze
     #     (Test: c5c3-invalid-cr-cinder-type-freeze) ---
     Fixture(

@@ -1806,6 +1806,20 @@ spec:
                     maximum: 512
                     minimum: 1
                     type: integer
+                  maxConnections:
+                    description: |-
+                      MaxConnections is the server-wide connection limit of every MariaDB
+                      member (max_connections). Unset takes the base profile's limit (1000
+                      under Standard, none under Minimal); a resolved sizing without a limit
+                      leaves the MariaDB's my.cnf as it is, and the server runs its own
+                      default of 151. The value is a fixed limit and does not follow the
+                      live topology: it must cover the connection caps of every service
+                      database user plus the clients of the database itself. A change rolls
+                      the Galera members one by one.
+                    format: int32
+                    maximum: 100000
+                    minimum: 10
+                    type: integer
                   nodeSelector:
                     additionalProperties:
                       type: string
@@ -2733,6 +2747,11 @@ spec:
                         description: PriorityClassName sets the pods' priority class;
                           "" sets none.
                         type: string
+                      processes:
+                        description: Processes is the uWSGI process count.
+                        format: int32
+                        minimum: 1
+                        type: integer
                       replicas:
                         description: Replicas is the pod count.
                         format: int32
@@ -2829,6 +2848,11 @@ spec:
                           - whenUnsatisfiable
                           type: object
                         type: array
+                      threads:
+                        description: Threads is the thread count per uWSGI process.
+                        format: int32
+                        minimum: 1
+                        type: integer
                       tolerations:
                         description: Tolerations let the pods onto nodes with matching
                           taints.

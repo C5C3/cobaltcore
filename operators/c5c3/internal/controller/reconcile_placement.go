@@ -289,11 +289,12 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	pl.Spec.Gateway = cp.Spec.Services.Placement.Gateway.DeepCopy()
 
 	// Project the resolved spec.sizing.placement onto the API Deployment, the
-	// uWSGI and autoscaling blocks and the Job pods. spec.apiServer is set only
-	// when the sizing names a process or thread count, so the child-side uWSGI
-	// defaults apply otherwise. What stays unprojected is the child's own:
-	// network policy, logging, the graceful-termination timings, the rollout
-	// strategy and affinity.
+	// uWSGI and autoscaling blocks and the Job pods. spec.apiServer always
+	// carries the thread count, the sizing's or the front end's default, so a
+	// thread count the child stored before is replaced (projectUWSGI). An unset
+	// process count stays with the child-side uWSGI default. What stays
+	// unprojected is the child's own: network policy, logging, the
+	// graceful-termination timings, the rollout strategy and affinity.
 	sizing, err := r.effectiveSizing(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("resolving sizing: %w", err)
@@ -303,10 +304,8 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 		plSizing = *sizing.Placement
 	}
 	uwsgi, autoscaling, budget := projectAPI(&pl.Spec.Deployment, sizing.PodPlacementSpec, plSizing.API,
-		placementv1alpha1.APIPodSelector(pl.Name))
-	if uwsgi != nil {
-		pl.Spec.APIServer = &placementv1alpha1.APIServerSpec{UWSGI: uwsgi}
-	}
+		placementv1alpha1.APIPodSelector(pl.Name), placementv1alpha1.DefaultUWSGIThreads)
+	pl.Spec.APIServer = &placementv1alpha1.APIServerSpec{UWSGI: uwsgi}
 	pl.Spec.Autoscaling = autoscaling
 	pl.Spec.PodDisruptionBudget = budget
 	pl.Spec.Jobs = projectJobs(plSizing.Jobs)

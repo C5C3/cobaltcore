@@ -735,11 +735,12 @@ The patches lower requests and change no limit.
 | MaxScale | `openstack-db-maxscale` CR, 2 replicas | CR deleted, no `maxScaleRef` |
 | Storage class | `ceph-rbd` | `standard` |
 | Resources | operator defaults (none) | memory request and limit `1Gi`, no CPU |
+| `max_connections` (`spec.myCnf`) | `1000` | `1000`, kept from the base |
 
 The memory request takes the single database out of the BestEffort class, which
 the kernel OOM killer drains first when parallel e2e suites exhaust the memory
 of the kind node. Every service workload already requests between 368Mi and
-2064Mi of memory, and no service container carries a default CPU limit. The CPU
+2256Mi of memory (912Mi for an API pod of two uWSGI processes of four threads), and no service container carries a default CPU limit. The CPU
 fields stay unset on purpose: a 500m request left pods Pending in the Keystone
 E2E job (#970), and a limit would throttle the liveness probe the overlay relaxes.
 

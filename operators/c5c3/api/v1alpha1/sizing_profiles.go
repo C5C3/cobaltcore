@@ -28,13 +28,27 @@ const minimalServiceCPURequest = "15m"
 // tests/unit/deploy/mariadb_applier_threads.bats keeps the two equal.
 const StandardDatabaseApplierThreads int32 = 4
 
+// StandardDatabaseMaxConnections is the server-wide connection limit of every
+// MariaDB member under the Standard profile. The connection caps the service
+// operators give their database users at the default topology and four uWSGI
+// threads sum to 825: Keystone 52, Barbican 42, Glance 92, Placement 82,
+// Neutron 132, Cinder 107 with one backend, the Nova API 156 and the Nova
+// cell 162. The remaining 175 cover root, the mariadb-operator, the metrics
+// exporter, MaxScale's monitor and Galera itself. The server default of 151
+// is below the sum, so one slow database would leave the services waiting on
+// "Too many connections" before their own caps apply.
+// deploy/bases/infrastructure/mariadb.yaml follows it, and
+// tests/unit/deploy/mariadb_max_connections.bats keeps the two equal.
+const StandardDatabaseMaxConnections int32 = 1000
+
 // BuiltinSizing returns the sizing of the built-in profile name, as a fresh
 // value on every call so a caller can never change the next caller's result.
 // An empty or unknown name returns Standard's sizing.
 //
 // Standard reproduces the replica counts and the database volume size a
 // ControlPlane without sizing always projected, sets the Galera applier
-// threads to StandardDatabaseApplierThreads, and sets nothing else: every
+// threads to StandardDatabaseApplierThreads and the database connection limit
+// to StandardDatabaseMaxConnections, and sets nothing else: every
 // other value stays with the child operators' render-time defaults and the
 // backing-service operators' defaults, except that a multi-replica backing
 // service takes its anti-affinity and disruption budget from the projection,
@@ -69,6 +83,7 @@ func standardSizing() SizingSpec {
 			Replicas:       ptr.To(commonv1.DefaultReplicas),
 			StorageSize:    commonv1.DatabaseStorageSizeDefault,
 			ApplierThreads: ptr.To(StandardDatabaseApplierThreads),
+			MaxConnections: ptr.To(StandardDatabaseMaxConnections),
 		},
 		Cache:     &CacheSizingSpec{Replicas: ptr.To(commonv1.DefaultReplicas)},
 		Messaging: &MessagingSizingSpec{ScaledSizingSpec: ScaledSizingSpec{Replicas: ptr.To(commonv1.DefaultReplicas)}},
@@ -142,10 +157,18 @@ func minimalSizing() SizingSpec {
 		}},
 		SecretStore: ptr.To(memoryBound("35m", "64Mi")),
 		Keystone:    &KeystoneSizingSpec{API: api(), Jobs: jobs()},
-		Horizon:     &HorizonSizingSpec{API: &HorizonAPISizingSpec{DeploymentSizingSpec: minimalDeployment()}},
-		Glance:      &APIServiceSizingSpec{API: api(), Jobs: jobs()},
-		Placement:   &APIServiceSizingSpec{API: api(), Jobs: jobs()},
-		Barbican:    &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		// The dashboard keeps two processes of one thread each: one process
+		// would leave the readiness probe queued behind a single slow request,
+		// and four threads would move the node budget that
+		// hack/ci-check-node-budget.sh gates. Standard sets no counts, so the
+		// Horizon thread default applies there.
+		Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{
+			DeploymentSizingSpec: minimalDeployment(),
+			ProcessSizingSpec:    ProcessSizingSpec{Processes: ptr.To[int32](2), Threads: ptr.To[int32](1)},
+		}},
+		Glance:    &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		Placement: &APIServiceSizingSpec{API: api(), Jobs: jobs()},
+		Barbican:  &APIServiceSizingSpec{API: api(), Jobs: jobs()},
 		Neutron: &NeutronSizingSpec{
 			API:     api(),
 			Workers: &WorkersSizingSpec{ScaledSizingSpec: minimalDeployment().ScaledSizingSpec},

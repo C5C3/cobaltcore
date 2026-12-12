@@ -50,6 +50,7 @@ timeout = 60
 backend = dogpile.cache.pymemcache
 enabled = true
 memcache_servers = memcached:11211
+socket_timeout = 0.25
 
 [cinder]
 auth_type = password
@@ -165,6 +166,7 @@ connection = mysql+pymysql://placeholder
 backend = dogpile.cache.pymemcache
 enabled = true
 memcache_servers = memcached:11211
+socket_timeout = 0.25
 
 [database]
 connection = mysql+pymysql://placeholder

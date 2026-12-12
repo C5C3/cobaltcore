@@ -45,15 +45,16 @@
 #   4.   The behavior block reaches the Keystone child and its HPA, all seven
 #        HPAs target 150% CPU, the budgets follow the HPA minimum except
 #        Placement's, which its sizing sets to maxUnavailable: 1, and the
-#        Keystone cap is sized from maxReplicas: (3+2)×2×(1+1)+2 = 22.
+#        Keystone cap is sized from maxReplicas: (3+2)×2×(4+1)+2 = 52.
 #   5.   The verticalAutoscaling blocks reach the children, every opted-in
 #        workload has its VPA and no HPA-scaled one has, the Raft VPAs carry
 #        the request floor, the recommender serves the Northbound database,
 #        and removing the Neutron opt-in removes its two VPAs.
 #   6-8. Token load scales Keystone from one pod to three ready pods above a
 #        150% peak, and the fleet fits its cap (check-connection-cap.sh).
-#   9-10. A request burst reaches every pinned API, each fits its cap, and the
-#        server-wide total stays below @@max_connections.
+#   9-10. A request burst reaches every pinned API, each fits its cap at four
+#        threads, @@max_connections is the 1000 the fixture's sizing sets,
+#        and the server-wide total stays below it.
 #   11.  The load ends clean and Keystone is back at one pod within 240 s,
 #        which the default 300 s scale-down window would not allow.
 #   12.  At one pod the budget allows one disruption, and an Eviction of that
@@ -309,9 +310,9 @@ spec:
             "$(kubectl get placement cp-autoscaling-placement -n "${NS}" -o jsonpath='{.spec.podDisruptionBudget.maxUnavailable}')"
 
           # keystoneMaxUserConnections: (pods+2) × processes × (threads+1) + 2
-          # with pods = maxReplicas 3, two processes and one thread. Sized from
-          # the one projected replica it would be 14.
-          assert_eq "User ${KEYSTONE} spec.maxUserConnections" 22 \
+          # with pods = maxReplicas 3, two processes and four threads. Sized
+          # from the one projected replica it would be 32.
+          assert_eq "User ${KEYSTONE} spec.maxUserConnections" 52 \
             "$(kubectl get users.k8s.mariadb.com "${KEYSTONE}" -n "${NS}" -o jsonpath='{.spec.maxUserConnections}')"
   # ── Step 5: the opt-in VerticalPodAutoscalers ───────────────────────────
   - name: vertical-autoscaling
@@ -613,10 +614,13 @@ spec:
           done
           ./check-connection-cap.sh cp-autoscaling-nova cp-autoscaling-nova-api cp-autoscaling-nova
 
-          # The server-wide budget the caps share.
+          # The server-wide budget the caps share: the max_connections that
+          # the fixture's sizing.database.maxConnections makes the ControlPlane
+          # write into openstack-db's myCnf, the figure Standard sets.
           out="$(./mariadb-sql.sh "SELECT (SELECT COUNT(*) FROM information_schema.PROCESSLIST), @@max_connections")"
           read -r total max <<<"${out}"
           echo "MariaDB: ${total} connections, max_connections ${max}"
+          [ "${max}" -eq 1000 ] || { echo "ERROR: max_connections ${max}, want 1000"; exit 1; }
           if [ "${total}" -ge "${max}" ]; then
             echo "ERROR: ${total} connections reach the server-wide max_connections of ${max}"; exit 1
           fi

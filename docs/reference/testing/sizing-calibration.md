@@ -626,6 +626,60 @@ keeps its memory. At two processes it renders `720Mi` instead of `512Mi`, and at
 four `1424Mi` instead of `800Mi`. A Glance API renders `1040Mi` at one process and
 `2064Mi` at two.
 
+## uWSGI thread check
+
+Every uWSGI front end runs four threads per process when its resource sets no
+thread count. Each front end has a constant of its own, so a front end that
+fails a gate below goes back to one thread without moving the others:
+
+| Front end | Constant | Value |
+| --- | --- | --- |
+| Keystone | `DefaultUWSGIThreads` in `operators/keystone/api/v1alpha1/keystone_webhook.go` | 4 |
+| Glance | `DefaultUWSGIThreads` in `operators/glance/api/v1alpha1/glance_webhook.go` | 4 |
+| Placement | `DefaultUWSGIThreads` in `operators/placement/api/v1alpha1/placement_webhook.go` | 4 |
+| Barbican | `DefaultUWSGIThreads` in `operators/barbican/api/v1alpha1/barbican_webhook.go` | 4 |
+| Neutron | `DefaultUWSGIThreads` in `operators/neutron/api/v1alpha1/neutron_webhook.go` | 4 |
+| Cinder | `DefaultUWSGIThreads` in `operators/cinder/api/v1alpha1/cinder_webhook.go` | 4 |
+| Nova API | `DefaultAPIUWSGIThreads` in `operators/nova/api/v1alpha1/nova_webhook.go` | 4 |
+| Nova metadata API | `DefaultMetadataUWSGIThreads` in `operators/nova/api/v1alpha1/nova_webhook.go` | 4 |
+| Horizon | `DefaultUWSGIThreads` in `operators/horizon/api/v1alpha1/horizon_webhook.go` | 4 |
+
+The check runs on one CI run of the pull request head with the labels
+`ci:full` and `ci:measure-sizing`, and has three gates:
+
+1. **Service code under threads.** The Tempest legs that exercise the front
+   end are green on 2026.1 and 2026.2, and the leg's `recommendations.tsv`
+   shows `threads` 4 for its container. The `keystone-*`, `barbican-*`,
+   `glance-*`, `cinder-*` and `neutron-*` legs cover their services, and the
+   `nova-*` legs cover the Nova API, the metadata API and Placement, which has
+   no leg of its own. Horizon has no Tempest leg. Its gate is the
+   `e2e-controlplane-sso` job, whose fixture sets
+   `sizing.horizon.api.threads: 4`, together with the suites under
+   `tests/e2e/horizon/`.
+2. **Memory per extra thread.** `python3 hack/derive-sizing-figures.py` on the
+   run's artifacts exits 0 and derives `memoryBase` at or below `16Mi`,
+   `defaultMemoryPerProcess` at or below `352Mi` and `glanceMemoryPerProcess`
+   at or below `1Gi`. A higher figure raises `memoryPerExtraThread` in
+   `internal/common/types/resources.go` and the `32Mi` the script subtracts
+   per extra thread together, in steps of `16Mi`, until the three figures hold.
+3. **Database connections.** `tests/e2e-autoscaling` passes with `threads: 4`
+   on Keystone and the six pinned APIs, so `check-connection-cap.sh` checks
+   every SQL user, and the server-wide total, at four threads. A user whose
+   live connections exceed its cap gets the per-process constant of its
+   operator's formula raised to the observed peak, with the measurement in the
+   constant's comment.
+
+A red leg counts against a front end only when the same leg is green with that
+front end's fixture pinned to `threads: 1`. The front end's constant then
+becomes 1, and its row below names the gate it failed. Gates 2 and 3 correct a
+figure and never lower a thread count.
+
+### Recorded check
+
+No gate run is recorded on this page yet. The run records one row per front
+end and release: the run id, the legs, the result of each gate (with the
+pinned run where one ran), and the resulting default.
+
 ## Metadata agent memory
 
 The memory of the `NeutronMetadataAgent` containers is `metadataAgentMemory` in

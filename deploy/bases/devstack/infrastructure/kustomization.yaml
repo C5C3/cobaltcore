@@ -91,11 +91,11 @@ patches:
         # whichever suite was waiting on DatabaseReady at that moment failed.
         # The request moves the database below the service pods in the
         # killer's order and makes the scheduler account for it; the equal
-        # limit bounds mariadbd (server defaults: 128M buffer pool, 151
-        # connections) so an undersized value surfaces as OOMKilled against
-        # a limit instead of a restart nobody can attribute. No CPU: a 500m
-        # request left pods Pending on the 4-vCPU keystone leg (#970), and a
-        # CPU limit would throttle the SELECT 1 probe relaxed above.
+        # limit bounds mariadbd (128M buffer pool; max_connections 1000 from
+        # the base's myCnf) so an undersized value surfaces as OOMKilled
+        # against a limit instead of a restart nobody can attribute. No CPU: a
+        # 500m request left pods Pending on the 4-vCPU keystone leg (#970),
+        # and a CPU limit would throttle the SELECT 1 probe relaxed above.
         resources:
           requests:
             memory: 1Gi

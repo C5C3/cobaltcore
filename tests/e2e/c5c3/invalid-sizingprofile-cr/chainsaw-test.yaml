@@ -170,6 +170,26 @@ spec:
             ($error != null): true
             (contains($error, 'spec.database.applierThreads')): true
             (contains($error, 'should be less than or equal to 512')): true
+  # A Horizon thread count of 0 at spec.horizon.api.threads must be rejected by
+  # the Minimum=1 marker on ProcessSizingSpec (schema-only).
+  - try:
+    - apply:
+        file: 18-horizon-api-threads-zero.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.horizon.api.threads')): true
+            (contains($error, 'should be greater than or equal to 1')): true
+  # A database connection limit of 100001 at spec.database.maxConnections must
+  # be rejected by the Maximum=100000 marker; the webhook mirrors it.
+  - try:
+    - apply:
+        file: 19-database-max-connections-above-maximum.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.database.maxConnections')): true
+            (contains($error, 'should be less than or equal to 100000')): true
   # A sizing podDisruptionBudget with both minAvailable and maxUnavailable must
   # be rejected by the CEL rule on PodDisruptionBudgetSpec, which answers before
   # the webhook twin.

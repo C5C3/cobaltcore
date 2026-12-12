@@ -34,6 +34,26 @@ import (
 // it without a scheme registration.
 var MemcachedGVK = schema.GroupVersionKind{Group: "memcached.c5c3.io", Version: "v1beta1", Kind: "Memcached"}
 
+// SocketTimeout is the [cache] socket_timeout, in seconds, of every
+// oslo.cache section an operator renders (Keystone and Nova). The service
+// images patch dogpile.cache so that oslo.cache hands it to pymemcache as the
+// connect and read timeout of each cache call
+// (nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch). dogpile
+// keeps one pymemcache client per cache region in every uWSGI thread, and
+// each client waits out the timeout on its own when Memcached stops
+// answering, so a request on a thread whose clients have not yet counted the
+// server as dead waits one timeout per region it touches. Keystone has eight
+// regions. At oslo.cache's default of 1.0 s and four threads per process, a
+// token issue waited about 12 s under a Memcached partition, and token
+// validations ran into the 15 s client timeout of
+// tests/e2e-chaos/memcached-network-partition: four failures on CI run
+// 48950666167, two and three on two kind runs, against a budget of two. At
+// 0.25 s three kind runs at four threads counted none, with 230 to 234
+// requests in the fault window, as many as one thread at 1.0 s (222 and
+// 232). Memcached in the cluster answers in well under a millisecond; a call
+// slower than the timeout is a cache miss.
+const SocketTimeout = "0.25"
+
 // NewMemcached returns an empty unstructured object of MemcachedGVK, for Get
 // and for watches.
 func NewMemcached() *unstructured.Unstructured {

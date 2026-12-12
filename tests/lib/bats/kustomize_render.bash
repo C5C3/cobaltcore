@@ -9,11 +9,12 @@
 #   load '../../lib/bats/kustomize_render'
 #
 # Loaded by cert_manager_release, gateway_certificates,
-# mariadb_applier_threads, maxscale_single_writer, maxscale_tls_issuer,
-# metal_stack_ceph, metal_stack_chaos_mesh, metal_stack_controlplane,
-# metal_stack_dizzy_soak, metal_stack_dizzy, metal_stack_hypervisor,
-# metal_stack_nfs, metal_stack_overlay and metal_stack_prometheus under
-# tests/unit/deploy/. render writes RENDERED, which val and count_named read.
+# mariadb_applier_threads, mariadb_max_connections, maxscale_single_writer,
+# maxscale_tls_issuer, metal_stack_ceph, metal_stack_chaos_mesh,
+# metal_stack_controlplane, metal_stack_dizzy_soak, metal_stack_dizzy,
+# metal_stack_hypervisor, metal_stack_nfs, metal_stack_overlay and
+# metal_stack_prometheus under tests/unit/deploy/. render writes
+# RENDERED, which val and count_named read.
 #
 # How a render that cannot be read is reported (a skip without kustomize or
 # yq, a failure on a failing or empty build) is one rule. Kept here so a

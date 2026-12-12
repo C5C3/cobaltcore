@@ -1924,9 +1924,9 @@ keeps the per-CR `e2e-operator` job and `make e2e` from sweeping it up.
 | --- | --- |
 | 1. `controlplane-ready` | Keycloak, OpenLDAP, and the per-CP Horizon `SECRET_KEY` ExternalSecret come up; the ControlPlane reaches aggregate `Ready` |
 | 2. `backends-ready` | Both `KeystoneIdentityBackend` CRs reach `Ready` and the Keystone child reports `IdentityBackendsReady=AllBackendsProjected` |
-| 3. `projections` | Attaching the backends is the ONLY action taken, yet the Horizon child now carries the websso choices and multi-domain support, and the Keystone child the trusted origin and the `dev`-tagged sidecar image |
+| 3. `projections` | Attaching the backends is the ONLY action taken, yet the Horizon child now carries the websso choices and multi-domain support, and the Keystone child the trusted origin and the `dev`-tagged sidecar image. The Horizon child also carries `spec.uwsgi` with `processes: 2` from the `Minimal` profile and `threads: 4` from the fixture's `sizing.horizon.api.threads` |
 | 4. `rendered-settings` | The rendered `local_settings.py` carries `WEBSSO_ENABLED`, `WEBSSO_USE_HTTP_REFERER = False`, `SECURE_PROXY_SSL_HEADER`, and multi-domain support — but neither `OPENSTACK_KEYSTONE_DOMAIN_DROPDOWN` nor `OPENSTACK_KEYSTONE_DOMAIN_CHOICES`, which would bound the domain field to the domains the operator can enumerate |
-| 5. `browser-sso-round-trip` | Waits for the Horizon **and** the Keystone child to observe their final spec and for both Deployments' rollouts to land, then one in-cluster browser, one cookie jar, three flows: (a) the login page offers the SSO choice and a free-text domain field; (b) the websso round trip completes through the gateway against the origin Keystone matches verbatim; (c) an LDAP-domain user logs in through that field |
+| 5. `browser-sso-round-trip` | Waits for the Horizon **and** the Keystone child to observe their final spec and for both Deployments' rollouts to land, and checks that the Horizon container command carries `--processes 2 --threads 4`. Then one in-cluster browser, one cookie jar, three flows: (a) the login page offers the SSO choice and a free-text domain field; (b) the websso round trip completes through the gateway against the origin Keystone matches verbatim; (c) an LDAP-domain user logs in through that field |
 | 6. `detach` | Deleting both backends clears `spec.websso` and `spec.multiDomain`; `trustedDashboards` survives, since it is derived from `services.horizon`, not from the backends |
 | 7. `controlplane-multi-domain` | With no backend attached, a patched `services.horizon.multiDomain` dropdown over `Default` and `cobaltcore-local` reaches the Horizon child as written, with `defaultDomain: Default` resolved and no websso block, together with `services.horizon.session.backend: Cache`. Once both rollouts finish, the rendered `local_settings.py` carries `OPENSTACK_KEYSTONE_DOMAIN_DROPDOWN`, `OPENSTACK_KEYSTONE_DOMAIN_CHOICES`, the cache session engine and the sessions prefix `horizon-sessions-c434a8949d7f`, the login page offers the domain select, and `leela` of the SQL-backed domain `cobaltcore-local` gets a 32-character `sessionid` through it. Her session, loaded in a dashboard pod, holds `domain_token`, and no current dashboard pod logs `Using signed cookies as SESSION_ENGINE` |
 
@@ -1963,12 +1963,19 @@ changes that make the caps testable and a third that makes the VPAs testable:
   sets no cap, so only a Static user carries one. Nothing seeds the Static KV
   paths, so the suite writes `kv-v2/openstack/<service>/openstack/cp-autoscaling/db`
   for each service (and `…/nova/…/api-db`) before it applies the plane.
-- `spec.sizing`: Keystone runs two uWSGI processes and autoscales from one pod
-  to three on `targetCPUUtilization: 150`, with a `scaleDown` behavior of a
-  15 s window and a `Percent 100 / 15 s` policy. Glance, Placement, Barbican,
-  Neutron, Cinder and Nova run `minReplicas = maxReplicas = 2`, which the HPA
+- `spec.sizing`: every database-backed API runs `threads: 4` instead of the one
+  thread `Minimal` pins, so each cap is checked at the thread count a `Standard`
+  ControlPlane projects (gate 3 of the
+  [uWSGI thread check](sizing-calibration.md#uwsgi-thread-check)). Keystone runs two uWSGI
+  processes and autoscales from one pod to three on
+  `targetCPUUtilization: 150`, with a `scaleDown` behavior of a 15 s window
+  and a `Percent 100 / 15 s` policy. Glance, Placement, Barbican, Neutron,
+  Cinder and Nova run `minReplicas = maxReplicas = 2`, which the HPA
   controller enforces before it reads any metric, so each is checked at its
-  maximum without a load of its own.
+  maximum without a load of its own. `database.maxConnections: 1000` gives
+  the MariaDB the limit `Standard` sets and `Minimal` leaves unset: the
+  job's infrastructure carries no MariaDB, so the plane creates
+  `openstack-db` and writes the limit into its `myCnf`.
 - `verticalAutoscaling` on three components no HPA scales:
   `neutron.workers` (`InPlaceOrRecreate`, `maxAllowed.cpu: "1"`),
   `cinder.scheduler` (`Auto`, `minReplicas: 1`, `maxAllowed.cpu: "1"`) and
@@ -1982,13 +1989,13 @@ changes that make the caps testable and a third that makes the VPAs testable:
 | 1. `preflight` (3m) | metrics-server serves `/apis/metrics.k8s.io/v1beta1/nodes`, and the `controlplanes.c5c3.io` CRD exists |
 | 2. `seed-and-apply` (5m) | The eight Static KV paths are seeded with a password generated inside the OpenBao pod, the suite's broker vhost and messaging Secret are created, and the OVNCentral and the ControlPlane are applied |
 | 3. `controlplane-ready` (45m) | The ControlPlane reaches `Ready` |
-| 4. `projection-and-shape` (5m) | The Keystone child and its HPA carry the `scaleDown` behavior; all seven HPAs target 150% CPU; Keystone runs one ready pod and every pinned API two; Keystone's PDB carries `maxUnavailable: 1`; the Placement child carries `spec.podDisruptionBudget.maxUnavailable: 1` from its sizing and its PDB `maxUnavailable: 1` without `minAvailable`, while the other five pinned PDBs carry `minAvailable: 1` without `maxUnavailable`; User `cp-autoscaling-keystone` carries `maxUserConnections: 22`, `(3+2)×2×(1+1)+2` |
+| 4. `projection-and-shape` (5m) | The Keystone child and its HPA carry the `scaleDown` behavior; all seven HPAs target 150% CPU; Keystone runs one ready pod and every pinned API two; Keystone's PDB carries `maxUnavailable: 1`; the Placement child carries `spec.podDisruptionBudget.maxUnavailable: 1` from its sizing and its PDB `maxUnavailable: 1` without `minAvailable`, while the other five pinned PDBs carry `minAvailable: 1` without `maxUnavailable`; User `cp-autoscaling-keystone` carries `maxUserConnections: 52`, `(3+2)×2×(4+1)+2` |
 | 5. `vertical-autoscaling` (15m) | The three sizing blocks reach the Neutron, Cinder and Nova children; each of the seven opted-in workloads has a VPA named like it, labelled with its CR, targeting its Deployment or StatefulSet, with the one `*` container policy (`RequestsOnly`, `cpu` and `memory`); the Cinder and Nova VPAs carry their update policy and bounds, and both Neutron worker VPAs `InPlaceOrRecreate`, and the two Raft VPAs the `minAllowed` floor of `70m` and `256Mi`; Keystone has no VPA and no workload has both a VPA and an HPA; `VPAReady` is `True/VPAReady` on the four opted-in children and `True/VPANotRequired` on the other four; the recommender provides a memory recommendation for the Northbound database's `ovsdb` container within 600 s and marks no VPA `ConfigUnsupported`; removing the Neutron block removes its two VPAs, turns its `VPAReady` to `VPANotRequired`, and leaves the other five |
 | 6. `start-load` (7m) | Keystone is at one pod (HPA `desiredReplicas: 1`, one ready replica) within 240 s, whatever the plane's own traffic scaled it to after step 4, and only then the load Job is applied and its pod runs |
 | 7. `scale-out` (8m) | The Keystone HPA reaches `desiredReplicas: 3` and the Deployment three ready pods; the peak `averageUtilization` seen is above 150. The step polls until it has seen both |
 | 8. `keystone-at-maximum` (5m) | `check-connection-cap.sh` for Keystone at three pods, retried for up to 240 s while the load reaches the pods the HPA just added |
 | 9. `service-burst` (8m) | The burst Job completes with six `RESULT` lines at `fail=0` |
-| 10. `pinned-at-maximum` (10m) | `check-connection-cap.sh` for the six pinned APIs (Nova with its API and cell users), and the server-wide connection count stays below `@@max_connections` |
+| 10. `pinned-at-maximum` (10m) | `check-connection-cap.sh` for the six pinned APIs (Nova with its API and cell users), `@@max_connections` is the 1000 that the fixture's `sizing.database.maxConnections` makes the ControlPlane write into `openstack-db`, and the server-wide connection count stays below it |
 | 11. `load-result-and-scale-in` (20m) | The load Job completes with `fail=0` and at least 300 requests, and Keystone is back at one ready pod within 240 s, which the default 300 s window would not allow. Completed CronJob pods that match the Keystone scale target are removed while it polls (see below) |
 | 12. `pdb-at-minimum` (8m) | Keystone's PDB allows one disruption, an Eviction of the remaining pod is admitted, and the Deployment and the Keystone child return to one ready pod and `Ready` |
 | 13. `behavior-removal` (5m) | A JSON patch removes the Keystone behavior; the child carries none and the HPA's scale-down window reads 300 (or `spec.behavior` is absent) |

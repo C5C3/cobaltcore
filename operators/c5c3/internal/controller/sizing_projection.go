@@ -14,7 +14,7 @@ import (
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
-	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
+	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
 // The helpers below write every field they own on every pass, set or not, so
@@ -153,10 +153,13 @@ func projectDeployment(
 
 // projectAPI projects a service API component onto its Deployment d and
 // returns the uWSGI, autoscaling and podDisruptionBudget blocks the caller
-// places on the child. All three are fresh values that alias nothing in a, and
-// nil for a nil a.
+// places on the child. All three are fresh values that alias nothing in a.
+// The autoscaling and podDisruptionBudget blocks are nil for a nil a, and the
+// uWSGI block is never nil: its thread count falls back to defaultThreads, the
+// thread default of the child's front end (projectUWSGI).
 func projectAPI(
 	d *commonv1.DeploymentSpec, top c5c3v1alpha1.PodPlacementSpec, a *c5c3v1alpha1.APISizingSpec, selector map[string]string,
+	defaultThreads int32,
 ) (*commonv1.UWSGISpec, *commonv1.AutoscalingSpec, *commonv1.PodDisruptionBudgetSpec) {
 	var deployment *c5c3v1alpha1.DeploymentSizingSpec
 	var processes c5c3v1alpha1.ProcessSizingSpec
@@ -169,7 +172,7 @@ func projectAPI(
 		budget = a.PodDisruptionBudget
 	}
 	projectDeployment(d, top, deployment, commonv1.DefaultReplicas, selector)
-	return projectUWSGI(processes), autoscaling.DeepCopy(), budget.DeepCopy()
+	return projectUWSGI(processes, defaultThreads), autoscaling.DeepCopy(), budget.DeepCopy()
 }
 
 // projectWorker projects an RPC worker component onto its Deployment d and
@@ -192,21 +195,18 @@ func projectWorker(
 	return ptr.To(*workers)
 }
 
-// projectUWSGI returns the uWSGI block of a process sizing, or nil when it
-// sets neither count. A count it leaves unset stays zero, which the child's
+// projectUWSGI returns the uWSGI block of a process sizing. It always returns
+// a block and always sets the thread count: an unset threads takes
+// defaultThreads, the thread default of the child's front end. The forced
+// apply then replaces a thread count the child stored before, such as the
+// threads: 1 an older CRD default wrote, with the count the operator renders
+// for an unset field. An unset processes stays zero, which the child's
 // defaulting fills.
-func projectUWSGI(p c5c3v1alpha1.ProcessSizingSpec) *commonv1.UWSGISpec {
-	if p.Processes == nil && p.Threads == nil {
-		return nil
+func projectUWSGI(p c5c3v1alpha1.ProcessSizingSpec, defaultThreads int32) *commonv1.UWSGISpec {
+	return &commonv1.UWSGISpec{
+		Processes: ptr.Deref(p.Processes, 0),
+		Threads:   ptr.Deref(p.Threads, defaultThreads),
 	}
-	u := &commonv1.UWSGISpec{}
-	if p.Processes != nil {
-		u.Processes = *p.Processes
-	}
-	if p.Threads != nil {
-		u.Threads = *p.Threads
-	}
-	return u
 }
 
 // projectJobs returns the spec.jobs block of a Job sizing, or nil when it sets
@@ -223,13 +223,11 @@ func projectJobs(j *c5c3v1alpha1.JobSizingSpec) *commonv1.JobSpec {
 	return spec
 }
 
-// glanceAPIServer returns the spec.apiServer block of the Glance child for
-// the processes and threads of its API sizing. Glance runs under uWSGI and
-// takes both counts as spec.apiServer.uwsgi. It returns nil when the sizing
-// sets neither count.
-func glanceAPIServer(p c5c3v1alpha1.ProcessSizingSpec) *glancev1alpha1.APIServerSpec {
-	if u := projectUWSGI(p); u != nil {
-		return &glancev1alpha1.APIServerSpec{UWSGI: u}
-	}
-	return nil
+// horizonUWSGI returns the spec.uwsgi block of the Horizon child for the
+// processes and threads of its dashboard sizing. Like projectUWSGI it always
+// returns a block, with the Horizon thread default for an unset thread count,
+// and an unset process count stays zero for the child to resolve.
+func horizonUWSGI(p c5c3v1alpha1.ProcessSizingSpec) *horizonv1alpha1.UWSGISpec {
+	u := projectUWSGI(p, horizonv1alpha1.DefaultUWSGIThreads)
+	return &horizonv1alpha1.UWSGISpec{Processes: u.Processes, Threads: u.Threads}
 }

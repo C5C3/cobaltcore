@@ -173,12 +173,12 @@ func TestNovaMaxUserConnections(t *testing.T) {
 		because string
 	}{
 		{
-			name: "the default topology, nova_api", nova: validNova, block: blockAPI, want: 60,
-			because: "(3+2)×2×1 API plus (1+2)×2×1 metadata plus (1+2)×2 scheduler plus (1+2)×2 conductor " +
-				"is 28 sessions, doubled for the pool behind each, plus 4 for the two schemas' migration Jobs",
+			name: "the default topology, nova_api", nova: validNova, block: blockAPI, want: 156,
+			because: "(3+2)×2×4 API plus (1+2)×2×4 metadata plus (1+2)×2 scheduler plus (1+2)×2 conductor " +
+				"is 76 sessions, doubled for the pool behind each, plus 4 for the two schemas' migration Jobs",
 		},
 		{
-			name: "the default topology, cell", nova: validNova, block: blockCell, want: 66,
+			name: "the default topology, cell", nova: validNova, block: blockCell, want: 162,
 			because: "the console proxy reads its console tokens out of the cell schema alone: " +
 				"one pod plus its rolling-update surge and a Terminating pod, doubled",
 		},
@@ -189,8 +189,8 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.API.Deployment.Replicas = 1
 				return nova
 			},
-			block: blockAPI, want: 52,
-			because: "2 × ((1+2)×2 + (1+2)×2 + (1+2)×2 + (1+2)×2) + 4, the figure the pod-security-restricted " +
+			block: blockAPI, want: 124,
+			because: "2 × ((1+2)×2×4 + (1+2)×2×4 + (1+2)×2 + (1+2)×2) + 4, the figure the pod-security-restricted " +
 				"brownfield fixture carries",
 		},
 		{
@@ -200,8 +200,8 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.API.Deployment.Replicas = 1
 				return nova
 			},
-			block: blockCell, want: 58,
-			because: "the API block's 52 plus 2 × (1+2) for the console proxy's replica, its surge and a Terminating pod",
+			block: blockCell, want: 130,
+			because: "the API block's 124 plus 2 × (1+2) for the console proxy's replica, its surge and a Terminating pod",
 		},
 		{
 			name: "an HPA owns the API replica count, nova_api",
@@ -210,7 +210,7 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.Autoscaling = &novav1alpha1.AutoscalingSpec{MaxReplicas: 10}
 				return nova
 			},
-			block: blockAPI, want: 88,
+			block: blockAPI, want: 268,
 			because: "the cap has to cover the ceiling the HPA may scale to, not today's replica count",
 		},
 		{
@@ -220,7 +220,7 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.Autoscaling = &novav1alpha1.AutoscalingSpec{MaxReplicas: 10}
 				return nova
 			},
-			block: blockCell, want: 94,
+			block: blockCell, want: 274,
 			because: "the console proxy's six are added on top of the raised API ceiling",
 		},
 		{
@@ -230,7 +230,7 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.ConsoleProxy = novav1alpha1.NovaConsoleProxySpec{Enabled: ptr.To(false)}
 				return nova
 			},
-			block: blockCell, want: 60,
+			block: blockCell, want: 156,
 			because: "a proxy that is not projected opens no connection to reserve",
 		},
 		{
@@ -240,7 +240,7 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.ConsoleProxy.Deployment = &novav1alpha1.DeploymentSpec{Replicas: 3}
 				return nova
 			},
-			block: blockCell, want: 70,
+			block: blockCell, want: 166,
 			because: "console proxies are peers, and each one holds its own pair",
 		},
 		{
@@ -250,11 +250,33 @@ func TestNovaMaxUserConnections(t *testing.T) {
 				nova.Spec.API.UWSGI = &novav1alpha1.UWSGISpec{Processes: 4, Threads: 2}
 				return nova
 			},
-			block: blockAPI, want: 120,
+			block: blockAPI, want: 156,
 			because: "the API floor scales with processes × threads, which is where the cap is spent",
 		},
 		{
-			name: "a CR that bypassed the defaulting webhook, cell", nova: novaMinimal, block: blockCell, want: 90,
+			name: "stored threads: 1 on both front ends, nova_api",
+			nova: func() *novav1alpha1.Nova {
+				nova := validNova()
+				nova.Spec.API.UWSGI = &novav1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+				nova.Spec.Metadata.UWSGI = &novav1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+				return nova
+			},
+			block: blockAPI, want: 60,
+			because: "a stored count wins over the thread defaults, so both front ends size at one thread",
+		},
+		{
+			name: "stored threads: 1 on both front ends, cell",
+			nova: func() *novav1alpha1.Nova {
+				nova := validNova()
+				nova.Spec.API.UWSGI = &novav1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+				nova.Spec.Metadata.UWSGI = &novav1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+				return nova
+			},
+			block: blockCell, want: 66,
+			because: "the API block's 60 plus the console proxy's six",
+		},
+		{
+			name: "a CR that bypassed the defaulting webhook, cell", nova: novaMinimal, block: blockCell, want: 210,
 			because: "an unset replica count runs the shared default of three pods, which is what the workload " +
 				"builder projects, so all four fleets are sized for three, and an absent console-proxy block is " +
 				"the one replica the webhook would have materialized",
@@ -374,10 +396,10 @@ func TestReconcileDatabase_AnUnsettledMemberHoldsBothCaps(t *testing.T) {
 	r := newNovaTestReconciler(nova, readyMariaDBCluster())
 	_, err := settleDatabase(t, r, nova, testConfigMapName)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(novaConnectionCapSizing(nova)).To(Equal("60/66"))
+	g.Expect(novaConnectionCapSizing(nova)).To(Equal("156/162"))
 
 	// An earlier, larger sizing left both Users higher.
-	for name, liveCap := range map[string]int32{apiBlockName: 88, cellBlockName: 94} {
+	for name, liveCap := range map[string]int32{apiBlockName: 268, cellBlockName: 274} {
 		var user mariadbv1alpha1.User
 		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &user)).To(Succeed())
 		user.Spec.MaxUserConnections = liveCap
@@ -391,7 +413,7 @@ func TestReconcileDatabase_AnUnsettledMemberHoldsBothCaps(t *testing.T) {
 		{Name: "nova-conductor", Pods: 1},
 		{Name: "nova-novncproxy", Pods: 1},
 	} {
-		deploy := testutil.SettledDeployment(testNamespace, m.Name, "60/66", m.Pods)
+		deploy := testutil.SettledDeployment(testNamespace, m.Name, "156/162", m.Pods)
 		if m.Name == "nova-conductor" {
 			deploy.Status.TerminatingReplicas = ptr.To[int32](1)
 			conductor = deploy
@@ -402,7 +424,7 @@ func TestReconcileDatabase_AnUnsettledMemberHoldsBothCaps(t *testing.T) {
 	_, err = r.reconcileDatabase(ctx, r.Client, nova, testConfigMapName)
 	g.Expect(err).NotTo(HaveOccurred())
 	api, cell := blockCaps(g, r)
-	g.Expect([]int32{api, cell}).To(Equal([]int32{88, 94}))
+	g.Expect([]int32{api, cell}).To(Equal([]int32{268, 274}))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(conductor), conductor)).To(Succeed())
 	conductor.Status.TerminatingReplicas = nil
@@ -410,7 +432,7 @@ func TestReconcileDatabase_AnUnsettledMemberHoldsBothCaps(t *testing.T) {
 	_, err = r.reconcileDatabase(ctx, r.Client, nova, testConfigMapName)
 	g.Expect(err).NotTo(HaveOccurred())
 	api, cell = blockCaps(g, r)
-	g.Expect([]int32{api, cell}).To(Equal([]int32{60, 66}))
+	g.Expect([]int32{api, cell}).To(Equal([]int32{156, 162}))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step
@@ -703,6 +725,9 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 		"OS_DEFAULT__TRANSPORT_URL",
 		"OS_KEYSTONE_AUTHTOKEN__PASSWORD",
 	))
+	// The per-read cap would cut a long migration: only the API containers
+	// carry the socket timeouts, the connect timeout included.
+	g.Expect(container.Env).NotTo(ContainElement(HaveField("Name", HaveSuffix("__CONNECTION_PARAMETERS"))))
 }
 
 // envNames returns the names of the given environment, which is what the

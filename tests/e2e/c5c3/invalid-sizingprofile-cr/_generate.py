@@ -289,6 +289,32 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
     ),
     Fixture(
+        filename="18-horizon-api-threads-zero.yaml",
+        comment=(
+            "horizon.api.threads of zero violates the Minimum=1 marker on\n"
+            "ProcessSizingSpec, the bound the Horizon child's spec.uwsgi.threads\n"
+            "carries. The schema answers (schema-only, as for the service API branch)."
+        ),
+        name="c5c3-e2e-sizing-horizon-api-threads-zero",
+        spec=(
+            "  horizon:\n"
+            "    api:\n"
+            "      threads: 0\n"
+        ),
+    ),
+    Fixture(
+        filename="19-database-max-connections-above-maximum.yaml",
+        comment=(
+            "database.maxConnections of 100001 violates the Maximum=100000 marker; the\n"
+            "webhook mirrors it with \"must be between 10 and 100000\"."
+        ),
+        name="c5c3-e2e-sizing-db-max-connections-100001",
+        spec=(
+            "  database:\n"
+            "    maxConnections: 100001\n"
+        ),
+    ),
+    Fixture(
         filename="14-sizing-pdb-both-set.yaml",
         comment=(
             "A spec.keystone.api.podDisruptionBudget that sets both minAvailable and\n"

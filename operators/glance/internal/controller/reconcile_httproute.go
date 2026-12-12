@@ -107,15 +107,16 @@ func buildGlanceHTTPRoute(glance *glancev1alpha1.Glance) *gatewayv1.HTTPRoute {
 		// It bounds duration, not concurrency, and is NOT what keeps the
 		// Glance API from wedging. The rule matches a single "/" prefix, so
 		// it covers every Glance path, while a glance-api pod serves
-		// commonv1.DefaultUWSGIProcesses x commonv1.DefaultUWSGIThreads = 2 concurrent requests
-		// with --harakiri opt-in and off by default — at DefaultReplicas,
-		// six slots for the whole service. Nothing in front of them caps
-		// concurrent requests: this operator renders no BackendTrafficPolicy,
-		// circuit breaker, or rate limit, and Envoy's stream idle timeout
-		// resets on every byte, so it never fires for a client trickling one.
-		// Six requests that stay barely alive therefore occupy every slot for
-		// the full window — six honest uploads over slow links do it as
-		// readily as an abusive client. Lowering the deadline truncates
+		// commonv1.DefaultUWSGIProcesses x glancev1alpha1.DefaultUWSGIThreads
+		// = 8 concurrent requests with --harakiri opt-in and off by default —
+		// at DefaultReplicas, twenty-four slots for the whole service. Nothing
+		// in front of them caps concurrent requests: this operator renders no
+		// BackendTrafficPolicy, circuit breaker, or rate limit, and Envoy's
+		// stream idle timeout resets on every byte, so it never fires for a
+		// client trickling one. Twenty-four requests that stay barely alive
+		// therefore occupy every slot for the full window — twenty-four
+		// honest uploads over slow links do it as readily as an abusive
+		// client. Lowering the deadline truncates
 		// legitimate transfers and raising it lengthens the window, so the
 		// levers are sizing (spec.deployment.replicas,
 		// spec.apiServer.uwsgi.processes/threads) and a concurrency policy on

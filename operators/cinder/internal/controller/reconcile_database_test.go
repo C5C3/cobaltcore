@@ -81,26 +81,34 @@ func TestCinderMaxUserConnections(t *testing.T) {
 	}{
 		{
 			name: "the default topology",
-			want: 72,
-			because: "3 API pods plus a surge and a Terminating pod × 2 processes × a pool of 5, plus 5 each for " +
-				"the scheduler, its surge and Terminating pods and the backup service, plus 2 for the Jobs",
+			want: 102,
+			because: "3 API pods plus a surge and a Terminating pod × 2 processes × a pool of 5 plus 3 threads beyond the first, " +
+				"plus 5 each for the scheduler, its surge and Terminating pods and the backup service, plus 2 for the Jobs",
+		},
+		{
+			name: "a stored threads: 1 keeps its meaning",
+			mutate: func(c *cinderv1alpha1.Cinder) {
+				c.Spec.API.UWSGI = &cinderv1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+			},
+			want:    72,
+			because: "a stored count wins over DefaultUWSGIThreads, so each API process holds its pool of 5 alone",
 		},
 		{
 			name:              "one cinder-volume per attached backend",
 			volumeDeployments: 2,
-			want:              82,
+			want:              112,
 			because:           "each volume Deployment adds a pool of its own",
 		},
 		{
 			name:    "an HPA owns the replica count",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.Autoscaling = &cinderv1alpha1.AutoscalingSpec{MaxReplicas: 10} },
-			want:    142,
+			want:    214,
 			because: "the cap has to cover the ceiling the HPA may scale to, not today's replica count",
 		},
 		{
 			name:    "raised scheduler replicas",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.Scheduler.Deployment.Replicas = 3 },
-			want:    82,
+			want:    112,
 			because: "schedulers are peers, and each one holds a pool of its own",
 		},
 		{
@@ -117,14 +125,14 @@ func TestCinderMaxUserConnections(t *testing.T) {
 				c.Spec.API.Deployment.Replicas = 1
 			},
 			volumeDeployments: 1,
-			want:              57,
+			want:              75,
 			because: "a scheduler draining the casts of a broker outage opens a session per cast; " +
 				"at two connections per process the cap was 16, and create_volume failed with error 1226",
 		},
 		{
 			name:    "a CR that bypassed the defaulting webhook",
 			mutate:  func(c *cinderv1alpha1.Cinder) { c.Spec.API.Deployment.Replicas = 0 },
-			want:    72,
+			want:    102,
 			because: "an unset replica count resolves to the shared default, never to zero pods",
 		},
 	}
@@ -189,18 +197,18 @@ func cinderCapPass(g Gomega, r *CinderReconciler, cinder *cinderv1alpha1.Cinder,
 func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
-	cinder, objs := managedCinderWithLiveCap(82)
-	api := testutil.SettledDeployment(testNamespace, cinder.Name, "72", 3)
-	scheduler := testutil.SettledDeployment(testNamespace, schedulerName(cinder), "72", 1)
+	cinder, objs := managedCinderWithLiveCap(112)
+	api := testutil.SettledDeployment(testNamespace, cinder.Name, "102", 3)
+	scheduler := testutil.SettledDeployment(testNamespace, schedulerName(cinder), "102", 1)
 	scheduler.Status.TerminatingReplicas = ptr.To[int32](1)
 	r := newCinderTestReconciler(append(objs, api, scheduler)...)
 
-	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(82)))
+	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(112)))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(scheduler), scheduler)).To(Succeed())
 	scheduler.Status.TerminatingReplicas = nil
 	g.Expect(r.Status().Update(ctx, scheduler)).To(Succeed())
-	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(72)))
+	g.Expect(cinderCapPass(g, r, cinder, 0)).To(Equal(int32(102)))
 }
 
 // The attached backends size the cap, so the Scheduler and the Deployment step
@@ -210,7 +218,7 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 func TestPipelineSteps_StampTheSizingTheDatabaseStepLowersTo(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
-	cinder, objs := managedCinderWithLiveCap(82)
+	cinder, objs := managedCinderWithLiveCap(112)
 	defaulted(cinder) // admission resolves the scheduler block to its one replica
 	r := newCinderTestReconciler(objs...)
 	state := &pipelineState{
@@ -230,8 +238,8 @@ func TestPipelineSteps_StampTheSizingTheDatabaseStepLowersTo(t *testing.T) {
 	for _, name := range []string{cinder.Name, schedulerName(cinder)} {
 		deploy := &appsv1.Deployment{}
 		g.Expect(r.Get(ctx, objectKey(name), deploy)).To(Succeed())
-		g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "77"),
-			"%s: the backend's cinder-volume pool comes on top of the default 72", name)
+		g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "107"),
+			"%s: the backend's cinder-volume pool comes on top of the default 102", name)
 		g.Expect(r.Status().Update(ctx, markDeploymentRolledOut(deploy))).To(Succeed())
 	}
 
@@ -239,7 +247,7 @@ func TestPipelineSteps_StampTheSizingTheDatabaseStepLowersTo(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	user := &mariadbv1alpha1.User{}
 	g.Expect(r.Get(ctx, objectKey(testCinderName), user)).To(Succeed())
-	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(77)))
+	g.Expect(user.Spec.MaxUserConnections).To(Equal(int32(107)))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step
@@ -383,6 +391,9 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 		"OS_SERVICE_USER__PASSWORD",
 		"OS_NOVA__PASSWORD",
 	))
+	// The per-read cap would cut a long migration: only the API container
+	// carries the socket timeouts, the connect timeout included.
+	g.Expect(container.Env).NotTo(ContainElement(HaveField("Name", HaveSuffix("__CONNECTION_PARAMETERS"))))
 }
 
 // TestCinderWorkloadEnv_KeystoneFree covers the deployment without an identity

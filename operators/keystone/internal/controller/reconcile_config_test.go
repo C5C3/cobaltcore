@@ -265,6 +265,26 @@ func TestReconcileConfig_BrownfieldCache(t *testing.T) {
 	g.Expect(keystoneConf).To(ContainSubstring("memcache_servers = mc-0:11211,mc-1:11211"))
 }
 
+// TestReconcileConfig_CacheSocketTimeout pins [cache] socket_timeout at
+// 0.25 s (cache.SocketTimeout). With oslo.cache's default of 1.0 s a token
+// request at four uWSGI threads waited about 12 s under a Memcached partition.
+func TestReconcileConfig_CacheSocketTimeout(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := configTestScheme()
+
+	ks := configTestKeystone()
+	secret := dbCredentialsSecret("default", "keystone-db-credentials", "keystone", "pass")
+	r := newConfigTestReconciler(s, ks, secret)
+
+	configMapName, err := r.reconcileConfig(context.Background(), r.Client, ks, false, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	cm, err := getCreatedConfigMap(context.Background(), r.Client, "default", configMapName)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(cm.Data["keystone.conf"]).To(MatchRegexp(`(?m)^\[cache\]\n(?:[^\[\n].*\n)*socket_timeout = 0\.25$`))
+}
+
 func TestReconcileConfig_ManagedCacheCustomReplicas(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := configTestScheme()

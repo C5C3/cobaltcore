@@ -101,7 +101,8 @@ func TestBarbicanDefault_PreservesExplicitServiceUserValues(t *testing.T) {
 
 // Barbican ships a WSGI application only, so spec.apiServer carries the uWSGI
 // block alone: a nil block stays nil (the reconciler uses its hardcoded
-// defaults), a present-but-zero block is filled from the shared constants, and an
+// defaults), a present-but-zero block gets the shared processes and keep-alive
+// defaults and keeps threads unset for the reconciler to resolve, and an
 // explicit value survives.
 func TestBarbicanDefault_UWSGISemantics(t *testing.T) {
 	g := gomega.NewWithT(t)
@@ -115,7 +116,7 @@ func TestBarbicanDefault_UWSGISemantics(t *testing.T) {
 	zero.Spec.APIServer = &APIServerSpec{UWSGI: &UWSGISpec{}}
 	g.Expect(w.Default(context.Background(), zero)).To(gomega.Succeed())
 	g.Expect(zero.Spec.APIServer.UWSGI.Processes).To(gomega.Equal(commonv1.DefaultUWSGIProcesses))
-	g.Expect(zero.Spec.APIServer.UWSGI.Threads).To(gomega.Equal(commonv1.DefaultUWSGIThreads))
+	g.Expect(zero.Spec.APIServer.UWSGI.Threads).To(gomega.BeZero(), "threads resolves at render time and is not stored")
 	g.Expect(zero.Spec.APIServer.UWSGI.HTTPKeepAlive).To(gomega.HaveValue(gomega.BeTrue()))
 
 	explicit := validBarbican()

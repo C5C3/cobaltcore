@@ -325,6 +325,9 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 		"cache": {
 			"enabled": "true",
 			"backend": keystone.Spec.Cache.Backend,
+			// Bounds each cache call; see cache.SocketTimeout for why 1.0 s
+			// is too long at four uWSGI threads.
+			"socket_timeout": cache.SocketTimeout,
 		},
 		"paste_deploy": {
 			"config_file": "/etc/keystone/keystone.conf.d/api-paste.ini",

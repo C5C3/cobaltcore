@@ -1230,8 +1230,9 @@ func TestKeystoneEndpointURL_FollowsTheServiceNamespace(t *testing.T) {
 }
 
 // TestReconcileKeystone_NoSizingProjectsTodaysChild pins the no-roll guarantee:
-// a ControlPlane without spec.sizing projects the replica count and nothing
-// else of the sizing surface.
+// a ControlPlane without spec.sizing projects the replica count and the uWSGI
+// thread default, which the keystone-operator renders for an unset field too,
+// and nothing else of the sizing surface.
 func TestReconcileKeystone_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := keystoneTestScheme(t)
@@ -1243,7 +1244,7 @@ func TestReconcileKeystone_NoSizingProjectsTodaysChild(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	k := getProjectedKeystone(t, c, cp)
 	expectUnsized(g, k.Spec.Deployment, commonv1.DefaultReplicas)
-	g.Expect(k.Spec.UWSGI).To(BeNil())
+	g.Expect(k.Spec.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: keystonev1alpha1.DefaultUWSGIThreads}))
 	g.Expect(k.Spec.Autoscaling).To(BeNil())
 	g.Expect(k.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(k.Spec.Jobs).To(BeNil())

@@ -204,6 +204,68 @@ func TestBuildUWSGICommand_ZeroCountsFallBackToDefaults(t *testing.T) {
 	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("1"))
 }
 
+// The thread count a spec leaves unset is the front end's own constant, which
+// each caller passes in. A stored count is kept, whatever the constant, and a
+// constant below 1 still renders one thread.
+func TestEffectiveUWSGIConcurrency(t *testing.T) {
+	cases := []struct {
+		name           string
+		spec           *commonv1.UWSGISpec
+		defaultThreads int32
+		wantProcesses  int32
+		wantThreads    int32
+	}{
+		{name: "nil spec takes the front end default", spec: nil, defaultThreads: 4, wantProcesses: 2, wantThreads: 4},
+		{name: "unset threads take the front end default", spec: &commonv1.UWSGISpec{Processes: 3}, defaultThreads: 4, wantProcesses: 3, wantThreads: 4},
+		{name: "stored one thread is kept", spec: &commonv1.UWSGISpec{Threads: 1}, defaultThreads: 4, wantProcesses: 2, wantThreads: 1},
+		{name: "stored count above the default is kept", spec: &commonv1.UWSGISpec{Processes: 4, Threads: 8}, defaultThreads: 4, wantProcesses: 4, wantThreads: 8},
+		{name: "negative stored threads take the default", spec: &commonv1.UWSGISpec{Threads: -1}, defaultThreads: 4, wantProcesses: 2, wantThreads: 4},
+		{name: "zero default counts as one", spec: nil, defaultThreads: 0, wantProcesses: 2, wantThreads: 1},
+		{name: "negative default counts as one", spec: nil, defaultThreads: -1, wantProcesses: 2, wantThreads: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+
+			processes, threads := EffectiveUWSGIConcurrency(tc.spec, tc.defaultThreads)
+			g.Expect(processes).To(gomega.Equal(tc.wantProcesses))
+			g.Expect(threads).To(gomega.Equal(tc.wantThreads))
+		})
+	}
+}
+
+// The builder renders the caller's DefaultThreads for a CR without a uwsgi
+// block and for a block that leaves threads unset, and the stored count
+// otherwise.
+func TestBuildUWSGICommand_DefaultThreads(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	cmd := BuildUWSGICommand(UWSGICommandParams{
+		DefaultThreads: 4,
+		Bind:           ":5000",
+		WSGIFilePath:   "/var/lib/openstack/bin/svc-wsgi",
+	})
+	g.Expect(valueAfter(cmd, "--processes")).To(gomega.Equal("2"))
+	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("4"))
+
+	cmd = BuildUWSGICommand(UWSGICommandParams{
+		UWSGI:          &commonv1.UWSGISpec{Processes: 3},
+		DefaultThreads: 4,
+		Bind:           ":5000",
+		WSGIFilePath:   "/var/lib/openstack/bin/svc-wsgi",
+	})
+	g.Expect(valueAfter(cmd, "--processes")).To(gomega.Equal("3"))
+	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("4"))
+
+	cmd = BuildUWSGICommand(UWSGICommandParams{
+		UWSGI:          &commonv1.UWSGISpec{Threads: 1},
+		DefaultThreads: 4,
+		Bind:           ":5000",
+		WSGIFilePath:   "/var/lib/openstack/bin/svc-wsgi",
+	})
+	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("1"))
+}
+
 // A timeout that reached the builder past the Minimum=2 marker renders the bare
 // flag: uWSGI reads --http-keepalive=1 as the bare flag, =0 as keep-alive off,
 // and exits on a negative value. Only keystone's webhook re-checks this bound,

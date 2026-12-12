@@ -24,7 +24,7 @@ import (
 
 const pinKeystoneDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -87,7 +87,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -96,7 +96,7 @@ spec:
               key: connection
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/keystone:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -124,16 +124,16 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -190,7 +190,7 @@ status: {}
 
 const pinKeystoneDeploymentDynamicCredentialsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -255,7 +255,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -264,7 +264,7 @@ spec:
               key: connection
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/keystone:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -292,16 +292,16 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -358,7 +358,7 @@ status: {}
 
 const pinKeystoneDeploymentDBTLSDomainsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -421,7 +421,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -430,7 +430,7 @@ spec:
               key: connection
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/keystone:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -458,16 +458,16 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -550,7 +550,7 @@ status: {}
 
 const pinKeystoneDeploymentFederationGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "52"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -613,7 +613,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -622,7 +622,7 @@ spec:
               key: connection
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/keystone:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -654,16 +654,16 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -807,7 +807,7 @@ status: {}
 
 const pinKeystoneDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "30"
+    cobaltcore.c5c3.io/sql-connection-cap: "72"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-keystone
@@ -869,7 +869,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
         env:
         - name: OS_DATABASE__CONNECTION
@@ -878,7 +878,7 @@ spec:
               key: connection
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/keystone:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -906,16 +906,16 @@ spec:
             - python3 -c "import os,socket; from urllib.parse import urlparse; raw=os.environ.get('OS_DATABASE__CONNECTION','');
               u=urlparse('//'+raw.split('://',1)[-1]); socket.create_connection((u.hostname,
               u.port or 3306), 20).close()"
-          failureThreshold: 3
+          failureThreshold: 6
           initialDelaySeconds: 10
-          periodSeconds: 30
+          periodSeconds: 10
           timeoutSeconds: 25
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

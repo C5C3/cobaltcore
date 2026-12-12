@@ -177,6 +177,7 @@ func mergeAPI(b, o *APISizingSpec) {
 
 func mergeHorizonAPI(b, o *HorizonAPISizingSpec) {
 	mergeDeployment(&b.DeploymentSizingSpec, &o.DeploymentSizingSpec)
+	mergeProcess(&b.ProcessSizingSpec, &o.ProcessSizingSpec)
 	b.Autoscaling = mergeValue(b.Autoscaling, o.Autoscaling)
 	b.PodDisruptionBudget = mergeValue(b.PodDisruptionBudget, o.PodDisruptionBudget)
 }
@@ -210,6 +211,7 @@ func mergeAvailability(b, o *AvailabilitySizingSpec) {
 func mergeDatabase(b, o *DatabaseSizingSpec) {
 	b.Replicas = mergeValue(b.Replicas, o.Replicas)
 	b.ApplierThreads = mergeValue(b.ApplierThreads, o.ApplierThreads)
+	b.MaxConnections = mergeValue(b.MaxConnections, o.MaxConnections)
 	if o.StorageSize != "" {
 		b.StorageSize = o.StorageSize
 	}

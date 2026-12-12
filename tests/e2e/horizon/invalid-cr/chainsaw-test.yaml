@@ -323,3 +323,23 @@ spec:
             ($error != null): true
             (contains($error, 'spec.session.backend')): true
             (contains($error, 'requires the cache backend')): true
+  # spec.uwsgi.processes: 0 must be rejected by the Minimum=1 marker on
+  # UWSGISpec; the webhook twin rejects only a negative count.
+  - try:
+    - apply:
+        file: 31-uwsgi-processes-zero.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.uwsgi.processes')): true
+            (contains($error, 'should be greater than or equal to 1')): true
+  # spec.uwsgi.threads: 0 must be rejected by the Minimum=1 marker on
+  # UWSGISpec; the webhook twin rejects only a negative count.
+  - try:
+    - apply:
+        file: 32-uwsgi-threads-zero.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.uwsgi.threads')): true
+            (contains($error, 'should be greater than or equal to 1')): true

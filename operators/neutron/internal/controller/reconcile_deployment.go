@@ -254,7 +254,7 @@ func neutronAPIMemory(neutron *neutronv1alpha1.Neutron) resource.Quantity {
 	if neutron.Spec.APIServer != nil {
 		uwsgi = neutron.Spec.APIServer.UWSGI
 	}
-	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(uwsgi, neutronv1alpha1.DefaultUWSGIThreads)
 	return commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads)
 }
 
@@ -380,10 +380,11 @@ func neutronUWSGICommand(neutron *neutronv1alpha1.Neutron) []string {
 	}
 
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:        uwsgi,
-		Bind:         fmt.Sprintf(":%d", neutronAPIPort),
-		Module:       neutronWSGIModule,
-		TrailingArgs: trailing,
+		UWSGI:          uwsgi,
+		DefaultThreads: neutronv1alpha1.DefaultUWSGIThreads,
+		Bind:           fmt.Sprintf(":%d", neutronAPIPort),
+		Module:         neutronWSGIModule,
+		TrailingArgs:   trailing,
 	})
 }
 

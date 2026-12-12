@@ -680,7 +680,8 @@ func TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU(t *testing.T) {
 // second time into the SizingProfile CRD through its inline SizingSpec; they
 // are the same Go markers and are proven once, here, apart from the budget
 // rule of the shared PodDisruptionBudgetSpec, which a SizingProfile subtest
-// pins on that CRD too.
+// pins on that CRD too. The Horizon thread count and the database connection
+// limit are held to their Minimum and Maximum markers.
 //
 // Rules: sizing_types.go:71, 193, 208
 // Rules: workload.go:330
@@ -708,6 +709,14 @@ func TestIntegration_CRD_CELOnly_ControlPlaneSizing(t *testing.T) {
 	bothBudgets := &commonv1.PodDisruptionBudgetSpec{MinAvailable: &one, MaxUnavailable: &one}
 	keystoneBudget := func(b *commonv1.PodDisruptionBudgetSpec) SizingSpec {
 		return SizingSpec{Keystone: &KeystoneSizingSpec{API: &APISizingSpec{PodDisruptionBudget: b}}}
+	}
+	horizonThreads := func(n int32) *ControlPlaneSizingSpec {
+		return &ControlPlaneSizingSpec{SizingSpec: SizingSpec{Horizon: &HorizonSizingSpec{API: &HorizonAPISizingSpec{
+			ProcessSizingSpec: ProcessSizingSpec{Threads: ptr.To(n)},
+		}}}}
+	}
+	maxConnections := func(n int32) *ControlPlaneSizingSpec {
+		return &ControlPlaneSizingSpec{SizingSpec: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To(n)}}}
 	}
 
 	for _, tc := range []struct {
@@ -745,6 +754,27 @@ func TestIntegration_CRD_CELOnly_ControlPlaneSizing(t *testing.T) {
 			name:   "keystone-api-pdb-max-unavailable-only",
 			sizing: &ControlPlaneSizingSpec{SizingSpec: keystoneBudget(&commonv1.PodDisruptionBudgetSpec{MaxUnavailable: &one})},
 		},
+		{
+			name:     "horizon-api-threads-zero",
+			sizing:   horizonThreads(0),
+			wantSub:  "should be greater than or equal to 1",
+			wantPath: "spec.sizing.horizon.api.threads",
+		},
+		{name: "horizon-api-threads-one", sizing: horizonThreads(1)},
+		{
+			name:     "database-max-connections-9",
+			sizing:   maxConnections(9),
+			wantSub:  "should be greater than or equal to 10",
+			wantPath: "spec.sizing.database.maxConnections",
+		},
+		{
+			name:     "database-max-connections-100001",
+			sizing:   maxConnections(100001),
+			wantSub:  "should be less than or equal to 100000",
+			wantPath: "spec.sizing.database.maxConnections",
+		},
+		{name: "database-max-connections-10", sizing: maxConnections(10)},
+		{name: "database-max-connections-100000", sizing: maxConnections(100000)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := stamp(validControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-sizing-"))

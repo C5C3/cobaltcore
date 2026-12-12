@@ -84,11 +84,11 @@ func TestPlacementUWSGICommand_NilAPIServerUsesDefaults(t *testing.T) {
 		"the WSGI entry parses no argv, so a --pyargv flag would be silently ignored")
 	g.Expect(cmd).NotTo(ContainElement("--module"))
 
-	// Webhook defaults apply when spec.apiServer is nil.
+	// The defaults apply when spec.apiServer is nil.
 	procs, _ := argAfter(cmd, "--processes")
 	g.Expect(procs).To(Equal("2"))
 	threads, _ := argAfter(cmd, "--threads")
-	g.Expect(threads).To(Equal("1"))
+	g.Expect(threads).To(Equal("4"))
 	// httpKeepAlive defaults to true, harakiri and the idle timeout omitted.
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
 	g.Expect(cmd).NotTo(ContainElement(HavePrefix("--http-keepalive=")))
@@ -116,8 +116,22 @@ func TestPlacementUWSGICommand_EmptyAPIServerUsesDefaults(t *testing.T) {
 	procs, _ := argAfter(cmd, "--processes")
 	g.Expect(procs).To(Equal("2"))
 	threads, _ := argAfter(cmd, "--threads")
-	g.Expect(threads).To(Equal("1"))
+	g.Expect(threads).To(Equal("4"))
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
+}
+
+// TestPlacementUWSGICommand_StoredThreadsKept verifies that a stored threads
+// count wins over DefaultUWSGIThreads: a threads: 1 written by an earlier
+// webhook or CRD default renders --threads 1, as a chosen one does.
+func TestPlacementUWSGICommand_StoredThreadsKept(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cmd := placementUWSGICommand(&placementv1alpha1.APIServerSpec{
+		UWSGI: &placementv1alpha1.UWSGISpec{Processes: 2, Threads: 1},
+	})
+
+	threads, _ := argAfter(cmd, "--threads")
+	g.Expect(threads).To(Equal("1"))
 }
 
 func TestPlacementUWSGICommand_CustomKnobsHonored(t *testing.T) {
@@ -156,7 +170,6 @@ func TestPlacementUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 	apiServer := &placementv1alpha1.APIServerSpec{
 		UWSGI: &placementv1alpha1.UWSGISpec{
 			Processes:            commonv1.DefaultUWSGIProcesses,
-			Threads:              commonv1.DefaultUWSGIThreads,
 			HTTPKeepAlive:        ptr.To(false),
 			HTTPKeepAliveTimeout: ptr.To(int32(30)),
 		},
@@ -184,7 +197,7 @@ func TestBuildPlacementDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 
 	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
 
-	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "30"))
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "114"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
@@ -248,7 +261,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 		g.Expect(env).NotTo(BeEmpty())
 		g.Expect(env[len(env)-1]).To(Equal(corev1.EnvVar{
 			Name:  "OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS",
-			Value: "read_timeout=10&write_timeout=10",
+			Value: "connect_timeout=5&read_timeout=10&write_timeout=10",
 		}))
 	})
 
@@ -719,20 +732,26 @@ func TestReconcileDeployment_SelectorChangeRecreatesDeployment(t *testing.T) {
 
 // TestBuildPlacementDeployment_RendersResourceDefaults verifies that a CR whose
 // spec.deployment.resources names nothing renders a 70m CPU request, no CPU
-// limit, and a memory request and limit sized from spec.apiServer.uwsgi: 720Mi
-// at the default counts of an absent spec.apiServer, 1424Mi at four processes,
-// and 1552Mi at four processes of two threads.
+// limit, and a memory request and limit sized from spec.apiServer.uwsgi: 912Mi
+// at the default counts of an absent spec.apiServer (two processes of four
+// threads), 1808Mi at four processes, 1552Mi at four processes of two threads,
+// and 720Mi at a stored threads: 1.
 func TestBuildPlacementDeployment_RendersResourceDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		apiServer *placementv1alpha1.APIServerSpec
 		want      string
 	}{
-		{name: "default uWSGI counts", want: "720Mi"},
+		{name: "default uWSGI counts", want: "912Mi"},
 		{
 			name:      "four processes",
 			apiServer: &placementv1alpha1.APIServerSpec{UWSGI: &placementv1alpha1.UWSGISpec{Processes: 4}},
-			want:      "1424Mi",
+			want:      "1808Mi",
+		},
+		{
+			name:      "stored one thread",
+			apiServer: &placementv1alpha1.APIServerSpec{UWSGI: &placementv1alpha1.UWSGISpec{Processes: 2, Threads: 1}},
+			want:      "720Mi",
 		},
 		{
 			name:      "four processes of two threads",

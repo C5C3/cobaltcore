@@ -54,14 +54,15 @@ func TestBuiltinSizing_StandardMatchesTodaysConstants(t *testing.T) {
 	three := float64(commonv1.DefaultReplicas)
 	one := float64(novav1alpha1.DefaultComponentReplicas)
 
-	// Standard sets replica counts, the database volume size and the Galera
-	// applier threads, and nothing else: no resources, processes, threads,
-	// workers, placement, spread or autoscaling, so every other value stays
-	// with the child operators.
+	// Standard sets replica counts, the database volume size, the Galera
+	// applier threads and the database connection limit, and nothing else: no
+	// resources, processes, threads, workers, placement, spread or
+	// autoscaling, so every other value stays with the child operators.
 	g.Expect(sizingLeaves(t, BuiltinSizing(SizingProfileStandard))).To(Equal(map[string]any{
 		"database/replicas":          three,
 		"database/storageSize":       commonv1.DatabaseStorageSizeDefault,
 		"database/applierThreads":    float64(StandardDatabaseApplierThreads),
+		"database/maxConnections":    float64(StandardDatabaseMaxConnections),
 		"cache/replicas":             three,
 		"messaging/replicas":         three,
 		"keystone/api/replicas":      three,
@@ -81,6 +82,7 @@ func TestBuiltinSizing_StandardMatchesTodaysConstants(t *testing.T) {
 	}))
 	g.Expect(commonv1.DatabaseStorageSizeDefault).To(Equal("100Gi"))
 	g.Expect(StandardDatabaseApplierThreads).To(Equal(int32(4)))
+	g.Expect(StandardDatabaseMaxConnections).To(Equal(int32(1000)))
 }
 
 func TestBuiltinSizing_MinimalCarriesTable(t *testing.T) {
@@ -97,7 +99,11 @@ func TestBuiltinSizing_MinimalCarriesTable(t *testing.T) {
 	}
 	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/replicas", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/resources/requests/cpu", serviceCPU))
-	g.Expect(leaves).NotTo(HaveKey("horizon/api/processes"))
+	// The dashboard keeps two processes of one thread: one process would queue
+	// the readiness probe behind a slow request, and four threads would move
+	// the node budget hack/ci-check-node-budget.sh gates.
+	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/processes", float64(2)))
+	g.Expect(leaves).To(HaveKeyWithValue("horizon/api/threads", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("neutron/workers/replicas", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("neutron/workers/resources/requests/cpu", serviceCPU))
 	g.Expect(leaves).To(HaveKeyWithValue("cinder/scheduler/replicas", float64(1)))
@@ -119,6 +125,8 @@ func TestBuiltinSizing_MinimalCarriesTable(t *testing.T) {
 	g.Expect(leaves).To(HaveKeyWithValue("database/replicas", float64(1)))
 	g.Expect(leaves).To(HaveKeyWithValue("database/storageSize", "512Mi"))
 	g.Expect(leaves).NotTo(HaveKey("database/applierThreads"), "a single-replica database runs no Galera")
+	g.Expect(leaves).NotTo(HaveKey("database/maxConnections"),
+		"Minimal's services hold one thread each, far below the server default of 151")
 	g.Expect(leaves).To(HaveKeyWithValue("database/resources/requests/cpu", "65m"))
 	g.Expect(leaves).To(HaveKeyWithValue("database/resources/requests/memory", "1Gi"))
 	g.Expect(leaves).To(HaveKeyWithValue("database/resources/limits/memory", "1Gi"))

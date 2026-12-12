@@ -115,11 +115,11 @@ func TestGlanceLaunchCommand_UWSGIOnEveryRelease(t *testing.T) {
 			pyargv, ok := argAfter(cmd, "--pyargv")
 			g.Expect(ok).To(BeTrue())
 			g.Expect(pyargv).To(Equal("--config-dir " + glanceConfigDir + " --config-dir " + glanceBackendsConfigDir))
-			// Webhook defaults apply when spec.apiServer is nil.
+			// The defaults apply when spec.apiServer is nil.
 			procs, _ := argAfter(cmd, "--processes")
 			g.Expect(procs).To(Equal("2"))
 			threads, _ := argAfter(cmd, "--threads")
-			g.Expect(threads).To(Equal("1"))
+			g.Expect(threads).To(Equal("4"))
 			// httpKeepAlive defaults to true, harakiri and the idle timeout omitted.
 			g.Expect(cmd).To(ContainElement("--http-keepalive"))
 			g.Expect(cmd).NotTo(ContainElement(HavePrefix("--http-keepalive=")))
@@ -160,7 +160,6 @@ func TestGlanceUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 		UWSGI: &glancev1alpha1.UWSGISpec{
 			// A webhook-defaulted spec that explicitly disables keep-alive.
 			Processes:            commonv1.DefaultUWSGIProcesses,
-			Threads:              commonv1.DefaultUWSGIThreads,
 			HTTPKeepAlive:        ptr.To(false),
 			HTTPKeepAliveTimeout: ptr.To(int32(30)),
 		},
@@ -182,9 +181,21 @@ func TestGlanceUWSGICommand_NilAPIServerUsesDefaults(t *testing.T) {
 	procs, _ := argAfter(cmd, "--processes")
 	g.Expect(procs).To(Equal("2"))
 	threads, _ := argAfter(cmd, "--threads")
-	g.Expect(threads).To(Equal("1"))
+	g.Expect(threads).To(Equal("4"))
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
 	g.Expect(cmd).NotTo(ContainElement("--harakiri"))
+}
+
+// A stored threads count wins over DefaultUWSGIThreads: a threads: 1 written by
+// an earlier webhook or CRD default renders --threads 1, as a chosen one does.
+func TestGlanceUWSGICommand_StoredThreadsKept(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cmd := glanceUWSGICommand(&glancev1alpha1.APIServerSpec{
+		UWSGI: &glancev1alpha1.UWSGISpec{Processes: 2, Threads: 1},
+	})
+	threads, _ := argAfter(cmd, "--threads")
+	g.Expect(threads).To(Equal("1"))
 }
 
 // The API Deployment records the cap sizing its spec computes, on the object
@@ -195,7 +206,7 @@ func TestBuildGlanceDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 
 	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "")
 
-	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "50"), "(2+2)*12+2")
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "74"), "(2+2)*18+2")
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
@@ -676,7 +687,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 		g.Expect(env).NotTo(BeEmpty())
 		g.Expect(env[len(env)-1]).To(Equal(corev1.EnvVar{
 			Name:  "OS_DATABASE__CONNECTION_PARAMETERS",
-			Value: "read_timeout=10&write_timeout=10",
+			Value: "connect_timeout=5&read_timeout=10&write_timeout=10",
 		}))
 	})
 
@@ -1140,9 +1151,10 @@ func TestReconcileDeployment_EmptyPhaseNoFlipStampsEndpoint(t *testing.T) {
 
 // TestBuildGlanceDeployment_RendersResourceDefaults verifies that a CR whose
 // spec.deployment.resources names nothing renders 1Gi per process, beside a 70m
-// CPU request and no CPU limit. Two uWSGI processes come to 2064Mi. A
-// spec.apiServer that sets four workers and one uWSGI process comes to 1040Mi:
-// the deprecated workers field counts for nothing.
+// CPU request and no CPU limit. Two uWSGI processes of four threads come to
+// 2256Mi, and of a stored one thread to 2064Mi. A spec.apiServer that sets four
+// workers and one uWSGI process comes to 1136Mi: the deprecated workers field
+// counts for nothing.
 func TestBuildGlanceDeployment_RendersResourceDefaults(t *testing.T) {
 	splitCounts := decodeAPIServer(`{"workers": 4, "uwsgi": {"processes": 1}}`)
 	for _, tc := range []struct {
@@ -1151,8 +1163,14 @@ func TestBuildGlanceDeployment_RendersResourceDefaults(t *testing.T) {
 		apiServer *glancev1alpha1.APIServerSpec
 		want      string
 	}{
-		{name: "uWSGI defaults", release: "2026.1", want: "2064Mi"},
-		{name: "uWSGI counts uwsgi.processes", release: "2026.1", apiServer: splitCounts, want: "1040Mi"},
+		{name: "uWSGI defaults", release: "2026.1", want: "2256Mi"},
+		{name: "uWSGI counts uwsgi.processes", release: "2026.1", apiServer: splitCounts, want: "1136Mi"},
+		{
+			name:      "stored one thread",
+			release:   "2026.1",
+			apiServer: &glancev1alpha1.APIServerSpec{UWSGI: &glancev1alpha1.UWSGISpec{Processes: 2, Threads: 1}},
+			want:      "2064Mi",
+		},
 		{
 			name:      "uWSGI counts threads",
 			release:   "2026.1",

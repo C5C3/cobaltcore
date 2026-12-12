@@ -270,7 +270,7 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 	digests workloadDigests, volumeDeployments int32,
 ) *appsv1.Deployment {
 	volumes, mounts := cinderWorkloadVolumes(cinder, art)
-	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI)
+	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI, cinderv1alpha1.DefaultUWSGIThreads)
 	return deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      cinder.Namespace,
 		Name:           cinder.Name,
@@ -347,10 +347,11 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 // imported application learns the config directory it has no argv to carry.
 func cinderUWSGICommand(cinder *cinderv1alpha1.Cinder) []string {
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
-		UWSGI:        cinder.Spec.API.UWSGI,
-		Bind:         fmt.Sprintf(":%d", cinderAPIPort),
-		Module:       cinderWSGIModule,
-		TrailingArgs: []string{"--pyargv", "--config-dir " + cinderConfigDir},
+		UWSGI:          cinder.Spec.API.UWSGI,
+		DefaultThreads: cinderv1alpha1.DefaultUWSGIThreads,
+		Bind:           fmt.Sprintf(":%d", cinderAPIPort),
+		Module:         cinderWSGIModule,
+		TrailingArgs:   []string{"--pyargv", "--config-dir " + cinderConfigDir},
 	})
 }
 

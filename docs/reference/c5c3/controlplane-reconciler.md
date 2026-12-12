@@ -933,7 +933,10 @@ this step stored; `reconcileSizing` records readiness but does not persist a
 resolved sizing value for later steps. `sizing_projection.go` holds the rules they
 share: the replica fallback, the placement fallback to the top-level
 `spec.sizing` values, the spread completion with the child's pod selector, and
-the uWSGI, Job and Glance `apiServer` helpers. See
+the uWSGI, Job and Glance `apiServer` helpers. `projectUWSGI` always returns a
+block: its `threads` is the resolved count, or the thread default the caller
+passes from the child's API package when the sizing sets none, and its
+`processes` is written only when the sizing sets one. See
 [SizingSpec → Projection](./controlplane-crd.md#projection).
 
 ### reconcileNamespaces
@@ -1027,8 +1030,9 @@ that class's block, with the top-level `spec.sizing` placement folded in for the
 database and the bus. `ensureMariaDB` takes an unset `replicas` / `storageSize`
 from `spec.sizing.database` (the webhook normally stored them at admission) and
 writes `spec.resources`, `spec.nodeSelector`, `spec.tolerations`,
-`spec.priorityClassName` and, on a Galera cluster, `spec.galera.replicaThreads`
-(see Galera applier threads below); an owned MariaDB is re-asserted with one
+`spec.priorityClassName`, on a Galera cluster `spec.galera.replicaThreads`
+(see Galera applier threads below), and `spec.myCnf` when the sizing names a
+connection limit (see Server connection limit below); an owned MariaDB is re-asserted with one
 `Update` when any of them or one of its security contexts (see Pod Security
 below) differs
 (`updating owned MariaDB "<name>"` on failure), and an adopted one is never
@@ -1193,6 +1197,26 @@ A replaced pod that cannot be scheduled stops the roll with the cluster one
 member short, as
 [Sizing and placement overrides](../infrastructure/infrastructure-manifests.md#sizing-and-placement-overrides)
 describes for the sizing overlay.
+
+**Server connection limit.** `ensureMariaDB` resolves
+`spec.sizing.database.maxConnections` on every pass and renders it with
+`mariaDBMyCnf` as `[mariadb]` followed by `max_connections=<n>`. It writes that
+string into `spec.myCnf` of a MariaDB it creates, and in the owned re-assert it
+treats any other `spec.myCnf` as drift and replaces it, so a `myCnf` written by
+hand on an owned MariaDB does not survive a sizing with a limit. A resolved
+sizing without a limit, `Minimal` for one, leaves `spec.myCnf` as it is.
+`spec.myCnfConfigMapKeyRef`, which the mariadb-operator fills in, is never
+touched, and an adopted MariaDB is never written. The value is an `int32` the
+schema and the webhook hold to 10..100000, rendered with `%d`, so no free text
+of a ControlPlane reaches the server configuration. The mariadb-operator rolls
+the MariaDB for the changed configuration: a Galera cluster one member at a
+time, a single instance with one restart. At the c5c3-operator upgrade every
+owned MariaDB under `Standard` takes `max_connections=1000` that way, once.
+Change the limit through `spec.sizing.database.maxConnections` on the
+ControlPlane or `database.maxConnections` on its `SizingProfile`, and check it
+with `SELECT @@max_connections` on a member. An operator rolled back to the
+release before this field ignores `spec.myCnf` in its drift check, so the
+MariaDB keeps the limit.
 
 **The message bus stays home.** `addMessaging` is called once, at
 `childNamespace(cp)` with the declared-at path `spec.infrastructure.messaging`,
@@ -1625,7 +1649,8 @@ the ControlPlane provisioned:
   `spec.deployment` (replicas, falling back to `commonv1.DefaultReplicas`;
   resources; node selector, tolerations and priority class with the top-level
   fallback; spread completed with `keystonev1alpha1.APIPodSelector`),
-  `spec.uwsgi`, `spec.autoscaling`, `spec.jobs`, and
+  `spec.uwsgi` (always present, `threads` falling back to
+  `keystonev1alpha1.DefaultUWSGIThreads`), `spec.autoscaling`, `spec.jobs`, and
   `spec.federation.proxyResources`. Every field is assigned on every pass.
 - **Federation:** `spec.federation.proxyImage` is the
   `spec.services.keystone.federationProxyImage` override when set, else
@@ -1728,9 +1753,14 @@ services:
   the projected gateway so removing the block tears the HTTPRoute down.
 - **Sizing:** `spec.sizing.horizon.api` projects onto `spec.deployment`
   (replicas falling back to `commonv1.DefaultReplicas`, resources, placement,
-  spread) and `spec.autoscaling`, inside the `CreateOrUpdate` closure. Every field
-  is assigned unconditionally, so clearing a value reverts the fetched child
-  instead of pinning a lost update.
+  spread), `spec.autoscaling`, and `spec.uwsgi` (`horizonUWSGI`: `threads`
+  falling back to `horizonv1alpha1.DefaultUWSGIThreads`, `processes` only when
+  the sizing sets one, so `Minimal` writes two processes of one thread), inside
+  the `CreateOrUpdate` closure. Every field is assigned unconditionally, so
+  clearing a value reverts the fetched child instead of pinning a lost update.
+  Against a Horizon CRD without `spec.uwsgi`, the API server prunes the field
+  from the update with a warning, and the dashboard keeps its operator's
+  defaults until the CRD has the field.
 - **WebSSO:** projected from the **Ready** OIDC `KeystoneIdentityBackend` CRs
   attached to the Keystone child (see
   [Identity-backend watch](#identity-backend-watch)). A backend counts as Ready
@@ -2032,7 +2062,9 @@ reusing the ControlPlane's own specs so Glance points at the same backing servic
   `spec.services.glance.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.glance` projects onto `spec.deployment` (replicas falling
   back to `commonv1.DefaultReplicas`), `spec.autoscaling` and `spec.jobs`, and its
-  process and thread counts onto `spec.apiServer.uwsgi`; the resolved store
+  process and thread counts onto `spec.apiServer.uwsgi`, which is always
+  written (`threads` falling back to `glancev1alpha1.DefaultUWSGIThreads`); the
+  resolved store
   selection and `spec.region` are projected through.
 
 A child placed outside the ControlPlane's namespace (`services.glance.namespace`)
@@ -2135,8 +2167,9 @@ points at the same backing services:
   `spec.services.placement.gateway` (a nil source clears it, tearing the
   HTTPRoute down); `spec.sizing.placement` projects onto `spec.deployment`
   (replicas falling back to `commonv1.DefaultReplicas`), `spec.autoscaling`,
-  `spec.jobs`, and `spec.apiServer.uwsgi` (only when a process or thread count is
-  set, so the child-side uWSGI defaults apply otherwise); the resolved store
+  `spec.jobs`, and `spec.apiServer.uwsgi` (always written, `threads` falling
+  back to `placementv1alpha1.DefaultUWSGIThreads`, `processes` only when set, so
+  the child-side process default applies otherwise); the resolved store
   selection and `spec.region` are projected through.
 
 The DB-credential objects are ensured **before** the child, so the Secret it
@@ -2257,7 +2290,8 @@ Horizon, Glance, and Placement siblings:
   `spec.services.barbican.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.barbican` projects onto `spec.deployment` (replicas
   falling back to `commonv1.DefaultReplicas`), `spec.autoscaling`, `spec.jobs`,
-  and `spec.apiServer.uwsgi` (only when a count is set); the resolved store
+  and `spec.apiServer.uwsgi` (always written, `threads` falling back to
+  `barbicanv1alpha1.DefaultUWSGIThreads`); the resolved store
   selection and `spec.region` are projected through.
 - **DB clean-up:** `services.barbican.dbClean` is DeepCopied and converted onto
   the child's `spec.dbClean` (the two types share one field layout), so the
@@ -2609,7 +2643,9 @@ the same backing services:
   down); `spec.sizing.neutron` projects onto `spec.deployment`,
   `spec.workers.deployment` (replicas, resources and placement, no spread; both
   replica counts fall back to `commonv1.DefaultReplicas`), `spec.apiServer.uwsgi`
-  (only when a count is set), `spec.autoscaling` and `spec.jobs`; the resolved
+  (always written, `threads` falling back to
+  `neutronv1alpha1.DefaultUWSGIThreads`), `spec.autoscaling` and `spec.jobs`;
+  the resolved
   store selection and `spec.region` are projected through. `spec.ovnDBSync`,
   `spec.networkPolicy` and `spec.logging` are **not** set, so the child-side
   defaults stay authoritative.
@@ -2763,7 +2799,8 @@ services:
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.cinder.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.cinder` projects onto `spec.api.deployment` (replicas
-  falling back to `commonv1.DefaultReplicas`), `spec.api.uwsgi`,
+  falling back to `commonv1.DefaultReplicas`), `spec.api.uwsgi` (`threads`
+  falling back to `cinderv1alpha1.DefaultUWSGIThreads`),
   `spec.autoscaling`, `spec.scheduler.deployment` (falling back to one replica),
   the resources and placement of `spec.volume.deployment` and
   `spec.backup.deployment`, and `spec.jobs`; the resolved store selection and
@@ -2942,7 +2979,8 @@ services:
   the password read from the consumer Secret that registration delivers.
 - **Metadata:** `metadata.deployment` is projected from
   `spec.sizing.nova.metadata` with the replica count written explicitly (falling
-  back to `1`), `metadata.uwsgi` from its process and thread counts,
+  back to `1`), `metadata.uwsgi` from its process and thread counts (`threads`
+  falling back to `novav1alpha1.DefaultMetadataUWSGIThreads`),
   `metadata.gateway` is a DeepCopy of
   `services.nova.metadataGateway`, and `metadata.sharedSecretRef` is **resolved**
   rather than materialised: the Secret `services.nova.metadataSharedSecretRef`
@@ -2973,7 +3011,8 @@ services:
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.nova.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.nova` projects onto `spec.api.deployment` (replicas
-  falling back to `commonv1.DefaultReplicas`), `spec.api.uwsgi`,
+  falling back to `commonv1.DefaultReplicas`), `spec.api.uwsgi` (`threads`
+  falling back to `novav1alpha1.DefaultAPIUWSGIThreads`),
   `spec.autoscaling` and `spec.jobs`, while the scheduler and conductor
   Deployments are written explicitly (falling back to `1`, for the reason the
   metadata count is) together with their `workers`; the resolved store selection

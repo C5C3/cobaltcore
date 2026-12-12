@@ -3472,6 +3472,221 @@ func TestEnsureMariaDB_ApplierThreads(t *testing.T) {
 	})
 }
 
+// TestEnsureMariaDB_MaxConnections pins the spec.myCnf a ControlPlane writes
+// for the database connection limit of its sizing: the Standard limit on
+// create, the sizing's limit over another my.cnf or none on an owned MariaDB
+// with one Update and none after, nothing for a sizing without a limit, and
+// nothing at all on a MariaDB the ControlPlane does not own.
+func TestEnsureMariaDB_MaxConnections(t *testing.T) {
+	const standardMyCnf = "[mariadb]\nmax_connections=1000\n"
+	limit := func(n int32) *c5c3v1alpha1.DatabaseSizingSpec {
+		return &c5c3v1alpha1.DatabaseSizingSpec{MaxConnections: ptr.To(n)}
+	}
+	// settledGalera is an owned Galera MariaDB that carries every security
+	// context and one applier thread, so its my.cnf is all a pass can find to
+	// change.
+	settledGalera := func(myCnf *string) *mariadbv1alpha1.MariaDB {
+		m := ownedGaleraMariaDB("img:1")
+		m.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		m.Spec.MyCnf = myCnf
+		return m
+	}
+
+	t.Run("Standard creates the MariaDB with max_connections 1000", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		standard := databaseSizing(c5c3v1alpha1.BuiltinSizing(c5c3v1alpha1.SizingProfileStandard))
+		g.Expect(standard.MaxConnections).To(HaveValue(Equal(c5c3v1alpha1.StandardDatabaseMaxConnections)))
+		_, c, cp, _, pass := newEnsureMariaDBPass(t, g, 3, standard, nil, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		m := getMariaDB(g, c, cp.Namespace)
+		g.Expect(m.Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+		g.Expect(m.Spec.MyCnfConfigMapKeyRef).To(BeNil(), "the mariadb-operator defaults the ConfigMap reference")
+	})
+
+	t.Run("a sizing without a limit creates the MariaDB without a my.cnf", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, _, pass := newEnsureMariaDBPass(t, g, 3, &c5c3v1alpha1.DatabaseSizingSpec{}, nil, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(BeNil())
+	})
+
+	t.Run("an owned MariaDB with another my.cnf takes the limit with one Update, then none", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, limit(1000),
+			settledGalera(ptr.To("[mariadb]\nmax_connections=151\n")), nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1))
+		live := getMariaDB(g, c, cp.Namespace)
+		g.Expect(live.Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1), "a MariaDB at the sizing's limit finds nothing to change")
+
+		// The mariadb-operator fills the ConfigMap reference it renders the
+		// my.cnf into; the next pass leaves it alone and writes nothing.
+		live = getMariaDB(g, c, cp.Namespace)
+		live.Spec.MyCnfConfigMapKeyRef = &mariadbv1alpha1.ConfigMapKeySelector{
+			LocalObjectReference: mariadbv1alpha1.LocalObjectReference{Name: "openstack-db-config"},
+			Key:                  "my.cnf",
+		}
+		g.Expect(c.Update(context.Background(), live)).To(Succeed())
+		defaulted := *updates
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(defaulted), "the defaulted ConfigMap reference is no drift")
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnfConfigMapKeyRef.Name).To(Equal("openstack-db-config"))
+	})
+
+	// A released c5c3-operator created every owned MariaDB without a my.cnf.
+	// Both topologies take the limit on the upgrade with one Update and none
+	// after: a Galera cluster, and a single instance. Each seed is first shown
+	// settled, so the my.cnf alone triggers the Update.
+	for _, tc := range []struct {
+		name     string
+		replicas int32
+		seed     func() *mariadbv1alpha1.MariaDB
+	}{
+		{name: "an owned Galera MariaDB", replicas: 3, seed: func() *mariadbv1alpha1.MariaDB {
+			return settledGalera(nil)
+		}},
+		{name: "an owned single-instance MariaDB", replicas: 1, seed: func() *mariadbv1alpha1.MariaDB {
+			size := resource.MustParse("512Mi")
+			m := &mariadbv1alpha1.MariaDB{
+				ObjectMeta: metav1.ObjectMeta{Name: "openstack-db"},
+				Spec: mariadbv1alpha1.MariaDBSpec{
+					Replicas: 1,
+					Galera:   &mariadbv1alpha1.Galera{Enabled: false},
+					Storage:  mariadbv1alpha1.Storage{Size: &size},
+				},
+			}
+			m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
+			m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
+			return m
+		}},
+	} {
+		t.Run(tc.name+" without a my.cnf takes the limit with one Update, then none", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			_, _, _, settled, pass := newEnsureMariaDBPass(t, g, tc.replicas, &c5c3v1alpha1.DatabaseSizingSpec{}, tc.seed(), nil)
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*settled).To(BeZero(), "the seed has nothing but its my.cnf left to change")
+
+			_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, tc.replicas, limit(1000), tc.seed(), nil)
+			_, err = pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(1))
+			g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+
+			_, err = pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(1), "a MariaDB at the sizing's limit finds nothing to change")
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		sizing *c5c3v1alpha1.DatabaseSizingSpec
+	}{
+		{name: "a nil sizing"},
+		{name: "a sizing without a limit", sizing: &c5c3v1alpha1.DatabaseSizingSpec{}},
+	} {
+		t.Run(tc.name+" leaves the my.cnf of an owned MariaDB as it is", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			own := "[mariadb]\nmax_connections=500\n"
+			_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, tc.sizing, settledGalera(ptr.To(own)), nil)
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(BeZero())
+			g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(own)))
+		})
+	}
+
+	t.Run("a MariaDB the ControlPlane does not own is not written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		foreign := settledGalera(ptr.To("[mariadb]\nmax_connections=151\n"))
+		foreign.Namespace = cp.Namespace
+		updates := 0
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).
+			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(updates).To(BeZero())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal("[mariadb]\nmax_connections=151\n")))
+	})
+
+	t.Run("a failed Update is returned wrapped and the next pass writes the limit", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cause := errors.New("update rejected")
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		seed := settledGalera(ptr.To("[mariadb]\nmax_connections=151\n"))
+		seed.Namespace = cp.Namespace
+		g.Expect(controllerutil.SetControllerReference(cp, seed, s)).To(Succeed())
+		fail := true
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*mariadbv1alpha1.MariaDB); ok && fail {
+						return cause
+					}
+					return cl.Update(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		pass := func() (bool, error) {
+			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+		}
+		_, err := pass()
+		g.Expect(err).To(MatchError(cause))
+		g.Expect(err.Error()).To(Equal(`updating owned MariaDB "openstack-db": update rejected`))
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal("[mariadb]\nmax_connections=151\n")))
+
+		fail = false
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+	})
+
+	t.Run("a failed create is returned wrapped and the next pass creates the limit", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cause := errors.New("create rejected")
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		fail := true
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*mariadbv1alpha1.MariaDB); ok && fail {
+						return cause
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		pass := func() (bool, error) {
+			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+		}
+		_, err := pass()
+		g.Expect(err).To(MatchError(cause))
+		g.Expect(err.Error()).To(Equal(`creating MariaDB "openstack-db": create rejected`))
+
+		fail = false
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+	})
+}
+
 // TestReconcileInfrastructure_OwnedMariaDBUpdateErrorSurfacesMariaDBError
 // verifies a rejected re-assertion of the security contexts on an owned
 // MariaDB reaches the ControlPlane: the pass returns the error and

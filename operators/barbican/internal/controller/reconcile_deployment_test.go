@@ -207,7 +207,7 @@ func TestBuildBarbicanDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 
 	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
 
-	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "22"))
+	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 }
 
@@ -393,7 +393,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 		g.Expect(env).NotTo(BeEmpty())
 		g.Expect(env[len(env)-1]).To(Equal(corev1.EnvVar{
 			Name:  "OS_DATABASE__CONNECTION_PARAMETERS",
-			Value: "read_timeout=10&write_timeout=10",
+			Value: "connect_timeout=5&read_timeout=10&write_timeout=10",
 		}))
 	})
 
@@ -484,20 +484,26 @@ func TestDBCleanPodsNotSelectedByAPIService(t *testing.T) {
 
 // TestBuildBarbicanDeployment_RendersResourceDefaults verifies that a CR whose
 // spec.deployment.resources names nothing renders a 70m CPU request, no CPU
-// limit, and a memory request and limit sized from spec.apiServer.uwsgi: 720Mi
-// at the default counts of an absent spec.apiServer, 1424Mi at four processes,
-// and 1552Mi at four processes of two threads.
+// limit, and a memory request and limit sized from spec.apiServer.uwsgi: 912Mi
+// at the default counts of an absent spec.apiServer (two processes of four
+// threads), 1808Mi at four processes, 1552Mi at four processes of two threads,
+// and 720Mi at a stored threads: 1.
 func TestBuildBarbicanDeployment_RendersResourceDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		apiServer *barbicanv1alpha1.APIServerSpec
 		want      string
 	}{
-		{name: "default uWSGI counts", want: "720Mi"},
+		{name: "default uWSGI counts", want: "912Mi"},
 		{
 			name:      "four processes",
 			apiServer: &barbicanv1alpha1.APIServerSpec{UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4}},
-			want:      "1424Mi",
+			want:      "1808Mi",
+		},
+		{
+			name:      "stored one thread",
+			apiServer: &barbicanv1alpha1.APIServerSpec{UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2, Threads: 1}},
+			want:      "720Mi",
 		},
 		{
 			name:      "four processes of two threads",
@@ -609,6 +615,43 @@ func TestBarbicanWorkloads_ImagePullPolicy(t *testing.T) {
 					g.Expect(c.ImagePullPolicy).To(Equal(tc.want), "%s/%s", name, c.Name)
 				}
 			}
+		})
+	}
+}
+
+// TestBuildBarbicanDeployment_UWSGIThreadDefault pins the thread count: an
+// absent spec.apiServer renders DefaultUWSGIThreads, and a stored threads: 1,
+// whoever wrote it, renders one thread.
+func TestBuildBarbicanDeployment_UWSGIThreadDefault(t *testing.T) {
+	threadsOf := func(command []string) string {
+		for i, arg := range command[:len(command)-1] {
+			if arg == "--threads" {
+				return command[i+1]
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		name      string
+		apiServer *barbicanv1alpha1.APIServerSpec
+		want      string
+	}{
+		{name: "absent apiServer", want: "4"},
+		{name: "absent uwsgi block", apiServer: &barbicanv1alpha1.APIServerSpec{}, want: "4"},
+		{
+			name:      "stored one thread",
+			apiServer: &barbicanv1alpha1.APIServerSpec{UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 2, Threads: 1}},
+			want:      "1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			barbican := testBarbican()
+			barbican.Spec.APIServer = tc.apiServer
+
+			deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+
+			g.Expect(threadsOf(deploy.Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
 }

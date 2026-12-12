@@ -16,6 +16,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -327,6 +329,47 @@ func TestIntegration_CRD_CELOnly_MultiDomain(t *testing.T) {
 			o.Spec.MultiDomain = tc.multiDomain
 
 			expectAdmission(t, c.Create(ctx, o), tc.wantSub)
+		})
+	}
+}
+
+// TestIntegration_CRD_CELOnly_UWSGIMinimum pins the Minimum=1 markers of
+// spec.uwsgi against an envtest API server with NO webhook installed. The
+// object goes in as unstructured, because the typed client drops an explicit
+// zero under omitempty: an explicit 0 on either count is rejected by the
+// schema, and 1 on both is admitted.
+func TestIntegration_CRD_CELOnly_UWSGIMinimum(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		uwsgi   map[string]any
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name:    "processes-zero",
+			uwsgi:   map[string]any{"processes": int64(0)},
+			wantSub: "spec.uwsgi.processes in body should be greater than or equal to 1",
+		},
+		{
+			name:    "threads-zero",
+			uwsgi:   map[string]any{"threads": int64(0)},
+			wantSub: "spec.uwsgi.threads in body should be greater than or equal to 1",
+		},
+		{name: "one-and-one", uwsgi: map[string]any{"processes": int64(1), "threads": int64(1)}},
+		{name: "empty-block", uwsgi: map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ns := newNamespace(t, ctx, c, "celonly-uwsgi-")
+			obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(integrationHorizon("uwsgi-"+tc.name, ns))
+			g.Expect(err).NotTo(HaveOccurred())
+			u := &unstructured.Unstructured{Object: obj}
+			u.SetGroupVersionKind(GroupVersion.WithKind("Horizon"))
+			g.Expect(unstructured.SetNestedMap(u.Object, tc.uwsgi, "spec", "uwsgi")).To(Succeed())
+
+			expectAdmission(t, c.Create(ctx, u), tc.wantSub)
 		})
 	}
 }

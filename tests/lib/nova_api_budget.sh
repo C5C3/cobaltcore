@@ -19,7 +19,8 @@
 # at roughly 165 MiB resident each, the CR never reported Ready, and all four
 # tempest legs spent their full 900s wait before failing with nothing to say
 # why. The operator now sizes an unset block from the process count
-# (internal/common/types/resources.go: 16Mi + 4 × 352Mi = 1424Mi at four), but
+# and thread count (internal/common/types/resources.go: 16Mi + 4 × (352Mi +
+# 3 × 32Mi) = 1808Mi at four processes of four threads), but
 # both legs name their own. The floor below is tied to the process count, so
 # raising one without the other fails here instead of on a runner.
 

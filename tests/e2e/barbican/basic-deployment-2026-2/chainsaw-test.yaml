@@ -138,7 +138,7 @@ spec:
                   - "--processes"
                   - "2"
                   - "--threads"
-                  - "1"
+                  - "4"
                 (length(containers) == `1`): true
                 (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): barbican-basic-2026-2-db-connection
                 (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection

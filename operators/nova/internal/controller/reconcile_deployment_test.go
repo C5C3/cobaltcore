@@ -175,7 +175,7 @@ func TestBuildDeployments_StampTheConnectionCapSizing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "60/66"))
+			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "156/162"))
 			g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 		})
 	}
@@ -813,8 +813,8 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 
 		g.Expect(len(env)).To(BeNumerically(">=", 2))
 		g.Expect(env[len(env)-2:]).To(Equal([]corev1.EnvVar{
-			{Name: cellParameters, Value: "read_timeout=10&write_timeout=10"},
-			{Name: apiParameters, Value: "read_timeout=10&write_timeout=10"},
+			{Name: cellParameters, Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
+			{Name: apiParameters, Value: "connect_timeout=5&read_timeout=10&write_timeout=10"},
 		}))
 	})
 
@@ -957,25 +957,31 @@ func TestNovaStatusEndpoint(t *testing.T) {
 
 // TestBuildAPIDeployment_RendersResourceDefaults verifies that an admitted CR
 // whose spec.api.deployment.resources names nothing renders a 70m CPU request,
-// no CPU limit, and a memory request and limit sized from spec.api.uwsgi: 720Mi
-// at the default counts, 1424Mi at four processes, and still 720Mi when only
-// spec.metadata.uwsgi moves.
+// no CPU limit, and a memory request and limit sized from spec.api.uwsgi: 912Mi
+// at the default counts (two processes of DefaultAPIUWSGIThreads threads),
+// 1808Mi at four processes, 720Mi at a stored threads: 1, and still 912Mi when
+// only spec.metadata.uwsgi moves.
 func TestBuildAPIDeployment_RendersResourceDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(nova *novav1alpha1.Nova)
 		want   string
 	}{
-		{name: "default uWSGI counts", mutate: func(*novav1alpha1.Nova) {}, want: "720Mi"},
+		{name: "default uWSGI counts", mutate: func(*novav1alpha1.Nova) {}, want: "912Mi"},
 		{
 			name:   "four API processes",
 			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.API.UWSGI.Processes = 4 },
-			want:   "1424Mi",
+			want:   "1808Mi",
+		},
+		{
+			name:   "stored one API thread",
+			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.API.UWSGI.Threads = 1 },
+			want:   "720Mi",
 		},
 		{
 			name:   "four metadata processes",
 			mutate: func(nova *novav1alpha1.Nova) { nova.Spec.Metadata.UWSGI.Processes = 4 },
-			want:   "720Mi",
+			want:   "912Mi",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1087,6 +1093,82 @@ func TestNovaWorkloads_ImagePullPolicy(t *testing.T) {
 					g.Expect(c.ImagePullPolicy).To(Equal(tc.want), "%s/%s", name, c.Name)
 				}
 			}
+		})
+	}
+}
+
+// TestNovaUWSGICommand_ThreadDefaults pins the thread count of both front ends:
+// a block without threads renders the front end's own default, and a stored
+// threads: 1, which an earlier webhook wrote into every Nova, renders one
+// thread.
+func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
+	threadsOf := func(command []string) string {
+		for i, arg := range command[:len(command)-1] {
+			if arg == "--threads" {
+				return command[i+1]
+			}
+		}
+		return ""
+	}
+	webhookBlock := func() *novav1alpha1.UWSGISpec {
+		return &novav1alpha1.UWSGISpec{Processes: 2, HTTPKeepAlive: ptr.To(true)}
+	}
+	stored := func() *novav1alpha1.UWSGISpec {
+		return &novav1alpha1.UWSGISpec{Processes: 2, Threads: 1}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*novav1alpha1.Nova)
+		build  func(*novav1alpha1.Nova) *appsv1.Deployment
+		want   string
+	}{
+		{
+			name:   "API, webhook-created block",
+			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = webhookBlock() },
+			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+			},
+			want: "4",
+		},
+		{
+			name:   "API, absent block",
+			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = nil },
+			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+			},
+			want: "4",
+		},
+		{
+			name:   "API, stored one thread",
+			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = stored() },
+			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+			},
+			want: "1",
+		},
+		{
+			name:   "metadata, webhook-created block",
+			mutate: func(n *novav1alpha1.Nova) { n.Spec.Metadata.UWSGI = webhookBlock() },
+			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
+				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{})
+			},
+			want: "4",
+		},
+		{
+			name:   "metadata, stored one thread",
+			mutate: func(n *novav1alpha1.Nova) { n.Spec.Metadata.UWSGI = stored() },
+			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
+				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{})
+			},
+			want: "1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := validNova()
+			tc.mutate(nova)
+
+			g.Expect(threadsOf(tc.build(nova).Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
 }

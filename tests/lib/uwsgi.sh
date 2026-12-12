@@ -244,7 +244,7 @@ printf '%s\n' "$UWSGI_STREAM_CLIENT" > /tmp/client.py
 uwsgi --http :5000 --http-keepalive --log-master --wsgi-file /tmp/stream.py \
   --master --lazy-apps --need-app \
   --hook-master-start "unix_signal:15 gracefully_kill_them_all" \
-  --shutdown-sockets --threaded-logger --processes 2 --threads 1 \
+  --shutdown-sockets --threaded-logger --processes 2 --threads 4 \
   > /tmp/uwsgi.log 2>&1 &
 pid=$!
 if ! /var/lib/openstack/bin/python /tmp/client.py wait; then

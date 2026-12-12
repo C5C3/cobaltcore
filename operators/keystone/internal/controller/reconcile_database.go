@@ -53,16 +53,16 @@ const keystoneProcessExtraConnections int32 = 1
 // Terminating and keeps its connections at least through its preStop sleep while
 // the next surge pod starts; and two transient job connections (a db_sync
 // variant and the trust-flush CronJob may overlap). The default topology
-// (3 replicas × 2 processes × 1 thread) sizes to (3+2)×2×(1+1)+2 = 22.
+// (3 replicas × 2 processes × 4 threads) sizes to (3+2)×2×(4+1)+2 = 52.
 //
 // A cap below the fleet's demand does not degrade gracefully: the process that
 // opens the connection past it gets MySQL error 1226, GET /v3/auth/tokens answers
 // 500, and every service validating tokens through keystonemiddleware turns that
 // into 401s and 503s of its own. Left unsized, the mariadb-operator CRD default of
-// 10 applies, which the default topology (3 replicas × 2 processes × 1 thread)
-// can exceed: its six processes hold up to 12 connections.
+// 10 applies, which the default topology (3 replicas × 2 processes × 4 threads)
+// exceeds: its six processes hold up to 30 connections.
 func keystoneMaxUserConnections(keystone *keystonev1alpha1.Keystone) int32 {
-	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI)
+	processes, threads := deployment.EffectiveUWSGIConcurrency(keystone.Spec.UWSGI, keystonev1alpha1.DefaultUWSGIThreads)
 	return (deployment.EffectiveMaxReplicas(&keystone.Spec.Deployment, keystone.Spec.Autoscaling)+deployment.RollingUpdateReserve)*processes*(threads+keystoneProcessExtraConnections) + 2
 }
 

@@ -9,6 +9,8 @@
 #   - Owned resources exist (Deployment, Service, PDB, ConfigMap), and the
 #     ConfigMap the Deployment mounts carries the image-scoped cache
 #     KEY_PREFIX and the per-process template_fragments cache alias
+#   - A Horizon without spec.uwsgi runs two uWSGI processes of four threads
+#     each, with a 912Mi memory request and limit sized for them
 #   - The dashboard login page renders (HTTP 200) — this exercises Django
 #     URL routing, templates, and the offline-compression manifest without
 #     a live Keystone
@@ -82,7 +84,7 @@ spec:
           done
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
-  # ── Step 3: Assert Deployment, Service, and PDB ────────────────────────
+  # ── Step 3: Assert Deployment, Service, PDB and uWSGI counts ──────────
   - try:
     - assert:
         resource:
@@ -120,6 +122,20 @@ spec:
               matchLabels:
                 app.kubernetes.io/name: horizon
                 app.kubernetes.io/instance: horizon-basic-2026-2
+    # The CR sets no spec.uwsgi and no memory, so the operator renders the
+    # defaults: two processes of four threads each, and the 912Mi memory
+    # request and limit sized for them (#1959). jq reads the four arguments
+    # from --processes on, so the pair must follow each other in the command.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          deploy=$(kubectl get deploy horizon-basic-2026-2 -n openstack -o json)
+          echo "$deploy" | jq -e '.spec.template.spec.containers[] | select(.name == "horizon")
+            | (.command | index("--processes")) as $i
+            | $i != null and .command[$i:$i+4] == ["--processes", "2", "--threads", "4"]'
+          echo "$deploy" | jq -e '.spec.template.spec.containers[] | select(.name == "horizon")
+            | .resources.requests.memory == "912Mi" and .resources.limits.memory == "912Mi"'
   # ── Step 4: Assert the rendered ConfigMap and its CACHES ───────────────
   # The prefix is "horizon-" plus the first 12 hex characters of
   # sha256("ghcr.io/c5c3/horizon:2026.2"); the plain suite pins its own

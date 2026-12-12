@@ -23,7 +23,7 @@ import (
 
 const pinPlacementDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "82"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -86,7 +86,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_PLACEMENT_CONFIG_DIR
           value: /etc/placement
@@ -101,7 +101,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -131,10 +131,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -177,7 +177,7 @@ status: {}
 
 const pinPlacementDeploymentAutoscalingGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "30"
+    cobaltcore.c5c3.io/sql-connection-cap: "114"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -239,7 +239,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_PLACEMENT_CONFIG_DIR
           value: /etc/placement
@@ -254,7 +254,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -284,10 +284,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -330,7 +330,7 @@ status: {}
 
 const pinPlacementDeploymentDBTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "82"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -393,7 +393,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_PLACEMENT_CONFIG_DIR
           value: /etc/placement
@@ -408,7 +408,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -438,10 +438,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -503,7 +503,7 @@ status: {}
 
 const pinPlacementDeploymentDigestsGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: "22"
+    cobaltcore.c5c3.io/sql-connection-cap: "82"
   labels:
     app.kubernetes.io/component: api
     app.kubernetes.io/instance: test-placement
@@ -569,7 +569,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         env:
         - name: OS_PLACEMENT_CONFIG_DIR
           value: /etc/placement
@@ -584,7 +584,7 @@ spec:
               key: password
               name: placement-service-user
         - name: OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS
-          value: read_timeout=10&write_timeout=10
+          value: connect_timeout=5&read_timeout=10&write_timeout=10
         image: ghcr.io/c5c3/placement:2026.1
         imagePullPolicy: Always
         lifecycle:
@@ -614,10 +614,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

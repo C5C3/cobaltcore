@@ -133,7 +133,7 @@ func TestBuildHorizonDeployment_Shape(t *testing.T) {
 func TestUWSGICommand_GracefulShutdown(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand()
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
 	want := deployment.UWSGIGracefulShutdownArgs()
 
 	g.Expect(cmd).NotTo(ContainElement("--die-on-term"))
@@ -152,7 +152,7 @@ func TestUWSGICommand_GracefulShutdown(t *testing.T) {
 func TestUWSGICommand_HTTPKeepAlive(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand()
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
 
 	i := slices.Index(cmd, "--http")
 	g.Expect(i).To(BeNumerically(">=", 0), "the command must carry --http")
@@ -171,7 +171,7 @@ func TestUWSGICommand_HTTPKeepAlive(t *testing.T) {
 func TestUWSGICommand_BufferSize(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand()
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
 
 	j := slices.Index(cmd, "--buffer-size")
 	g.Expect(j).To(BeNumerically(">=", 0), "the command must carry --buffer-size")
@@ -194,7 +194,7 @@ func TestUWSGICommand_BufferSize(t *testing.T) {
 func TestUWSGICommand_MaxFD(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand()
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
 	args := deployment.UWSGIMaxFDArgs()
 
 	count := 0
@@ -499,15 +499,48 @@ func TestBuildHorizonService_Port8080(t *testing.T) {
 }
 
 // TestBuildHorizonDeployment_RendersResourceDefaults verifies that a CR whose
-// spec.deployment.resources names nothing renders the defaults for the fixed
-// two uWSGI processes: a 70m CPU request, no CPU limit, and 720Mi as memory
-// request and limit.
+// spec.deployment.resources names nothing renders the defaults for the default
+// two uWSGI processes of four threads each: a 70m CPU request, no CPU limit,
+// and 912Mi as memory request and limit.
 func TestBuildHorizonDeployment_RendersResourceDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	deploy := buildHorizonDeployment(testHorizon(), "cm", "")
 
-	g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("720Mi")))
+	g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("912Mi")))
+}
+
+// TestBuildHorizonDeployment_UWSGICounts pins how spec.uwsgi reaches the
+// command and the memory default: a nil block and an unset count resolve to
+// DefaultUWSGIProcesses and DefaultUWSGIThreads, and a set count replaces the
+// default in both places.
+func TestBuildHorizonDeployment_UWSGICounts(t *testing.T) {
+	cases := []struct {
+		name               string
+		uwsgi              *horizonv1alpha1.UWSGISpec
+		processes, threads string
+		memory             string
+	}{
+		{name: "nil block", uwsgi: nil, processes: "2", threads: "4", memory: "912Mi"},
+		{name: "empty block", uwsgi: &horizonv1alpha1.UWSGISpec{}, processes: "2", threads: "4", memory: "912Mi"},
+		{name: "processes only", uwsgi: &horizonv1alpha1.UWSGISpec{Processes: 3}, processes: "3", threads: "4", memory: "1360Mi"},
+		{name: "one thread", uwsgi: &horizonv1alpha1.UWSGISpec{Threads: 1}, processes: "2", threads: "1", memory: "720Mi"},
+		{name: "both", uwsgi: &horizonv1alpha1.UWSGISpec{Processes: 4, Threads: 2}, processes: "4", threads: "2", memory: "1552Mi"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			h := testHorizon()
+			h.Spec.UWSGI = tc.uwsgi
+
+			container := buildHorizonDeployment(h, "cm", "").Spec.Template.Spec.Containers[0]
+
+			i := slices.Index(container.Command, "--processes")
+			g.Expect(i).To(BeNumerically(">=", 0), "the command must carry --processes")
+			g.Expect(container.Command[i : i+4]).To(Equal([]string{"--processes", tc.processes, "--threads", tc.threads}))
+			g.Expect(container.Resources).To(Equal(testutil.RenderedResourceDefaults(tc.memory)))
+		})
+	}
 }
 
 // TestBuildPodDisruptionBudget_FollowsTheHPAMinimum pins the budget to the

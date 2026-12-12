@@ -42,6 +42,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -87,9 +88,13 @@ const (
 // the keystone integration wrapper and keeps the helper reusable if a second
 // integration test function ever registers the controller in the same package
 // test binary — controller-runtime rejects two controllers with the same name
-// unless name validation is skipped. The builder is kept byte-for-byte in step
-// with SetupWithManager (same Owns set, same Watches mapper, same indexer) so it
-// exercises the real wiring.
+// unless name validation is skipped. The builder registers every
+// management-cluster leg SetupWithManager registers (same Owns set, same Watches
+// mappers, same indexer) so it exercises the real wiring: a child's status
+// change wakes the ControlPlane at watch latency, as in production, rather than
+// on the next periodic requeue. It leaves out the event predicates production
+// puts on For(), on the registration leg and on the cross-namespace legs, and
+// the target-cluster legs, which have no target cluster to watch here.
 //
 // The ControlPlane chain runs ALONE here: nothing reconciles the KeystoneService
 // children it projects for its built-in services, so those children stay inert.
@@ -164,18 +169,32 @@ func startControlPlaneEnvTest(
 
 			memcached := &unstructured.Unstructured{}
 			memcached.SetGroupVersionKind(cache.MemcachedGVK)
+			certificate := &unstructured.Unstructured{}
+			certificate.SetGroupVersionKind(certificateGVK)
+			rabbitmq := &unstructured.Unstructured{}
+			rabbitmq.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 
-			if err := ctrl.NewControllerManagedBy(mgr).
+			b := ctrl.NewControllerManagedBy(mgr).
 				For(&c5c3v1alpha1.ControlPlane{}).
 				Owns(&mariadbv1alpha1.MariaDB{}).
 				Owns(&keystonev1alpha1.Keystone{}).
 				Owns(&orcv1alpha1.ApplicationCredential{}).
 				Owns(&orcv1alpha1.Service{}).
 				Owns(&orcv1alpha1.Endpoint{}).
+				Owns(&orcv1alpha1.User{}).
+				Owns(&orcv1alpha1.Domain{}).
+				Owns(&orcv1alpha1.Project{}).
+				Owns(&orcv1alpha1.Role{}).
+				Owns(&orcv1alpha1.RoleAssignment{}).
+				Owns(&orcv1alpha1.Region{}).
 				Owns(memcached).
 				// Mirror the managed bus budget leg SetupWithManager registers, so
 				// a deleted budget is restored at watch latency.
 				Owns(&policyv1.PodDisruptionBudget{}).
+				Owns(certificate).
+				Owns(&esov1.ExternalSecret{}).
+				Owns(&esov1alpha1.PushSecret{}).
+				Owns(&esgenv1alpha1.VaultDynamicSecret{}).
 				// The registration children of the built-in services: their
 				// AccountReady and aggregate Ready are what the Glance, Placement and
 				// Barbican gates consume, and a co-located child carries a controller
@@ -188,6 +207,12 @@ func startControlPlaneEnvTest(
 				)).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToControlPlaneMapper(mgr.GetClient()),
+				)).
+				Watches(&esov1.ClusterSecretStore{}, handler.EnqueueRequestsFromMapFunc(
+					storeToControlPlaneMapper(mgr.GetClient(), commonv1.SecretStoreKindCluster),
+				)).
+				Watches(&esov1.SecretStore{}, handler.EnqueueRequestsFromMapFunc(
+					namespacedStoreToControlPlaneMapper(mgr.GetClient()),
 				)).
 				// Mirror the cross-namespace watch legs SetupWithManager registers.
 				// A child the ControlPlane placed in a service namespace carries no
@@ -211,7 +236,36 @@ func startControlPlaneEnvTest(
 				// edited or deleted profile re-resolves the sizing at watch latency.
 				Watches(&c5c3v1alpha1.SizingProfile{},
 					handler.EnqueueRequestsFromMapFunc(r.sizingProfileToControlPlaneMapper)).
-				WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
+				// Mirror the mapper legs for the kinds the ControlPlane references
+				// rather than owns.
+				Watches(&ovnv1alpha1.OVNCentral{}, handler.EnqueueRequestsFromMapFunc(r.ovnCentralToControlPlaneMapper)).
+				Watches(&novav1alpha1.NovaCompute{}, handler.EnqueueRequestsFromMapFunc(r.novaComputeToControlPlaneMapper),
+					builder.WithPredicates(novaComputeMembershipPredicate())).
+				Watches(&neutronv1alpha1.NeutronMetadataAgent{},
+					handler.EnqueueRequestsFromMapFunc(r.neutronMetadataAgentToControlPlaneMapper),
+					builder.WithPredicates(neutronMetadataAgentDeliveryPredicate()))
+			// Mirror the legs SetupWithManager registers for every optional child
+			// kind it serves; the harness serves all of them. Keystone is owned and
+			// watched above.
+			for _, obj := range []client.Object{
+				&horizonv1alpha1.Horizon{},
+				&glancev1alpha1.Glance{},
+				&glancev1alpha1.GlanceBackend{},
+				&placementv1alpha1.Placement{},
+				&barbicanv1alpha1.Barbican{},
+				&barbicanv1alpha1.BarbicanSecretStore{},
+				&neutronv1alpha1.Neutron{},
+				&cinderv1alpha1.Cinder{},
+				&cinderv1alpha1.CinderBackend{},
+				&cinderv1alpha1.CinderBackupBackend{},
+				&novav1alpha1.Nova{},
+				&openbaov1alpha1.OpenBaoCluster{},
+				&openbaov1alpha1.OpenBaoTenant{},
+				rabbitmq,
+			} {
+				b = b.Owns(obj).Watches(obj, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper))
+			}
+			if err := b.WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
 				Complete(r); err != nil {
 				return err
 			}
@@ -1713,6 +1767,8 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	)
 	g.Expect(projectedHorizon.Spec.Cache.ClusterRef).NotTo(BeNil())
 	g.Expect(projectedHorizon.Spec.Cache.ClusterRef.Name).To(Equal("openstack-memcached"))
+	g.Expect(projectedHorizon.Spec.UWSGI).To(Equal(&horizonv1alpha1.UWSGISpec{Threads: horizonv1alpha1.DefaultUWSGIThreads}),
+		"the Standard profile sets no Horizon counts, so the thread default alone reaches spec.uwsgi")
 	simulateHorizonReadyWhenPresent(t, ctx, c, horizonKey)
 	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeHorizonReady, metav1.ConditionTrue, itEventuallyTimeout)
 
@@ -2001,8 +2057,11 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 
 	g.Expect(projectedPlacement.Spec.Deployment.Replicas).To(Equal(commonv1.DefaultReplicas),
 		"replicas fall back to the shared operator default when services.placement sets none")
-	g.Expect(projectedPlacement.Spec.APIServer).To(BeNil(),
-		"spec.apiServer is deliberately unset — the child-side uWSGI defaults stay authoritative")
+	// spec.apiServer carries the uWSGI thread default. The process count stays
+	// with the child: the placement defaulting webhook fills it.
+	g.Expect(projectedPlacement.Spec.APIServer).NotTo(BeNil(), "spec.apiServer carries the uWSGI thread default")
+	g.Expect(projectedPlacement.Spec.APIServer.UWSGI).NotTo(BeNil())
+	g.Expect(projectedPlacement.Spec.APIServer.UWSGI.Threads).To(Equal(placementv1alpha1.DefaultUWSGIThreads))
 
 	// The child is co-located with the ControlPlane, so ownership is a controller
 	// owner reference rather than the labels a cross-namespace child carries.
@@ -2553,8 +2612,11 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(projectedNeutron.Spec.OVN.CentralRef.Namespace).To(Equal(ns.Name),
 		"an empty ref namespace resolves to the ControlPlane's own namespace")
 
-	g.Expect(projectedNeutron.Spec.APIServer).To(BeNil(),
-		"spec.apiServer is deliberately unset: the child-side uWSGI defaults stay authoritative")
+	// spec.apiServer carries the uWSGI thread default. The process count stays
+	// with the child: the neutron defaulting webhook fills it.
+	g.Expect(projectedNeutron.Spec.APIServer).NotTo(BeNil(), "spec.apiServer carries the uWSGI thread default")
+	g.Expect(projectedNeutron.Spec.APIServer.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNeutron.Spec.APIServer.UWSGI.Threads).To(Equal(neutronv1alpha1.DefaultUWSGIThreads))
 	g.Expect(projectedNeutron.Spec.OVNDBSync).To(BeNil(),
 		"spec.ovnDBSync is deliberately unset: the child-side schedule stays authoritative")
 
@@ -2702,6 +2764,21 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(cinderOwner).NotTo(BeNil(), "Cinder child must be controller-owned by the ControlPlane")
 	g.Expect(cinderOwner.Kind).To(Equal("ControlPlane"))
 	g.Expect(cinderOwner.Name).To(Equal(cp.Name))
+
+	// A Cinder child that holds threads: 1 in its API's uWSGI block from before
+	// the upgrade, which the cinder defaulting webhook stored while the shared
+	// CRD default was still one, gives way to the thread default on the
+	// ControlPlane's next apply, like the Nova child below.
+	g.Expect(c.Patch(ctx, projectedCinder, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"api":{"uwsgi":{"threads":1}}}}`)),
+		client.FieldOwner("cinder-webhook-stand-in"))).To(Succeed(), "store threads: 1 on the Cinder child")
+	g.Expect(projectedCinder.Spec.API.UWSGI.Threads).To(Equal(int32(1)), "the patch response carries the stored value")
+	g.Eventually(func(g Gomega) {
+		live := &cinderv1alpha1.Cinder{}
+		g.Expect(c.Get(ctx, cinderKey, live)).To(Succeed())
+		g.Expect(live.Spec.API.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.API.UWSGI.Threads).To(Equal(cinderv1alpha1.DefaultUWSGIThreads),
+			"the ControlPlane's apply must replace the stored threads: 1 with the thread default")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 
 	// The satellites: one CinderBackend per declared volume backend and the one
 	// CinderBackupBackend. Each carries the entry's BARE name (a rename would strand
@@ -3066,6 +3143,36 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	g.Expect(novaOwner).NotTo(BeNil(), "Nova child must be controller-owned by the ControlPlane")
 	g.Expect(novaOwner.Kind).To(Equal("ControlPlane"))
 	g.Expect(novaOwner.Name).To(Equal(cp.Name))
+
+	// Both uWSGI blocks carry the thread default of their front end, so the
+	// child renders the same --threads with or without the ControlPlane. The
+	// process counts stay with the child: the nova defaulting webhook fills them.
+	g.Expect(projectedNova.Spec.API.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNova.Spec.API.UWSGI.Threads).To(Equal(novav1alpha1.DefaultAPIUWSGIThreads))
+	g.Expect(projectedNova.Spec.Metadata.UWSGI).NotTo(BeNil())
+	g.Expect(projectedNova.Spec.Metadata.UWSGI.Threads).To(Equal(novav1alpha1.DefaultMetadataUWSGIThreads))
+
+	// A Nova child that holds threads: 1 in both uWSGI blocks from before the
+	// upgrade, which the nova defaulting webhook stored while the shared CRD
+	// default was still one, gives way to the thread defaults on the
+	// ControlPlane's next apply. The merge patch stands in for those
+	// webhook-written values under a field manager of its own; the Owns watch
+	// triggers the pass and the forced apply takes the fields back.
+	g.Expect(c.Patch(ctx, projectedNova, client.RawPatch(types.MergePatchType,
+		[]byte(`{"spec":{"api":{"uwsgi":{"threads":1}},"metadata":{"uwsgi":{"threads":1}}}}`)),
+		client.FieldOwner("nova-webhook-stand-in"))).To(Succeed(), "store threads: 1 on the Nova child")
+	g.Expect(projectedNova.Spec.API.UWSGI.Threads).To(Equal(int32(1)), "the patch response carries the stored value")
+	g.Expect(projectedNova.Spec.Metadata.UWSGI.Threads).To(Equal(int32(1)))
+	g.Eventually(func(g Gomega) {
+		live := &novav1alpha1.Nova{}
+		g.Expect(c.Get(ctx, novaKey, live)).To(Succeed())
+		g.Expect(live.Spec.API.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.API.UWSGI.Threads).To(Equal(novav1alpha1.DefaultAPIUWSGIThreads),
+			"the ControlPlane's apply must replace the stored threads: 1 with the thread default")
+		g.Expect(live.Spec.Metadata.UWSGI).NotTo(BeNil())
+		g.Expect(live.Spec.Metadata.UWSGI.Threads).To(Equal(novav1alpha1.DefaultMetadataUWSGIThreads),
+			"the ControlPlane's apply must replace the stored metadata threads: 1 with the thread default")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 
 	// The network service's side of the same wire: reconcileNeutron projects
 	// spec.nova onto the Neutron child from the notifier registration, so the

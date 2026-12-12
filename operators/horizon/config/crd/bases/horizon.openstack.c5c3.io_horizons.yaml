@@ -2449,6 +2449,36 @@ spec:
                 required:
                 - name
                 type: object
+              uwsgi:
+                description: |-
+                  UWSGI sets the uWSGI process and thread counts of the dashboard
+                  container. A nil block or an unset count resolves to
+                  DefaultUWSGIProcesses and DefaultUWSGIThreads at render time, and the
+                  defaulting webhook writes neither into the resource. The counts drive the
+                  --processes and --threads of the command and the default memory request
+                  and limit. The c5c3 ControlPlane operator projects this block from
+                  spec.sizing.horizon.api.
+                properties:
+                  processes:
+                    description: |-
+                      Processes is the number of uWSGI worker processes. Unset resolves to
+                      DefaultUWSGIProcesses at render time. Zero is rejected: the schema
+                      takes an omitted field as unset and an explicit zero as a value below
+                      the minimum.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  threads:
+                    description: |-
+                      Threads is the number of threads of each uWSGI worker process. Unset
+                      resolves to DefaultUWSGIThreads at render time, so a stored value keeps
+                      its meaning when the default changes. Zero is rejected like a zero
+                      processes. Each thread beyond the first adds to the default memory
+                      request and limit.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
               websso:
                 description: |-
                   WebSSO configures the federated single-sign-on choices offered on the

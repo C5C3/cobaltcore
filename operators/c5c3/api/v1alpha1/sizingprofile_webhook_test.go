@@ -109,6 +109,16 @@ func TestSizingProfileValidateCreate(t *testing.T) {
 			want: "spec.database.applierThreads: Invalid value: 513",
 		},
 		{
+			name: "database maxConnections 100001",
+			spec: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](100001)}},
+			want: "spec.database.maxConnections: Invalid value: 100001: must be between 10 and 100000",
+		},
+		{
+			name: "database maxConnections 9",
+			spec: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](9)}},
+			want: "spec.database.maxConnections: Invalid value: 9: must be between 10 and 100000",
+		},
+		{
 			name: "a cache memory limit of 64Mi",
 			spec: SizingSpec{Cache: &CacheSizingSpec{ContainerSizingSpec: ContainerSizingSpec{
 				Resources: resources(nil, corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")}),

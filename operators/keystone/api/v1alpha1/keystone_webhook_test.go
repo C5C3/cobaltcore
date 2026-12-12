@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -280,7 +281,10 @@ func TestDefault_UWSGINilRemainsNil(t *testing.T) {
 	g.Expect(k.Spec.UWSGI).To(BeNil())
 }
 
-func TestDefault_UWSGIZeroValuedDefaultsProcessesAndThreads(t *testing.T) {
+// A zero-valued block gets processes and keep-alive. Threads stays unset: the
+// reconciler resolves it to DefaultUWSGIThreads at render time, so the webhook
+// stores no thread count the owner did not choose.
+func TestDefault_UWSGIZeroValuedDefaultsProcessesNotThreads(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &KeystoneWebhook{}
 	k := &Keystone{
@@ -291,18 +295,19 @@ func TestDefault_UWSGIZeroValuedDefaultsProcessesAndThreads(t *testing.T) {
 
 	g.Expect(w.Default(context.Background(), k)).To(Succeed())
 	g.Expect(k.Spec.UWSGI.Processes).To(Equal(int32(2)))
-	g.Expect(k.Spec.UWSGI.Threads).To(Equal(int32(1)))
+	g.Expect(k.Spec.UWSGI.Threads).To(BeZero())
 	// HTTPKeepAlive is now a nil-preserving *bool, so the webhook restores the
 	// documented default (true) when the pointer is nil — a zero-valued UWSGI
 	// block gets keep-alive enabled.
 	g.Expect(k.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeTrue()))
 }
 
-func TestDefault_UWSGIDefaultsProcessesAndThreadsOnly(t *testing.T) {
+func TestDefault_UWSGIDefaultsProcessesOnly(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &KeystoneWebhook{}
 	// When HTTPKeepAlive is already true but processes/threads are zero,
-	// the struct is NOT fully zero-valued — still default processes and threads.
+	// the struct is NOT fully zero-valued — still default processes, and leave
+	// threads unset.
 	k := &Keystone{
 		Spec: KeystoneSpec{
 			UWSGI: &UWSGISpec{
@@ -313,7 +318,7 @@ func TestDefault_UWSGIDefaultsProcessesAndThreadsOnly(t *testing.T) {
 
 	g.Expect(w.Default(context.Background(), k)).To(Succeed())
 	g.Expect(k.Spec.UWSGI.Processes).To(Equal(int32(2)))
-	g.Expect(k.Spec.UWSGI.Threads).To(Equal(int32(1)))
+	g.Expect(k.Spec.UWSGI.Threads).To(BeZero())
 	g.Expect(k.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeTrue()))
 }
 
@@ -334,7 +339,7 @@ func TestDefault_UWSGIDoesNotOverwriteHTTPKeepAlive(t *testing.T) {
 
 	g.Expect(w.Default(context.Background(), k)).To(Succeed())
 	g.Expect(k.Spec.UWSGI.Processes).To(Equal(int32(4)))
-	g.Expect(k.Spec.UWSGI.Threads).To(Equal(int32(1)))
+	g.Expect(k.Spec.UWSGI.Threads).To(BeZero())
 	g.Expect(k.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeFalse()))
 }
 
@@ -354,7 +359,7 @@ func TestDefault_UWSGIZeroProcessesAndThreadsDoNotOverrideExplicitFalse(t *testi
 
 	g.Expect(w.Default(context.Background(), k)).To(Succeed())
 	g.Expect(k.Spec.UWSGI.Processes).To(Equal(int32(2)))
-	g.Expect(k.Spec.UWSGI.Threads).To(Equal(int32(1)))
+	g.Expect(k.Spec.UWSGI.Threads).To(BeZero())
 	g.Expect(k.Spec.UWSGI.HTTPKeepAlive).To(HaveValue(BeFalse()))
 }
 
@@ -416,7 +421,7 @@ func TestDefault_LoggingPreservesExplicitValues(t *testing.T) {
 func TestDefault_LoggingPartialFillsZeroValuesOnly(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &KeystoneWebhook{}
-	// Mirrors TestDefault_UWSGIDefaultsProcessesAndThreadsOnly — when
+	// Mirrors TestDefault_UWSGIDefaultsProcessesOnly — when
 	// the pointer is non-nil but fields are unset, fill the strings and, because
 	// Debug is now a nil-preserving *bool, restore its documented default (false).
 	k := &Keystone{
@@ -976,14 +981,16 @@ func TestValidate_UWSGIProcessesBelowMinimumRejected(t *testing.T) {
 	}
 }
 
+// A negative thread count is rejected. Zero is unset, not invalid: it
+// resolves to DefaultUWSGIThreads at render time.
 func TestValidate_UWSGIThreadsBelowMinimumRejected(t *testing.T) {
 	w := &KeystoneWebhook{}
 	cases := []struct {
 		name string
 		val  int32
 	}{
-		{"zero", 0},
-		{"negative", -1},
+		{"minus one", -1},
+		{"most negative", math.MinInt32},
 	}
 
 	for _, tc := range cases {
@@ -997,10 +1004,24 @@ func TestValidate_UWSGIThreadsBelowMinimumRejected(t *testing.T) {
 			}
 			_, err := w.ValidateCreate(context.Background(), k)
 			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(ContainSubstring("uwsgi"))
-			g.Expect(err.Error()).To(ContainSubstring("threads"))
+			g.Expect(err.Error()).To(ContainSubstring("spec.uwsgi.threads"))
+			g.Expect(err.Error()).To(ContainSubstring("threads must be at least 1 when set"))
 		})
 	}
+}
+
+// A block that sets only processes is admitted, and defaulting stores no
+// thread count, so the reconciler renders DefaultUWSGIThreads.
+func TestValidate_UWSGIUnsetThreadsAccepted(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+	k := validKeystone()
+	k.Spec.UWSGI = &UWSGISpec{Processes: 4}
+
+	g.Expect(w.Default(context.Background(), k)).To(Succeed())
+	g.Expect(k.Spec.UWSGI.Threads).To(BeZero())
+	_, err := w.ValidateCreate(context.Background(), k)
+	g.Expect(err).NotTo(HaveOccurred())
 }
 
 func TestValidate_UWSGIBothInvalidReportsBothErrors(t *testing.T) {
@@ -1009,7 +1030,7 @@ func TestValidate_UWSGIBothInvalidReportsBothErrors(t *testing.T) {
 	k := validKeystone()
 	k.Spec.UWSGI = &UWSGISpec{
 		Processes:     0,
-		Threads:       0,
+		Threads:       -1,
 		HTTPKeepAlive: ptr.To(true),
 	}
 
@@ -1653,7 +1674,7 @@ func TestValidateCreate_RunsAllValidations(t *testing.T) {
 	breakingKeepAliveTimeout := int32(0)
 	k.Spec.UWSGI = &UWSGISpec{
 		Processes:            0,
-		Threads:              0,
+		Threads:              -1,
 		Harakiri:             &breakingHarakiri,
 		HTTPKeepAlive:        ptr.To(false),
 		HTTPKeepAliveTimeout: &breakingKeepAliveTimeout,

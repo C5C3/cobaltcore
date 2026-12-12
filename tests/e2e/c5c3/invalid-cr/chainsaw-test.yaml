@@ -1071,6 +1071,24 @@ spec:
             ($error != null): true
             (contains($error, 'spec.sizing.database.applierThreads')): true
             (contains($error, 'should be greater than or equal to 1')): true
+    # A Horizon thread count of 0 at spec.sizing.horizon.api.threads must be
+    # rejected by the Minimum=1 marker on ProcessSizingSpec (schema-only).
+    - apply:
+        file: 175-sizing-horizon-api-threads-zero.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.sizing.horizon.api.threads')): true
+            (contains($error, 'should be greater than or equal to 1')): true
+    # A database connection limit of 9 at spec.sizing.database.maxConnections
+    # must be rejected by the Minimum=10 marker; the webhook mirrors it.
+    - apply:
+        file: 176-sizing-database-max-connections-below-minimum.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.sizing.database.maxConnections')): true
+            (contains($error, 'should be greater than or equal to 10')): true
     # A 256-character spec.regionDescription is refused by the CRD's MaxLength 255
     # marker (K-ORC's bound on RegionResourceSpec.Description); there is no
     # webhook mirror, so the error is the API server's own.

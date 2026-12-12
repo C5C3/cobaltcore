@@ -200,7 +200,8 @@ applies the computed figure on every reconcile, so a value edited on the `User`
 by hand is reset; while a rollout or a scale-down is in flight, a live value
 above the figure is kept. The cap rises only with the counts in the formula
 below. The mariadb-operator default of 10 is too small for the default fleet:
-three 2026.1 pods of two uWSGI processes hold up to 36 connections. A cap below
+three 2026.1 pods of two uWSGI processes and four threads hold up to 54
+connections. A cap below
 the fleet's demand does not degrade gracefully. The process that opens the
 connection past it gets MySQL error 1226: at start-up its pod crash-loops, and
 under load the upload, import or snapshot it serves answers HTTP 500.
@@ -211,7 +212,7 @@ under load the upload, import or snapshot it serves answers HTTP 500.
 perPod = uwsgiProcesses x (uwsgiThreads + 5)
 ```
 
-The defaults size to 62 ((3 + 2) x 2 x (1 + 5) + 2). `apiPods` is the
+The defaults size to 92 ((3 + 2) x 2 x (4 + 5) + 2). `apiPods` is the
 autoscaling ceiling when an HPA owns the count, and the `+ 2` beside it is the
 rolling-update surge pod plus one old pod that is still Terminating. Each
 request thread holds one connection, and the `+ 5` is what the per-process async
@@ -299,8 +300,9 @@ planned upgrade to avoid a run during the transition.
   `glance.c5c3.io/authtoken-hash` for the password and
   `glance.c5c3.io/db-connection-hash` for the DSN. A changed digest rolls the
   Deployment. The API container also carries
-  `OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`, which
-  bounds every database socket read and write. It is a plain value with no
+  `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
+  which bounds every database connection attempt and every socket read and
+  write. It is a plain value with no
   digest annotation, and the operator omits it while
   `spec.extraConfig.database.connection_parameters` is set; see
   [Database socket timeouts](../../guides/advanced-configuration.md#database-socket-timeouts).

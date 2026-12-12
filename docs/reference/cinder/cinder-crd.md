@@ -61,9 +61,9 @@ The API is the only Deployment that scales horizontally.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `deployment` | `DeploymentSpec` | no | `replicas: 3` | Pod-level knobs: `replicas`, `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from `spec.api.uwsgi`, 720Mi as request and limit at its defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds` (30), `preStopSleepSeconds` (5), `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
+| `deployment` | `DeploymentSpec` | no | `replicas: 3` | Pod-level knobs: `replicas`, `resources` (resolved per resource when the pod is rendered: 70m CPU request, no CPU limit, and memory sized from `spec.api.uwsgi`, 912Mi as request and limit at its defaults, see the [resource defaults](../keystone/keystone-crd.md#resource-defaults)), `terminationGracePeriodSeconds` (30), `preStopSleepSeconds` (5), `strategy`, `topologySpreadConstraints`, `priorityClassName`, and the node placement `nodeSelector`, `tolerations` and `affinity` (see [NodePlacementSpec](../keystone/keystone-crd.md#nodeplacementspec)). It is also the fallback of `spec.jobs` |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the Cinder API Deployment into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). Rejected beside `spec.autoscaling`, which scales the same Deployment. On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
-| `uwsgi` | `UWSGISpec` | no | added by the webhook | uWSGI parameters: `processes` (2), `threads` (1), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook adds the block, so the API always runs with the documented values |
+| `uwsgi` | `UWSGISpec` | no | added by the webhook | uWSGI parameters: `processes` (2), `threads` (unset, rendered as `DefaultUWSGIThreads`, 4), `httpKeepAlive` (true), `harakiri` and `httpKeepAliveTimeout` (both omitted when unset). The defaulting webhook adds the block, so the API always runs with the documented values. It writes no `threads`: an unset count resolves when the Deployment is rendered, and a stored one, including the `1` earlier webhooks wrote, keeps its value |
 
 ### CinderSchedulerSpec
 
@@ -490,7 +490,7 @@ that only the API container carries.
 | `OS_KEYSTONE_AUTHTOKEN__PASSWORD` | `spec.serviceUser.secretRef` | `[keystone_authtoken] password` |
 | `OS_SERVICE_USER__PASSWORD` | `spec.serviceUser.secretRef` | `[service_user] password` |
 | `OS_NOVA__PASSWORD` | `spec.serviceUser.secretRef` | `[nova] password` |
-| `OS_DATABASE__CONNECTION_PARAMETERS` | plain value `read_timeout=10&write_timeout=10` | `[database] connection_parameters` |
+| `OS_DATABASE__CONNECTION_PARAMETERS` | plain value `connect_timeout=5&read_timeout=10&write_timeout=10` | `[database] connection_parameters` |
 
 The migration Jobs carry the first five. They read neither the bus nor Keystone,
 but an override is inert without the section that consumes it, and one

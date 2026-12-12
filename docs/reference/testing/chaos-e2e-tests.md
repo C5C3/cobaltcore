@@ -1246,8 +1246,10 @@ mode (`baseline`/`chaos`) and `--dep-label=app.kubernetes.io/name=mariadb`.
   because an equal duration self-heals at the exact deadline, re-pooling the Deployment
   and flipping `DeploymentReady` back to `True` in the same instant the detect assertion
   times out. This test therefore overrides the default assert timeout to `8m`, because
-  end-to-end detection (readiness-probe failures plus the operator observing the Deployment
-  drop below its ready replicas) runs close to 5m and the default window left no margin.
+  end-to-end detection (six readiness-probe failures, each running its full 20 s connect
+  timeout one after another, about 120 to 130 s, plus the operator observing the Deployment
+  drop below its ready replicas) was observed close to 5m and the default window left no
+  margin.
 - Step 4 verifies `AllInjected=True` before checking the degradation to prevent vacuous
   test passes when the Chaos Mesh selector doesn't match.
 
@@ -1287,6 +1289,12 @@ appropriate mode (`baseline`/`chaos`) and `--dep-label=app.kubernetes.io/name=ma
   2s jitter at 100% correlation, simulating degraded network conditions without full outage.
 - The test verifies no-regression (Ready=True maintained) instead of degradation-recovery,
   because the Keystone API pods should tolerate the latency towards MariaDB.
+- The delay sits above the 5 s `connect_timeout` the operator sets on the Keystone API
+  container (`OS_DATABASE__CONNECTION_PARAMETERS`), so a database connection the API opens
+  while the delay holds fails after 5 s, and requests run on the connections the pool
+  already holds. The readiness probe connects with its own 20 s timeout, so the pods stay
+  Ready. When the workload's failures exceed the budget line, the budget is measured again
+  by the rule under [Budget line](#budget-line).
 - `duration: 180s` acts as a safety net for auto-expiry.
 - Step 4 uses `kubectl wait --for=condition=AllInjected` to confirm injection is active
   before checking operator stability, replacing a fixed sleep for determinism.
@@ -3171,7 +3179,7 @@ requests fail.
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Apply Keystone CR | `apply` + `assert` (5m) | `keystone-placement-db-chaos` (database `keystone_placement_db_chaos`) reaches `Ready=True/AllReady`; the probes and the workload authenticate against it |
-| 2 | Apply Placement | `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `placement-db-chaos` (database `placement_db_chaos`) reaches `Ready=True/AllReady`, and its API Deployment carries `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY` |
+| 2 | Apply Placement | `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `placement-db-chaos` (database `placement_db_chaos`) reaches `Ready=True/AllReady`, and its API Deployment carries `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY` |
 | 3 | Inject NetworkChaos | `script` (1m) + `apply` + `script` (2m) | `workload.sh mark fault-start`, then `02-networkchaos.yaml`: `partition-mariadb-placement` (`direction: both`, `duration: "600s"`) between the MariaDB pods and the API pods of `placement-db-chaos`, then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
 | 4 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `placement-db-chaos-failclosed-probe`: `GET /` answers 200, a token is still obtainable from `keystone-placement-db-chaos`, and one `POST /resource_providers` with `{"name": "db-outage-failclosed"}`, bounded at 90 s, answers 5xx or times out. A 2xx or a 4xx fails the probe. A second `GET /` answers 200 (`FAILCLOSED-OK`). The assert reads `Ready=True/AllReady` on the CR |
 | 5 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-placement`, then `workload.sh mark fault-end` |
@@ -3203,7 +3211,7 @@ NetworkChaos and the operator logs, and dumps the workload.
   target follow `glance-mariadb-outage`, which gives the reasons.
 - The bound on a request that reaches the dead database is not `harakiri` but the
   operator's default socket timeouts on the API container,
-  `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`.
+  `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`.
   The CR sets no `extraConfig`, so this suite proves that default under a partition.
   Placement reads the database while it loads (it syncs the traits and resource
   classes), so a worker `harakiri` killed hangs the same way a Barbican worker does
@@ -3231,7 +3239,7 @@ database-backed requests fail.
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Apply Keystone CR | `apply` + `assert` (5m) | `keystone-barbican-db-chaos` (database `keystone_barbican_db_chaos`) reaches `Ready=True/AllReady`; the probes and the workload authenticate against it |
-| 2 | Apply Barbican and its store | `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `barbican-db-chaos` (database `barbican_db_chaos`) and `barbican-db-chaos-store` reach `Ready=True/AllReady`, the CR with `SecretStoresReady=True/AllStoresProjected`, and the API Deployment carries `OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY` |
+| 2 | Apply Barbican and its store | `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `barbican-db-chaos` (database `barbican_db_chaos`) and `barbican-db-chaos-store` reach `Ready=True/AllReady`, the CR with `SecretStoresReady=True/AllStoresProjected`, and the API Deployment carries `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY` |
 | 3 | Inject NetworkChaos | `script` (1m) + `apply` + `script` (2m) | `workload.sh mark fault-start`, then `03-networkchaos.yaml`: `partition-mariadb-barbican` (`direction: both`, `duration: "600s"`) between the MariaDB pods and the API pods of `barbican-db-chaos`, then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
 | 4 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `barbican-db-chaos-failclosed-probe`: `GET /healthcheck` answers 200, a token is still obtainable from `keystone-barbican-db-chaos`, and one `POST /v1/secrets` with `{"name": "db-outage-failclosed", "payload": "x", "payload_content_type": "text/plain"}`, bounded at 90 s, answers 5xx or times out. A 2xx or a 4xx fails the probe. A second `GET /healthcheck` answers 200 (`FAILCLOSED-OK`). The assert reads `BarbicanAPIReady=True/APIHealthy` on the CR |
 | 5 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-barbican`, then `workload.sh mark fault-end` |
@@ -3264,16 +3272,17 @@ and the operator logs, and dumps the workload.
 - The 4xx rule, the single bounded write, the listing by name and the narrowed
   target follow `glance-mariadb-outage`, which gives the reasons.
 - The bound on a request that reaches the dead database is not `harakiri` but
-  pymysql's `read_timeout` and `write_timeout`, which the operator sets on the API
-  container by default
-  (`OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`) and
-  oslo.db appends to the DSN. The CR sets no `extraConfig`, so this suite proves
+  pymysql's `connect_timeout`, `read_timeout` and `write_timeout`, which the
+  operator sets on the API container by default
+  (`OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`)
+  and oslo.db appends to the DSN. The CR sets no `extraConfig`, so this suite proves
   that default under a partition. uWSGI respawns a worker `harakiri` killed, the
   worker loads the application again (`--lazy-apps`), and barbican connects to the
   database while it loads, with the operator's `max_retries = -1`. Under the
   partition that worker does not come back until the partition ends. With the socket
-  timeouts a request on a dead connection ends in a 500 within about 20 seconds and
-  the worker lives on.
+  timeouts a request on a dead connection ends in a 500 within about 15 seconds
+  (the 10-second read timeout, then the 5-second connect timeout of the fresh
+  connection the pool tries) and the worker lives on.
 
 ---
 
@@ -3296,7 +3305,7 @@ database-backed requests fail.
 
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Give the suite its vhost, then apply the CRs | `script` (2m) + `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `../../e2e/cinder/broker-vhost.sh create cinder-db-chaos cinder-db-chaos-messaging openstack`, then `cinder-db-chaos` (database `cinder_db_chaos`, noauth) and the NFS backend `db-chaos-nfs1` reach `Ready=True/AllReady`, and the API Deployment carries `OS_DATABASE__CONNECTION_PARAMETERS=read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY`. The step cleanup deletes the vhost |
+| 1 | Give the suite its vhost, then apply the CRs | `script` (2m) + `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `../../e2e/cinder/broker-vhost.sh create cinder-db-chaos cinder-db-chaos-messaging openstack`, then `cinder-db-chaos` (database `cinder_db_chaos`, noauth) and the NFS backend `db-chaos-nfs1` reach `Ready=True/AllReady`, and the API Deployment carries `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY`. The step cleanup deletes the vhost |
 | 2 | Inject NetworkChaos | `script` (1m) + `apply` + `script` (2m) | `workload.sh mark fault-start`, then `02-networkchaos.yaml`: `partition-mariadb-cinder` (`direction: both`, `duration: "600s"`) between the MariaDB pods and the API pods of `cinder-db-chaos`, then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
 | 3 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `cinder-db-chaos-failclosed-probe`: `GET /healthcheck` answers 200, and one `POST /v3/volumes` with `{"volume": {"name": "db-outage-failclosed", "size": 1}}`, bounded at 90 s, answers 5xx or times out. A 2xx or a 4xx fails the probe. A second `GET /healthcheck` answers 200 (`FAILCLOSED-OK`). The assert reads `Ready=True/AllReady` on the CR |
 | 4 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-cinder`, then `workload.sh mark fault-end` |
@@ -3625,10 +3634,15 @@ endpoint answers within 10 seconds and Ready and every sub-condition stay `True`
 while a TCP connect from the Keystone API pod to Memcached times out.
 
 The Keystone it deploys uses the `dogpile.cache.pymemcache` backend. Every service
-image patches that backend so that oslo.cache's `socket_timeout` (1 second) reaches
-pymemcache and every pymemcache error is a cache miss (the
+image patches that backend so that oslo.cache's `socket_timeout`, which the
+keystone-operator renders as 0.25 seconds, reaches pymemcache and every pymemcache
+error is a cache miss (the
 [library patch](../ci-cd/container-images.md#service-images), #1560). Under the
-partition a cache call misses after 1 second, so Keystone answers from its database.
+partition a cache call misses after 0.25 seconds, so Keystone answers from its database.
+Each of Keystone's eight cache regions has a client of its own in every uWSGI
+thread, and each client waits out the timeout on its own. At oslo.cache's default
+of 1 second and four threads per process, a token issue waited about 12 seconds
+and validations ran into the stream's 15-second timeout.
 Once a client counts the server as dead, its calls miss at once for 60 to 120 seconds
 (`hashclient_dead_timeout` 60); then the client tries the server again and stalls once
 more, for as long as the partition lasts. The unpatched client blocked

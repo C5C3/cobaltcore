@@ -35,7 +35,8 @@
 #
 # The Minimal sizing profile gives database, cache, Keystone and Horizon one
 # replica each and the database a 512Mi volume, so the fresh-create chain
-# schedules on a single-node kind cluster.
+# schedules on a single-node kind cluster. It pins Horizon at two uWSGI
+# processes of one thread; sizing.horizon.api raises the threads to four.
 # region controlplane-cr
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
@@ -81,6 +82,12 @@ spec:
         key: secret-key
   sizing:
     profile: Minimal
+    horizon:
+      api:
+        # Horizon has no Tempest leg, so this suite and tests/e2e/horizon/
+        # are its gate 1 of the uWSGI thread check: the dashboard serves
+        # every login of the browser flows on four threads per process.
+        threads: 4
   korc:
     adminCredential:
       cloudCredentialsRef:

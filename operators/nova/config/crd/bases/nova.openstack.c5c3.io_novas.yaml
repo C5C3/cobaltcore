@@ -1499,7 +1499,8 @@ spec:
                   uwsgi:
                     description: |-
                       UWSGI configures the uWSGI application server the API runs under. When nil
-                      the operator uses the shared uWSGI defaults.
+                      the operator uses the shared uWSGI defaults. An unset threads resolves to
+                      DefaultAPIUWSGIThreads at render time and is not stored.
                     properties:
                       harakiri:
                         description: |-
@@ -1546,9 +1547,11 @@ spec:
                         minimum: 1
                         type: integer
                       threads:
-                        default: 1
-                        description: Threads is the number of threads per uWSGI worker
-                          process.
+                        description: |-
+                          Threads is the number of threads per uWSGI worker process. When unset,
+                          the operator renders the thread default of its front end, which it
+                          resolves at render time and never stores, so a stored value keeps its
+                          meaning.
                         format: int32
                         minimum: 1
                         type: integer
@@ -8108,7 +8111,9 @@ spec:
                   uwsgi:
                     description: |-
                       UWSGI configures the uWSGI application server the metadata API runs
-                      under. When nil the operator uses the shared uWSGI defaults.
+                      under. When nil the operator uses the shared uWSGI defaults. An unset
+                      threads resolves to DefaultMetadataUWSGIThreads at render time and is not
+                      stored.
                     properties:
                       harakiri:
                         description: |-
@@ -8155,9 +8160,11 @@ spec:
                         minimum: 1
                         type: integer
                       threads:
-                        default: 1
-                        description: Threads is the number of threads per uWSGI worker
-                          process.
+                        description: |-
+                          Threads is the number of threads per uWSGI worker process. When unset,
+                          the operator renders the thread default of its front end, which it
+                          resolves at render time and never stores, so a stored value keeps its
+                          meaning.
                         format: int32
                         minimum: 1
                         type: integer

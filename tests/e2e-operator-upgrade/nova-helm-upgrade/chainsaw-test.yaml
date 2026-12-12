@@ -17,7 +17,10 @@
 #   - exactly one nova-cleanup-db-sync Job exists, and it completes;
 #   - Ready holds after the new operator processed a new generation
 #     (spec.api.deployment.replicas 1 -> 2), and Deployment/nova-cleanup runs the 2
-#     replicas that generation asks for.
+#     replicas that generation asks for;
+#   - Deployment/nova-cleanup runs the uWSGI thread count the CR stored before
+#     the upgrade, or the new operator's default of 4 when it stored none: a
+#     baseline whose webhook wrote threads: 1 keeps one thread.
 #
 # The UID of nova-cleanup-db-sync is not an invariant: RunJob re-creates a
 # completed Job whenever its pod template changes, an operator upgrade included
@@ -86,7 +89,8 @@ spec:
           ../../e2e/cinder/broker-vhost.sh delete nova-cleanup || true
   # ── Step 2: Stash the UIDs of the CR's workloads ───────────────────────
   # A ConfigMap carries them across steps, applied idempotently so a local
-  # re-run does not fail on AlreadyExists.
+  # re-run does not fail on AlreadyExists. It also carries the API thread
+  # count the released operator stored, or "unset" when it stored none.
   - name: capture-baseline
     try:
     - script:
@@ -108,6 +112,10 @@ spec:
             echo "Baseline UID of ${ref}: ${uid}"
             literals+=(--from-literal="uid-$(tr '[:upper:]' '[:lower:]' <<<"${kind}")-${name}=${uid}")
           done
+          threads="$(kubectl get nova nova-cleanup -n "${NAMESPACE}" \
+            -o jsonpath='{.spec.api.uwsgi.threads}')"
+          echo "Stored spec.api.uwsgi.threads: ${threads:-unset}"
+          literals+=(--from-literal="api-uwsgi-threads=${threads:-unset}")
           kubectl create configmap nova-op-upgrade-baseline -n "${NAMESPACE}" \
             "${literals[@]}" --dry-run=client -o yaml | kubectl apply -f -
     catch: *diagnostics
@@ -213,8 +221,9 @@ spec:
     try:
     - script:
         shell: bash
-        # 150s for observedGeneration, 30s for the Job count and 480s for a
-        # re-run db-sync, which runs six nova-manage invocations.
+        # 150s for observedGeneration, 120s for the API thread count, 30s for
+        # the Job count and 480s for a re-run db-sync, which runs six
+        # nova-manage invocations.
         timeout: 14m
         content: |
           set -euo pipefail
@@ -237,6 +246,31 @@ spec:
             fi
             sleep 2
           done
+          # A stored count keeps its meaning across the upgrade, and an unset
+          # one resolves to the new operator's default at render time. The
+          # Deployment is polled: observedGeneration is stamped by a pass that
+          # stopped early too, before the new template was applied.
+          STORED=$(kubectl get configmap nova-op-upgrade-baseline -n "${NAMESPACE}" \
+            -o jsonpath='{.data.api-uwsgi-threads}')
+          case "${STORED}" in
+            "") echo "FAIL: no stored API thread count stashed by the capture-baseline step"; exit 1 ;;
+            unset) WANT=4 ;;
+            *) WANT="${STORED}" ;;
+          esac
+          threads_deadline=$(( $(date +%s) + 120 ))
+          while :; do
+            GOT=$(kubectl get deployment nova-cleanup -n "${NAMESPACE}" -o json \
+              | jq -r '.spec.template.spec.containers[] | select(.name == "nova-api")
+                | .command as $c | ($c | index("--threads")) as $i
+                | if $i == null then "none" else $c[$i + 1] end')
+            [ "${GOT}" = "${WANT}" ] && break
+            if [ "$(date +%s)" -ge "${threads_deadline}" ]; then
+              echo "FAIL: Deployment/nova-cleanup runs --threads ${GOT}, want ${WANT} (stored: ${STORED})"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "OK: Deployment/nova-cleanup runs --threads ${GOT} (stored: ${STORED})"
           WORKLOADS="Deployment/nova-cleanup Deployment/nova-cleanup-conductor Deployment/nova-cleanup-scheduler"
           for ref in ${WORKLOADS}; do
             kind="${ref%%/*}"

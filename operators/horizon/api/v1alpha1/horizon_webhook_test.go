@@ -60,6 +60,46 @@ func TestDefault_ZeroValueObject(t *testing.T) {
 	g.Expect(h.Spec.Logging.Format).To(gomega.Equal("text"))
 	g.Expect(h.Spec.Logging.Level).To(gomega.Equal("INFO"))
 	g.Expect(h.Spec.Logging.Debug).To(gomega.HaveValue(gomega.BeFalse()))
+	g.Expect(h.Spec.UWSGI).To(gomega.BeNil(),
+		"the uWSGI counts resolve at render time, so the webhook stores no block")
+}
+
+// TestDefault_LeavesUWSGICountsUnset pins that the defaulting webhook writes
+// neither uWSGI count into a present block, so a stored count is always one an
+// owner set.
+func TestDefault_LeavesUWSGICountsUnset(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &HorizonWebhook{}
+	h := validHorizon()
+	h.Spec.UWSGI = &UWSGISpec{}
+
+	g.Expect(w.Default(context.Background(), h)).To(gomega.Succeed())
+
+	g.Expect(h.Spec.UWSGI).To(gomega.Equal(&UWSGISpec{}))
+}
+
+// TestValidate_UWSGICountsAccepted pins the counts the webhook admits: no
+// block, an unset (zero) count, which the schema answers for when it is an
+// explicit zero, and the boundary value 1.
+func TestValidate_UWSGICountsAccepted(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		uwsgi *UWSGISpec
+	}{
+		{name: "no block", uwsgi: nil},
+		{name: "empty block", uwsgi: &UWSGISpec{}},
+		{name: "one process and one thread", uwsgi: &UWSGISpec{Processes: 1, Threads: 1}},
+		{name: "threads only", uwsgi: &UWSGISpec{Threads: 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			h := validHorizon()
+			h.Spec.UWSGI = tc.uwsgi
+
+			_, err := (&HorizonWebhook{}).ValidateCreate(context.Background(), h)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+		})
+	}
 }
 
 func TestDefault_PreservesExplicitValues(t *testing.T) {
@@ -419,6 +459,16 @@ func TestValidateCreate_RejectionTable(t *testing.T) {
 				h.Spec.Cache.Backend = "django.core.cache.backends.locmem.LocMemCache"
 			},
 			wantSub: `spec.session.backend: Invalid value: "Cache": requires the cache backend`,
+		},
+		{
+			name:    "negative uwsgi processes rejected",
+			mutate:  func(h *Horizon) { h.Spec.UWSGI = &UWSGISpec{Processes: -1} },
+			wantSub: "spec.uwsgi.processes: Invalid value: -1: processes must be at least 1 when set",
+		},
+		{
+			name:    "negative uwsgi threads rejected",
+			mutate:  func(h *Horizon) { h.Spec.UWSGI = &UWSGISpec{Threads: -1} },
+			wantSub: "spec.uwsgi.threads: Invalid value: -1: threads must be at least 1 when set",
 		},
 	}
 
@@ -1089,6 +1139,13 @@ func TestErrorMessagesStartLowercase(t *testing.T) {
 	_, err := w.ValidateCreate(context.Background(), h)
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(strings.Contains(err.Error(), "keystoneEndpoint must be set")).To(gomega.BeTrue())
+
+	h = validHorizon()
+	h.Spec.UWSGI = &UWSGISpec{Processes: -1, Threads: -1}
+	_, err = w.ValidateCreate(context.Background(), h)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring(": processes must be at least 1 when set"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring(": threads must be at least 1 when set"))
 }
 
 // TestValidate_SecretStoreRef covers the secretStoreRef defense-in-depth checks

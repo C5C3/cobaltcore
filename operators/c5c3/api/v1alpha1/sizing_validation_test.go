@@ -121,6 +121,24 @@ func TestValidateSizingSpec(t *testing.T) {
 			spec: SizingSpec{Database: &DatabaseSizingSpec{ApplierThreads: ptr.To[int32](512)}},
 		},
 		{
+			name:    "database maxConnections 9",
+			spec:    SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](9)}},
+			wantErr: []string{"spec.sizing.database.maxConnections: Invalid value: 9: must be between 10 and 100000"},
+		},
+		{
+			name:    "database maxConnections 100001",
+			spec:    SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](100001)}},
+			wantErr: []string{"spec.sizing.database.maxConnections: Invalid value: 100001: must be between 10 and 100000"},
+		},
+		{
+			name: "database maxConnections 10 is valid",
+			spec: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](10)}},
+		},
+		{
+			name: "database maxConnections 100000 is valid",
+			spec: SizingSpec{Database: &DatabaseSizingSpec{MaxConnections: ptr.To[int32](100000)}},
+		},
+		{
 			name: "a database block without applierThreads is valid",
 			spec: SizingSpec{Database: &DatabaseSizingSpec{Replicas: ptr.To[int32](3)}},
 		},

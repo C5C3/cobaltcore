@@ -30,6 +30,13 @@ var sizingStorageSizePattern = regexp.MustCompile(`^[0-9]+(Mi|Gi|Ti)$`)
 // MariaDB 12.3.3 accepts.
 const maxDatabaseApplierThreads = 512
 
+// minDatabaseMaxConnections and maxDatabaseMaxConnections mirror the Minimum
+// and Maximum markers on DatabaseSizingSpec.MaxConnections.
+const (
+	minDatabaseMaxConnections = 10
+	maxDatabaseMaxConnections = 100000
+)
+
 // minCacheMemoryLimit is the smallest memory limit the Memcached operator
 // admits: its maxMemoryMB default (64) plus 32Mi of headroom.
 var minCacheMemoryLimit = resource.MustParse("96Mi")
@@ -255,6 +262,10 @@ func validateSizingSpec(fldPath *field.Path, s *SizingSpec) field.ErrorList {
 		if t := db.ApplierThreads; t != nil && (*t < 1 || *t > maxDatabaseApplierThreads) {
 			allErrs = append(allErrs, field.Invalid(dbPath.Child("applierThreads"), *t,
 				fmt.Sprintf("must be between 1 and %d", maxDatabaseApplierThreads)))
+		}
+		if n := db.MaxConnections; n != nil && (*n < minDatabaseMaxConnections || *n > maxDatabaseMaxConnections) {
+			allErrs = append(allErrs, field.Invalid(dbPath.Child("maxConnections"), *n,
+				fmt.Sprintf("must be between %d and %d", minDatabaseMaxConnections, maxDatabaseMaxConnections)))
 		}
 	}
 	if c := s.Cache; c != nil && c.Resources != nil {

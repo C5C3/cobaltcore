@@ -910,6 +910,11 @@ func (in *DatabaseSizingSpec) DeepCopyInto(out *DatabaseSizingSpec) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.MaxConnections != nil {
+		in, out := &in.MaxConnections, &out.MaxConnections
+		*out = new(int32)
+		**out = **in
+	}
 	in.PinnedSizingSpec.DeepCopyInto(&out.PinnedSizingSpec)
 	in.AvailabilitySizingSpec.DeepCopyInto(&out.AvailabilitySizingSpec)
 }
@@ -1055,6 +1060,7 @@ func (in *GlanceDedicatedBackingServicesSpec) DeepCopy() *GlanceDedicatedBacking
 func (in *HorizonAPISizingSpec) DeepCopyInto(out *HorizonAPISizingSpec) {
 	*out = *in
 	in.DeploymentSizingSpec.DeepCopyInto(&out.DeploymentSizingSpec)
+	in.ProcessSizingSpec.DeepCopyInto(&out.ProcessSizingSpec)
 	if in.Autoscaling != nil {
 		in, out := &in.Autoscaling, &out.Autoscaling
 		*out = new(types.AutoscalingSpec)

@@ -180,7 +180,12 @@ func TestGlanceConnectionsPerPod(t *testing.T) {
 		apiServer *glancev1alpha1.APIServerSpec
 		want      int32
 	}{
-		{name: "defaults", want: 12},
+		{name: "defaults", want: 18},
+		{
+			name:      "stored one thread keeps its meaning",
+			apiServer: &glancev1alpha1.APIServerSpec{UWSGI: &glancev1alpha1.UWSGISpec{Threads: 1}},
+			want:      12,
+		},
 		{
 			name:      "processes multiply threads plus the import pool",
 			apiServer: &glancev1alpha1.APIServerSpec{UWSGI: &glancev1alpha1.UWSGISpec{Processes: 4, Threads: 2}},
@@ -189,12 +194,12 @@ func TestGlanceConnectionsPerPod(t *testing.T) {
 		{
 			name:      "zero counts fall back to the defaults",
 			apiServer: &glancev1alpha1.APIServerSpec{UWSGI: &glancev1alpha1.UWSGISpec{}},
-			want:      12,
+			want:      18,
 		},
 		{
 			name:      "the deprecated workers field counts for nothing",
 			apiServer: decodeAPIServer(`{"workers": 8}`),
-			want:      12,
+			want:      18,
 		},
 	}
 	for _, tc := range cases {
@@ -225,16 +230,24 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 		// perPod = processes × (threads + 5).
 		{
 			name:    "uwsgi default topology",
+			want:    92,
+			because: "3 API pods plus a surge and a Terminating pod run 2 processes of 4 threads plus the import pool, and two Jobs may overlap",
+		},
+		{
+			name: "stored one thread keeps its meaning",
+			mutate: func(gl *glancev1alpha1.Glance) {
+				gl.Spec.APIServer = apiServer(&glancev1alpha1.UWSGISpec{Processes: 2, Threads: 1})
+			},
 			want:    62,
-			because: "3 API pods plus a surge and a Terminating pod run 2 processes of 1 thread plus the import pool, and two Jobs may overlap",
+			because: "a stored threads count wins over DefaultUWSGIThreads: (3+2)*2*(1+5)+2",
 		},
 		{
 			name: "uwsgi autoscaling raises the pod ceiling",
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.Autoscaling = &glancev1alpha1.AutoscalingSpec{MaxReplicas: 5}
 			},
-			want:    86,
-			because: "an HPA owns the replica count, so the cap is sized for its ceiling: (5+2)*12+2",
+			want:    128,
+			because: "an HPA owns the replica count, so the cap is sized for its ceiling: (5+2)*18+2",
 		},
 		{
 			name: "uwsgi processes multiply threads plus the import pool",
@@ -247,7 +260,7 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 		{
 			name:    "uwsgi single replica",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.Deployment.Replicas = 1 },
-			want:    38,
+			want:    56,
 			because: "the surge pod and a Terminating pod add two pods to a single-replica fleet during a rollout",
 		},
 		{
@@ -255,7 +268,7 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.APIServer = decodeAPIServer(`{"workers": 8}`)
 			},
-			want:    62,
+			want:    92,
 			because: "uWSGI runs its own processes and the operator renders no [DEFAULT] workers",
 		},
 		{
@@ -265,14 +278,14 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 				gl.Status.InstalledRelease = "2026.1"
 				gl.Status.TargetRelease = "2026.2"
 			},
-			want:    62,
+			want:    92,
 			because: "the old and the new pods both run under uWSGI, so the upgrade adds no other figure",
 		},
 		// Zero inputs fall back to the defaults.
 		{
 			name:    "zero replicas fall back to the default",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.Deployment.Replicas = 0 },
-			want:    62,
+			want:    92,
 			because: "an unset replica count is the default of 3, never a fleet of zero",
 		},
 		{
@@ -280,27 +293,27 @@ func TestGlanceMaxUserConnections(t *testing.T) {
 			mutate: func(gl *glancev1alpha1.Glance) {
 				gl.Spec.APIServer = apiServer(&glancev1alpha1.UWSGISpec{Processes: 0, Threads: 0})
 			},
-			want:    62,
-			because: "the command renders 2 processes and 1 thread for non-positive counts, and the cap follows it",
+			want:    92,
+			because: "the command renders 2 processes and DefaultUWSGIThreads (4) threads for non-positive counts, and the cap follows it",
 		},
 		// Absent inputs fall back to the defaults.
 		{
 			name:    "uwsgi nil apiServer",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.APIServer = nil },
-			want:    62,
-			because: "an absent apiServer block runs the default 2 processes of 1 thread",
+			want:    92,
+			because: "an absent apiServer block runs the default 2 processes of 4 threads",
 		},
 		// Releases do not size the cap.
 		{
 			name:    "unparseable installed release",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Status.InstalledRelease = "garbage" },
-			want:    62,
+			want:    92,
 			because: "the status releases do not size the cap",
 		},
 		{
 			name:    "empty spec release sizes as uwsgi",
 			mutate:  func(gl *glancev1alpha1.Glance) { gl.Spec.OpenStackRelease = "" },
-			want:    62,
+			want:    92,
 			because: "an empty release launches uWSGI too, so the cap never collapses to the Job headroom",
 		},
 	}
@@ -327,11 +340,11 @@ func TestReconcileDatabase_SizesTheUserConnectionCap(t *testing.T) {
 		mutate func(*glancev1alpha1.Glance)
 		want   int32
 	}{
-		{name: "at 2026.1", want: 62},
+		{name: "at 2026.1", want: 92},
 		{
 			name:   "at 2026.2",
 			mutate: func(gl *glancev1alpha1.Glance) { atRelease(gl, "2026.2") },
-			want:   62,
+			want:   92,
 		},
 	}
 
@@ -369,9 +382,9 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
 	glance := managedGlance()
-	api := testutil.SettledDeployment("default", subResourceName(glance), "62", 3)
+	api := testutil.SettledDeployment("default", subResourceName(glance), "92", 3)
 	api.Status.TerminatingReplicas = ptr.To[int32](1)
-	r := newDBTestReconciler(dbTestScheme(), glance, readyMariaDBCluster(), readyGlanceDatabase(), liveGlanceUser(86), api)
+	r := newDBTestReconciler(dbTestScheme(), glance, readyMariaDBCluster(), readyGlanceDatabase(), liveGlanceUser(128), api)
 
 	pass := func() int32 {
 		_, err := r.reconcileDatabase(ctx, r.Client, glance, "test-glance-config-abc")
@@ -380,12 +393,12 @@ func TestReconcileDatabase_HoldsTheCapWhileAPodTerminates(t *testing.T) {
 		g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-glance"}, user)).To(Succeed())
 		return user.Spec.MaxUserConnections
 	}
-	g.Expect(pass()).To(Equal(int32(86)))
+	g.Expect(pass()).To(Equal(int32(128)))
 
 	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
 	api.Status.TerminatingReplicas = nil
 	g.Expect(r.Status().Update(ctx, api)).To(Succeed())
-	g.Expect(pass()).To(Equal(int32(62)))
+	g.Expect(pass()).To(Equal(int32(92)))
 }
 
 // A fleet that cannot be read must not be taken for a settled one: the step

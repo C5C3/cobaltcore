@@ -204,10 +204,12 @@ type APISizingSpec struct {
 	PodDisruptionBudget *commonv1.PodDisruptionBudgetSpec `json:"podDisruptionBudget,omitempty"`
 }
 
-// HorizonAPISizingSpec sizes the dashboard Deployment.
+// HorizonAPISizingSpec sizes the dashboard Deployment. The processes and
+// threads counts reach the Horizon child's spec.uwsgi.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.verticalAutoscaling))",message="autoscaling and verticalAutoscaling cannot both be set on one component"
 type HorizonAPISizingSpec struct {
 	DeploymentSizingSpec `json:",inline"`
+	ProcessSizingSpec    `json:",inline"`
 
 	// Autoscaling adds a HorizontalPodAutoscaler; it replaces as a whole.
 	// +optional
@@ -389,6 +391,19 @@ type DatabaseSizingSpec struct {
 	// +kubebuilder:validation:Maximum=512
 	// +optional
 	ApplierThreads *int32 `json:"applierThreads,omitempty"`
+
+	// MaxConnections is the server-wide connection limit of every MariaDB
+	// member (max_connections). Unset takes the base profile's limit (1000
+	// under Standard, none under Minimal); a resolved sizing without a limit
+	// leaves the MariaDB's my.cnf as it is, and the server runs its own
+	// default of 151. The value is a fixed limit and does not follow the
+	// live topology: it must cover the connection caps of every service
+	// database user plus the clients of the database itself. A change rolls
+	// the Galera members one by one.
+	// +kubebuilder:validation:Minimum=10
+	// +kubebuilder:validation:Maximum=100000
+	// +optional
+	MaxConnections *int32 `json:"maxConnections,omitempty"`
 
 	PinnedSizingSpec       `json:",inline"`
 	AvailabilitySizingSpec `json:",inline"`

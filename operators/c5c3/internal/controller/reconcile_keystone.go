@@ -323,7 +323,7 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// the child's own: network policy, logging, the graceful-termination
 	// timings, the rollout strategy and affinity.
 	keystone.Spec.UWSGI, keystone.Spec.Autoscaling, keystone.Spec.PodDisruptionBudget = projectAPI(&keystone.Spec.Deployment,
-		sizing.PodPlacementSpec, ksSizing.API, keystonev1alpha1.APIPodSelector(keystone.Name))
+		sizing.PodPlacementSpec, ksSizing.API, keystonev1alpha1.APIPodSelector(keystone.Name), keystonev1alpha1.DefaultUWSGIThreads)
 	keystone.Spec.Jobs = projectJobs(ksSizing.Jobs)
 
 	keystone.Spec.PolicyOverrides = merged

@@ -1746,11 +1746,13 @@ func TestReconcileNova_DedicatedDatabaseProjectsStatic(t *testing.T) {
 	}
 }
 
-// TestReconcileNova_LeavesTuningBlocksUnset pins the Placement posture on the
-// blocks the ControlPlane deliberately does not drive: the child-side defaults
-// stay authoritative, and tuning them stays a standalone-CR concern. Both uWSGI
-// blocks are included, because the compute service runs two WSGI applications.
-func TestReconcileNova_LeavesTuningBlocksUnset(t *testing.T) {
+// TestReconcileNova_ProjectsThreadDefaultLeavesTuningBlocksUnset pins the
+// Placement posture on the blocks the ControlPlane deliberately does not drive:
+// the child-side defaults stay authoritative, and tuning them stays a
+// standalone-CR concern. Both uWSGI blocks carry the thread default and nothing
+// else, because the compute service runs two WSGI applications and a thread
+// count the child stored before must give way to the default.
+func TestReconcileNova_ProjectsThreadDefaultLeavesTuningBlocksUnset(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := novaControlPlane()
 	r := newNovaTestReconciler(t, cp)
@@ -1762,8 +1764,9 @@ func TestReconcileNova_LeavesTuningBlocksUnset(t *testing.T) {
 	g.Expect(nv.Spec.NetworkPolicy).To(BeNil())
 	g.Expect(nv.Spec.Autoscaling).To(BeNil())
 	g.Expect(nv.Spec.Logging).To(BeNil())
-	g.Expect(nv.Spec.API.UWSGI).To(BeNil(), "the child-side uWSGI defaults stay authoritative")
-	g.Expect(nv.Spec.Metadata.UWSGI).To(BeNil())
+	g.Expect(nv.Spec.API.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: 4}),
+		"the thread default is written, the process count stays with the child-side default")
+	g.Expect(nv.Spec.Metadata.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: 4}))
 	g.Expect(nv.Spec.Scheduler.Workers).To(BeNil(), "the worker counts stay a standalone-CR concern")
 	g.Expect(nv.Spec.Conductor.Workers).To(BeNil())
 }
@@ -2892,7 +2895,8 @@ func TestMirrorNovaComputeConfig_WrapsARemoteReadError(t *testing.T) {
 }
 
 // TestReconcileNova_NoSizingProjectsTodaysChild pins the no-roll guarantee.
-// The console proxy is the one block projected differently from before: the
+// Both uWSGI blocks carry the thread default the nova-operator renders for an
+// unset field too. The console proxy is the one block projected differently from before: the
 // sized Deployment rides beside the absent switch. After the nova defaulting
 // webhook it is the same block the webhook made of the empty one.
 func TestReconcileNova_NoSizingProjectsTodaysChild(t *testing.T) {
@@ -2909,8 +2913,8 @@ func TestReconcileNova_NoSizingProjectsTodaysChild(t *testing.T) {
 	expectUnsized(g, nv.Spec.Scheduler.Deployment, 1)
 	expectUnsized(g, nv.Spec.Conductor.Deployment, 1)
 	expectUnsized(g, *nv.Spec.ConsoleProxy.Deployment, 1)
-	g.Expect(nv.Spec.API.UWSGI).To(BeNil())
-	g.Expect(nv.Spec.Metadata.UWSGI).To(BeNil())
+	g.Expect(nv.Spec.API.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: novav1alpha1.DefaultAPIUWSGIThreads}))
+	g.Expect(nv.Spec.Metadata.UWSGI).To(Equal(&commonv1.UWSGISpec{Threads: novav1alpha1.DefaultMetadataUWSGIThreads}))
 	g.Expect(nv.Spec.Scheduler.Workers).To(BeNil())
 	g.Expect(nv.Spec.Conductor.Workers).To(BeNil())
 	g.Expect(nv.Spec.Autoscaling).To(BeNil())

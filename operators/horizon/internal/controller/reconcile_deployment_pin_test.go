@@ -80,7 +80,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --static-map
         - /static=/var/lib/openstack/horizon-static
         - --log-master
@@ -125,10 +125,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -229,7 +229,7 @@ spec:
         - --processes
         - "2"
         - --threads
-        - "1"
+        - "4"
         - --static-map
         - /static=/var/lib/openstack/horizon-static
         - --log-master
@@ -274,10 +274,10 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            memory: 720Mi
+            memory: 912Mi
           requests:
             cpu: 70m
-            memory: 720Mi
+            memory: 912Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

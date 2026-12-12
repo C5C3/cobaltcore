@@ -1025,12 +1025,13 @@ func TestReconcileNeutron_ProjectedChildFields(t *testing.T) {
 		"the projected Neutron must carry the ControlPlane controller owner reference")
 }
 
-// TestReconcileNeutron_LeavesAPIServerAndOVNDBSyncUnset pins the Placement
-// posture on the blocks the ControlPlane deliberately does not drive: the
-// child-side defaults stay authoritative, and the OVN database synchronisation
-// stays a standalone-CR decision because a repair run rewrites the whole logical
-// model.
-func TestReconcileNeutron_LeavesAPIServerAndOVNDBSyncUnset(t *testing.T) {
+// TestReconcileNeutron_ProjectsThreadDefaultLeavesOVNDBSyncUnset pins the
+// Placement posture on the blocks the ControlPlane deliberately does not
+// drive: spec.apiServer carries the uWSGI thread default and nothing else, so
+// the process count stays with the child-side default, and the OVN database
+// synchronisation stays a standalone-CR decision because a repair run rewrites
+// the whole logical model.
+func TestReconcileNeutron_ProjectsThreadDefaultLeavesOVNDBSyncUnset(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()
 	r := newNeutronTestReconciler(t, cp)
@@ -1039,7 +1040,8 @@ func TestReconcileNeutron_LeavesAPIServerAndOVNDBSyncUnset(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 
 	nn := getProjectedNeutron(t, r.Client, cp)
-	g.Expect(nn.Spec.APIServer).To(BeNil(), "the child-side uWSGI defaults stay authoritative")
+	g.Expect(nn.Spec.APIServer).To(Equal(&neutronv1alpha1.APIServerSpec{UWSGI: &commonv1.UWSGISpec{Threads: 4}}),
+		"the thread default is written, the process count stays with the child-side default")
 	g.Expect(nn.Spec.OVNDBSync).To(BeNil(), "scheduling the OVN db-sync stays a standalone-CR decision")
 	g.Expect(nn.Spec.NetworkPolicy).To(BeNil())
 	g.Expect(nn.Spec.Autoscaling).To(BeNil())
@@ -2443,7 +2445,9 @@ func TestReconcileNeutron_MirrorStoreLookupFailurePropagates(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal(reasonServiceRegistrationError))
 }
 
-// TestReconcileNeutron_NoSizingProjectsTodaysChild pins the no-roll guarantee.
+// TestReconcileNeutron_NoSizingProjectsTodaysChild pins the no-roll guarantee:
+// the replica counts and the uWSGI thread default, which the neutron-operator
+// renders for an unset field too.
 func TestReconcileNeutron_NoSizingProjectsTodaysChild(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()
@@ -2454,7 +2458,9 @@ func TestReconcileNeutron_NoSizingProjectsTodaysChild(t *testing.T) {
 	nn := getProjectedNeutron(t, r.Client, cp)
 	expectUnsized(g, nn.Spec.Deployment, commonv1.DefaultReplicas)
 	expectUnsized(g, nn.Spec.Workers.Deployment, commonv1.DefaultReplicas)
-	g.Expect(nn.Spec.APIServer).To(BeNil())
+	g.Expect(nn.Spec.APIServer).To(Equal(&neutronv1alpha1.APIServerSpec{
+		UWSGI: &commonv1.UWSGISpec{Threads: neutronv1alpha1.DefaultUWSGIThreads},
+	}))
 	g.Expect(nn.Spec.Autoscaling).To(BeNil())
 	g.Expect(nn.Spec.PodDisruptionBudget).To(BeNil())
 	g.Expect(nn.Spec.Jobs).To(BeNil())

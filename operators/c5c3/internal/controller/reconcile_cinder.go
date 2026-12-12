@@ -594,7 +594,7 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 		cdSizing = *sizing.Cinder
 	}
 	cn.Spec.API.UWSGI, cn.Spec.Autoscaling, cn.Spec.PodDisruptionBudget = projectAPI(&cn.Spec.API.Deployment, sizing.PodPlacementSpec,
-		cdSizing.API, cinderv1alpha1.APIPodSelector(cn.Name))
+		cdSizing.API, cinderv1alpha1.APIPodSelector(cn.Name), cinderv1alpha1.DefaultUWSGIThreads)
 
 	// The shared bus reaches the child as a BROWNFIELD secretRef naming the Secret
 	// reconcileServiceMessaging wrote beside it: the cinder operator resolves

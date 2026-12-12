@@ -19,7 +19,7 @@ import (
 // shared fixture.
 const pinNovaConductorDeploymentDefaultGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: conductor
     app.kubernetes.io/instance: nova
@@ -198,7 +198,7 @@ status: {}
 // bundle.
 const pinNovaConductorDeploymentTLSGolden = `metadata:
   annotations:
-    cobaltcore.c5c3.io/sql-connection-cap: 60/66
+    cobaltcore.c5c3.io/sql-connection-cap: 156/162
   labels:
     app.kubernetes.io/component: conductor
     app.kubernetes.io/instance: nova

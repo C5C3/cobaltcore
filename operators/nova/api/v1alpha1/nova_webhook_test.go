@@ -122,10 +122,14 @@ func TestNovaDefault_MaterializesAbsentDeploymentBlocks(t *testing.T) {
 	g.Expect(obj.Spec.Conductor.Workers).To(gomega.HaveValue(gomega.Equal(DefaultWorkers)))
 
 	// Both HTTP front ends run under uWSGI, so both blocks are materialized.
+	// They hold processes and keep-alive only: threads resolves to the front
+	// end's thread default at render time and is not stored.
 	g.Expect(obj.Spec.API.UWSGI).NotTo(gomega.BeNil())
 	g.Expect(obj.Spec.API.UWSGI.Processes).To(gomega.Equal(commonv1.DefaultUWSGIProcesses))
+	g.Expect(obj.Spec.API.UWSGI.Threads).To(gomega.BeZero())
 	g.Expect(obj.Spec.Metadata.UWSGI).NotTo(gomega.BeNil())
-	g.Expect(obj.Spec.Metadata.UWSGI.Threads).To(gomega.Equal(commonv1.DefaultUWSGIThreads))
+	g.Expect(obj.Spec.Metadata.UWSGI.Processes).To(gomega.Equal(commonv1.DefaultUWSGIProcesses))
+	g.Expect(obj.Spec.Metadata.UWSGI.Threads).To(gomega.BeZero())
 
 	g.Expect(obj.Spec.ConsoleProxy.Enabled).To(gomega.HaveValue(gomega.BeTrue()))
 	g.Expect(obj.Spec.Cache.Backend).To(gomega.Equal(commonv1.DefaultCacheBackend))

@@ -12,7 +12,7 @@
 #   - Scale down to 1 replica (PDB: maxUnavailable=1)
 # Each step also asserts the MariaDB User's maxUserConnections, which the
 # operator sizes from the replica count: (replicas + 2) x 2 processes x
-# 1 thread x 2 + 2, so 22, 30 and 14. The scale-down figure appears only once
+# 4 threads x 2 + 2, so 82, 114 and 50. The scale-down figure appears only once
 # the surplus pods are gone, because the operator keeps the higher cap until
 # the Deployment has settled. The plain value is asserted because chainsaw
 # never matches a serialized integer against a JMESPath number.
@@ -71,7 +71,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 22
+            maxUserConnections: 82
     catch:
     - script:
         content: |
@@ -156,7 +156,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 30
+            maxUserConnections: 114
     catch:
     - script:
         content: |
@@ -217,7 +217,7 @@ spec:
             name: placement-scale
             namespace: openstack
           spec:
-            maxUserConnections: 14
+            maxUserConnections: 50
     catch:
     - script:
         content: |
