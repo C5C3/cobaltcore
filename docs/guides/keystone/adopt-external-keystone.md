@@ -173,7 +173,8 @@ with an `http://` authURL because a plaintext endpoint does not use that bundle.
 Create a new External-mode ControlPlane for adoption. The webhook rejects
 `spec.infrastructure`, `services.horizon`, and managed-only Keystone fields in
 External mode, and it rejects mode changes in either direction. The later
-Managed-mode takeover is a separate phase; it does not change an existing CR.
+Managed-mode takeover is a separate phase that changes this ControlPlane in
+place through a gated transition, which admission rejects today.
 
 ### 3. What `Ready` means in this mode
 
@@ -513,7 +514,7 @@ kubectl -n brownfield delete secret brownfield-admin-password --ignore-not-found
 - [OpenBao bootstrap reference](../../reference/infrastructure/openbao-bootstrap.md#openbao-paths-per-controlplane-mode):
   which paths exist per mode.
 - [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md):
-  the later phases (infrastructure attach, service takeover).
+  the later phases (infrastructure attach, service takeover, database and cache move).
 
 ## Tested by
 
