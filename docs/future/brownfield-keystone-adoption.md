@@ -115,7 +115,7 @@ sketch proposes that an operator can stop at any phase and remain in a supported
 steady state; only phase 1 is implemented. Later transitions are blocked by
 current admission rules and need explicit migration gates.
 
-![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and steady state are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
+![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and the database and cache move are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
 For instructions on implementing phase 1, see the
 [Adopt an External Keystone guide](../guides/keystone/adopt-external-keystone.md).
