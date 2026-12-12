@@ -272,6 +272,8 @@ tests_external_keystone:
   - 'tests/e2e/c5c3/external-keystone/**'
   - '.github/workflows/ci-e2e-external-keystone.yaml'
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
+  # Block 2c of the suite runs the preflight against the fixture.
+  - 'hack/keystone-preflight.py'
 # The autoscaling suite, the metrics-server and VPA overlays its
 # job deploys, and the shared HPA and VPA code it drives.
 tests_autoscaling:

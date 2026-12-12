@@ -2193,8 +2193,10 @@ run, compare those lines with the last green run's: new digests point at an
 upstream rebuild, the same digests at a regression.
 
 **Path filter:** `operators/c5c3/**` (`c5c3`) and `tests/e2e/c5c3/external-keystone/**`
-(the `tests_external_keystone` class). The `ci:controlplane` label also schedules the
-job, and `ci:full` forces it on.
+(the `tests_external_keystone` class). The class also names
+`hack/keystone-preflight.py`, which Block 2c of the suite runs against the
+fixture. The `ci:controlplane` label also schedules the job, and `ci:full`
+forces it on.
 
 ### e2e-brownfield-kolla
 

@@ -107,6 +107,16 @@ hack/keystone-preflight.py report --release 2026.1 \
   keystone-preflight/ctl1 keystone-preflight/ctl2 keystone-preflight/ctl3
 ```
 
+A Keystone in Kubernetes is read the same way. The e2e suite runs:
+
+```bash
+OS_AUTH_URL="http://127.0.0.1:15000/v3" OS_USERNAME=admin \
+  OS_PASSWORD="..." OS_PROJECT_NAME=admin \
+  python3 hack/keystone-preflight.py collect \
+  --exec "kubectl exec -i -n brownfield-keystone deploy/keystone -c keystone --" \
+  --out preflight/bundle --name fixture
+```
+
 ## The bundle
 
 ```text
@@ -461,3 +471,8 @@ content is printed or written.
   the `RELEASES` row of the image's Keystone major. The `svc_keystone` filter
   of the [Build Images workflow](../ci-cd/build-images-workflow.md) names the
   script, so a change of the table runs the check.
+- Block 2c of the `external-keystone` suite runs `collect` against the
+  Kolla-shaped fixture, `report` for 2026.1 and 2026.2, and a server-side dry
+  run of `tests/e2e/c5c3/external-keystone/09-controlplane-preflight-base.yaml`
+  merged with the fragment. See
+  [ControlPlane E2E Tests](../testing/controlplane-e2e-tests.md#external-keystone).
