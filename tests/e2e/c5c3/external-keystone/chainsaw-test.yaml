@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Chainsaw E2E test for the External-mode ControlPlane against a Keystone the
-# operator does NOT own. It brings up a plain, operator-free Keystone fixture in
-# its own namespace (00/01) and drives four External-mode ControlPlanes against
-# it, proving every scenario the External-mode adoption contract must hold:
+# operator does NOT own. It brings up an operator-free, Kolla-shaped Keystone
+# fixture in its own namespace (00/01) and drives four External-mode
+# ControlPlanes against it, proving every scenario the External-mode adoption
+# contract must hold:
 #
 #   - Converge          : the main External CR reaches Ready=True with ZERO
 #                         MariaDB/Memcached/Keystone/Horizon children; the
@@ -54,13 +55,19 @@
 # wiring cannot go green. Chainsaw has no step-level skip, so the guard and every
 # scenario assertion live in ONE script step.
 #
-# ── DECISION: the fixture is SQLite-backed, legacy-policy Keystone ────────────
-# The External-mode reconciler only ever talks to the identity API, never a
-# database, so the fixture's storage backend is invisible to the system under
-# test — SQLite keeps it a single pod and does not double the job wall-clock. The
-# fixture uses legacy oslo.policy (scope NOT enforced) so its project-scoped admin
-# credentials act as cloud-admin, which is what External-mode adoption assumes an
-# operator is handed and is representative of un-migrated brownfield clouds. See
+# ── DECISION: the fixture is shaped like a Kolla-Ansible deployment ───────────
+# The fixture runs the Kolla images of OpenStack 2026.1 from quay.io at the
+# floating tag 2026.1-ubuntu-noble: a one-node Galera MariaDB, a Memcached and a
+# Keystone, each started by kolla_start with the files Kolla-Ansible
+# stable/2026.1 renders at 6b50dc55, the commit hack/ci-kolla-deploy.sh deploys.
+# Block 2 prints the digests the run pulled as IMAGE: lines, so a red run after
+# an upstream rebuild can be told from a regression, and seeds the identity data
+# of the brownfield Kolla leg (01-fixture-seed-job.yaml). Block 2b asserts the
+# shape the takeover suites rely on: the binary log settings, the MariaDB
+# series, the identity endpoints, the token lifetime, the null credential key
+# and the Fernet keys. Keystone runs its default policy, with scope and the new
+# defaults enforced; the suite's project-scoped admins act through
+# rule:admin_required, which accepts role:admin in every scope. See
 # 00-fixture-keystone.yaml.
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
@@ -295,6 +302,15 @@ spec:
             done
           }
 
+          # fixture_sql runs one statement as root against the fixture MariaDB and
+          # prints the rows tab-separated, without a header. A failed exec prints
+          # an ERROR line naming the statement and returns 1.
+          fixture_sql() { # <statement>
+            kubectl exec -n "${FIX_NS}" deploy/mariadb -c mariadb -- \
+              env MYSQL_PWD="${DB_ROOT_PW}" mariadb -uroot -h127.0.0.1 -N -B -e "$1" \
+              || { echo "ERROR: the fixture MariaDB did not answer: $1" >&2; return 1; }
+          }
+
           # Scan the ControlPlane's events: a teardown Warning ends the suite, and
           # the completion event sets teardown_ok.
           scan_teardown_events() {
@@ -307,7 +323,8 @@ spec:
           }
 
           # osc_admin runs `openstack $@` against the fixture as its bootstrap admin
-          # (cloud-admin under legacy policy). Prints the client's stdout.
+          # (a project-scoped admin, admitted by Keystone's default policy through
+          # rule:admin_required). Prints the client's stdout.
           osc_admin() {
             kubectl run "osc-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
               --image="${IMG}" --image-pull-policy=IfNotPresent \
@@ -429,17 +446,103 @@ spec:
             done
           }
 
-          # ── Block 2: bring up the plain, operator-free Keystone fixture ──────
+          # ── Block 2: bring up the Kolla-shaped, operator-free fixture ────────
           kubectl apply -f 00-fixture-keystone.yaml
           BOOTSTRAP_ADMIN_PW="$(kubectl get secret keystone-fixture-admin -n "${FIX_NS}" \
             -o jsonpath='{.data.password}' | base64 -d)"
           if [ -z "${BOOTSTRAP_ADMIN_PW}" ]; then
             echo "ERROR: keystone-fixture-admin in ${FIX_NS} holds no password"; exit 1
           fi
-          kubectl rollout status deploy/keystone -n "${FIX_NS}" --timeout=300s
+          DB_ROOT_PW="$(kubectl get secret keystone-fixture-database -n "${FIX_NS}" \
+            -o jsonpath='{.data.root-password}' | base64 -d)"
+          if [ -z "${DB_ROOT_PW}" ]; then
+            echo "ERROR: keystone-fixture-database in ${FIX_NS} holds no root-password"; exit 1
+          fi
+          # The kind node pulls the three Kolla images first (830 MB, 434 MB and
+          # 1.57 GB unpacked), so each wait covers a pull as well as a start.
+          kubectl rollout status deploy/mariadb -n "${FIX_NS}" --timeout=600s
+          kubectl rollout status deploy/memcached -n "${FIX_NS}" --timeout=300s
+          kubectl rollout status deploy/keystone -n "${FIX_NS}" --timeout=600s
+          # quay.io rebuilds the floating tag daily and keeps no manifest the tag
+          # moved away from. The digests this run pulled tell a red run after an
+          # upstream rebuild from a regression: compare them with a green run's.
+          fixture_images="$(kubectl get pods -n "${FIX_NS}" -o json \
+            | jq -r '.items[].status | ((.initContainerStatuses // []) + (.containerStatuses // []))[] | "IMAGE: \(.image) \(.imageID)"' \
+            | LC_ALL=C sort -u)"
+          printf '%s\n' "${fixture_images}"
+          n_images="$(grep -c '^IMAGE: ' <<<"${fixture_images}" || true)"
+          if [ "${n_images}" -lt 3 ]; then
+            echo "ERROR: expected the digests of three fixture images, got ${n_images}"; exit 1
+          fi
+          kubectl apply -f 01-fixture-seed-job.yaml
+          wait_job keystone-fixture-seed "${FIX_NS}" 300
           kubectl apply -f 01-fixture-catalog-setup-job.yaml
           kubectl wait --for=condition=complete job/keystone-fixture-setup -n "${FIX_NS}" --timeout=180s
           echo "OK: brownfield Keystone fixture is serving and its catalog is populated."
+
+          # ── Block 2b: the fixture has the shape the takeover suites rely on ──
+          # A failed kubectl exec is reported as itself, never as a wrong value.
+          # The binary log is on and row-based, and nothing prepares the server as
+          # a replication source: no GTID mode, no log_slave_updates, the default
+          # server_id.
+          out="$(fixture_sql "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('log_bin','binlog_format','gtid_strict_mode','gtid_domain_id','wsrep_gtid_mode','log_slave_updates','server_id','wsrep_on')")" || exit 1
+          assert_eq "the fixture MariaDB's binary log and replication variables" \
+            "binlog_format ROW, gtid_domain_id 0, gtid_strict_mode OFF, log_bin ON, log_slave_updates OFF, server_id 1, wsrep_gtid_mode OFF, wsrep_on ON" \
+            "$(printf '%s\n' "${out}" | LC_ALL=C sort | awk -F'\t' 'NF { printf "%s%s %s", sep, $1, $2; sep = ", " }')"
+          # Kolla's 2026.1 images install the MariaDB 11.4 series.
+          out="$(fixture_sql "SELECT VERSION()")" || exit 1
+          assert_eq "the MariaDB series of version '${out}'" "11.4" "$(printf '%s' "${out}" | cut -d. -f1,2)"
+          # Kolla-Ansible registers the internal and public identity endpoints and
+          # no admin endpoint.
+          ifaces="$(osc_admin_capture endpoint list --service keystone --region RegionOne \
+            -f value -c Interface || true)"
+          assert_eq "the RegionOne identity endpoint interfaces" "internal public" \
+            "$(printf '%s\n' "${ifaces}" | LC_ALL=C sort | xargs)"
+          # The setup Job adds the one internal identity row of RegionTwo, the row
+          # the stalled ControlPlane (7b) selects; its Service selects no pod.
+          region_two_internal="$(osc_admin_capture endpoint list --service keystone \
+            --interface internal --region RegionTwo -f value -c URL || true)"
+          assert_eq "the RegionTwo internal identity endpoint the stalled ControlPlane selects" \
+            "http://keystone-unreachable.brownfield-keystone.svc:5001" \
+            "$(printf '%s\n' "${region_two_internal}" | xargs)"
+          # A token lives fernet_token_expiry, 86400 s. It is issued up to ten
+          # minutes before the comparison (a kubectl run round trip), and one minute
+          # covers clock skew. jq parses the time: the runners' date is the uutils
+          # one.
+          token_expiry=86400
+          min_life=$(( token_expiry - 600 ))
+          max_life=$(( token_expiry + 60 ))
+          expires="$(osc_admin_capture token issue -f value -c expires || true)"
+          expires="$(printf '%s' "${expires}" | tr -d '[:space:]')"
+          if [ -z "${expires}" ]; then
+            echo "ERROR: the fixture issued no token expiry"; exit 1
+          fi
+          if ! lifetime="$(jq -rn --arg t "${expires}" \
+                 '($t | sub("(\\+00:?00|Z)$"; "Z") | fromdateiso8601) - now | floor')" \
+             || ! [[ "${lifetime}" =~ ^-?[0-9]+$ ]]; then
+            echo "ERROR: cannot parse the token expiry '${expires}'"; exit 1
+          fi
+          if [ "${lifetime}" -lt "${min_life}" ] || [ "${lifetime}" -gt "${max_life}" ]; then
+            echo "ERROR: the fixture's token lifetime is ${lifetime}s (expires '${expires}'), expected ${min_life} to ${max_life}"; exit 1
+          fi
+          echo "OK: the fixture's token lifetime is ${lifetime}s (expires '${expires}'), within ${min_life} to ${max_life}"
+          # Without a credential key repository, Keystone encrypts credentials with
+          # the null key; key_hash is its SHA-1. An empty answer means the seed
+          # created no EC2 credential.
+          out="$(fixture_sql "SELECT DISTINCT key_hash FROM keystone.credential WHERE type='ec2'")" || exit 1
+          assert_eq "the key hash of the seeded EC2 credentials (the SHA-1 of the null key)" \
+            "c5bdc272b97a0d521ef878dc26fb73e4075544dc" "${out}"
+          # fernet_setup leaves the keys 0 and 1, and nothing creates a credential
+          # key repository. The second exec prints its answer, so a failed exec is
+          # told from a present directory.
+          keys="$(kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- ls /etc/keystone/fernet-keys)" \
+            || { echo "ERROR: could not list /etc/keystone/fernet-keys in the fixture's keystone container"; exit 1; }
+          assert_eq "the fixture's Fernet keys in /etc/keystone/fernet-keys" "0 1" \
+            "$(printf '%s\n' "${keys}" | LC_ALL=C sort | xargs)"
+          cred="$(kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- \
+            sh -c 'if test -e /etc/keystone/credential-keys; then echo present; else echo absent; fi')" \
+            || { echo "ERROR: could not inspect /etc/keystone/credential-keys in the fixture's keystone container"; exit 1; }
+          assert_eq "the fixture's credential key repository /etc/keystone/credential-keys" "absent" "${cred}"
 
           # ── Block 3: never-seeded preconditions + baseline inventory (B0) ────
           # Probe for LIVE data, exactly like the zero-blast-radius deletion
@@ -510,20 +613,24 @@ spec:
           assert_eq "AdminCredentialReady status" "True" "$(cp_status "${CP}" "${CP_NS}" AdminCredentialReady)"
           assert_eq "CatalogReady status" "True" "$(cp_status "${CP}" "${CP_NS}" CatalogReady)"
           assert_eq "CatalogReady reason" "CatalogImported" "$(cp_reason "${CP}" "${CP_NS}" CatalogReady)"
-          # The fixture publishes all three interfaces in RegionOne, so all five
-          # imports (Service, Region, three Endpoints) resolve; give the
-          # best-effort Endpoint imports the operator's own import grace
-          # (externalImportStallGrace, 2m) to settle before sampling the projection.
-          wait_cp_imports_resolved "${CP}" "${CP_NS}" 5 120
+          # The fixture registers the public and internal identity endpoints in
+          # RegionOne and no admin endpoint, as Kolla-Ansible does. Four of the five
+          # imports resolve: the Service, the Region and the public and internal
+          # Endpoints. The admin Endpoint import is best-effort and stays
+          # unresolved. The internal import resolves a few seconds after
+          # CatalogReady, so it gets the operator's own import grace
+          # (externalImportStallGrace, 2m) before the projection is sampled.
+          wait_cp_imports_resolved "${CP}" "${CP_NS}" 4 120
           cp_json="$(kubectl get controlplane "${CP}" -n "${CP_NS}" -o json)"
           assert_eq "catalog import count" "5" \
             "$(printf '%s' "$cp_json" | jq '.status.catalog.imports | length')"
-          assert_eq "all catalog imports resolved" "5" \
-            "$(printf '%s' "$cp_json" | jq '[.status.catalog.imports[] | select(.resolved==true)] | length')"
-          if ! printf '%s' "$cp_json" | jq -e 'all(.status.catalog.imports[]; (.id // "") != "")' >/dev/null; then
-            echo "ERROR: a resolved catalog import carries no OpenStack id"; exit 1
-          fi
-          echo "OK: identity Service, its Region + 3 Endpoint interfaces imported and resolved with ids."
+          assert_eq "resolved catalog imports" \
+            "${CP}-identity-endpoint-internal ${CP}-identity-endpoint-public ${CP}-identity-service ${CP}-region" \
+            "$(printf '%s' "$cp_json" | jq -r '[.status.catalog.imports[] | select(.resolved == true and (.id // "") != "") | .name] | sort | join(" ")')"
+          assert_eq "admin Endpoint import resolved" "false" \
+            "$(printf '%s' "$cp_json" | jq -r --arg n "${CP}-identity-endpoint-admin" \
+              '[.status.catalog.imports[] | select(.name == $n) | .resolved | tostring] | join(",")')"
+          echo "OK: identity Service, its Region and the public and internal Endpoints imported with ids; the admin Endpoint import is unresolved."
           # The catalog publishes the public identity endpoint in RegionOne and in
           # RegionTwo; the public import filters on the Region import of
           # spec.region (RegionOne) and must resolve to that row.
@@ -786,10 +893,15 @@ spec:
           assert_contains "wrong-password message names the external Keystone" \
             "$(cp_message controlplane-wrong-password brownfield-wrong-password KORCReady)" "external Keystone at"
           # 7b: internal endpoint unreachable -> LOUD detection, never silent-empty.
+          # controlplane-stalled pins endpointType internal with spec.region
+          # RegionTwo, whose internal identity row (01-fixture-catalog-setup-job.yaml)
+          # points at keystone-unreachable.brownfield-keystone.svc:5001, a Service
+          # that selects no pod.
           # Both KORCReady (admin imports routed through the internal interface) and
           # CatalogReady (required internal endpoint) are documented detection sites;
           # accept the documented detection reasons on either, and require an
-          # actionable message. What is asserted hard is that it is NOT Ready and NOT
+          # actionable message: one of the two names keystone-unreachable, the row
+          # Block 2b found. What is asserted hard is that it is NOT Ready and NOT
           # silently importing an empty catalog.
           deadline=$(( $(date +%s) + 300 )); stalled_ok=0
           while true; do
@@ -813,6 +925,9 @@ spec:
           if [ "$(cp_status controlplane-stalled brownfield-stalled CatalogReady)" = "True" ]; then
             echo "ERROR: stalled CP reported CatalogReady=True — the unreachable interface produced a silent-empty import"; exit 1
           fi
+          assert_contains "the stalled CP's KORCReady or CatalogReady message names the unreachable row" \
+            "$(cp_message controlplane-stalled brownfield-stalled KORCReady) $(cp_message controlplane-stalled brownfield-stalled CatalogReady)" \
+            "keystone-unreachable"
           echo "OK: the unreachable internal interface is detected loudly, not silently empty."
           # 7c: ambiguous catalog (two identity services) -> fail loudly.
           wait_cp_cond_reason controlplane-ambiguous brownfield-ambiguous \
@@ -968,9 +1083,13 @@ spec:
           kubectl get keystoneservice -n brownfield -o yaml 2>&1 || true
           echo "=== nova-verify Job logs ==="
           kubectl logs -n brownfield job/nova-verify --tail=80 2>&1 || true
-          echo "=== Fixture pod + setup Job logs (brownfield-keystone) ==="
+          echo "=== Fixture pods, events and Job logs (brownfield-keystone) ==="
           kubectl get pods -n brownfield-keystone 2>&1 || true
+          kubectl get events -n brownfield-keystone --sort-by=.lastTimestamp 2>&1 | tail -30 || true
+          kubectl logs -n brownfield-keystone deploy/mariadb --all-containers --tail=120 2>&1 || true
+          kubectl logs -n brownfield-keystone deploy/memcached --all-containers --tail=120 2>&1 || true
           kubectl logs -n brownfield-keystone deploy/keystone --all-containers --tail=120 2>&1 || true
+          kubectl logs -n brownfield-keystone job/keystone-fixture-seed --tail=80 2>&1 || true
           kubectl logs -n brownfield-keystone job/keystone-fixture-setup --tail=80 2>&1 || true
           echo "=== c5c3-operator logs (last 200) ==="
           kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --tail=200 --all-containers 2>&1 || true
