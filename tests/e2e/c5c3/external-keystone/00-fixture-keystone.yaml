@@ -2,32 +2,45 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Plain, operator-free Keystone fixture for the External-mode ControlPlane suite.
+# Operator-free Keystone fixture for the External-mode ControlPlane suite,
+# shaped like a Kolla-Ansible deployment.
 #
 # This is the P8 fixture: a Keystone the c5c3-operator does NOT own, standing in
-# for a brownfield installation the operator is pointed at but never manages. It
-# carries its own bootstrap history, its own service catalog, and its own admin
-# password Secret — nothing here is projected by an operator.
+# for a brownfield installation the operator is pointed at but never manages.
+# It runs the Kolla container images of OpenStack 2026.1 the way Kolla-Ansible
+# runs them: a one-node Galera MariaDB, a Memcached and a Keystone, each started
+# by kolla_start from the config.json in /var/lib/kolla/config_files. The images
+# come from quay.io at the floating tag 2026.1-ubuntu-noble
+# (quay.io/openstack.kolla/{mariadb-server,memcached,keystone}); quay.io rebuilds
+# the tag daily and nothing pins a digest, so the suite prints the digests every
+# run pulled as IMAGE: lines.
 #
-# The database is a container-local SQLite file on an emptyDir. That choice is
-# invisible to the system under test: the External-mode reconciler only ever
-# talks to Keystone's identity API, never its database, so the fixture's storage
-# backend is a fixture-internal detail. SQLite keeps the fixture to a single pod
-# with no DB server, so it does not double the CI job's wall-clock.
+# Every file below is what Kolla-Ansible stable/2026.1 at commit
+# 6b50dc55ab9667d0297f07b2f18c2a88a877f146 (the commit hack/ci-kolla-deploy.sh
+# deploys) renders from its templates with its defaults. Each deviation from a
+# template is named next to the file that makes it. No Kolla-Ansible runs here.
 #
-# The catalog is bootstrapped with two identity endpoints that matter to the
-# suite:
-#   - public + admin  -> the reachable API at keystone.brownfield-keystone.svc:5000
-#   - internal        -> keystone-internal.brownfield-keystone.svc:5001, a
-#                        catalog row whose Service selects no pods, so any client
-#                        that follows the internal interface gets a deterministic
-#                        connection failure. That drives the endpoint_type-matrix
-#                        scenario: an External CP pinned to the internal interface
-#                        must fail LOUDLY, not silently import an empty catalog.
+# kolla_start runs as root (the MariaDB image through sudo) and writes below
+# /etc and /usr/bin, and uWSGI drops to the user keystone itself. So no pod or
+# container here sets a restricting securityContext, and the namespace must not
+# enforce the restricted Pod Security level.
+#
+# The database and the Fernet keys live in emptyDir volumes. A container restart
+# keeps them, a replaced pod loses them, and the fixture is then built again from
+# an empty namespace. No suite may delete the pods of mariadb or keystone.
+#
+# The catalog holds the identity endpoints Kolla-Ansible registers, without a
+# /v3 suffix and without an admin endpoint:
+#   - public   -> http://keystone.brownfield-keystone.svc:5000
+#   - internal -> http://keystone-internal.brownfield-keystone.svc:5000
+# 01-fixture-catalog-setup-job.yaml adds the cataloged-but-unreachable row: an
+# internal endpoint in RegionTwo at keystone-unreachable...svc:5001, whose
+# Service selects no pod. The stalled ControlPlane (04) points at it.
 #
 # The non-default admin identities (domain heimdall, project platform-admin, user
 # brownfield-admin) and the duplicate-name identity service (keystone-legacy) are
-# added by 01-fixture-catalog-setup-job.yaml once this Deployment is serving.
+# added by 01-fixture-catalog-setup-job.yaml, and the brownfield identity data
+# by 01-fixture-seed-job.yaml, once this Keystone is serving.
 ---
 apiVersion: v1
 kind: Namespace
@@ -47,82 +60,417 @@ stringData:
 type: Opaque
 ---
 apiVersion: v1
+kind: Secret
+metadata:
+  name: keystone-fixture-database
+  namespace: brownfield-keystone
+# Fixed test-only database credentials. Two files below repeat them, as
+# Kolla-Ansible's rendered files do: wsrep_sst_auth in galera.cnf
+# (mariadb-fixture-config) holds root-password, and [database] connection in
+# keystone.conf (keystone-fixture-config) holds keystone-password.
+stringData:
+  root-password: fixture_db_root_pw_0
+  keystone-password: fixture_db_keystone_pw_0
+type: Opaque
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mariadb-fixture-config
+  namespace: brownfield-keystone
+type: Opaque
+stringData:
+  # ansible/roles/mariadb/templates/mariadb.json.j2 without the health check,
+  # notify and TLS entries.
+  config.json: |
+    {
+        "command": "/usr/bin/mariadbd-safe",
+        "config_files": [
+            {
+                "source": "/var/lib/kolla/config_files/galera.cnf",
+                "dest": "/etc/mysql/my.cnf",
+                "owner": "mysql",
+                "perm": "0600"
+            }
+        ],
+        "permissions": [
+            {"path": "/var/log/kolla/mariadb", "owner": "mysql:mysql", "recurse": true},
+            {"path": "/var/lib/mysql", "owner": "mysql:mysql", "recurse": true}
+        ]
+    }
+  # ansible/roles/mariadb/templates/galera.cnf.j2 for one node. Four deviations,
+  # none of which a client or a replica sees:
+  #   - bind-address and gmcast.listen_addr are 0.0.0.0, and ist.recv_addr,
+  #     wsrep_node_address and wsrep_sst_receive_address are left out: the
+  #     template writes the host's API address, and a pod's address is not
+  #     known when this file is written;
+  #   - innodb_buffer_pool_size is 256M (the template takes 40 % of the host's
+  #     memory);
+  #   - innodb_log_file_size is 96M (Kolla-Ansible's 2048M allocates 2 GiB on
+  #     the kind node);
+  #   - wsrep_node_name is a fixed name instead of the host name.
+  # The file sets no gtid_*, wsrep_gtid_*, server_id or log_slave_updates
+  # option. That absence is the shape the database takeover (#1950) relies on.
+  #
+  # SYNC: the password in wsrep_sst_auth must equal root-password of
+  # keystone-fixture-database.
+  galera.cnf: |
+    [client]
+    default-character-set=utf8
+
+    [mysql]
+    default-character-set=utf8
+
+    [mysqld]
+    basedir=/usr
+    bind-address=0.0.0.0
+    port=3306
+    log_error=/var/log/kolla/mariadb/mariadb.log
+
+    log_bin=mysql-bin
+    binlog_format=ROW
+    expire_logs_days=14
+    default-storage-engine=innodb
+    innodb_autoinc_lock_mode=2
+
+    collation-server = utf8_general_ci
+    init-connect='SET NAMES utf8'
+    character-set-server = utf8
+
+    datadir=/var/lib/mysql/
+
+    wsrep_cluster_address=gcomm://
+
+    wsrep_provider_options=gmcast.listen_addr=tcp://0.0.0.0:4567
+
+    wsrep_provider=/usr/lib/galera/libgalera_smm.so
+    wsrep_cluster_name="openstack"
+    wsrep_node_name=brownfield-mariadb
+    wsrep_sst_method=mariabackup
+    wsrep_sst_auth=root:fixture_db_root_pw_0
+    wsrep_slave_threads=4
+    wsrep_on = ON
+
+    max_connections=10000
+
+    key_buffer_size = '64M'
+    max_heap_table_size = '64M'
+    tmp_table_size = '64M'
+    innodb_buffer_pool_size = '256M'
+    innodb_flush_log_at_trx_commit = 0
+    innodb_autoinc_lock_mode = 2
+
+    innodb_log_file_size = '96M'
+
+    [server]
+    pid-file=/var/lib/mysql/mariadb.pid
+
+    [sst]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mariadb
+  namespace: brownfield-keystone
+  labels:
+    app.kubernetes.io/name: mariadb-fixture
+spec:
+  replicas: 1
+  # The data directory is an emptyDir, so two pods never share it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mariadb-fixture
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mariadb-fixture
+    spec:
+      # The container of ansible/roles/mariadb/tasks/bootstrap_cluster.yml: with
+      # KOLLA_BOOTSTRAP set, the image runs mariadb-install-db, sets the root
+      # password for localhost and %, and exits 0.
+      initContainers:
+        - name: bootstrap
+          image: quay.io/openstack.kolla/mariadb-server:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KOLLA_BOOTSTRAP
+              value: ""
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+            - name: DB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-database
+                  key: root-password
+            - name: DB_MAX_TIMEOUT
+              value: "120"
+          volumeMounts:
+            - name: config
+              mountPath: /var/lib/kolla/config_files
+              readOnly: true
+            - name: mysql
+              mountPath: /var/lib/mysql
+            - name: logs
+              mountPath: /var/log/kolla
+      containers:
+        # BOOTSTRAP_ARGS starts the one node as a new Galera cluster.
+        - name: mariadb
+          image: quay.io/openstack.kolla/mariadb-server:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+            - name: BOOTSTRAP_ARGS
+              value: --wsrep-new-cluster
+          ports:
+            - name: mariadb
+              containerPort: 3306
+          startupProbe:
+            tcpSocket:
+              port: 3306
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 3306
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /var/lib/kolla/config_files
+              readOnly: true
+            - name: mysql
+              mountPath: /var/lib/mysql
+            - name: logs
+              mountPath: /var/log/kolla
+        # MariaDB writes its log where Kolla puts it; this container prints the
+        # file, so kubectl logs shows it.
+        - name: logs
+          image: quay.io/openstack.kolla/mariadb-server:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          command: ["tail", "-n", "+1", "-F", "/var/log/kolla/mariadb/mariadb.log"]
+          volumeMounts:
+            - name: logs
+              mountPath: /var/log/kolla
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: mariadb-fixture-config
+        - name: mysql
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb
+  namespace: brownfield-keystone
+spec:
+  selector:
+    app.kubernetes.io/name: mariadb-fixture
+  ports:
+    - name: mariadb
+      port: 3306
+      targetPort: 3306
+---
+apiVersion: v1
 kind: ConfigMap
+metadata:
+  name: memcached-fixture-config
+  namespace: brownfield-keystone
+data:
+  # ansible/roles/memcached/templates/memcached.json.j2 with Kolla-Ansible's
+  # defaults, listening on every address instead of the host's API address.
+  config.json: |
+    {
+        "command": "/usr/bin/memcached -v -l 0.0.0.0 -p 11211 -c 5000 -U 0 -m 256",
+        "config_files": []
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memcached
+  namespace: brownfield-keystone
+  labels:
+    app.kubernetes.io/name: memcached-fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: memcached-fixture
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: memcached-fixture
+    spec:
+      # Memcached logs to its standard error, so this pod has no logs container.
+      containers:
+        - name: memcached
+          image: quay.io/openstack.kolla/memcached:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+          ports:
+            - name: memcached
+              containerPort: 11211
+          readinessProbe:
+            tcpSocket:
+              port: 11211
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /var/lib/kolla/config_files
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: memcached-fixture-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: memcached
+  namespace: brownfield-keystone
+spec:
+  selector:
+    app.kubernetes.io/name: memcached-fixture
+  ports:
+    - name: memcached
+      port: 11211
+      targetPort: 11211
+---
+apiVersion: v1
+kind: Secret
 metadata:
   name: keystone-fixture-config
   namespace: brownfield-keystone
-data:
-  # keystone.conf mirrors the operator-rendered defaults (reconcile_config.go)
-  # with the database pointed at a container-local SQLite file and the cache
-  # disabled (no Memcached in the fixture namespace). keystone-manage and uwsgi
-  # both load it via --config-dir=/etc/keystone/keystone.conf.d/.
+type: Opaque
+stringData:
+  # ansible/roles/keystone/templates/keystone.json.j2 without the optional and
+  # TLS entries.
+  config.json: |
+    {
+        "command": "/usr/bin/keystone-startup.sh",
+        "config_files": [
+            {"source": "/var/lib/kolla/config_files/keystone-startup.sh", "dest": "/usr/bin/keystone-startup.sh", "owner": "root", "perm": "0755"},
+            {"source": "/var/lib/kolla/config_files/keystone.conf", "dest": "/etc/keystone/keystone.conf", "owner": "keystone", "perm": "0600"},
+            {"source": "/var/lib/kolla/config_files/keystone-uwsgi.ini", "dest": "/etc/keystone/keystone-api-uwsgi.ini", "owner": "keystone", "perm": "0600"}
+        ],
+        "permissions": [
+            {"path": "/var/log/kolla", "owner": "keystone:kolla"},
+            {"path": "/etc/keystone/fernet-keys", "owner": "keystone:keystone", "perm": "0770"}
+        ]
+    }
+  # The text of ansible/roles/keystone/templates/keystone-startup.sh.j2, which
+  # has no template variable.
+  keystone-startup.sh: |
+    #!/bin/bash -x
+    set -o errexit
+    set -o pipefail
+
+    FERNET_KEY_DIR="/etc/keystone/fernet-keys"
+
+    # Ensure Fernet keys are populated, check for 0 (staging) key
+    n=0
+    while [ ! -f "${FERNET_KEY_DIR}/0" ]; do
+        if [ $n -lt 36 ]; then
+            n=$(( n + 1 ))
+            echo "ERROR: Fernet keys have not been populated, rechecking in 5 seconds"
+            echo "DEBUG: ${FERNET_KEY_DIR} contents:"
+            ls -l ${FERNET_KEY_DIR}
+            sleep 5
+        else
+            echo "CRITICAL: Waited for 3 minutes - failing"
+            exit 1
+        fi
+    done
+
+    exec uwsgi /etc/keystone/keystone-api-uwsgi.ini
+  # ansible/roles/keystone/templates/keystone.conf.j2 with Kolla-Ansible's
+  # defaults: fernet_token_expiry 86400, fernet_token_allow_expired_window
+  # 172800 and a rotation interval of their sum, which yields max_active_keys 3;
+  # database_connection_recycle_time 10 and database_max_pool_size 1. Left out
+  # of the template: the two transport_url lines and [oslo_messaging_rabbit],
+  # since a Keystone-only deployment runs no RabbitMQ (S3 in #1943) and the noop
+  # driver never opens a connection. The template renders no [credential],
+  # [oslo_policy] or [identity] section by default, so Keystone runs its default
+  # policy and has no credential key repository.
+  #
+  # SYNC: the password in [database] connection must equal keystone-password of
+  # keystone-fixture-database.
   keystone.conf: |
     [DEFAULT]
-    use_stderr = true
+    debug = False
+
+    log_file = /var/log/kolla/keystone/keystone.log
+
+    [oslo_middleware]
+    enable_proxy_headers_parsing = true
 
     [database]
-    connection = sqlite:////var/lib/keystone/keystone.db
+    connection = mysql+pymysql://keystone:fixture_db_keystone_pw_0@mariadb.brownfield-keystone.svc:3306/keystone
+    connection_recycle_time = 10
+    max_pool_size = 1
     max_retries = -1
 
     [token]
+    revoke_by_id = false
     provider = fernet
+    expiration = 86400
+    allow_expired_window = 172800
 
     [fernet_tokens]
-    key_repository = /etc/keystone/fernet-keys
-
-    [credential]
-    key_repository = /etc/keystone/credential-keys
+    max_active_keys = 3
 
     [cache]
-    enabled = false
+    backend = oslo_cache.memcache_pool
+    enabled = true
+    memcache_servers = memcached.brownfield-keystone.svc:11211
 
-    [identity]
-    default_domain_id = default
-
-    [paste_deploy]
-    config_file = /etc/keystone/keystone.conf.d/api-paste.ini
-
-    # Legacy oslo.policy (scope NOT enforced): a project-scoped admin token acts
-    # as cloud-admin. External-mode adoption authenticates with an admin
-    # credential that must be able to list and create identity resources across
-    # domains — the operator's brownfield-admin and the fixture's bootstrap admin
-    # are both project-scoped, so legacy policy is what makes them cloud-admin.
-    # This is also representative of many real brownfield installations, which
-    # have not yet migrated to enforced scope. (The MANAGED Keystone the operator
-    # deploys does enforce scope; that is a different, operator-owned workload.)
-    [oslo_policy]
-    enforce_scope = false
-    enforce_new_defaults = false
-  # api-paste.ini is byte-for-byte the pipeline the keystone-operator renders
-  # (internal/common/plugins.RenderPastePipelineINI with keystone's public_api
-  # spec), so the fixture serves through the same WSGI pipeline the managed
-  # workload does.
-  api-paste.ini: |
-    [app:admin_service]
-    use = egg:keystone#service_v3
-
-    [composite:main]
-    /v3 = public_api
-    use = egg:Paste#urlmap
-
-    [filter:cors]
-    oslo_config_project = keystone
-    use = egg:oslo.middleware#cors
-
-    [filter:http_proxy_to_wsgi]
-    use = egg:oslo.middleware#http_proxy_to_wsgi
-
-    [filter:request_id]
-    use = egg:oslo.middleware#request_id
-
-    [filter:sizelimit]
-    use = egg:oslo.middleware#sizelimit
-
-    [filter:url_normalize]
-    use = egg:keystone#url_normalize
-
-    [pipeline:public_api]
-    pipeline = cors sizelimit http_proxy_to_wsgi url_normalize request_id admin_service
+    [oslo_messaging_notifications]
+    driver = noop
+  # ansible/roles/service-uwsgi-config/templates/uwsgi.ini.j2 with the variables
+  # ansible/roles/keystone/tasks/config.yml passes. Two deviations: http binds
+  # 0.0.0.0 instead of the host's API address, and processes is 2 (the template
+  # takes the host's vCPU count, capped at 5).
+  keystone-uwsgi.ini: |
+    [uwsgi]
+    add-header = Connection: close
+    buffer-size = 65535
+    die-on-term = true
+    enable-threads = true
+    exit-on-reload = false
+    hook-master-start = unix_signal:15 gracefully_kill_them_all
+    http = 0.0.0.0:5000
+    http-auto-chunked = true
+    http-chunked-input = true
+    http-raw-body = true
+    lazy-apps = true
+    logto2 = /var/log/kolla/keystone/keystone-uwsgi.log
+    master = true
+    module = keystone.wsgi.api:application
+    need-app = true
+    plugins-dir = /usr/lib/uwsgi/plugins
+    plugins = python3
+    processes = 2
+    socket-timeout = 30
+    thunder-lock = true
+    uid = keystone
+    worker-reload-mercy = 80
+    static-map = /static=/var/lib/kolla/venv/lib/python3/site-packages/static
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -141,111 +489,126 @@ spec:
       labels:
         app.kubernetes.io/name: keystone-fixture
     spec:
-      # UID/GID 42424 is the "openstack" user baked into the c5c3 keystone image;
-      # fsGroup makes the emptyDir volumes group-writable so the init container
-      # can create the SQLite DB and the fernet/credential key repositories.
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 42424
-        runAsGroup: 42424
-        fsGroup: 42424
-      # One init container bootstraps the fixture on a fresh emptyDir: schema
-      # migration, fernet/credential key setup, then keystone-manage bootstrap
-      # which seeds the admin user/project/role, the identity service, and the
-      # three interface endpoints. It runs exactly once per pod (fresh DB), so no
-      # region pre-seed is needed — bootstrap creates the region for its endpoints.
+      # Every container that runs the Keystone image mounts the Fernet keys and
+      # the log volume, as Kolla-Ansible shares keystone_fernet_tokens and
+      # kolla_logs between its containers. The log volume is needed:
+      # kolla_keystone_bootstrap fails with FileNotFoundError on
+      # /var/log/kolla/keystone/keystone.log in a container that does not see
+      # the file db-sync created.
       initContainers:
-        - name: bootstrap
-          image: ghcr.io/c5c3/keystone:2026.1
+        # Kolla-Ansible creates the same database, user and grant through its
+        # mysql_db and mysql_user tasks.
+        - name: create-database
+          image: quay.io/openstack.kolla/mariadb-server:2026.1-ubuntu-noble
           imagePullPolicy: IfNotPresent
+          env:
+            - name: DB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-database
+                  key: root-password
+            - name: KEYSTONE_DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-database
+                  key: keystone-password
           command:
-            - /bin/sh
+            - bash
             - -c
             - |
-              # POSIX sh (the keystone image's /bin/sh is dash): no `pipefail`,
-              # which dash rejects. There are no pipelines here, so `set -eu`
-              # gives the same guarantees. Sibling jobs 01 and 06 do the same.
-              set -eu
-              CONF=--config-dir=/etc/keystone/keystone.conf.d/
-              keystone-manage "$CONF" db_sync
-              # Put the SQLite DB in WAL mode, or writes deadlock against
-              # themselves. SQLAlchemy pools file-backed SQLite with a QueuePool,
-              # so a request that reads and writes (POST /v3/services does) holds
-              # an open read transaction on one pooled connection while a second
-              # wants to write. Under the default rollback journal a reader blocks
-              # a writer, so the request waits out the 5s busy timeout and dies
-              # with "database is locked" — a self-deadlock inside one request that
-              # a longer timeout cannot resolve. In WAL, readers never block the
-              # writer. The mode is a persistent property of the DB file, so
-              # setting it once here also covers the uwsgi container. The image
-              # ships no sqlite3 CLI; python3 is the venv interpreter on PATH.
-              python3 -c "import sqlite3; sqlite3.connect('/var/lib/keystone/keystone.db').execute('PRAGMA journal_mode=WAL')"
-              keystone-manage "$CONF" fernet_setup
-              keystone-manage "$CONF" credential_setup
-              keystone-manage "$CONF" bootstrap \
-                --bootstrap-password="${ADMIN_PASSWORD}" \
-                --bootstrap-admin-url http://keystone.brownfield-keystone.svc:5000/v3 \
-                --bootstrap-internal-url http://keystone-internal.brownfield-keystone.svc:5001/v3 \
-                --bootstrap-public-url http://keystone.brownfield-keystone.svc:5000/v3 \
-                --bootstrap-region-id RegionOne
+              set -euo pipefail
+              ok=0
+              last=""
+              attempts=150 interval=2
+              for _ in $(seq 1 "${attempts}"); do
+                if last="$(mariadb -h mariadb.brownfield-keystone.svc -uroot \
+                    -p"${DB_ROOT_PASSWORD}" -e "select 1" 2>&1)"; then
+                  ok=1
+                  break
+                fi
+                sleep "${interval}"
+              done
+              if [ "${ok}" != 1 ]; then
+                echo "ERROR: the fixture MariaDB did not accept a root login within $(( attempts * interval ))s"
+                printf '%s\n' "${last}"
+                exit 1
+              fi
+              mariadb -h mariadb.brownfield-keystone.svc -uroot -p"${DB_ROOT_PASSWORD}" -e \
+                "CREATE DATABASE IF NOT EXISTS keystone; CREATE USER IF NOT EXISTS 'keystone'@'%' IDENTIFIED BY '${KEYSTONE_DATABASE_PASSWORD}'; GRANT ALL PRIVILEGES ON keystone.* TO 'keystone'@'%';"
+              echo "OK: database keystone and user keystone@% exist"
+        # With KOLLA_BOOTSTRAP set, the image runs keystone-manage db_sync and
+        # exits; max_retries = -1 in keystone.conf makes it wait for the
+        # database.
+        - name: db-sync
+          image: quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
           env:
-            - name: ADMIN_PASSWORD
+            - name: KOLLA_BOOTSTRAP
+              value: ""
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+          volumeMounts:
+            - name: config
+              mountPath: /var/lib/kolla/config_files
+              readOnly: true
+            - name: fernet-keys
+              mountPath: /etc/keystone/fernet-keys
+            - name: logs
+              mountPath: /var/log/kolla
+        # The command of ansible/roles/keystone/tasks/bootstrap_service.yml.
+        - name: fernet-setup
+          image: quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+          command:
+            - bash
+            - -c
+            - kolla_set_configs && keystone-manage --config-file /etc/keystone/keystone.conf fernet_setup --keystone-user keystone --keystone-group keystone
+          volumeMounts:
+            - name: config
+              mountPath: /var/lib/kolla/config_files
+              readOnly: true
+            - name: fernet-keys
+              mountPath: /etc/keystone/fernet-keys
+            - name: logs
+              mountPath: /var/log/kolla
+        # The call of ansible/roles/keystone/tasks/register.yml: user, password
+        # (empty, so the script reads OS_BOOTSTRAP_PASSWORD), project, role,
+        # internal URL, public URL, region. The script registers no admin
+        # endpoint. It prints {"failed": true, ...} and exits 1 when
+        # keystone-manage bootstrap fails, which fails this init container.
+        - name: bootstrap
+          image: quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
+            - name: OS_BOOTSTRAP_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: keystone-fixture-admin
                   key: password
-            - name: TMPDIR
-              value: /tmp
-            - name: SQLITE_TMPDIR
-              value: /tmp
-          securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            runAsUser: 42424
-            runAsGroup: 42424
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
+          command:
+            - bash
+            - -c
+            - 'kolla_set_configs && kolla_keystone_bootstrap admin "" admin admin http://keystone-internal.brownfield-keystone.svc:5000 http://keystone.brownfield-keystone.svc:5000 RegionOne'
           volumeMounts:
             - name: config
-              mountPath: /etc/keystone/keystone.conf.d/
+              mountPath: /var/lib/kolla/config_files
               readOnly: true
-            - name: keystone-data
-              mountPath: /var/lib/keystone
             - name: fernet-keys
               mountPath: /etc/keystone/fernet-keys
-            - name: credential-keys
-              mountPath: /etc/keystone/credential-keys
-            - name: tmp
-              mountPath: /tmp
+            - name: logs
+              mountPath: /var/log/kolla
       containers:
         - name: keystone
-          image: ghcr.io/c5c3/keystone:2026.1
+          image: quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble
           imagePullPolicy: IfNotPresent
-          # Same uWSGI invocation the keystone-operator builds (uwsgiCommand),
-          # pinned to a single process/thread because SQLite serialises writes.
-          command:
-            - uwsgi
-            - --http
-            - ":5000"
-            - --http-keepalive
-            - --master
-            - --lazy-apps
-            - --need-app
-            - --processes
-            - "1"
-            - --threads
-            - "1"
-            - --wsgi-file
-            - /var/lib/openstack/bin/keystone-wsgi-public
-            - --pyargv=--config-dir=/etc/keystone/keystone.conf.d/
           env:
-            - name: TMPDIR
-              value: /tmp
-            - name: SQLITE_TMPDIR
-              value: /tmp
+            - name: KOLLA_CONFIG_STRATEGY
+              value: COPY_ALWAYS
           ports:
             - name: keystone
               containerPort: 5000
@@ -264,39 +627,35 @@ spec:
             tcpSocket:
               port: 5000
             periodSeconds: 10
-          securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            runAsUser: 42424
-            runAsGroup: 42424
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
           volumeMounts:
             - name: config
-              mountPath: /etc/keystone/keystone.conf.d/
+              mountPath: /var/lib/kolla/config_files
               readOnly: true
-            - name: keystone-data
-              mountPath: /var/lib/keystone
             - name: fernet-keys
               mountPath: /etc/keystone/fernet-keys
-            - name: credential-keys
-              mountPath: /etc/keystone/credential-keys
-            - name: tmp
-              mountPath: /tmp
+            - name: logs
+              mountPath: /var/log/kolla
+        # Keystone and uWSGI write their logs where Kolla puts them; this
+        # container prints both files, so kubectl logs shows them.
+        - name: logs
+          image: quay.io/openstack.kolla/keystone:2026.1-ubuntu-noble
+          imagePullPolicy: IfNotPresent
+          command: ["tail", "-n", "+1", "-F", "/var/log/kolla/keystone/keystone.log", "/var/log/kolla/keystone/keystone-uwsgi.log"]
+          volumeMounts:
+            - name: logs
+              mountPath: /var/log/kolla
+              readOnly: true
       volumes:
         - name: config
-          configMap:
-            name: keystone-fixture-config
-        - name: keystone-data
-          emptyDir: {}
+          secret:
+            secretName: keystone-fixture-config
         - name: fernet-keys
           emptyDir: {}
-        - name: credential-keys
-          emptyDir: {}
-        - name: tmp
+        - name: logs
           emptyDir: {}
 ---
 apiVersion: v1
@@ -317,10 +676,26 @@ kind: Service
 metadata:
   name: keystone-internal
   namespace: brownfield-keystone
-# Deliberately unroutable: the selector matches no pods, so the internal catalog
-# endpoint registered at this address resolves in DNS but refuses connections.
-# It is the cataloged-but-unreachable interface the stalled ControlPlane (04)
-# points at to prove the endpoint_type-matrix failure is detected, not silent.
+# The reachable internal identity endpoint of RegionOne, as in a Kolla-Ansible
+# deployment: the same Keystone pod behind a second name.
+spec:
+  selector:
+    app.kubernetes.io/name: keystone-fixture
+  ports:
+    - name: keystone
+      port: 5000
+      targetPort: 5000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keystone-unreachable
+  namespace: brownfield-keystone
+# Unroutable on purpose: the selector matches no pods, so the internal catalog
+# endpoint of RegionTwo registered at this address (01-fixture-catalog-setup-job)
+# resolves in DNS but refuses connections. It is the cataloged-but-unreachable
+# interface the stalled ControlPlane (04) points at to prove the
+# endpoint_type-matrix failure is detected, not silent.
 spec:
   selector:
     app.kubernetes.io/name: keystone-fixture-no-such-pod

@@ -14,10 +14,15 @@
 #     ControlPlane (05) omits it and must surface CatalogFailed;
 #   - a SECOND region (RegionTwo) with a `public` endpoint of the keystone
 #     service, so the catalog publishes the public identity endpoint once per
-#     region. The ControlPlanes keep the default spec.region RegionOne, and their
-#     public Endpoint import must resolve to the RegionOne row. The RegionTwo URL
-#     is reachable on purpose: a client that sets no region, like the suite's own
-#     `openstack` calls, may take either row.
+#     region. The main ControlPlane keeps the default spec.region RegionOne, and
+#     its public Endpoint import must resolve to the RegionOne row. The RegionTwo
+#     URL is reachable on purpose: a client that sets no region, like the suite's
+#     own `openstack` calls, may take either row;
+#   - an `internal` endpoint of the keystone service in RegionTwo at
+#     keystone-unreachable.brownfield-keystone.svc:5001, whose Service selects no
+#     pod. It is the cataloged-but-unreachable row the stalled ControlPlane (04)
+#     selects through spec.region RegionTwo. The internal row of RegionOne is
+#     reachable, as in a Kolla-Ansible deployment.
 #
 # It authenticates as the bootstrap admin (keystone-fixture-admin) and is written
 # idempotently so a Job retry converges rather than duplicating or erroring.
@@ -98,6 +103,13 @@ spec:
                    --region RegionTwo -f value -c ID | grep -q .; then
                 openstack endpoint create --region RegionTwo keystone public \
                   http://keystone.brownfield-keystone.svc.cluster.local:5000/v3
+              fi
+              # The unreachable internal row the stalled ControlPlane (04) selects,
+              # guarded the same way.
+              if ! openstack endpoint list --service keystone --interface internal \
+                   --region RegionTwo -f value -c ID | grep -q .; then
+                openstack endpoint create --region RegionTwo keystone internal \
+                  http://keystone-unreachable.brownfield-keystone.svc:5001
               fi
               echo "OK: brownfield fixture catalog populated"
               openstack service list --format value -c Name -c Type
