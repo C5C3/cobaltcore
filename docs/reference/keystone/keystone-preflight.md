@@ -456,3 +456,8 @@ content is printed or written.
   bundles for every rule above, and compares the output of `tables` with
   `OwnedConfigKeys`, `operatorDefaults`, the `keystone:` pins under
   `releases/` and the options `renderDomainConf` assigns from typed fields.
+- `tests/container-images/verify_keystone.sh` (`test_schema_heads_match_preflight`)
+  compares the `EXPAND_HEAD` and `CONTRACT_HEAD` of each Keystone image with
+  the `RELEASES` row of the image's Keystone major. The `svc_keystone` filter
+  of the [Build Images workflow](../ci-cd/build-images-workflow.md) names the
+  script, so a change of the table runs the check.

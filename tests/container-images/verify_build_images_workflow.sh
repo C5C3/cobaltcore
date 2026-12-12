@@ -1076,6 +1076,12 @@ test_changes_job_gates_matrix_jobs() {
     assert_contains "the svc_${svc} filter covers the pymemcache helper" \
       "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "tests/lib/pymemcache.sh"
   done
+  # verify_keystone.sh runs hack/keystone-preflight.py tables, so a change
+  # of its RELEASES table runs the Keystone image check on its pull request.
+  assert_contains "the pull-request trigger names the Keystone preflight" \
+    "$pr_paths" "hack/keystone-preflight.py"
+  assert_contains "the svc_keystone filter covers the Keystone preflight" \
+    "$(path_filters | yq_raw '.svc_keystone[]' - || true)" "hack/keystone-preflight.py"
   assert_contains "the pull-request trigger names the castellan helper" \
     "$pr_paths" "tests/lib/castellan.sh"
   assert_contains "the push trigger names the castellan helper" \

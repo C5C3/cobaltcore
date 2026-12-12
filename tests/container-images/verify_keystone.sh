@@ -624,6 +624,42 @@ for name, call in CALLS:
   assert_eq "every limit write is retried after a DBDeadlock" "0" "$exit_code"
 }
 
+# --- Test 12: the schema heads of the image are the preflight's ---
+test_schema_heads_match_preflight() {
+  echo "Test: the schema heads of the image are the preflight's row of its Keystone major"
+  # hack/keystone-preflight.py report judges an existing Keystone by the
+  # RELEASES row of its major: the alembic_version table must hold the expand
+  # and the contract head of that row (#1947). Keystone names both heads in
+  # EXPAND_HEAD and CONTRACT_HEAD beside its migrations. A row that differs
+  # from the image of its release would stop a takeover of a Keystone at the
+  # right schema. The major comes from stdout of keystone-manage --version,
+  # since the 2026.2 image prints a deprecation warning on stderr.
+  local exit_code=0 heads="" version="" major="" expected=""
+  heads=$(docker run --rm "$IMAGE" /var/lib/openstack/bin/python -c '
+import importlib.util
+import os
+
+spec = importlib.util.find_spec("keystone")
+versions = os.path.join(os.path.dirname(spec.origin), "common", "sql", "migrations", "versions")
+print(" ".join(open(os.path.join(versions, name)).read().strip()
+               for name in ("EXPAND_HEAD", "CONTRACT_HEAD")))' 2>&1) || exit_code=$?
+  assert_eq "the image's EXPAND_HEAD and CONTRACT_HEAD are readable" "0" "$exit_code"
+  version=$(docker run --rm "$IMAGE" keystone-manage --version 2>/dev/null) || true
+  if [[ "$version" =~ ([0-9]+)\.[0-9]+\.[0-9]+ ]]; then
+    major="${BASH_REMATCH[1]}"
+  fi
+  assert_not_empty "keystone-manage --version prints a version" "$major"
+  expected=$(python3 "$SCRIPT_DIR/../../hack/keystone-preflight.py" tables | python3 -c '
+import json
+import sys
+
+rows = [r for r in json.load(sys.stdin)["releases"] if str(r["keystone_major"]) == sys.argv[1]]
+print("%s %s" % (rows[0]["expand_head"], rows[0]["contract_head"]) if rows
+      else "no releases row of Keystone %s" % sys.argv[1])' "$major") ||
+    expected="the tables of hack/keystone-preflight.py could not be read"
+  assert_eq "the heads equal the preflight's releases row of Keystone $major" "$expected" "$heads"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -649,6 +685,8 @@ echo ""
 test_list_truncation_patch_applied
 echo ""
 test_limit_write_retry_patch_applied
+echo ""
+test_schema_heads_match_preflight
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

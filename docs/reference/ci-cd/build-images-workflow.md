@@ -100,6 +100,10 @@ nova-compute and cinder verify scripts source, which the `svc_nova` and `svc_cin
 filters name. They name `tests/lib/uwsgi.sh`, and so does the `base` filter: the
 uWSGI import and graceful-shutdown checks that the verify scripts of keystone,
 glance, placement, barbican, neutron, cinder, nova and horizon source.
+The pull-request list and the `svc_keystone` filter name `hack/keystone-preflight.py`:
+`verify_keystone.sh` compares the `RELEASES` table its `tables` subcommand prints with
+the schema heads of the image (see [Keystone Preflight](../keystone/keystone-preflight.md)).
+The push list does not name it, because the verify scripts run on pull requests only.
 
 Pull requests, including forks, build images locally, scan them and run their
 verification scripts. These builds skip registry login and never push images or
