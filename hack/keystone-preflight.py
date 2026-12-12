@@ -33,6 +33,8 @@ Exit codes: 0 success, for report no stop; 1 a judged failure (collect: a
 read of the existing installation failed; report: at least one stop); 2 an
 input error. No password, token or key content is printed or written. Only
 the standard library is used, in the syntax of Python 3.9.
+docs/reference/keystone/keystone-preflight.md describes the steps, the rules
+and the files.
 """
 
 from __future__ import annotations

@@ -119,6 +119,10 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
   `db_sync` and fails the reconcile if the database schema deviates from
   the expected Alembic head. See
   [Schema Drift Detection](./keystone-schema-drift-detection.md).
+- **Preflight for an existing Keystone.** `hack/keystone-preflight.py` reads
+  a Keystone that CobaltCore OpenStack does not run, stops when its release or
+  schema differs from the ControlPlane's, and maps its configuration to
+  ControlPlane fields. See [Keystone Preflight](./keystone-preflight.md).
 - **Expand-migrate-contract upgrades.** When `spec.image.tag` advances to a
   new OpenStack release, the operator drives phased database migrations
   while keeping the API available. Sequential-only upgrade paths; patch
