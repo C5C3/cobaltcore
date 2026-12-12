@@ -1,0 +1,173 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Seeds the fixture Keystone (00-fixture-keystone.yaml) with the brownfield
+# identity data the takeover suites (#1948, #1949, #1950) and #1952 read back.
+# The script is the one of tests/e2e-brownfield-kolla/00-seed-job.yaml, byte for
+# byte, so both fixtures hold the same objects;
+# tests/unit/ci/external_keystone_fixture.bats keeps the two equal. It leaves:
+#
+#   - as admin (project admin, domain Default): the domain brownfield, in it
+#     the project brownfield-app, the users brownfield-user and
+#     brownfield-trustee and the group brownfield-group with brownfield-user
+#     as member; the role member for the user and reader for the group on the
+#     project;
+#   - as brownfield-user: an EC2 credential on the project, the application
+#     credential brownfield-load, and a trust to brownfield-trustee with the
+#     role member on the project.
+#
+# The fixture has no credential key repository, so Keystone encrypts the EC2
+# credential with the null key, as a Kolla-Ansible Keystone does. The Job ends
+# by reading back each kind and exits 1, naming the kind, when one is missing.
+# The admin password comes from keystone-fixture-admin, every other password
+# and the application credential's secret from keystone-fixture-seed.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keystone-fixture-seed
+  namespace: brownfield-keystone
+# Fixed test-only credentials of the seeded users and application credential.
+stringData:
+  user-password: brownfield_user_fixture_pw_0
+  trustee-password: brownfield_trustee_fixture_pw_0
+  app-credential-secret: brownfield_load_fixture_secret_0
+type: Opaque
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keystone-fixture-seed
+  namespace: brownfield-keystone
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: seed
+          image: ghcr.io/c5c3/tempest:2026.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: OS_AUTH_URL
+              value: http://keystone.brownfield-keystone.svc:5000/v3
+            - name: OS_IDENTITY_API_VERSION
+              value: "3"
+            - name: OS_USERNAME
+              value: admin
+            - name: OS_USER_DOMAIN_NAME
+              value: Default
+            - name: OS_PROJECT_NAME
+              value: admin
+            - name: OS_PROJECT_DOMAIN_NAME
+              value: Default
+            - name: OS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-admin
+                  key: password
+            - name: USER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-seed
+                  key: user-password
+            - name: TRUSTEE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-seed
+                  key: trustee-password
+            - name: APP_CREDENTIAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: keystone-fixture-seed
+                  key: app-credential-secret
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              # as_user runs `openstack $@` as brownfield-user, scoped to the
+              # project. The subshell keeps the admin variables of the Job.
+              as_user() (
+                export OS_USERNAME=brownfield-user OS_USER_DOMAIN_NAME=brownfield
+                export OS_PROJECT_NAME=brownfield-app OS_PROJECT_DOMAIN_NAME=brownfield
+                export OS_PASSWORD="${USER_PASSWORD}"
+                openstack "$@"
+              )
+              # check <kind> <line> <command...> fails the Job, naming the kind,
+              # when the command prints no line equal to <line>.
+              check() {
+                kind="$1" want="$2"
+                shift 2
+                if "$@" 2>/dev/null | grep -qxF -- "${want}"; then
+                  echo "OK: ${kind} ${want}"
+                else
+                  echo "ERROR: the seed holds no ${kind} ${want}"
+                  exit 1
+                fi
+              }
+
+              echo "== as admin =="
+              # OSC 9.0.0 hands the --domain value of group create --or-show and
+              # of user list --group unresolved to the group lookup as
+              # domain_id, so those two take the domain by id.
+              domain="$(openstack domain create --or-show -f value -c id brownfield)"
+              openstack project create --or-show --domain brownfield brownfield-app >/dev/null
+              openstack user create --or-show --domain brownfield \
+                --password "${USER_PASSWORD}" brownfield-user >/dev/null
+              openstack user create --or-show --domain brownfield \
+                --password "${TRUSTEE_PASSWORD}" brownfield-trustee >/dev/null
+              openstack group create --or-show --domain "${domain}" brownfield-group >/dev/null
+              openstack group add user --group-domain brownfield --user-domain brownfield \
+                brownfield-group brownfield-user
+              openstack role add --user brownfield-user --user-domain brownfield \
+                --project brownfield-app --project-domain brownfield member
+              openstack role add --group brownfield-group --group-domain brownfield \
+                --project brownfield-app --project-domain brownfield reader
+              trustor="$(openstack user show --domain brownfield -f value -c id brownfield-user)"
+              trustee="$(openstack user show --domain brownfield -f value -c id brownfield-trustee)"
+              project="$(openstack project show --domain brownfield -f value -c id brownfield-app)"
+              member="$(openstack role show -f value -c id member)"
+
+              echo "== as brownfield-user =="
+              if ! as_user ec2 credentials list -f value -c Access | grep -q .; then
+                as_user ec2 credentials create >/dev/null
+              fi
+              if ! as_user application credential show brownfield-load >/dev/null 2>&1; then
+                as_user application credential create \
+                  --secret "${APP_CREDENTIAL_SECRET}" brownfield-load >/dev/null
+              fi
+              trusts="$(as_user trust list --trustor "${trustor}" -f value -c ID -c 'Trustee User ID')"
+              trust="$(printf '%s\n' "${trusts}" | awk -v t="${trustee}" '$2 == t { print $1; exit }')"
+              if [ -z "${trust}" ]; then
+                trust="$(as_user trust create --project "${project}" --role "${member}" \
+                  -f value -c id "${trustor}" "${trustee}")"
+              fi
+
+              echo "== read back =="
+              check domain brownfield openstack domain list -f value -c Name
+              check project brownfield-app openstack project list --domain brownfield -f value -c Name
+              check user brownfield-user openstack user list --domain brownfield -f value -c Name
+              check user brownfield-trustee openstack user list --domain brownfield -f value -c Name
+              check group brownfield-group openstack group list --domain brownfield -f value -c Name
+              check "group member" brownfield-user \
+                openstack user list --group brownfield-group --domain "${domain}" -f value -c Name
+              check "user role assignment" member \
+                openstack role assignment list --user brownfield-user --user-domain brownfield \
+                --project brownfield-app --project-domain brownfield --names -f value -c Role
+              check "group role assignment" reader \
+                openstack role assignment list --group brownfield-group --group-domain brownfield \
+                --project brownfield-app --project-domain brownfield --names -f value -c Role
+              check "EC2 credential on" "${project}" \
+                as_user ec2 credentials list -f value -c "Project ID"
+              check "application credential" brownfield-load \
+                as_user application credential list -f value -c Name
+              # The trustor reads its own trust back by its id.
+              if as_user trust show "${trust}" 2>/dev/null | grep -qF -- "${trustee}"; then
+                echo "OK: trust ${trust} to ${trustee}"
+              else
+                echo "ERROR: the seed holds no trust to ${trustee}"
+                exit 1
+              fi
+              echo "OK: the seed holds every kind"
