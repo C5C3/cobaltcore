@@ -10,8 +10,10 @@ quadrant: operator
 > [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md) guide to run
 > it, and the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md#externalkeystonespec)
 > and [reconciler](../reference/c5c3/controlplane-reconciler.md) references for
-> the authoritative behavior. **Phases 2–4 remain idea sketches** — nothing beyond
-> phase 1 is implemented or scheduled.
+> the authoritative behavior. **Phases 2 to 4 are sketches** and are not
+> implemented. Their order and the decisions under [Decisions](#decisions) were
+> settled on 2026-12-10, and [#1943](https://github.com/C5C3/c5c3/issues/1943)
+> tracks the work.
 
 ## Motivation
 
@@ -40,9 +42,9 @@ database access — in particular the admin password, which the managed flow
 seeds via `keystone-manage bootstrap`. On a brownfield the admin password is
 supplied by the platform owner and rotated out-of-band.
 
-The takeover of MariaDB, messaging, and the Keystone deployment would be
-considered in later phases on the **same CR**. Those phases need their own
-migration and rollback designs and remain sketches.
+Later phases on the **same CR** take over the Keystone deployment first and
+move its database and cache after it. Those phases need their own migration and
+rollback designs and remain sketches.
 
 ## Baseline: what phase 1 built on
 
@@ -121,9 +123,9 @@ For instructions on implementing phase 1, see the
 | Phase | Name | Status | Operator manages | Existing installation keeps |
 |-------|------|--------|------------------|------------------------------|
 | 1 | Identity-only (service-less) | **Implemented** | App credentials, service accounts, catalog entries, secret rotation via K-ORC + OpenBao | Keystone API, database, admin password, all data |
-| 2 | Infrastructure attach | Sketch | Phase 1 + database/cache coordinates (brownfield `host`/`servers` mode), later managed replacements with data migration | Keystone API, admin password |
-| 3 | Service takeover | Sketch | Phase 2 + the Keystone deployment itself (fernet/credential keys imported, bootstrap skipped, endpoint cutover) | — |
-| 4 | Steady state | Sketch | Everything — indistinguishable from a greenfield ControlPlane | — |
+| 2 | Infrastructure attach | Sketch | Phase 1 and the coordinates of the existing database and cache (brownfield `host`/`servers` mode). Nothing is deployed | Keystone API, database, cache, admin password, key rotation |
+| 3 | Service takeover | Sketch | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
+| 4 | Database and cache move | Sketch | Everything. After this phase the ControlPlane does not differ from a greenfield one | Nothing |
 
 Messaging (RabbitMQ) is modeled in the ControlPlane CRD, at
 [`spec.infrastructure.messaging`](../reference/c5c3/controlplane-crd.md#messagingspec)
@@ -134,6 +136,28 @@ Phase 2's infrastructure attach. It names a Secret holding the transport URL of
 the broker the existing installation already runs, and the operator provisions
 nothing against it. Managed replacement, with the queue migration that implies,
 stays future work on the same shape as the database.
+
+### Decisions
+
+[#1943](https://github.com/C5C3/c5c3/issues/1943) records five decisions for
+phases 2 to 4, made on 2026-12-10:
+
+- **Order.** The Keystone service is taken over before the database moves. The
+  managed Keystone and the existing Keystone serve the same database with the
+  same Fernet keys side by side, so the traffic moves from one to the other
+  without a gap.
+- **Same resource.** The takeover is a gated transition from `External` to
+  `Managed` on the same ControlPlane. A second ControlPlane would force the
+  deletion of the service registrations, and their teardown deletes the service
+  users in Keystone.
+- **Endpoint URLs.** The catalog URLs stay as they are, and the VIP or DNS name
+  moves to the managed Keystone. A change of the catalog URLs can follow later.
+- **Database cutover.** The database moves by replication into the managed
+  MariaDB with a short write freeze. Dump and restore with a maintenance window
+  is the simpler first step on the way there.
+- **Release.** The takeover is allowed only when the existing installation and
+  the ControlPlane are on the same OpenStack release. Release upgrades run
+  afterwards through the existing upgrade flow.
 
 ## Phase 1: the service-less ControlPlane
 
@@ -233,55 +257,139 @@ them on has since been retired.
 
 ## Phase 2: infrastructure attach
 
-Two sub-steps, deliberately separated:
+Phase 2 fills `spec.infrastructure` with the coordinates of the existing
+database and cache, in the brownfield modes that exist today: `database.host`
+and `cache.servers`. The operator deploys nothing. The step validates
+connectivity and the user-supplied Secrets while the existing installation runs
+unchanged. It requires relaxing the rule that External mode forbids
+`spec.infrastructure`, so that the field becomes optional in External mode.
 
-- **2a — attach.** Populate `spec.infrastructure` with the *existing*
-  coordinates using the brownfield modes that already exist
-  (`database.host`, `cache.servers`). The operator still deploys nothing; this
-  validates connectivity and credential handling (user-supplied Secrets) while
-  the external installation keeps running unchanged. Requires relaxing the
-  rule that External mode forbids `infrastructure`, turning it into
-  "optional".
-- **2b — replace.** Transition database/cache from brownfield to managed mode
-  (`clusterRef`), which today is blocked by mode immutability. The cache is
-  trivial (stateless — flip the mode, endpoints move). The database is not:
-  it needs a data-migration story (replication into the managed MariaDB, or
-  dump/restore with a maintenance window) and a controlled cutover. That
-  tooling does not exist and is a design of its own; this sketch only reserves
-  the phase for it.
+The attach comes before the takeover, because the takeover gate checks the
+release and the schema of the existing database through these coordinates.
 
 ## Phase 3: Keystone service takeover
 
-The sketch proposes flipping `mode: External` back to `Managed` through a
-gated transition. The current webhook rejects that update; implementing this
-phase requires a new admission rule and takeover gate. The known hazards are
-rooted in the managed flow assuming a fresh database:
+Phase 3 flips `mode: External` to `Managed` on the same ControlPlane through a
+gated transition. The current webhook rejects that update, so the phase needs a
+new admission rule and a takeover gate. The managed Keystone starts on the
+existing database and cache with the existing Fernet keys and runs beside the
+existing Keystone.
 
-- **Key material must be imported first.** Fernet keys and credential
-  encryption keys from the existing installation must land in OpenBao *before*
-  the first operator-managed pod starts, otherwise every issued token and
-  every stored credential invalidates at cutover. Today's key management only
-  generates fresh keys; it needs an import path.
-- **Bootstrap must not run.** `keystone-manage bootstrap` against an
-  already-bootstrapped database is exactly the failure mode the upgrade path
-  already works around (the re-run gate keyed on the admin-password digest
-  exists because a re-run fails on the pre-existing admin user). Adoption
-  needs an explicit skip/adopt gate for the bootstrap job rather than relying
-  on digest coincidence.
-- **Schema match, then upgrade.** `openStackRelease` must match the existing
-  database schema at takeover; release upgrades (expand/migrate/contract)
-  happen only after adoption, through the existing upgrade flow.
-- **Endpoint cutover.** Either the catalog endpoints flip to the new gateway
-  URL (declaratively, via the phase 1 catalog stewardship), or the existing
-  URLs are kept and DNS/load-balancer targets move. Both should be supported;
-  the first is where import-then-promote catalog semantics pay off.
+- **3a, side by side.** The managed Keystone starts with its key rotation
+  paused and without credential keys of its own, and it changes nothing in the
+  catalog or on the admin user. The existing load balancer or VIP takes the
+  managed Keystone as a backend, the old backends drain, and the existing
+  Keystone stops. The existing Keystone can take the traffic back until the
+  managed Keystone holds a credential key the existing one lacks. With an
+  empty import that happens when 3b generates the credential keys, otherwise
+  at the first run of the credential rotation CronJob in 3b.
+- **3b, rotation and admin password.** With an empty import, the credential
+  keys are generated first. The rotation CronJob needs a populated key Secret:
+  `credential_rotate.sh` copies `$SRC_DIR/*` and fails on an empty one, and
+  `applyRotationOutput` rejects a staged set of fewer than three keys. Fernet
+  and credential key rotation is then released on the managed side. The
+  user-supplied admin password moves into OpenBao, where rotation can be
+  enabled afterwards.
 
-## Phase 4: steady state
+The known hazards come from a managed flow that assumes a fresh database and a
+single Keystone:
 
-After phase 3 the ControlPlane is indistinguishable from a greenfield one:
-managed infrastructure, managed Keystone, scheduled key and password rotation,
-and the full credential lifecycle — the brownfield history survives only in
-the (now historical) spec transitions.
+- **Fernet keys are an input.** The keys of the existing installation must be in
+  place before the first managed pod starts, or tokens one side issues fail on
+  the other. Today the operator generates keys when the key Secret is absent
+  and uses a Secret that already exists as it finds it (see
+  [`reconcileFernetKeys`](../reference/keystone/keystone-reconciler.md#reconcilefernetkeys)
+  and
+  [`reconcileCredentialKeys`](../reference/keystone/keystone-reconciler.md#reconcilecredentialkeys)).
+  Adoption needs a declared, validated import of the existing keys. The import
+  covers the credential key repository too, which can be empty.
+- **Credential keys and the null key.** A Keystone without a credential key
+  repository encrypts credentials with the null key, and a Kolla-Ansible
+  deployment configures none. Keystone appends the null key when it decrypts,
+  so the managed Keystone reads those credentials. It encrypts a new credential
+  under the first key it loads. Under credential keys the operator generated,
+  the first credential the managed Keystone writes, such as an EC2 credential,
+  is one the existing Keystone cannot read, and the way back ends there. In 3a
+  the managed Keystone therefore encrypts only under keys the existing Keystone
+  holds: the null key, or the imported keys of an installation that has a
+  repository.
+  `keystone-manage credential_migrate` re-encrypts every credential under the
+  managed primary key, and after it the existing Keystone reads no credential.
+  The credential rotation CronJob runs `credential_migrate`
+  (`operators/keystone/internal/controller/scripts/credential_rotate.sh`), so
+  for an installation with a credential key repository its first run on the
+  managed side is where the way back to the existing Keystone ends.
+- **One rotator.** While both Keystones run, exactly one side may rotate Fernet
+  keys. The managed Keystone therefore starts with rotation paused and takes it
+  over in 3b. The existing installation rotates on its own schedule
+  (Kolla-Ansible by cron in its `keystone_fernet` container), so a key set
+  imported once goes stale: after the second rotation on the existing side,
+  tokens one side issues fail on the other. Adoption repeats the import after
+  every rotation on the existing side until 3b, or stops that rotation at the
+  import.
+- **The bootstrap has side effects.** On an initialized database
+  `keystone-manage bootstrap` does not fail. It updates the `internal` endpoint
+  of the identity service to the in-cluster Service URL and the `public`
+  endpoint to `spec.bootstrap.publicEndpoint`, or to the Service URL when that
+  field is empty. It creates an `admin` endpoint when the catalog has none, and
+  a Kolla-Ansible deployment registers none. It sets the admin password to the
+  value of the admin Secret. Adoption needs a bootstrap that leaves the catalog
+  and the admin user alone.
+- **The catalog follows the mode.** In Managed mode
+  [`reconcileCatalog`](../reference/c5c3/controlplane-reconciler.md#reconcilecatalog)
+  owns the identity row: a managed `Service` named `keystone`, a `public`
+  `Endpoint` at the in-cluster Keystone URL or the gateway's public endpoint,
+  and a managed `Region` whose empty description clears one set by hand.
+  Against the catalog of the existing installation, the flip can add a second
+  identity service or endpoint, or change the existing rows. After the flip,
+  adoption keeps the imports of External mode or adopts the existing rows
+  without changing their URLs and descriptions.
+- **Release and schema.** `openStackRelease` must equal the release of the
+  existing installation. The first reconcile of a Keystone resource runs a full
+  `keystone-manage db_sync` (see
+  [`reconcileDatabase`](../reference/keystone/keystone-reconciler.md#reconciledatabase)),
+  which on an older schema would run the contract migrations under the running
+  existing Keystone. Adoption takes the installed release as an input and
+  checks the schema before the first database job.
+- **Endpoint URLs.** The catalog URLs stay and the VIP or DNS name moves, as
+  the endpoint decision under [Decisions](#decisions) records.
+
+## Phase 4: database and cache move
+
+- **4a, database.** The database moves by replication: the `keystone` database
+  replicates into the managed MariaDB, its writes on the source stop, the
+  replica catches up, and Keystone switches to the new database. Before the
+  switch, the replication channel is stopped and removed by its connection
+  name (`STOP SLAVE '<conn>'; RESET SLAVE '<conn>' ALL`), on a direct
+  connection to the managed MariaDB pod that runs it. The managed MariaDB is a
+  Galera cluster and the channel exists on that one node only. Through MaxScale
+  or a cluster Service the statements can reach another node, and without the
+  name of a named channel they act on the default connection. In both cases
+  they succeed and the channel keeps running. A check follows:
+  `SHOW ALL SLAVES STATUS` returns no rows on every node of the managed
+  cluster, and 4b removes nothing on the source before that check passes, so
+  no later statement on the source reaches the managed copy. By default a
+  Kolla-Ansible deployment runs one MariaDB cluster for the databases of all
+  its services, so the freeze covers the `keystone` database alone. The server-wide
+  `read_only` setting would stop the writes of every other service as well.
+  Token issue and validation continue through the short write freeze, as long
+  as the installation does not write to the database on login. Dump and restore
+  with a maintenance window is the simpler first step. The Keystone CRD and the
+  ControlPlane webhook both reject the change from `database.host` to
+  `database.clusterRef` today (see the
+  [ControlPlane validation rules](../reference/c5c3/controlplane-crd.md#validation-rules)),
+  so the cutover needs a gate. The database cutover is the second point where
+  going back ends.
+- **4b, cache.** The cache holds no state that has to outlast the move, so
+  `cache.servers` changes to `cache.clusterRef` in one step. The ControlPlane
+  webhook rejects that change today. Afterwards, with the replication channel
+  gone, the existing Keystone and its `keystone` database are removed. A
+  MariaDB cluster or memcached that other services of the installation still
+  use stays.
+
+After phase 4 the ControlPlane does not differ from a greenfield one: it runs
+managed infrastructure and a managed Keystone, with scheduled key and password
+rotation and the full credential lifecycle.
 
 ## Risks
 
@@ -308,18 +416,9 @@ here because phases 2–4 inherit them.
   nothing stateful; readiness is K-ORC-proxied and the operator carries no
   OpenStack client.
 
-## Suggested next steps
+## Next steps
 
-Phases 2–4 remain sketches. The natural next step is to triage **phase 2**
-(infrastructure attach) through the usual feature-triage flow, now that phase 1
-has proven the model — in particular that the mode discriminator, the import-first
-catalog, and the K-ORC-proxied readiness hold up against a real external
-installation.
-
-The two hard problems phase 2 and phase 3 still owe a design:
-
-- **Data migration** for the database cutover (phase 2b) — replication or
-  dump/restore with a maintenance window; no tooling exists.
-- **Key material import** (fernet and credential encryption keys) before the first
-  operator-managed pod starts, plus an explicit bootstrap skip/adopt gate
-  (phase 3).
+The order of phases 2 to 4 and the decisions under [Decisions](#decisions)
+are settled, and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the
+implementation. The API shapes and field names of the key import, the takeover
+gate and the database cutover are still open.
